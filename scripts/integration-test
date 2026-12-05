@@ -19,6 +19,9 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  trap 'printf "::error file=scripts/integration-test,line=%s::Integration test failed at this command.\n" "$LINENO" >&2' ERR
+fi
 
 wait_for() {
   for ((attempt=0; attempt<60; attempt++)); do
