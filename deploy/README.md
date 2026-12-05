@@ -35,10 +35,19 @@ Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `
 
 ```sh
 umask 077
-podman run --rm --network systemd-secpal \
-  --secret secpal-backup,target=pgpass,mode=0400 \
+podman run --rm --network systemd-secpal --user 70:70 \
+  --secret secpal-backup,target=pgpass,uid=70,mode=0400 \
   --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_dump "$pg_image" \
   -h db -U secpal_backup -d secpal --schema=secpal --format=custom > secpal.dump
 ```
 
-A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh isolated database and restore the dump there as the migration role using `pg_restore --exit-on-error --single-transaction --no-owner`. Verify readiness and the installation state using the restored database before relying on that backup.
+A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh database on an isolated network. For this example the fresh database has hostname `db` on `secpal-recovery`. Create a temporary `secpal-recovery-pgpass` Podman secret in libpq password file format for the migration role on that database.
+
+```sh
+podman run --rm -i --network secpal-recovery --user 70:70 \
+  --secret secpal-recovery-pgpass,target=pgpass,uid=70,mode=0400 \
+  --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_restore "$pg_image" \
+  -h db -U secpal_migration -d secpal --exit-on-error --single-transaction --no-owner < secpal.dump
+```
+
+Verify readiness and the installation state using the restored database before relying on that backup. Remove the temporary recovery credential after verification.

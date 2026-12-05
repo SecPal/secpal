@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Check publisher-declared licenses for the dependencies delivered by SecPal."""
+
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+
+APPROVED = {"0BSD", "Apache-2.0", "ISC", "MIT", "PostgreSQL", "(MIT OR CC0-1.0)"}
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def frontend_packages():
+    web = ROOT / "web"
+    for path, locked in read_json(web / "package-lock.json")["packages"].items():
+        if not path or locked.get("dev"):
+            continue
+
+        installed = read_json(web / path / "package.json")
+        if (installed["version"], installed.get("license")) != (
+            locked["version"], locked.get("license")
+        ):
+            raise ValueError(f"{path}: installed version or license differs from the lockfile")
+        yield f"{installed['name']}@{installed['version']}", installed.get("license")
+
+
+def backend_packages(deps):
+    assets = read_json(ROOT / "src/SecPal/obj/project.assets.json")
+    roots = [Path(path) for path in assets["packageFolders"]]
+    for identity, shipped in read_json(deps)["libraries"].items():
+        if shipped["type"] != "package":
+            continue
+
+        path = Path(shipped["path"])
+        manifest = path / f"{path.parent.name}.nuspec"
+        nuspec = next((root / manifest for root in roots if (root / manifest).is_file()), None)
+        if nuspec is None:
+            raise ValueError(f"{identity}: restored package metadata is missing")
+        license_node = ET.parse(nuspec).find("./{*}metadata/{*}license")
+        expression = None
+        if license_node is not None and license_node.get("type") == "expression":
+            expression = (license_node.text or "").strip()
+        yield identity, expression
+
+
+def check(label, packages):
+    entries = sorted(packages)
+    print(f"{label}: evaluated {len(entries)} runtime packages")
+    if not entries:
+        raise ValueError(f"{label}: expected at least one runtime package")
+
+    rejected = []
+    for identity, license_id in entries:
+        print(f"  {identity}: {license_id or 'missing license declaration'}")
+        if not isinstance(license_id, str) or license_id not in APPROVED:
+            rejected.append(identity)
+    if rejected:
+        raise ValueError(f"{label}: license policy rejected {', '.join(rejected)}")
+
+
+if __name__ == "__main__":
+    try:
+        check("Frontend", frontend_packages())
+        check("Backend", backend_packages(Path(sys.argv[1])))
+    except (ValueError, KeyError, OSError, ET.ParseError) as error:
+        sys.exit(f"License check failed: {error}")
