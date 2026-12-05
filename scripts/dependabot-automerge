@@ -20,6 +20,11 @@ PRODUCT_CI = "product.yml"
 APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
 TYPES = {"@types/node", "@types/react", "@types/react-dom"}
 DIRECT = TYPES | {"prettier"}
+RELATED = {
+    "@types/node": {"undici-types"},
+    "@types/react": {"csstype"},
+    "@types/react-dom": {"csstype"},
+}
 TRANSITIVE = {"csstype", "undici-types"}
 LICENSES = {"MIT", "Apache-2.0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause"}
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -104,11 +109,12 @@ def check_npm(base, head, metadata):
     require(changed(old_pkgs[""], new_pkgs[""]) == {"devDependencies"}
             and old_pkgs[""]["devDependencies"] == old_dev and new_pkgs[""]["devDependencies"] == new_dev,
             "The lockfile root does not match the manifest")
+    related = set().union(*(RELATED.get(name, set()) for name in names))
     modified = changed(old_pkgs, new_pkgs) - {""}
     expected = set()
     for path in sorted(modified):
         name = path.removeprefix("node_modules/")
-        require(path == f"node_modules/{name}" and name in names | TRANSITIVE,
+        require(path == f"node_modules/{name}" and name in names | related,
                 "A changed direct or indirect package requires individual qualification")
         before, after = old_pkgs[path], new_pkgs[path]
         check_package(name, before, after)
@@ -145,10 +151,14 @@ def qualify():
     expected = check_npm(base, head, metadata)
     comparison = api("gh", f"dependency-graph/compare/{base}...{head}")
     additions = [entry for entry in comparison if entry["change_type"] == "added"]
-    require({(entry["name"], entry["version"]) for entry in additions} == expected
+    sources = {entry["name"]: entry["source_repository_url"] for entry in comparison
+               if entry["change_type"] == "removed" and entry["manifest"] == LOCK}
+    require(len(additions) == len(expected)
+            and {(entry["name"], entry["version"]) for entry in additions} == expected
             and all(entry["manifest"] == LOCK and entry["ecosystem"] == "npm"
                     and entry["scope"] == "development" and entry["license"] in LICENSES
-                    and entry["vulnerabilities"] == [] for entry in additions),
+                    and entry["vulnerabilities"] == [] and entry["source_repository_url"]
+                    and entry["source_repository_url"] == sources.get(entry["name"]) for entry in additions),
             "GitHub dependency review found an advisory, license issue or incomplete graph")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         print("eligible=true", file=output)
