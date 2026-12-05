@@ -425,7 +425,14 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
     expect(run("dotnet", [fixture, "publish-status", "batch"]).status).toBe(0);
     expect((await client.get(admin)).status()).toBe(200);
     expect((await revokedPage.request.get(admin)).status()).toBe(401);
-    await route.continue();
+    // Revocation also invalidates the signed-in CSRF context. Present the new
+    // anonymous CSRF token so the assertion reaches the credential policy check.
+    await route.continue({
+      headers: {
+        ...route.request().headers(),
+        "x-csrf-token": await csrf(revokedPage.request),
+      },
+    });
   });
   const rejected = revokedPage.waitForResponse("**/api/identity/login/verify");
   await revokedPage
