@@ -1,4 +1,5 @@
 name: Dependabot qualification
+run-name: Dependabot PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.sha }}
 
 on:
   pull_request_target:
@@ -23,15 +24,30 @@ jobs:
       - name: Fetch verified Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - name: Check the signed dependency change
+      - name: Review dependency advisories and licenses
+        id: review
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' ||
+          steps.metadata.outputs.package-ecosystem == 'nuget'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          allow-licenses: 0BSD, Apache-2.0, CC0-1.0, ISC, MIT, PostgreSQL
+      - name: Qualify the exact signed change
         id: policy
+        if: steps.review.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           DEPENDABOT_METADATA: ${{ steps.metadata.outputs.updated-dependencies-json }}
+          DEPENDENCY_CHANGES: ${{ steps.review.outputs.dependency-changes }}
         run: |
+          set -o pipefail
           gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$GITHUB_SHA" --jq .content |
             base64 --decode > "$RUNNER_TEMP/dependabot-automerge"
           python3 "$RUNNER_TEMP/dependabot-automerge" qualify
-      - name: Eligible PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.sha }}
+      - name: Eligible dependency update
         if: steps.policy.outputs.eligible == 'true'
         run: true
