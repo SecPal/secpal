@@ -32,7 +32,6 @@ import styles from "./main.module.css";
 
 const theme = createTheme({
   primaryColor: "teal",
-  primaryShade: { light: 8, dark: 8 },
   defaultRadius: "md",
   focusRing: "auto",
   fontFamily: "system-ui, sans-serif",

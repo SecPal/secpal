@@ -14,9 +14,16 @@ internal static class IdentitySecrets
             return null;
         }
 
-        Span<byte> bytes = stackalloc byte[32];
-        return Base64Url.TryDecodeFromChars(secret, bytes, out var written) && written == bytes.Length
-            ? SHA256.HashData(bytes)
-            : null;
+        try
+        {
+            Span<byte> bytes = stackalloc byte[32];
+            return Base64Url.TryDecodeFromChars(secret, bytes, out var written) && written == bytes.Length
+                ? SHA256.HashData(bytes)
+                : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
     }
 }

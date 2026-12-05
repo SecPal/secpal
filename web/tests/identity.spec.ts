@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   expect,
   test,
@@ -367,4 +369,17 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
     "UPDATE secpal.identity_session SET expires_at = clock_timestamp() - interval '1 second'",
   );
   expect((await client.get(admin)).status()).toBe(401);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Sign in with a security key" })
+    .click();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  const active = (await page.context().cookies()).find(
+    ({ name }) => name === "__Host-secpal-session",
+  )!;
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "active-session-header"),
+    `Cookie: ${active.name}=${active.value}\n`,
+    { mode: 0o600 },
+  );
 });

@@ -42,6 +42,12 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
 
     internal static async Task<HardwareMetadata> LoadAsync(CancellationToken cancellationToken)
     {
+        var snapshot = Environment.GetEnvironmentVariable("SECPAL_FIDO_MDS_BLOB_FILE");
+        if (snapshot is not null && !Path.IsPathFullyQualified(snapshot))
+        {
+            throw new InvalidOperationException("The signed FIDO metadata file must have an absolute path.");
+        }
+
         var services = new ServiceCollection()
             .AddHttpClient(nameof(Fido2MetadataServiceRepository), client =>
             {
@@ -49,7 +55,9 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("SecPal-Identity");
                 client.Timeout = TimeSpan.FromSeconds(30);
             })
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .ConfigurePrimaryHttpMessageHandler(() => snapshot is null
+                ? new HttpClientHandler { AllowAutoRedirect = false }
+                : new MetadataFileHandler(snapshot))
             .Services
             .AddHttpClient(string.Empty, client => client.Timeout = TimeSpan.FromSeconds(15))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
@@ -58,4 +66,21 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
         var repository = new Fido2MetadataServiceRepository(provider.GetRequiredService<IHttpClientFactory>());
         return new HardwareMetadata(await repository.GetBLOBAsync(cancellationToken));
     }
+    // Feed the library the original signed BLOB. Local custody changes its transport only.
+    private sealed class MetadataFileHandler(string path) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await using var source = File.OpenRead(path);
+            if (source.Length is <= 0 or > 16 * 1024 * 1024)
+            {
+                throw new InvalidOperationException("The signed FIDO metadata file has an invalid size.");
+            }
+
+            var contents = new byte[source.Length];
+            await source.ReadExactlyAsync(contents, cancellationToken);
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(contents) };
+        }
+    }
+
 }
