@@ -37,8 +37,8 @@ Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `
 umask 077
 podman run --rm --network systemd-secpal \
   --secret secpal-backup,target=pgpass,mode=0400 \
-  --env PGPASSFILE=/run/secrets/pgpass "$pg_image" \
-  pg_dump -h db -U secpal_backup -d secpal --schema=secpal --format=custom > secpal.dump
+  --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_dump "$pg_image" \
+  -h db -U secpal_backup -d secpal --schema=secpal --format=custom > secpal.dump
 ```
 
 A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh isolated database and restore the dump there as the migration role using `pg_restore --exit-on-error --single-transaction --no-owner`. Verify readiness and the installation state using the restored database before relying on that backup.

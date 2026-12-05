@@ -2,7 +2,8 @@
 Description=SecPal PostgreSQL
 
 [Container]
-Image=docker.io/library/postgres:19.0-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
+# PostgreSQL 19.0, Chainguard public image
+Image=cgr.dev/chainguard/postgres@sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256
 Network=secpal.network
 NetworkAlias=db
 Volume=secpal-db.volume:/var/lib/postgresql

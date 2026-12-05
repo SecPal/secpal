@@ -63,6 +63,8 @@ jobs:
           scan fs --scanners secret --skip-dirs /workspace/.git --skip-dirs /workspace/artifacts --skip-dirs /workspace/web/node_modules --exit-code 1 /workspace
           scan fs --scanners license --severity HIGH,CRITICAL --exit-code 1 /workspace/web
           scan image --input /workspace/artifacts/reference/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
+          scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
           scan image --input /workspace/artifacts/reference/image.tar --format spdx-json > artifacts/reference/sbom.spdx.json
           scan fs --format cyclonedx --skip-dirs /workspace/web/node_modules /workspace/web > artifacts/reference/web.cdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
