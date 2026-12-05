@@ -1,0 +1,8 @@
+CREATE TABLE secpal.installation (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    identity_setup_required boolean NOT NULL DEFAULT true
+);
+
+INSERT INTO secpal.installation DEFAULT VALUES;
+
+GRANT SELECT ON secpal.installation TO secpal_runtime, secpal_backup;

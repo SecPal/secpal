@@ -1,0 +1,212 @@
+import "@mantine/core/styles.css";
+import {
+  Anchor,
+  AppShell,
+  Button,
+  Container,
+  createTheme,
+  Group,
+  MantineProvider,
+  NativeSelect,
+  Paper,
+  Stack,
+  Text,
+  ThemeIcon,
+  Title,
+  useMantineColorScheme,
+} from "@mantine/core";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import { AlertCircle, Check, KeyRound, Shield } from "lucide-react";
+import createClient from "openapi-fetch";
+import { createRoot } from "react-dom/client";
+import { useTranslation } from "react-i18next";
+import { BrowserRouter, Link, Route, Routes } from "react-router";
+import type { paths } from "./api.schema";
+import { i18n, isLanguage, languages, translations } from "./i18n";
+import styles from "./main.module.css";
+
+const theme = createTheme({
+  primaryColor: "teal",
+  defaultRadius: "md",
+  focusRing: "auto",
+  fontFamily: "system-ui, sans-serif",
+  headings: { fontFamily: "system-ui, sans-serif" },
+});
+const api = createClient<paths>();
+const queryClient = new QueryClient();
+
+function Preferences() {
+  const { t, i18n } = useTranslation();
+  const { colorScheme, setColorScheme } = useMantineColorScheme();
+  const names = new Intl.DisplayNames([i18n.language], { type: "language" });
+
+  return (
+    <Group gap="sm" wrap="nowrap">
+      <NativeSelect
+        label={t("language")}
+        size="sm"
+        value={i18n.language}
+        data={languages.map((language) => ({
+          value: language,
+          label: names.of(language) ?? language,
+        }))}
+        onChange={({ currentTarget: { value } }) => {
+          if (isLanguage(value)) void i18n.changeLanguage(value);
+        }}
+      />
+      <NativeSelect
+        label={t("theme")}
+        size="sm"
+        value={colorScheme}
+        data={[
+          { value: "auto", label: t("system") },
+          { value: "light", label: t("light") },
+          { value: "dark", label: t("dark") },
+        ]}
+        onChange={({ currentTarget: { value } }) => {
+          if (value === "auto" || value === "light" || value === "dark") {
+            setColorScheme(value);
+          }
+        }}
+      />
+    </Group>
+  );
+}
+
+function Installation() {
+  const { t } = useTranslation();
+  const status = useQuery({
+    queryKey: ["installation"],
+    queryFn: async ({ signal }) => {
+      const { data } = await api.GET("/api/installation", { signal });
+      if (!data) throw new Error("Installation status unavailable");
+      return data;
+    },
+    retry: false,
+  });
+  const required = status.data?.identitySetupRequired;
+  const Icon = status.isError
+    ? AlertCircle
+    : required === false
+      ? Check
+      : KeyRound;
+  const heading = status.isPending
+    ? t("loading")
+    : status.isError
+      ? t("unavailable")
+      : required
+        ? t("required")
+        : t("complete");
+  const detail = status.isError
+    ? t("unavailableDetail")
+    : required === undefined
+      ? undefined
+      : t(required ? "requiredDetail" : "completeDetail");
+
+  return (
+    <Stack gap="xl">
+      <Stack gap="xs">
+        <Title order={1} className={styles.title}>
+          {t("title")}
+        </Title>
+        <Text className={styles.secondary} size="lg">
+          {t("intro")}
+        </Text>
+      </Stack>
+      <Paper withBorder p={{ base: "md", sm: "xl" }} className={styles.panel}>
+        <Group align="flex-start" wrap="nowrap">
+          <ThemeIcon
+            size={44}
+            variant="light"
+            color={status.isError ? "red" : "teal"}
+          >
+            <Icon size={22} aria-hidden="true" />
+          </ThemeIcon>
+          <Stack gap="sm">
+            <Text size="sm" fw={600} className={styles.secondary}>
+              {t("status")}
+            </Text>
+            <div role="status" aria-busy={status.isFetching}>
+              <Title order={2} size="h3">
+                {heading}
+              </Title>
+              {detail && <Text mt={6}>{detail}</Text>}
+            </div>
+            {status.isError && (
+              <Button
+                variant="default"
+                w="fit-content"
+                onClick={() => void status.refetch()}
+                disabled={status.isFetching}
+              >
+                {t("retry")}
+              </Button>
+            )}
+          </Stack>
+        </Group>
+      </Paper>
+    </Stack>
+  );
+}
+
+function App() {
+  const { t } = useTranslation();
+  return (
+    <AppShell>
+      <header className={styles.header}>
+        <Container size="md" className={styles.toolbar}>
+          <Anchor
+            component={Link}
+            to="/"
+            className={styles.brand}
+            underline="never"
+          >
+            <Shield size={23} strokeWidth={2.25} aria-hidden="true" />
+            <Text component="span" size="xl" fw={750}>
+              SecPal
+            </Text>
+          </Anchor>
+          <Preferences />
+        </Container>
+      </header>
+      <AppShell.Main>
+        <Container size="md" className={styles.content}>
+          <Routes>
+            <Route path="/" element={<Installation />} />
+            <Route
+              path="*"
+              element={
+                <Stack align="flex-start">
+                  <Title order={1}>{t("notFound")}</Title>
+                  <Anchor component={Link} to="/">
+                    {t("home")}
+                  </Anchor>
+                </Stack>
+              }
+            />
+          </Routes>
+        </Container>
+      </AppShell.Main>
+      <Container component="footer" size="md">
+        <Anchor href="https://github.com/SecPal/secpal" size="sm" c="inherit">
+          {t("source")}
+        </Anchor>
+      </Container>
+    </AppShell>
+  );
+}
+
+await translations;
+createRoot(document.getElementById("root")!).render(
+  <MantineProvider theme={theme} defaultColorScheme="auto">
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </QueryClientProvider>
+  </MantineProvider>,
+);

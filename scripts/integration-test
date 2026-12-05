@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
+engine=${CONTAINER_ENGINE:-podman}
+umask 077
+scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
+db="secpal-${scratch##*.}"
+base="http://127.0.0.1:${SECPAL_TEST_PORT:-18080}"
+app_pid=
+cleanup() {
+  local result=$?
+  if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2; fi
+  if [[ -n $app_pid ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
+  "$engine" rm -fv "$db" >/dev/null 2>&1 || true
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+wait_for() {
+  for ((attempt=0; attempt<60; attempt++)); do
+    if "$@" >/dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  printf 'Timed out waiting for %s\n' "$1" >&2
+  return 1
+}
+
+image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
+export POSTGRES_PASSWORD
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+"$engine" run -d --name "$db" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" >/dev/null
+unset POSTGRES_PASSWORD
+db_port=$("$engine" port "$db" 5432/tcp)
+db_port=${db_port##*:}
+pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal "$@"; }
+wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
+[[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
+pg < deploy/roles.sql
+for authority in migration runtime backup; do
+  password=$(openssl rand -hex 24)
+  printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
+  if [[ $authority == backup ]]; then
+    printf '%s\n' "$password" > "$scratch/backup-password"
+  fi
+  printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
+    "$db_port" "$authority" "$password" > "$scratch/$authority"
+done
+
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+start_app() {
+  (cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
+  app_pid=$!
+  wait_for curl --fail --silent "$base/health/live"
+}
+stop_app() {
+  kill "$app_pid"
+  wait "$app_pid" || true
+  app_pid=
+}
+http_status() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$@"; }
+start_app
+[[ $(http_status "$base/health/ready") == 503 ]]
+[[ $(http_status "$base/api/installation") == 503 ]]
+if SECPAL_MIGRATION_CONNECTION_FILE="$scratch/runtime" dotnet "$app_dir/SecPal.dll" --migrate; then
+  echo 'Runtime role unexpectedly applied a migration' >&2
+  exit 1
+fi
+echo 'Unmigrated service returns 503 and runtime migration is denied.'
+export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/migration"
+dotnet "$app_dir/SecPal.dll" --migrate
+dotnet "$app_dir/SecPal.dll" --migrate
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 1 ]]
+[[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
+  ('secpal_runtime', 'secpal_migration', 'secpal_backup')
+  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
+[[ $(http_status "$base/health/ready") == 204 ]]
+curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: true}'
+[[ $(http_status "$base/api/absent") == 404 ]]
+case $(http_status -X POST "$base/api/installation") in 404|405) ;; *) exit 1 ;; esac
+
+for sql in \
+  'SET ROLE secpal_runtime; UPDATE secpal.installation SET identity_setup_required = false' \
+  'SET ROLE secpal_runtime; CREATE TABLE secpal.disallowed (id integer)' \
+  'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
+  'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
+  'INSERT INTO secpal.installation (singleton) VALUES (false)'; do
+  if pg -c "$sql" >"$scratch/rejected" 2>&1; then
+    echo "Unexpected database permission or constraint result: $sql" >&2
+    exit 1
+  fi
+  grep -Eq 'permission denied|violates check constraint' "$scratch/rejected"
+done
+PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
+  pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom > "$scratch/backup.dump"
+pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
+"$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
+  --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
+[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT identity_setup_required FROM secpal.installation' | tail -1) == t ]]
+pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = false'
+stop_app
+start_app
+curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: false}'
+pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = true'
+echo 'Migration, least-privilege roles, backup and persistence after application restart passed.'
+
+"$engine" stop "$db" >/dev/null
+[[ $(http_status "$base/api/installation") == 503 ]]
+[[ $(http_status "$base/health/ready") == 503 ]]
+[[ $(http_status "$base/health/live") == 204 ]]
+"$engine" start "$db" >/dev/null
+wait_for curl --fail --silent "$base/health/ready"
+echo 'Database outage and recovery passed.'
+
+SECPAL_TEST_URL="$base" npm --prefix web test

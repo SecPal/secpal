@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!LICENSE
+!global.json
+!src/
+!src/SecPal/
+!src/SecPal/**
+src/SecPal/obj/
+src/SecPal/bin/
+!web/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig.json
+!web/vite.config.ts
+!web/src/
+!web/src/**
