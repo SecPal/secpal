@@ -9,7 +9,7 @@
   "scripts": {
     "contract": "openapi-typescript ../src/SecPal/obj/SecPal.json -o src/api.schema.d.ts && prettier --write src/api.schema.d.ts",
     "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit",
     "format": "prettier --check .",
     "test": "playwright test"
   },
@@ -31,6 +31,7 @@
     "@types/node": "24.19.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@typescript/native": "npm:typescript@7.0.2",
     "openapi-typescript": "7.13.0",
     "prettier": "3.10.2",
     "typescript": "5.9.3",
