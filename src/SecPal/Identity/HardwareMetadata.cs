@@ -7,11 +7,10 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
 {
     internal int Serial => blob.Number;
 
-    internal bool IsCurrent =>
-        Serial > 0
-        && DateOnly.TryParseExact(blob.NextUpdate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-            DateTimeStyles.None, out var nextUpdate)
-        && nextUpdate >= DateOnly.FromDateTime(DateTime.UtcNow);
+    internal DateOnly? NextUpdate => DateOnly.TryParseExact(blob.NextUpdate, "yyyy-MM-dd",
+        CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+
+    internal bool IsCurrent => Serial > 0 && NextUpdate >= DateOnly.FromDateTime(DateTime.UtcNow);
 
     public bool ConformanceTesting() => false;
 
@@ -39,7 +38,4 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
             AuthenticatorStatus.USER_VERIFICATION_BYPASS or AuthenticatorStatus.ATTESTATION_KEY_COMPROMISE
             or AuthenticatorStatus.USER_KEY_REMOTE_COMPROMISE or AuthenticatorStatus.USER_KEY_PHYSICAL_COMPROMISE
             or AuthenticatorStatus.REVOKED or AuthenticatorStatus.RETIRED));
-
-    internal static async Task<HardwareMetadata> LoadAsync(CancellationToken cancellationToken) =>
-        new(await SignedFidoMetadata.LoadAsync(cancellationToken));
 }

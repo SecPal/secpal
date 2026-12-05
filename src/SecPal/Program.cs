@@ -18,6 +18,20 @@ if (args is ["--migrate"])
     }
 }
 
+if (args is ["--refresh-fido-metadata"])
+{
+    try
+    {
+        await using var database = OpenDatabase("SECPAL_RUNTIME_CONNECTION_FILE");
+        return await FidoMetadataRefresh.RunAsync(database);
+    }
+    catch (Exception exception) when (exception is NpgsqlException || FidoMetadataRefresh.IsRefreshFailure(exception))
+    {
+        Console.Error.WriteLine("SecPal FIDO metadata refresh could not use the installation database.");
+        return 1;
+    }
+}
+
 if (args is ["--bootstrap", .. var bootstrapArgs])
 {
     try
@@ -47,6 +61,7 @@ if (!string.IsNullOrEmpty(unixSocket))
 
 builder.Services.AddSingleton(_ => OpenDatabase("SECPAL_RUNTIME_CONNECTION_FILE"));
 builder.Services.AddSingleton<InstallationStatusStore>();
+builder.Services.AddSingleton<FidoMetadataStore>();
 builder.Services.AddOpenApi(options =>
     options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_1);
 var identitySettings = IdentitySettings.Read(builder.Configuration);
@@ -127,6 +142,24 @@ app.MapGet("/health/ready", async (HttpContext context) =>
     }
 
     return Results.NoContent();
+}).AllowAnonymous().ExcludeFromDescription();
+app.MapGet("/health/fido-metadata", async (HttpContext context, FidoMetadataStore store) =>
+{
+    if (identitySettings is null)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        return await store.IsHealthyAsync(context.RequestAborted)
+            ? Results.NoContent()
+            : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (NpgsqlException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
 }).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/api/installation", async Task<Results<Ok<InstallationStatus>, StatusCodeHttpResult>> (HttpContext context) =>
 {

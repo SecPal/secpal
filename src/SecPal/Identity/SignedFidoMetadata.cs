@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Fido2NetLib;
@@ -10,47 +11,25 @@ namespace SecPal.Identity;
 
 internal static class SignedFidoMetadata
 {
-    private const string IssuerHost = "mds.fidoalliance.org";
-    private const int MaximumBlobSize = 16 * 1024 * 1024;
+    internal const string IssuerHost = "mds.fidoalliance.org";
+    internal const int MaximumBlobSize = 16 * 1024 * 1024;
 
-    internal static async Task<MetadataBLOBPayload> LoadAsync(CancellationToken cancellationToken)
+    internal static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, CancellationToken cancellationToken)
     {
-        var path = Environment.GetEnvironmentVariable("SECPAL_FIDO_MDS_BLOB_FILE");
-        string blob;
-        if (path is not null)
-        {
-            if (!Path.IsPathFullyQualified(path) || new FileInfo(path).Length is <= 0 or > MaximumBlobSize)
-            {
-                throw new InvalidOperationException("The signed FIDO metadata file requires an absolute path and a valid size.");
-            }
-
-            blob = await File.ReadAllTextAsync(path, cancellationToken);
-        }
-        else
-        {
-            using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-            {
-                Timeout = TimeSpan.FromSeconds(30),
-                MaxResponseContentBufferSize = MaximumBlobSize
-            };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("SecPal-Identity");
-            blob = await client.GetStringAsync($"https://{IssuerHost}/", cancellationToken);
-        }
-
         // FIDO publishes R46 as its signing trust anchor. The current blob carries an R3
         // cross-certificate, which some platforms prefer and Fido2 4.3.3 cannot validate reliably.
         using var rootResource = typeof(SignedFidoMetadata).Assembly.GetManifestResourceStream("SecPal.Identity.GlobalSignRootR46.pem")!;
         using var reader = new StreamReader(rootResource);
         using var root = X509Certificate2.CreateFromPem(await reader.ReadToEndAsync(cancellationToken));
-        return await VerifyAsync(blob, root, IssuerHost);
+        return await VerifyAsync(blob, root);
     }
 
-    private static async Task<MetadataBLOBPayload> VerifyAsync(string blob, X509Certificate2 root, string issuerHost)
+    private static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, X509Certificate2 root)
     {
         var handler = new JsonWebTokenHandler { MaximumTokenSizeInBytes = MaximumBlobSize };
         var jwt = handler.ReadJsonWebToken(blob);
         if (!jwt.TryGetHeaderValue<JsonElement>("x5c", out var x5c) || x5c.ValueKind != JsonValueKind.Array
-            || x5c.GetArrayLength() is < 2 or > 5)
+            || x5c.GetArrayLength() is < 2 or > 5 || jwt.TryGetHeaderValue<JsonElement>("x5u", out _))
         {
             throw new Fido2MetadataException("The FIDO metadata signature has no usable certificate chain.");
         }
@@ -64,7 +43,7 @@ internal static class SignedFidoMetadata
             }
 
             var signer = certificates[0];
-            if (!signer.MatchesHostname(issuerHost, allowWildcards: false, allowCommonName: false))
+            if (!signer.MatchesHostname(IssuerHost, allowWildcards: false, allowCommonName: false))
             {
                 throw new Fido2MetadataException("The FIDO metadata signer does not match the official service.");
             }
@@ -74,6 +53,7 @@ internal static class SignedFidoMetadata
             chain.ChainPolicy.CustomTrustStore.Add(root);
             chain.ChainPolicy.ExtraStore.AddRange(certificates.Skip(1).ToArray());
             chain.ChainPolicy.DisableCertificateDownloads = true;
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1")); // TLS server authentication
             chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             if (!chain.Build(signer))
@@ -103,9 +83,10 @@ internal static class SignedFidoMetadata
                 throw new Fido2MetadataException("The FIDO metadata signing chain has no verified revocation status.");
             }
 
-            return JsonSerializer.Deserialize(Base64Url.DecodeFromChars(jwt.EncodedPayload),
-                FidoModelSerializerContext.Default.MetadataBLOBPayload)
+            var payload = Base64Url.DecodeFromChars(jwt.EncodedPayload);
+            var metadata = JsonSerializer.Deserialize(payload, FidoModelSerializerContext.Default.MetadataBLOBPayload)
                 ?? throw new Fido2MetadataException("The FIDO metadata payload is invalid.");
+            return new VerifiedFidoMetadata(new HardwareMetadata(metadata), SHA256.HashData(payload));
         }
         finally
         {
@@ -116,3 +97,5 @@ internal static class SignedFidoMetadata
         }
     }
 }
+
+internal sealed record VerifiedFidoMetadata(HardwareMetadata Hardware, byte[] PayloadDigest);

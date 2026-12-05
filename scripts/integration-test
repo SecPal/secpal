@@ -97,7 +97,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 3 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 4 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
@@ -113,6 +113,9 @@ for sql in \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.fido_metadata' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET serial = 1' \
+  'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
   'INSERT INTO secpal.installation (singleton) VALUES (false)' \
   "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now())"; do
@@ -140,6 +143,9 @@ dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_APP="$app_dir/SecPal.dll"
 export SECPAL_TEST_FIXTURE="$scratch"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
 export SECPAL_TEST_DB="$db"
 export SECPAL_TEST_ENGINE="$engine"
 SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts

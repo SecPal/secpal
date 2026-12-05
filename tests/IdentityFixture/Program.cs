@@ -79,7 +79,13 @@ if (args is ["activate", var id, var protection, var validity])
     var origin = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!;
     var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!;
     await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
-    return await BootstrapCommand.ActivateAsync(database, origin, rpId, Guid.Parse(id), _ => Task.FromResult(metadata), CancellationToken.None);
+    return await BootstrapCommand.ActivateAsync(database, origin, rpId, Guid.Parse(id), (_, _) => Task.FromResult(metadata), CancellationToken.None);
+}
+
+if (args is ["exercise-metadata"])
+{
+    await MetadataRefreshFixture.RunAsync();
+    return 0;
 }
 
 if (args is ["verify-mds"])
@@ -87,7 +93,9 @@ if (args is ["verify-mds"])
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
     try
     {
-        var metadata = await HardwareMetadata.LoadAsync(deadline.Token);
+        var path = Environment.GetEnvironmentVariable("SECPAL_FIDO_MDS_BLOB_FILE")!;
+        var signedBlob = await File.ReadAllTextAsync(path, deadline.Token);
+        var metadata = (await SignedFidoMetadata.VerifyAsync(signedBlob, deadline.Token)).Hardware;
         Console.WriteLine($"FIDO MDS serial: {metadata.Serial}, Current: {metadata.IsCurrent}");
         return metadata.IsCurrent ? 0 : 1;
     }

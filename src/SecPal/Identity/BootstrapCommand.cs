@@ -17,7 +17,7 @@ internal static class BootstrapCommand
             ["begin"] => await BeginAsync(dataSource, origin, cancellationToken),
             ["discard"] => await DiscardAsync(dataSource, origin, cancellationToken),
             ["activate", var id, "--confirm-independent-authenticators"] when Guid.TryParseExact(id, "D", out var transactionId) =>
-                await ActivateAsync(dataSource, origin, rpId, transactionId, HardwareMetadata.LoadAsync, cancellationToken),
+                await ActivateAsync(dataSource, origin, rpId, transactionId, FidoMetadataStore.ReadForActivationAsync, cancellationToken),
             _ => Fail("Use --bootstrap begin, --bootstrap discard or --bootstrap activate <transaction-id> --confirm-independent-authenticators.")
         };
     }
@@ -61,7 +61,7 @@ internal static class BootstrapCommand
     }
 
     internal static async Task<int> ActivateAsync(NpgsqlDataSource dataSource, string origin, string rpId,
-        Guid transactionId, Func<CancellationToken, Task<HardwareMetadata>> loadMetadata, CancellationToken cancellationToken)
+        Guid transactionId, Func<NpgsqlConnection, CancellationToken, Task<HardwareMetadata>> loadMetadata, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         var pending = await ReadPendingAsync(connection, origin, transactionId, cancellationToken);
@@ -70,7 +70,8 @@ internal static class BootstrapCommand
             return Fail("The setup transaction is unavailable or still needs two registrations.");
         }
 
-        var metadata = await loadMetadata(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var metadata = await loadMetadata(connection, cancellationToken);
         if (!metadata.IsCurrent)
         {
             return Fail("Current signed FIDO authenticator metadata is unavailable. No identity was activated.");
@@ -92,7 +93,6 @@ internal static class BootstrapCommand
             verified.Add(result);
         }
 
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockBootstrapAsync(cancellationToken);
         await using var activate = connection.Command("""
             WITH claimed AS (
