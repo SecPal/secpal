@@ -154,7 +154,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   await page.getByRole("button", { name: "Start setup" }).click();
   await expect(page.getByText("0 of 2 security keys registered")).toBeVisible();
   expect((await write(client, "setup/redeem", { code })).status()).toBe(401);
-  expect((await write(client, "login/options")).status()).toBe(409);
+  expect((await write(client, "login/options")).status()).toBe(503);
 
   const { connection, authenticatorId } = await addVirtualKey(page);
   await page

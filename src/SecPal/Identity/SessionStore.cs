@@ -13,7 +13,7 @@ internal sealed class IdentityProcess
 
 internal sealed record OpenedSession(Guid AccountId, string Secret, DateTimeOffset ExpiresAt);
 
-internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess process)
+internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings)
 {
     internal async Task<bool> StartLoginAsync(byte[] challengeKey, string options, CancellationToken cancellationToken)
     {
@@ -21,9 +21,9 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
         await using var command = connection.Command("""
             WITH expired AS (DELETE FROM secpal.identity_login_challenge WHERE expires_at <= clock_timestamp())
             INSERT INTO secpal.identity_login_challenge
-            SELECT $1, $2, $3, clock_timestamp() + interval '2 minutes' FROM secpal.installation
-            WHERE NOT identity_setup_required
-            """, challengeKey, process.Id, options);
+            SELECT $1, $2, $3, clock_timestamp() + interval '2 minutes' FROM secpal.live_installation_identity
+            WHERE origin = $4
+            """, challengeKey, process.Id, options, settings.Origin);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -53,9 +53,9 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
         uint counter;
         await using (var command = connection.Command("""
             SELECT c.account_id, c.public_key, c.signature_counter FROM secpal.identity_credential AS c
-            CROSS JOIN secpal.installation AS i WHERE c.id = $1 AND NOT i.identity_setup_required
+            CROSS JOIN secpal.live_installation_identity AS i WHERE c.id = $1 AND i.origin = $2
             FOR NO KEY UPDATE OF c
-            """, response.RawId))
+            """, response.RawId, settings.Origin))
         await using (var row = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken))
         {
             if (!await row.ReadAsync(cancellationToken))
@@ -90,10 +90,10 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.Command("""
-            SELECT EXISTS (SELECT 1 FROM secpal.identity_session AS s CROSS JOIN secpal.installation AS i
+            SELECT EXISTS (SELECT 1 FROM secpal.identity_session AS s CROSS JOIN secpal.live_installation_identity AS i
                 WHERE s.hash = $1 AND s.account_id = $2 AND s.process_id = $3 AND s.expires_at > clock_timestamp()
-                    AND NOT i.identity_setup_required)
-            """, secret, accountId, process.Id);
+                    AND i.origin = $4)
+            """, secret, accountId, process.Id, settings.Origin);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -102,9 +102,18 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.Command("""
             SELECT EXISTS (SELECT 1 FROM secpal.installation_identity_authority AS a
-                JOIN secpal.installation AS i ON i.id = a.installation_id
-                WHERE a.account_id = $1 AND NOT i.identity_setup_required)
-            """, accountId);
+                JOIN secpal.live_installation_identity AS i ON i.id = a.installation_id
+                WHERE a.account_id = $1 AND i.origin = $2)
+            """, accountId, settings.Origin);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    internal async Task<bool> IsIdentityReadyAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.Command("""
+            SELECT EXISTS (SELECT 1 FROM secpal.live_installation_identity WHERE origin = $1)
+            """, settings.Origin);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 

@@ -137,7 +137,7 @@ internal static class IdentityEndpoints
         var options = passkeys.CreateLogin();
         if (!await store.StartLoginAsync(IdentitySecrets.Hash(challenge)!, options, context.RequestAborted))
         {
-            return Results.Conflict();
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
 
         context.Response.Cookies.Append(LoginCookie, challenge, SecureCookie(TimeSpan.FromMinutes(2)));

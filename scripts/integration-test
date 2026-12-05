@@ -97,7 +97,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 2 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 3 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
@@ -120,7 +120,7 @@ for sql in \
     echo "Unexpected database permission or constraint result: $sql" >&2
     exit 1
   fi
-  rg -q 'permission denied|violates .*constraint' "$scratch/rejected"
+  grep -Eq 'permission denied|violates .*constraint' "$scratch/rejected"
 done
 
 echo 'Migration of the existing installation and least-privilege roles passed.'
@@ -146,7 +146,7 @@ SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
 SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
-rg -q 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
+grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 
 # Back up active identity and exclude every transient setup, challenge and session.
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
@@ -160,8 +160,9 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.installation_identity_authority),
   (SELECT count(*) FROM secpal.identity_bootstrap),
   (SELECT count(*) FROM secpal.identity_login_challenge),
-  (SELECT count(*) FROM secpal.identity_session) FROM secpal.installation")
-[[ $recovered == 'f|2|1|0|0|0' ]]
+  (SELECT count(*) FROM secpal.identity_session),
+  (SELECT count(*) FROM secpal.installation_identity_continuity) FROM secpal.installation")
+[[ $recovered == 'f|2|1|0|0|0|0' ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
@@ -182,7 +183,8 @@ isolated="https://127.0.0.1:$((${SECPAL_TEST_PORT:-18080} + 1))"
   exec dotnet SecPal.dll --urls "$isolated"
 ) > "$scratch/isolated.log" 2>&1 &
 isolated_pid=$!
-wait_for curl --fail --silent "$isolated/health/ready"
+wait_for curl --fail --silent "$isolated/health/live"
+[[ $(http_status "$isolated/health/ready") == 503 ]]
 [[ $(http_status -H "@$scratch/active-session-header" "$isolated/api/identity/administration") == 401 ]]
 
 curl --fail --silent --cookie-jar "$scratch/csrf.jar" "$base/api/identity/csrf" > "$scratch/csrf.json"

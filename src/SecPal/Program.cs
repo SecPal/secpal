@@ -106,9 +106,25 @@ app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().Excl
 app.MapGet("/health/ready", async (HttpContext context) =>
 {
     var status = await ReadStatus(context);
-    return status is null
-        ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
-        : Results.NoContent();
+    if (status is null)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    try
+    {
+        if (!status.IdentitySetupRequired && identitySettings is not null
+            && !await context.RequestServices.GetRequiredService<SessionStore>().IsIdentityReadyAsync(context.RequestAborted))
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+    catch (NpgsqlException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.NoContent();
 }).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/api/installation", async Task<Results<Ok<InstallationStatus>, StatusCodeHttpResult>> (HttpContext context) =>
 {

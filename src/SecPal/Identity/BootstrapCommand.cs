@@ -105,6 +105,10 @@ internal static class BootstrapCommand
             ), authority AS (
                 INSERT INTO secpal.installation_identity_authority (installation_id, account_id)
                 SELECT claimed.installation_id, account.id FROM claimed CROSS JOIN account RETURNING installation_id
+            ), continuity AS (
+                INSERT INTO secpal.installation_identity_continuity (installation_id, origin, database_oid)
+                SELECT installation_id, $2, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                FROM authority
             )
             UPDATE secpal.installation AS i SET identity_setup_required = false
             FROM authority WHERE i.id = authority.installation_id
