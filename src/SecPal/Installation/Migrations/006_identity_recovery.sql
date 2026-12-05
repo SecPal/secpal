@@ -129,10 +129,27 @@ CREATE TABLE secpal.identity_security_event (
 
 GRANT SELECT ON secpal.identity_security_event TO secpal_backup;
 GRANT SELECT, INSERT, UPDATE, DELETE ON secpal.identity_management_challenge TO secpal_runtime;
-GRANT SELECT ON secpal.identity_recovery TO secpal_runtime;
-GRANT UPDATE (code_hash, browser_hash, process_id, proof_at, options, options_expires_at)
-    ON secpal.identity_recovery TO secpal_runtime;
+GRANT SELECT (installation_id, account_id, id, origin, generation, purpose, issued_at, expires_at,
+    browser_hash, process_id, survivor, proof_at, options, options_expires_at) ON secpal.identity_recovery TO secpal_runtime;
+GRANT UPDATE (proof_at, options, options_expires_at) ON secpal.identity_recovery TO secpal_runtime;
 GRANT SELECT, INSERT ON secpal.identity_recovery_credential TO secpal_runtime;
+CREATE FUNCTION secpal.redeem_identity_recovery(code bytea, browser bytea, process uuid, site text)
+RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    WITH redeemed AS (
+        UPDATE secpal.identity_recovery r SET code_hash = NULL, browser_hash = browser, process_id = process
+        FROM secpal.installation_identity_authority a
+        WHERE r.code_hash = code AND r.origin = site AND r.expires_at > clock_timestamp()
+            AND r.installation_id = a.installation_id AND r.account_id = a.account_id AND r.generation = a.generation
+            AND (r.purpose = 'restore') = NOT EXISTS (
+                SELECT 1 FROM secpal.live_installation_identity i WHERE i.id = r.installation_id AND i.origin = r.origin)
+        RETURNING r.id
+    )
+    SELECT EXISTS (SELECT 1 FROM redeemed);
+$$;
+REVOKE ALL ON FUNCTION secpal.redeem_identity_recovery(bytea, bytea, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION secpal.redeem_identity_recovery(bytea, bytea, uuid, text) TO secpal_runtime;
+
 -- The web role can stage an addition only. Local recovery issuance and credential
 -- activation remain with the deployment authority.
 CREATE FUNCTION secpal.stage_authenticator_addition(browser bytea, process uuid, proof bytea, site text)

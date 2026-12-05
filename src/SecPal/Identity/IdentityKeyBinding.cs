@@ -12,7 +12,11 @@ internal sealed class IdentityKeyBinding(NpgsqlDataSource dataSource, IdentitySe
         Configure(services.AddDataProtection(), settings);
 
     internal static IDataProtectionProvider OpenKeyRing(IdentitySettings settings) =>
-        DataProtectionProvider.Create(new DirectoryInfo(settings.KeyDirectory), builder => Configure(builder, settings));
+        DataProtectionProvider.Create(new DirectoryInfo(settings.KeyDirectory), builder =>
+        {
+            Configure(builder, settings);
+            builder.DisableAutomaticKeyGeneration();
+        });
 
     private static void Configure(IDataProtectionBuilder builder, IdentitySettings settings)
     {

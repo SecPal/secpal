@@ -110,7 +110,7 @@ export function Recovery() {
                   required
                   onChange={(event) => setCode(event.currentTarget.value)}
                 />
-                <Button type="submit" loading={redeem.isPending}>
+                <Button type="submit" color="teal.9" loading={redeem.isPending}>
                   {t("startRecovery")}
                 </Button>
                 <IdentityFeedback
@@ -122,7 +122,7 @@ export function Recovery() {
           ) : current.activated ? (
             <>
               <Text role="status">{t("recoveryActivated")}</Text>
-              <Button component={Link} to="/">
+              <Button component={Link} color="teal.9" to="/">
                 {t("home")}
               </Button>
               <Button variant="subtle" onClick={() => setEnterCode(true)}>
@@ -162,6 +162,7 @@ export function Recovery() {
                 <>
                   <Text>{t("survivorHelp")}</Text>
                   <Button
+                    color="teal.9"
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(true)}
                   >
@@ -180,6 +181,7 @@ export function Recovery() {
                     )}
                   </Text>
                   <Button
+                    color="teal.9"
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(false)}
                   >

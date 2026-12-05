@@ -117,6 +117,8 @@ for sql in \
   'SET ROLE secpal_runtime; INSERT INTO secpal.installation_identity_continuity SELECT id, $$https://localhost$$, 1 FROM secpal.installation' \
   'SET ROLE secpal_runtime; UPDATE secpal.identity_credential SET revoked_at = now()' \
   'SET ROLE secpal_runtime; UPDATE secpal.identity_recovery SET generation = gen_random_uuid()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_recovery SET code_hash = NULL' \
+  'SET ROLE secpal_runtime; SELECT code_hash FROM secpal.identity_recovery' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.identity_recovery DEFAULT VALUES' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_security_event' \
   'SET ROLE secpal_backup; SELECT secpal.prune_identity_recovery()' \

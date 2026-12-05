@@ -90,7 +90,7 @@ Use `dotnet SecPal.dll --bootstrap discard` to cancel an unfinished operation be
 
 ### Manage and replace authenticators
 
-Sign in with an eligible security key and open **Installation administration**. The inventory shows the operator-assigned name, SecPal reference, attested model identifier, enrollment time and current policy status. The key displayed as used for this sign-in is the credential that opened the current session. A model identifier can be shared by many devices.
+Sign in with an eligible security key and open **Installation administration**. The inventory shows the administrator-assigned name, SecPal reference, attested model identifier, enrollment time and current policy status. The key displayed as used for this sign-in is the credential that opened the current session. A model identifier can be shared by many devices.
 
 Confirm a name change, addition or revocation with a new WebAuthn user-verification ceremony. For a planned exchange, stage and activate the new key before revoking the old one. For a lost key, select its reference and confirm revocation with a different eligible device. Revocation advances the installation authorization generation and closes all administrator sessions. When one eligible credential remains, the installation requires the quorum recovery described below. Keep the two required keys in separate places.
 

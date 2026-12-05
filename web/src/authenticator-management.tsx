@@ -98,6 +98,7 @@ export function AuthenticatorInventory() {
           <Text size="sm">{t("replacementHelp")}</Text>
           <Button
             w="fit-content"
+            color="teal.9"
             loading={change.isPending && !dialog}
             onClick={() =>
               change.mutate({ action: "add", target: null, label: null })
@@ -216,7 +217,7 @@ export function AuthenticatorInventory() {
                 type="submit"
                 loading={change.isPending}
                 disabled={dialog.action === "rename" && !label.trim()}
-                color={dialog.action === "revoke" ? "red" : undefined}
+                color={dialog.action === "revoke" ? "red.9" : "teal.9"}
               >
                 {t("verifyWithKey")}
               </Button>

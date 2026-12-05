@@ -30,15 +30,9 @@ internal sealed class RecoveryStore(NpgsqlDataSource dataSource, IdentitySetting
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken);
-        await using var redeem = connection.Command("""
-            UPDATE secpal.identity_recovery r SET code_hash = NULL, browser_hash = $2, process_id = $3
-            FROM secpal.installation_identity_authority a
-            WHERE r.code_hash = $1 AND r.origin = $4 AND r.expires_at > clock_timestamp()
-                AND r.installation_id = a.installation_id AND r.account_id = a.account_id AND r.generation = a.generation
-                AND (r.purpose = 'restore') = NOT EXISTS (
-                    SELECT 1 FROM secpal.live_installation_identity i WHERE i.id = r.installation_id AND i.origin = r.origin)
-            """, code, browser, process.Id, settings.Origin);
-        if (await redeem.ExecuteNonQueryAsync(cancellationToken) != 1)
+        await using var redeem = connection.Command("SELECT secpal.redeem_identity_recovery($1, $2, $3, $4)",
+            code, browser, process.Id, settings.Origin);
+        if (await redeem.ExecuteScalarAsync(cancellationToken) is not true)
         {
             return false;
         }
@@ -230,11 +224,19 @@ internal sealed class RecoveryStore(NpgsqlDataSource dataSource, IdentitySetting
     private static async Task<byte[][]> ExcludedCredentialsAsync(NpgsqlConnection connection, RecoveryRequest request,
         List<PendingCredential> pending, CancellationToken cancellationToken)
     {
+        var staged = pending.Select(credential => credential.Id).ToArray();
+        // Full and restore recovery replace the old credentials. An operator may
+        // approve a fresh registration on a device recovered from local custody.
+        if (request.Purpose is "full" or "restore")
+        {
+            return staged;
+        }
+
         await using var read = connection.Command("""
             SELECT ARRAY(SELECT id FROM secpal.identity_credential
                 WHERE account_id = $1 AND revoked_at IS NULL)
             """, request.AccountId);
         var existing = (byte[][])(await read.ExecuteScalarAsync(cancellationToken))!;
-        return [.. existing, .. pending.Select(credential => credential.Id)];
+        return [.. existing, .. staged];
     }
 }

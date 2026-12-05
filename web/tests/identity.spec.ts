@@ -326,7 +326,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
       "DELETE FROM secpal.installation_identity_authority; " +
       "CREATE TABLE secpal.test_saved_authority AS SELECT * FROM saved_authority",
   );
-  expect((await other.request.get(admin)).status()).toBe(403);
+  expect((await other.request.get(admin)).status()).toBe(401);
   sql(
     "INSERT INTO secpal.installation_identity_authority SELECT * FROM secpal.test_saved_authority; DROP TABLE secpal.test_saved_authority",
   );

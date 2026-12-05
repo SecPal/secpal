@@ -10,7 +10,7 @@ internal static class EligibleAssertion
         AuthenticatorAssertionRawResponse response, string options, CancellationToken cancellationToken,
         Guid? expectedAccount = null, byte[]? expectedCredential = null)
     {
-        if (response.RawId is not { Length: > 0 and <= 1023 } credential
+        if (response.Response is null || response.RawId is not { Length: > 0 and <= 1023 } credential
             || (expectedCredential is not null && !credential.AsSpan().SequenceEqual(expectedCredential)))
         {
             return null;
