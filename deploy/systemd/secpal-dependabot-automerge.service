@@ -3,5 +3,7 @@ Description=Enable native automerge for qualified SecPal dependency PRs
 
 [Service]
 Type=oneshot
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:%h/.local/bin
+Environment=GH_PROMPT_DISABLED=1
 ExecStart=/usr/local/libexec/secpal-development/dependabot-automerge merge
 TimeoutStartSec=90
