@@ -9,8 +9,8 @@ Network=secpal.network
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
-Secret=secpal-migration,uid=1654,mode=0400
-Environment=SECPAL_MIGRATION_CONNECTION_FILE=/run/secrets/secpal-migration
+Secret=secpal-migration,target=/secrets/migration,uid=1654,mode=0400
+Environment=SECPAL_MIGRATION_CONNECTION_FILE=/secrets/migration
 Exec=--migrate
 
 [Service]

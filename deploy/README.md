@@ -19,7 +19,7 @@ for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document https:
 done
 ```
 
-GitHub's signed certificate carries the source and signer identities. Workflow-provided predicate fields describe the build and are claims of that identity. Compare the repository identifier from the verified certificate against repository ID `1484729628` when inspecting JSON output. Use the verified digest in both application Quadlets.
+GitHub's signed certificate carries the source and signer identities. Workflow-provided predicate fields describe the build and are claims of that identity. Compare the repository identifier from the verified certificate against repository ID `1484729628` when inspecting JSON output. Use the verified digest in both application Quadlets. Provide the service account read access if the GHCR package is private.
 
 ## Install
 

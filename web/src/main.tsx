@@ -173,7 +173,7 @@ function App() {
           <Preferences />
         </Container>
       </header>
-      <AppShell.Main>
+      <AppShell.Main className={styles.main}>
         <Container size="md" className={styles.content}>
           <Routes>
             <Route path="/" element={<Installation />} />
@@ -191,7 +191,7 @@ function App() {
           </Routes>
         </Container>
       </AppShell.Main>
-      <Container component="footer" size="md">
+      <Container component="footer" size="md" pb="xl">
         <Anchor href="https://github.com/SecPal/secpal" size="sm" c="inherit">
           {t("source")}
         </Anchor>

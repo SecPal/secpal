@@ -24,6 +24,10 @@
   color: light-dark(var(--mantine-color-teal-8), var(--mantine-color-teal-3));
 }
 
+.main {
+  min-height: 0;
+}
+
 .content {
   padding-block: clamp(2.75rem, 8vw, 6rem);
 }

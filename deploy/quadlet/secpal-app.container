@@ -11,8 +11,8 @@ PublishPort=127.0.0.1:8080:8080
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
-Secret=secpal-runtime,uid=1654,mode=0400
-Environment=SECPAL_RUNTIME_CONNECTION_FILE=/run/secrets/secpal-runtime
+Secret=secpal-runtime,target=/secrets/runtime,uid=1654,mode=0400
+Environment=SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime
 
 [Service]
 Restart=on-failure

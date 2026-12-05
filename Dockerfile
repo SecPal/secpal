@@ -24,6 +24,8 @@ LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \
 ENV ASPNETCORE_HTTP_PORTS=8080
 COPY --from=backend /out ./
 COPY LICENSE ./
+# Podman needs existing bind targets on a read-only container filesystem.
+RUN mkdir /secrets && touch /secrets/runtime /secrets/migration
 USER $APP_UID
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "SecPal.dll"]
