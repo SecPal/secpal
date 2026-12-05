@@ -85,9 +85,17 @@ if (args is ["activate", var id, var protection, var validity])
 if (args is ["verify-mds"])
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-    var metadata = await HardwareMetadata.LoadAsync(deadline.Token);
-    Console.WriteLine($"FIDO MDS serial: {metadata.Serial}, Current: {metadata.IsCurrent}");
-    return metadata.IsCurrent ? 0 : 1;
+    try
+    {
+        var metadata = await HardwareMetadata.LoadAsync(deadline.Token);
+        Console.WriteLine($"FIDO MDS serial: {metadata.Serial}, Current: {metadata.IsCurrent}");
+        return metadata.IsCurrent ? 0 : 1;
+    }
+    catch (Fido2MetadataException exception)
+    {
+        Console.Error.WriteLine(exception.Message);
+        return 1;
+    }
 }
 
 return 1;

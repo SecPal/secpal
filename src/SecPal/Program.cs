@@ -28,8 +28,10 @@ if (args is ["--bootstrap", .. var bootstrapArgs])
         return await BootstrapCommand.RunAsync(bootstrapArgs, database, origin, rpId!);
     }
     catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
-        or ArgumentException or HttpRequestException or OperationCanceledException or Fido2NetLib.Fido2VerificationException
-        or Fido2NetLib.Fido2MetadataException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+        or ArgumentException or FormatException or HttpRequestException or OperationCanceledException
+        or Fido2NetLib.Fido2VerificationException or Fido2NetLib.Fido2MetadataException
+        or Microsoft.IdentityModel.Tokens.SecurityTokenException or System.Security.Cryptography.CryptographicException
+        or System.Text.Json.JsonException)
     {
         Console.Error.WriteLine("SecPal setup failed. Verify local deployment authorization, database availability and FIDO metadata access.");
         return 1;

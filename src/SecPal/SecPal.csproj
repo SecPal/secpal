@@ -11,10 +11,12 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.2.0]" />
     <PackageReference Include="Fido2" Version="[4.3.3]" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.0]" />
     <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.0]" PrivateAssets="all" />
     <InternalsVisibleTo Include="SecPal.IdentityFixture" />
+    <EmbeddedResource Include="Identity/GlobalSignRootR46.pem" />
     <EmbeddedResource Include="Installation/Migrations/*.sql" />
     <Content Include="../../web/dist/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
