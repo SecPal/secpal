@@ -98,6 +98,59 @@ export const translations = i18n.init({
         administration: "Installation administration",
         authority: "You have access to identity setup for this installation.",
         signOut: "Sign out",
+        securityKeys: "Security keys",
+        unnamedKey: "Unnamed security key",
+        assuranceMet:
+          "Administrator assurance is active. {{count}} eligible security keys.",
+        assuranceMissing:
+          "Administration requires two eligible, physically separate security keys. If you have lost a key or access has stopped working, open administrator recovery and contact the installation operator.",
+        replacementHelp:
+          "For a planned replacement, add and activate the new key before revoking the old one. Revoke a lost key promptly.",
+        addKey: "Add security key",
+        renameKey: "Rename key",
+        revokeKey: "Revoke key",
+        keyLabel: "Security key name",
+        keyRevoked: "Revoked",
+        keyEligible: "Eligible",
+        keyRestricted: "Restricted by FIDO policy",
+        currentKey: "Used for this sign-in",
+        modelId: "Verified authenticator model ID {{id}}",
+        keyReference: "Key reference {{id}}",
+        registeredAt: "Registered {{date}}",
+        revokedAt: "Revoked {{date}}",
+        revokeQuorumHelp:
+          "Use a different eligible key to revoke this key. This ends all administrator sessions and leaves one eligible key. The installation operator must authorize recovery before you can administer the installation again.",
+        revokeHelp:
+          "Use a different eligible key to revoke this key. Revocation is permanent and ends all administrator sessions.",
+        verifyWithKey: "Verify with security key",
+        freshProofRejected:
+          "Use an eligible security key to confirm this change. For revocation, use a different key from the one you selected.",
+        recoverAccess: "Administrator recovery",
+        checkingRecovery: "Checking recovery status…",
+        recoveryHelp:
+          "Contact your installation operator. After verifying your identity independently, the operator can authorize recovery and give you a one-time code.",
+        recoveryCode: "One-time recovery code",
+        startRecovery: "Start recovery",
+        recoveryExpired:
+          "The authorization is unavailable, expired or already used. Contact your installation operator to continue.",
+        recoveryReference: "Recovery reference {{id}}",
+        recoveryCount:
+          "{{count}} of {{total}} new security keys awaiting activation",
+        recoveryAwaitingApproval:
+          "Compare the reference and approval fingerprint below with your installation operator. The operator verifies the hardware and activates the registered keys locally.",
+        copyApproval: "Copy approval fingerprint",
+        approvalCopied: "Fingerprint copied",
+        survivorHelp:
+          "Connect your remaining eligible security key to verify it for this recovery.",
+        verifyRemainingKey: "Verify remaining security key",
+        newIndependentKey:
+          "Disconnect the key you just verified. Connect a physically separate hardware security key and allow the browser to provide attestation if prompted.",
+        registerRecoveryKey: "Register new security key",
+        recoveryActivated:
+          "The administrator's new security keys are active. Sign in with an eligible key.",
+        useAnotherCode: "Use another code",
+        revocationSaved:
+          "The key was revoked and all administrator sessions were closed.",
       },
     },
     de: {
@@ -168,6 +221,59 @@ export const translations = i18n.init({
         authority:
           "Sie haben Zugriff auf die Identitätseinrichtung dieser Installation.",
         signOut: "Abmelden",
+        securityKeys: "Sicherheitsschlüssel",
+        unnamedKey: "Unbenannter Sicherheitsschlüssel",
+        assuranceMet:
+          "Der Sicherheitsstatus für die Administration ist erfüllt. {{count}} geeignete Sicherheitsschlüssel.",
+        assuranceMissing:
+          "Für die Administration sind zwei geeignete, physisch getrennte Sicherheitsschlüssel erforderlich. Wenn ein Schlüssel verloren ging oder der Zugang nicht mehr funktioniert, öffnen Sie die Wiederherstellung und wenden Sie sich an den Installationsbetrieb.",
+        replacementHelp:
+          "Aktivieren Sie beim geplanten Austausch zuerst den neuen Schlüssel. Widerrufen Sie einen verlorenen Schlüssel umgehend.",
+        addKey: "Sicherheitsschlüssel hinzufügen",
+        renameKey: "Schlüssel umbenennen",
+        revokeKey: "Schlüssel widerrufen",
+        keyLabel: "Name des Sicherheitsschlüssels",
+        keyRevoked: "Widerrufen",
+        keyEligible: "Geeignet",
+        keyRestricted: "Durch FIDO-Richtlinie eingeschränkt",
+        currentKey: "Für diese Anmeldung verwendet",
+        modelId: "Verifizierte Authentifikatormodell-ID {{id}}",
+        keyReference: "Schlüsselreferenz {{id}}",
+        registeredAt: "Registriert am {{date}}",
+        revokedAt: "Widerrufen am {{date}}",
+        revokeQuorumHelp:
+          "Verwenden Sie einen anderen geeigneten Schlüssel für den Widerruf. Alle Administratorsitzungen werden beendet und ein geeigneter Schlüssel bleibt übrig. Für die erneute Administration muss der Installationsbetrieb die Wiederherstellung autorisieren.",
+        revokeHelp:
+          "Verwenden Sie einen anderen geeigneten Schlüssel für den Widerruf. Der Widerruf ist dauerhaft und beendet alle Administratorsitzungen.",
+        verifyWithKey: "Mit Sicherheitsschlüssel bestätigen",
+        freshProofRejected:
+          "Bestätigen Sie die Änderung mit einem geeigneten Sicherheitsschlüssel. Verwenden Sie für den Widerruf einen anderen als den ausgewählten Schlüssel.",
+        recoverAccess: "Administratorzugang wiederherstellen",
+        checkingRecovery: "Wiederherstellungsstatus wird geprüft…",
+        recoveryHelp:
+          "Wenden Sie sich an den Installationsbetrieb. Nach unabhängiger Prüfung Ihrer Identität kann der Betrieb die Wiederherstellung autorisieren und Ihnen einen Einmalcode geben.",
+        recoveryCode: "Einmalcode für die Wiederherstellung",
+        startRecovery: "Wiederherstellung beginnen",
+        recoveryExpired:
+          "Die Autorisierung ist nicht verfügbar, abgelaufen oder bereits verwendet. Wenden Sie sich an den Installationsbetrieb.",
+        recoveryReference: "Wiederherstellungsvorgang {{id}}",
+        recoveryCount:
+          "{{count}} von {{total}} neuen Sicherheitsschlüsseln für die Freigabe erfasst",
+        recoveryAwaitingApproval:
+          "Vergleichen Sie Vorgangsnummer und Freigabe-Fingerabdruck mit dem Installationsbetrieb. Der Betrieb prüft die Hardware und aktiviert die registrierten Schlüssel vor Ort.",
+        copyApproval: "Freigabe-Fingerabdruck kopieren",
+        approvalCopied: "Fingerabdruck kopiert",
+        survivorHelp:
+          "Schließen Sie Ihren verbleibenden geeigneten Sicherheitsschlüssel an und bestätigen Sie ihn für diese Wiederherstellung.",
+        verifyRemainingKey: "Verbleibenden Sicherheitsschlüssel bestätigen",
+        newIndependentKey:
+          "Trennen Sie den bestätigten Schlüssel. Schließen Sie einen physisch getrennten Hardware-Sicherheitsschlüssel an und erlauben Sie auf Nachfrage des Browsers die Attestierung.",
+        registerRecoveryKey: "Neuen Sicherheitsschlüssel registrieren",
+        recoveryActivated:
+          "Die neuen Sicherheitsschlüssel des Administrators sind aktiv. Melden Sie sich mit einem geeigneten Schlüssel an.",
+        useAnotherCode: "Anderen Code verwenden",
+        revocationSaved:
+          "Der Schlüssel wurde widerrufen und alle Administratorsitzungen wurden beendet.",
       },
     },
   },

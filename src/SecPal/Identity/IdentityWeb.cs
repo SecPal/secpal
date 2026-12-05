@@ -1,11 +1,11 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
-using System.Security.Cryptography.X509Certificates;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 
 namespace SecPal.Identity;
@@ -18,30 +18,15 @@ internal static class IdentityWeb
 
     internal static void AddIdentityWeb(this IServiceCollection services, IdentitySettings settings)
     {
-        if (!Directory.Exists(settings.KeyDirectory))
-        {
-            throw new InvalidOperationException("The persistent identity key directory is unavailable.");
-        }
-
-        var certificate = X509CertificateLoader.LoadPkcs12FromFile(settings.KeyCertificate,
-            settings.KeyPasswordFile is { } path ? File.ReadAllText(path).TrimEnd('\r', '\n') : null,
-            X509KeyStorageFlags.EphemeralKeySet);
-        using var privateKey = certificate.GetRSAPrivateKey();
-        if (privateKey is not { KeySize: >= 2048 })
-        {
-            certificate.Dispose();
-            throw new InvalidOperationException("Identity needs an RSA key encryption certificate with a private key.");
-        }
-
-        services.AddDataProtection()
-            .SetApplicationName($"SecPal.Identity:{settings.Origin}")
-            .PersistKeysToFileSystem(new DirectoryInfo(settings.KeyDirectory))
-            .ProtectKeysWithCertificate(certificate);
+        IdentityKeyBinding.AddKeyRing(services, settings);
         services.AddSingleton(settings);
         services.AddSingleton(new IdentityProcess());
         services.AddSingleton(new Passkeys(settings.Origin, settings.RpId));
         services.AddSingleton<BootstrapStore>();
         services.AddSingleton<SessionStore>();
+        services.AddSingleton<IdentityKeyBinding>();
+        services.AddSingleton<AuthenticatorManagement>();
+        services.AddSingleton<RecoveryStore>();
         services.AddSingleton<IAuthorizationHandler, InstallationAuthorityHandler>();
         services.AddAntiforgery(options =>
         {
@@ -71,19 +56,45 @@ internal static class IdentityWeb
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddFixedWindowLimiter("identity-login", limiter =>
-            {
-                limiter.PermitLimit = 90;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("identity-setup", limiter =>
-            {
-                limiter.PermitLimit = 45;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
+            options.AddPolicy("identity-login", context => FixedWindow(ClientAddress(context), 90));
+            options.AddPolicy("identity-setup", context => FixedWindow(ClientAddress(context), 45));
+            options.AddPolicy("identity-recovery", context => FixedWindow(ClientAddress(context), 90));
+            // Authorization and the server-side session check precede this policy.
+            options.AddPolicy("identity-management", context =>
+                FixedWindow(context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", 90));
         });
+    }
+
+    private static RateLimitPartition<string> FixedWindow(string key, int limit) =>
+        RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = limit,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+
+    private static string ClientAddress(HttpContext context)
+    {
+        if (context.Connection.RemoteIpAddress is not { } address)
+        {
+            return "unknown";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            // Privacy addresses in the same IPv6 subnet share an allowance.
+            Span<byte> bytes = stackalloc byte[16];
+            address.TryWriteBytes(bytes, out _);
+            bytes[8..].Clear();
+            address = new IPAddress(bytes);
+        }
+
+        return address.ToString();
     }
 
     private static Task WriteStatus(RedirectContext<CookieAuthenticationOptions> context, int status)

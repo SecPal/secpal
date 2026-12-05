@@ -51,6 +51,11 @@ internal sealed class Passkeys
     internal async Task<RegisteredPublicKeyCredential?> RegisterAsync(
         AuthenticatorAttestationRawResponse response, string options, IMetadataService? metadata, CancellationToken cancellationToken)
     {
+        if (response.Response is null || response.RawId is not { Length: > 0 and <= 1023 })
+        {
+            return null;
+        }
+
         try
         {
             var parsed = AuthenticatorAttestationResponse.Parse(response);

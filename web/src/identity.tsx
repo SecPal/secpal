@@ -11,73 +11,17 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import type { components } from "./api.schema";
+import { AuthenticatorInventory } from "./authenticator-management";
+import {
+  assertWithKey,
+  createWithKey,
+  IdentityError,
+  IdentityFeedback,
+  request,
+  write,
+} from "./identity-client";
 
 type Progress = components["schemas"]["BootstrapProgress"];
-
-class IdentityError extends Error {
-  constructor(readonly status: number) {
-    super("Identity request failed");
-  }
-}
-
-async function request(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(`/api/identity/${path}`, {
-    cache: "no-store",
-    redirect: "error",
-    ...init,
-  });
-  if (!response.ok) throw new IdentityError(response.status);
-  return response;
-}
-
-async function write(path: string, value?: unknown) {
-  const { token } = (await (await request("csrf")).json()) as {
-    token: string;
-  };
-  return request(path, {
-    method: "POST",
-    headers: {
-      "X-CSRF-Token": token,
-      ...(value === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: value === undefined ? undefined : JSON.stringify(value),
-  });
-}
-
-function requirePasskeys() {
-  if (
-    !window.isSecureContext ||
-    typeof PublicKeyCredential === "undefined" ||
-    typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function" ||
-    typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function" ||
-    typeof PublicKeyCredential.prototype.toJSON !== "function"
-  ) {
-    throw new IdentityError(501);
-  }
-}
-
-function IdentityFeedback({
-  error,
-  expired,
-}: {
-  error: Error | null;
-  expired?: string;
-}) {
-  const { t } = useTranslation();
-  if (!error) return null;
-  let message = t("identityFailed");
-  if (error instanceof DOMException && error.name === "NotAllowedError") {
-    message = t("authenticatorCancelled");
-  } else if (error instanceof IdentityError) {
-    if (error.status === 401 && expired) message = expired;
-    if (error.status === 422) message = t("authenticatorRejected");
-    if (error.status === 409) message = t("identityChanged");
-    if (error.status === 429) message = t("identityBusy");
-    if (error.status === 501) message = t("passkeysUnsupported");
-    if (error.status === 503) message = t("identityUnavailable");
-  }
-  return <Text role="alert">{message}</Text>;
-}
 
 export function SetupIdentity() {
   const { t } = useTranslation();
@@ -106,16 +50,9 @@ export function SetupIdentity() {
   });
   const register = useMutation({
     mutationFn: async () => {
-      requirePasskeys();
-      const json = (await (
-        await write("setup/options")
-      ).json()) as PublicKeyCredentialCreationOptionsJSON;
-      const credential = await navigator.credentials.create({
-        publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(json),
-      });
-      if (!(credential instanceof PublicKeyCredential)) throw new Error();
+      const credential = await createWithKey("setup/options");
       return (await (
-        await write("setup/register", credential.toJSON())
+        await write("setup/register", credential)
       ).json()) as Progress;
     },
     onSuccess: (value) => client.setQueryData(["setup-progress"], value),
@@ -207,15 +144,7 @@ export function SignIn() {
   const navigate = useNavigate();
   const signIn = useMutation({
     mutationFn: async () => {
-      requirePasskeys();
-      const json = (await (
-        await write("login/options")
-      ).json()) as PublicKeyCredentialRequestOptionsJSON;
-      const credential = await navigator.credentials.get({
-        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(json),
-      });
-      if (!(credential instanceof PublicKeyCredential)) throw new Error();
-      await write("login/verify", credential.toJSON());
+      await write("login/verify", await assertWithKey("login/options"));
     },
     onSuccess: () => void navigate("/administration"),
   });
@@ -229,7 +158,14 @@ export function SignIn() {
       >
         {t("signIn")}
       </Button>
-      <IdentityFeedback error={signIn.error} expired={t("signInRejected")} />
+      <Anchor component={Link} to="/recovery">
+        {t("recoverAccess")}
+      </Anchor>
+      <IdentityFeedback
+        error={signIn.error}
+        expired={t("signInRejected")}
+        forbidden={t("assuranceMissing")}
+      />
     </Stack>
   );
 }
@@ -238,56 +174,38 @@ export function Administration() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const navigate = useNavigate();
-  const access = useQuery({
-    queryKey: ["installation-administration"],
-    queryFn: async ({ signal }) => {
-      await request("administration", { signal });
-      return true;
-    },
-    retry: false,
-  });
   const signOut = useMutation({
     mutationFn: () => write("logout"),
     onSuccess: () => {
-      client.removeQueries({ queryKey: ["installation-administration"] });
+      client.removeQueries({ queryKey: ["authenticator-inventory"] });
       void navigate("/", { replace: true });
     },
     onError: (error) => {
       if (error instanceof IdentityError && error.status === 401) {
         void client.invalidateQueries({
-          queryKey: ["installation-administration"],
+          queryKey: ["authenticator-inventory"],
         });
       }
     },
   });
 
-  if (access.isPending || access.isFetching) {
-    return <Text role="status">{t("checkingAccess")}</Text>;
-  }
-  if (access.isError) {
-    return (
-      <Stack align="flex-start">
-        <Title order={1}>{t("administration")}</Title>
-        <IdentityFeedback error={access.error} expired={t("accessExpired")} />
-        <Anchor component={Link} to="/">
-          {t("home")}
-        </Anchor>
-      </Stack>
-    );
-  }
-
   return (
-    <Stack align="flex-start">
+    <Stack gap="lg">
       <Title order={1}>{t("administration")}</Title>
-      <Text>{t("authority")}</Text>
-      <Button
-        onClick={() => signOut.mutate()}
-        loading={signOut.isPending}
-        variant="default"
-      >
-        {t("signOut")}
-      </Button>
-      <IdentityFeedback error={signOut.error} />
+      <AuthenticatorInventory>
+        <Button
+          onClick={() => signOut.mutate()}
+          loading={signOut.isPending}
+          variant="default"
+          w="fit-content"
+        >
+          {t("signOut")}
+        </Button>
+        <IdentityFeedback error={signOut.error} />
+      </AuthenticatorInventory>
+      <Anchor component={Link} to="/recovery">
+        {t("recoverAccess")}
+      </Anchor>
     </Stack>
   );
 }
