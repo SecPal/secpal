@@ -49,7 +49,8 @@ WHERE status.current AND c.aaguid = ANY(m.known_models)
         WHERE r.model = c.aaguid AND r.since <= statement_timestamp()
             AND (NOT r.attestation_only OR c.attested_at >= r.since)
             AND (r.version IS NULL OR c.authenticator_version IS NULL OR c.authenticator_version >= r.version)
-            AND (r.batch IS NULL OR c.attestation_batch_key IS NULL OR r.batch = c.attestation_batch_key)
+            AND (r.batch IS NULL OR c.attestation_chain_keys IS NULL OR r.batch = c.attestation_batch_key
+                OR r.batch = ANY(c.attestation_chain_keys))
             AND (r.certificate IS NULL OR c.attestation_chain_keys IS NULL OR r.certificate = ANY(c.attestation_chain_keys))
     );
 

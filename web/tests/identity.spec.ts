@@ -390,8 +390,8 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   // separately. Its key is never used for a browser assertion.
   const insertReserve =
     "INSERT INTO secpal.identity_credential " +
-    "(id,account_id,public_key,signature_counter,aaguid,metadata_serial,attestation_batch_key) " +
-    "SELECT decode('abcd','hex'),account_id,decode('bcde','hex'),0,aaguid,metadata_serial,'unaffected-reserve' " +
+    "(id,account_id,public_key,signature_counter,aaguid,metadata_serial,attestation_batch_key,attestation_chain_keys) " +
+    "SELECT decode('abcd','hex'),account_id,decode('bcde','hex'),0,aaguid,metadata_serial,'unaffected-reserve',ARRAY['unaffected-reserve'] " +
     "FROM secpal.identity_credential LIMIT 1";
   sql(insertReserve);
   const revokedBrowser = await browser.newContext({

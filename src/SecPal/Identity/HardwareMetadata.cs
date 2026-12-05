@@ -21,7 +21,8 @@ internal sealed class HardwareMetadata(MetadataBLOBPayload blob) : IMetadataServ
 
     internal bool PermitsEnrollment(Guid model, AuthenticatorEvidence evidence) =>
         !Restrictions.Any(rule => rule.Model == model && rule.Since <= DateTimeOffset.UtcNow
-            && (rule.Batch is null || rule.Batch == evidence.BatchKey)
+            && (rule.Batch is null || evidence.ChainKeys is null || rule.Batch == evidence.BatchKey
+                || evidence.ChainKeys.Contains(rule.Batch))
             && (rule.Certificate is null || evidence.ChainKeys is null || evidence.ChainKeys.Contains(rule.Certificate))
             && (rule.Version is null || evidence.Version is null || evidence.Version >= rule.Version));
 

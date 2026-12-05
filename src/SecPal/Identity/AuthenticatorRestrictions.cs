@@ -21,16 +21,14 @@ internal sealed record AuthenticatorEvidence(string BatchKey, string[]? ChainKey
             try
             {
                 var reader = new AsnReader(extension.RawData, AsnEncodingRules.DER);
-                if (!reader.TryReadInt64(out var number) || number < 0 || reader.HasData)
+                if (reader.TryReadInt64(out var number) && number >= 0 && !reader.HasData)
                 {
-                    throw new CryptographicException("Invalid attested firmware version.");
+                    version = number;
                 }
-
-                version = number;
             }
-            catch (AsnContentException exception)
+            catch (AsnContentException)
             {
-                throw new CryptographicException("Invalid attested firmware version.", exception);
+                // Unknown evidence cannot exclude the authenticator from a firmware restriction.
             }
         }
 
