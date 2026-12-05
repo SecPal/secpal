@@ -83,6 +83,6 @@ $$;
 
 REVOKE ALL ON FUNCTION secpal.accept_fido_metadata(integer, text, bytea, date, uuid[], jsonb, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION secpal.accept_fido_metadata(integer, text, bytea, date, uuid[], jsonb, text) TO secpal_fido_updater;
-GRANT SELECT ON secpal.fido_metadata TO secpal_fido_updater;
+GRANT SELECT ON secpal.fido_metadata, secpal.fido_metadata_status TO secpal_fido_updater;
 GRANT UPDATE (attempted_at, refresh_failed, retry_at, outcome) ON secpal.fido_metadata TO secpal_fido_updater;
 GRANT SELECT ON secpal.fido_metadata_status, secpal.eligible_identity_credential, secpal.administrator_assurance TO secpal_runtime;
