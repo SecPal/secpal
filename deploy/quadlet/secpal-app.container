@@ -1,0 +1,22 @@
+[Unit]
+Description=SecPal application
+Requires=secpal-db.service
+After=secpal-db.service
+
+[Container]
+# Replace both application Image entries with the same verified name@sha256:digest.
+Image=ghcr.io/secpal/secpal:unconfigured
+Network=secpal.network
+PublishPort=127.0.0.1:8080:8080
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Secret=secpal-runtime,target=/secrets/runtime,uid=1654,mode=0400
+Environment=SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

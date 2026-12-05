@@ -1,0 +1,21 @@
+[Unit]
+Description=SecPal PostgreSQL
+
+[Container]
+# PostgreSQL 19.0, Chainguard public image
+Image=cgr.dev/chainguard/postgres@sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256
+Network=secpal.network
+NetworkAlias=db
+Volume=secpal-db.volume:/var/lib/postgresql
+Secret=secpal-db-admin,uid=70,mode=0400
+Environment=POSTGRES_DB=secpal
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/secpal-db-admin
+HealthCmd=pg_isready -U postgres -d secpal
+HealthInterval=10s
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

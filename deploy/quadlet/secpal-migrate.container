@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply SecPal database migrations
+Requires=secpal-db.service
+After=secpal-db.service
+
+[Container]
+Image=ghcr.io/secpal/secpal:unconfigured
+Network=secpal.network
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Secret=secpal-migration,target=/secrets/migration,uid=1654,mode=0400
+Environment=SECPAL_MIGRATION_CONNECTION_FILE=/secrets/migration
+Exec=--migrate
+
+[Service]
+Type=oneshot
+TimeoutStartSec=180
