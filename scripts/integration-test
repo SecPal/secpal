@@ -98,7 +98,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 5 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 6 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -113,6 +113,14 @@ for sql in \
   'SET ROLE secpal_runtime; CREATE ROLE disallowed' \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_runtime; UPDATE secpal.installation_identity_authority SET generation = gen_random_uuid()' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.installation_identity_continuity SELECT id, $$https://localhost$$, 1 FROM secpal.installation' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_credential SET revoked_at = now()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_recovery SET generation = gen_random_uuid()' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.identity_recovery DEFAULT VALUES' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.identity_security_event' \
+  'SET ROLE secpal_backup; SELECT secpal.prune_identity_recovery()' \
+  'SET ROLE secpal_fido_updater; UPDATE secpal.installation_identity_authority SET generation = gen_random_uuid()' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.fido_metadata' \
   'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET serial = 1' \
@@ -162,16 +170,21 @@ dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
 export SECPAL_TEST_DB="$db"
 export SECPAL_TEST_ENGINE="$engine"
 SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
-SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop
+SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "locally authorized setup"
+SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 
-# Back up active identity and exclude every transient setup, challenge and session.
+# Back up active identity and exclude every transient authorization and session.
+source_credentials=$(pg -Atc 'SELECT count(*) FROM secpal.identity_credential')
+source_generation=$(pg -Atc 'SELECT generation FROM secpal.installation_identity_authority')
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
   pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
   --no-unlogged-table-data > "$scratch/backup.dump"
 pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
+pg -c 'REVOKE ALL ON DATABASE secpal_recovery FROM PUBLIC'
+pg -c 'GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime, secpal_fido_updater, secpal_backup'
 "$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
   --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
 recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
@@ -180,8 +193,11 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.identity_bootstrap),
   (SELECT count(*) FROM secpal.identity_login_challenge),
   (SELECT count(*) FROM secpal.identity_session),
-  (SELECT count(*) FROM secpal.installation_identity_continuity) FROM secpal.installation")
-[[ $recovered == 'f|3|1|0|0|0|0' ]]
+  (SELECT count(*) FROM secpal.installation_identity_continuity),
+  (SELECT count(*) FROM secpal.identity_key_binding),
+  (SELECT count(*) FROM secpal.identity_recovery),
+  (SELECT count(*) FROM secpal.identity_recovery_completion) FROM secpal.installation")
+[[ $recovered == "f|$source_credentials|1|0|0|0|0|1|0|0" ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
@@ -225,3 +241,26 @@ if dotnet "$app_dir/SecPal.dll" --bootstrap begin; then
   exit 1
 fi
 echo 'Identity backup, transient data exclusion, recovered encrypted key ring and closed setup after restart passed.'
+
+
+# Qualify the restored installation at its original origin, after stopping the source.
+# The separate database and matching copy of the encrypted key ring remain isolated.
+stop_app
+sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/migration" > "$scratch/isolated-migration"
+sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/fido_updater" > "$scratch/isolated-updater"
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/isolated-runtime"
+export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/isolated-migration"
+export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/isolated-updater"
+if SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/isolated-keys" SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/isolated.pfx" \
+  dotnet "$app_dir/SecPal.dll" --recovery target; then
+  echo 'Recovery accepted unrelated protected key material' >&2
+  exit 1
+fi
+start_app
+[[ $(http_status "$base/health/ready") == 503 ]]
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
+SECPAL_TEST_DATABASE=secpal_recovery SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "post-restore recovery"
+[[ $(http_status "$base/health/ready") == 204 ]]
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
+echo 'Explicit recovery renewed only the restored administrator with two new devices and closed historical credential and session authority.'

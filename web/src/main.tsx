@@ -24,9 +24,10 @@ import { AlertCircle, Check, KeyRound, Shield } from "lucide-react";
 import createClient from "openapi-fetch";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import { BrowserRouter, Link, Route, Routes } from "react-router";
+import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router";
 import type { paths } from "./api.schema";
 import { Administration, SetupIdentity, SignIn } from "./identity";
+import { Recovery } from "./recovery";
 import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
 
@@ -80,6 +81,7 @@ function Preferences() {
 
 function Installation() {
   const { t } = useTranslation();
+  const { state } = useLocation();
   const status = useQuery({
     queryKey: ["installation"],
     queryFn: async ({ signal }) => {
@@ -112,6 +114,7 @@ function Installation() {
 
   return (
     <Stack gap="xl">
+      {state?.revoked && <Text role="status">{t("revocationSaved")}</Text>}
       <Stack gap="xs">
         <Title order={1} className={styles.title}>
           {t("title")}
@@ -183,6 +186,7 @@ function App() {
           <Routes>
             <Route path="/" element={<Installation />} />
             <Route path="/administration" element={<Administration />} />
+            <Route path="/recovery" element={<Recovery />} />
             <Route
               path="*"
               element={

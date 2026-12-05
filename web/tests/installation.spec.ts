@@ -77,3 +77,38 @@ test("shows an unavailable status and retries on request", async ({ page }) => {
     page.getByRole("heading", { name: "Setup required" }),
   ).toBeVisible();
 });
+
+test("administrator recovery offers an accessible bilingual form", async ({
+  page,
+}) => {
+  await page.goto("/recovery");
+  await expect(
+    page.getByRole("heading", { name: "Administrator recovery" }),
+  ).toBeVisible();
+  const code = page.getByLabel("One-time recovery code");
+  await code.focus();
+  await page.keyboard.type("invalid");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toContainText(
+    "expired or already used",
+  );
+  await page.getByLabel("Language").selectOption("de");
+  await page.getByLabel("Darstellung").selectOption("dark");
+  await expect(
+    page.getByRole("button", { name: "Wiederherstellung beginnen" }),
+  ).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-mantine-color-scheme",
+    "dark",
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect(
+    (
+      await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze()
+    ).violations,
+  ).toEqual([]);
+});

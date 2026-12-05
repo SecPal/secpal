@@ -1,10 +1,8 @@
 using System.Security.Claims;
-using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 
@@ -18,30 +16,15 @@ internal static class IdentityWeb
 
     internal static void AddIdentityWeb(this IServiceCollection services, IdentitySettings settings)
     {
-        if (!Directory.Exists(settings.KeyDirectory))
-        {
-            throw new InvalidOperationException("The persistent identity key directory is unavailable.");
-        }
-
-        var certificate = X509CertificateLoader.LoadPkcs12FromFile(settings.KeyCertificate,
-            settings.KeyPasswordFile is { } path ? File.ReadAllText(path).TrimEnd('\r', '\n') : null,
-            X509KeyStorageFlags.EphemeralKeySet);
-        using var privateKey = certificate.GetRSAPrivateKey();
-        if (privateKey is not { KeySize: >= 2048 })
-        {
-            certificate.Dispose();
-            throw new InvalidOperationException("Identity needs an RSA key encryption certificate with a private key.");
-        }
-
-        services.AddDataProtection()
-            .SetApplicationName($"SecPal.Identity:{settings.Origin}")
-            .PersistKeysToFileSystem(new DirectoryInfo(settings.KeyDirectory))
-            .ProtectKeysWithCertificate(certificate);
+        IdentityKeyBinding.AddKeyRing(services, settings);
         services.AddSingleton(settings);
         services.AddSingleton(new IdentityProcess());
         services.AddSingleton(new Passkeys(settings.Origin, settings.RpId));
         services.AddSingleton<BootstrapStore>();
         services.AddSingleton<SessionStore>();
+        services.AddSingleton<IdentityKeyBinding>();
+        services.AddSingleton<AuthenticatorManagement>();
+        services.AddSingleton<RecoveryStore>();
         services.AddSingleton<IAuthorizationHandler, InstallationAuthorityHandler>();
         services.AddAntiforgery(options =>
         {
@@ -72,6 +55,12 @@ internal static class IdentityWeb
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.AddFixedWindowLimiter("identity-login", limiter =>
+            {
+                limiter.PermitLimit = 90;
+                limiter.Window = TimeSpan.FromMinutes(1);
+                limiter.QueueLimit = 0;
+            });
+            options.AddFixedWindowLimiter("identity-lifecycle", limiter =>
             {
                 limiter.PermitLimit = 90;
                 limiter.Window = TimeSpan.FromMinutes(1);

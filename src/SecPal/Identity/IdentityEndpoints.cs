@@ -8,7 +8,7 @@ using Npgsql;
 
 namespace SecPal.Identity;
 
-internal static class IdentityEndpoints
+internal static partial class IdentityEndpoints
 {
     private const string BootstrapCookie = "__Host-secpal-setup";
     private const string LoginCookie = "__Host-secpal-login";
@@ -41,6 +41,8 @@ internal static class IdentityEndpoints
         var login = ProtectWrites(identity.MapGroup("/login").AllowAnonymous().RequireRateLimiting("identity-login"), settings);
         login.MapPost("/options", LoginOptionsAsync).Produces<JsonElement>();
         login.MapPost("/verify", LoginAsync).Produces(StatusCodes.Status204NoContent);
+
+        MapLifecycleEndpoints(identity, settings);
 
         identity.MapGet("/administration", () => TypedResults.Ok(new InstallationAccess("installation.identity.setup")))
             .RequireAuthorization(IdentityWeb.SetupPolicy);
@@ -131,13 +133,19 @@ internal static class IdentityEndpoints
         return progress is null ? Results.Conflict() : Results.Ok(progress);
     }
 
-    private static async Task<IResult> LoginOptionsAsync(HttpContext context, [FromServices] SessionStore store, [FromServices] Passkeys passkeys)
+    private static async Task<IResult> LoginOptionsAsync(HttpContext context, [FromServices] SessionStore store,
+        [FromServices] Passkeys passkeys, [FromServices] IdentityKeyBinding binding)
     {
         var challenge = IdentitySecrets.Create();
         var options = passkeys.CreateLogin();
-        if (!await store.StartLoginAsync(IdentitySecrets.Hash(challenge)!, options, context.RequestAborted))
+        if (!await binding.IsLiveAsync(context.RequestAborted))
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!await store.StartLoginAsync(IdentitySecrets.Hash(challenge)!, options, context.RequestAborted))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
         context.Response.Cookies.Append(LoginCookie, challenge, SecureCookie(TimeSpan.FromMinutes(2)));
@@ -170,6 +178,7 @@ internal static class IdentityEndpoints
         await context.SignInAsync(IdentityWeb.Scheme, new ClaimsPrincipal(identity),
             new AuthenticationProperties { ExpiresUtc = session.ExpiresAt, AllowRefresh = false });
         context.Response.Cookies.Delete(BootstrapCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
         return Results.NoContent();
     }
 
@@ -181,6 +190,7 @@ internal static class IdentityEndpoints
         }
 
         await store.RevokeAsync(secret, context.RequestAborted);
+        context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
         await context.SignOutAsync(IdentityWeb.Scheme);
         return Results.NoContent();
     }

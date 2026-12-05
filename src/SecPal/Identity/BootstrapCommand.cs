@@ -1,6 +1,4 @@
-using System.Text.Json;
 using Fido2NetLib;
-using Fido2NetLib.Objects;
 using Npgsql;
 using static SecPal.Identity.IdentitySql;
 
@@ -64,7 +62,7 @@ internal static class BootstrapCommand
         Guid transactionId, Func<NpgsqlConnection, CancellationToken, Task<HardwareMetadata>> loadMetadata, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        var pending = await ReadPendingAsync(connection, origin, transactionId, cancellationToken);
+        var (pending, target) = await ReadPendingAsync(connection, origin, transactionId, cancellationToken);
         if (pending.Count != 2)
         {
             return Fail("The setup transaction is unavailable or still needs two registrations.");
@@ -78,19 +76,16 @@ internal static class BootstrapCommand
         }
 
         var passkeys = new Passkeys(origin, rpId);
-        var verified = new List<(RegisteredPublicKeyCredential Credential, AuthenticatorEvidence Evidence)>(2);
+        var verified = new List<VerifiedCredential>(2);
         foreach (var credential in pending)
         {
-            var response = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(credential.Response);
-            var result = response is null ? null : await passkeys.RegisterAsync(response, credential.Options, metadata, cancellationToken);
-            if (result is null || !result.Id.AsSpan().SequenceEqual(credential.Id)
-                || !result.PublicKey.AsSpan().SequenceEqual(credential.PublicKey)
-                || CredentialCreateOptions.FromJson(credential.Options).Rp.Id != rpId)
+            var result = await VerifiedCredential.CheckAsync(passkeys, rpId, target, credential, metadata, cancellationToken);
+            if (result is null)
             {
                 return Fail("Authenticator assurance could not be verified. No identity was activated.");
             }
 
-            verified.Add((result, await Passkeys.ReadEvidenceAsync(response!, result.AaGuid, metadata, cancellationToken)));
+            verified.Add(result);
         }
 
         await connection.LockBootstrapAsync(cancellationToken);
@@ -119,22 +114,14 @@ internal static class BootstrapCommand
             return Fail("The setup transaction is no longer available.");
         }
 
-        foreach (var (credential, evidence) in verified)
+        if (target != accountId)
         {
-            if (!credential.User.Id.AsSpan().SequenceEqual(accountId.ToByteArray()))
-            {
-                return Fail("Registration does not belong to this setup transaction.");
-            }
+            return Fail("Registration does not belong to this setup transaction.");
+        }
 
-            await using var save = connection.Command("""
-                INSERT INTO secpal.identity_credential
-                    (id, account_id, public_key, signature_counter, aaguid, metadata_serial,
-                     attestation_batch_key, attestation_chain_keys, authenticator_version)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                """, credential.Id, accountId, credential.PublicKey, (long)credential.SignCount, credential.AaGuid,
-                metadata.Serial, evidence.BatchKey, (object?)evidence.ChainKeys ?? DBNull.Value,
-                (object?)evidence.Version ?? DBNull.Value);
-            await save.ExecuteNonQueryAsync(cancellationToken);
+        foreach (var credential in verified)
+        {
+            await credential.SaveAsync(connection, accountId, metadata.Serial, cancellationToken);
         }
 
         await using var assurance = connection.Command("""
@@ -150,11 +137,11 @@ internal static class BootstrapCommand
         return 0;
     }
 
-    private static async Task<List<PendingCredential>> ReadPendingAsync(NpgsqlConnection connection, string origin,
+    private static async Task<(List<PendingCredential> Credentials, Guid AccountId)> ReadPendingAsync(NpgsqlConnection connection, string origin,
         Guid transactionId, CancellationToken cancellationToken)
     {
         await using var command = connection.Command("""
-            SELECT c.id, c.public_key, c.registration_options, c.registration_response
+            SELECT c.id, c.public_key, c.registration_options, c.registration_response, b.account_id
             FROM secpal.identity_bootstrap_credential AS c
             JOIN secpal.identity_bootstrap AS b ON b.id = c.bootstrap_id
             JOIN secpal.installation AS i ON i.id = b.installation_id
@@ -163,13 +150,15 @@ internal static class BootstrapCommand
             """, transactionId, origin);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var pending = new List<PendingCredential>(2);
+        var accountId = Guid.Empty;
         while (await rows.ReadAsync(cancellationToken))
         {
+            accountId = rows.GetGuid(4);
             pending.Add(new PendingCredential(rows.GetFieldValue<byte[]>(0), rows.GetFieldValue<byte[]>(1),
                 rows.GetString(2), rows.GetString(3)));
         }
 
-        return pending;
+        return (pending, accountId);
     }
 
     private static int Fail(string message)

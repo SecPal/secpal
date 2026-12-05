@@ -21,4 +21,19 @@ internal static class IdentitySql
         await using var command = connection.Command("SELECT pg_advisory_xact_lock(50500847411)");
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    internal static async Task LockLifecycleAsync(this NpgsqlConnection connection, CancellationToken cancellationToken,
+        bool shared = false)
+    {
+        await using (var lifecycle = connection.Command(shared
+            ? "SELECT pg_advisory_xact_lock_shared(50500847413)"
+            : "SELECT pg_advisory_xact_lock(50500847413)"))
+        {
+            await lifecycle.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        // The metadata publisher takes the matching exclusive transaction lock.
+        await using var policy = connection.Command("SELECT pg_advisory_xact_lock_shared(50500847412)");
+        await policy.ExecuteNonQueryAsync(cancellationToken);
+    }
 }

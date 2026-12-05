@@ -52,6 +52,27 @@ if (args is ["--bootstrap", .. var bootstrapArgs])
     }
 }
 
+if (args is ["--recovery", .. var recoveryArgs])
+{
+    try
+    {
+        var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())
+            ?? throw new InvalidOperationException("The installation identity settings are required.");
+        await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+        var binding = new IdentityKeyBinding(database, settings, IdentityKeyBinding.OpenKeyRing(settings));
+        return await RecoveryCommand.RunAsync(recoveryArgs, database, settings, binding);
+    }
+    catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
+        or ArgumentException or FormatException or HttpRequestException or OperationCanceledException
+        or Fido2NetLib.Fido2VerificationException or Fido2NetLib.Fido2MetadataException
+        or Microsoft.IdentityModel.Tokens.SecurityTokenException or System.Security.Cryptography.CryptographicException
+        or System.Text.Json.JsonException)
+    {
+        Console.Error.WriteLine("SecPal recovery failed. Verify the local deployment authority, matching key material and current FIDO metadata.");
+        return 1;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var unixSocket = builder.Configuration["SECPAL_HTTP_SOCKET"];
 if (!string.IsNullOrEmpty(unixSocket))
@@ -131,7 +152,7 @@ app.MapGet("/health/ready", async (HttpContext context) =>
     try
     {
         if (!status.IdentitySetupRequired && identitySettings is not null
-            && !await context.RequestServices.GetRequiredService<SessionStore>().IsIdentityReadyAsync(context.RequestAborted))
+            && !await context.RequestServices.GetRequiredService<IdentityKeyBinding>().IsLiveAsync(context.RequestAborted))
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
