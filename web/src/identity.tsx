@@ -192,19 +192,20 @@ export function Administration() {
   return (
     <Stack gap="lg">
       <Title order={1}>{t("administration")}</Title>
-      <AuthenticatorInventory />
+      <AuthenticatorInventory>
+        <Button
+          onClick={() => signOut.mutate()}
+          loading={signOut.isPending}
+          variant="default"
+          w="fit-content"
+        >
+          {t("signOut")}
+        </Button>
+        <IdentityFeedback error={signOut.error} />
+      </AuthenticatorInventory>
       <Anchor component={Link} to="/recovery">
         {t("recoverAccess")}
       </Anchor>
-      <Button
-        onClick={() => signOut.mutate()}
-        loading={signOut.isPending}
-        variant="default"
-        w="fit-content"
-      >
-        {t("signOut")}
-      </Button>
-      <IdentityFeedback error={signOut.error} />
     </Stack>
   );
 }

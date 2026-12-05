@@ -10,7 +10,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import type { components } from "./api.schema";
@@ -26,7 +26,7 @@ type Key = components["schemas"]["AuthenticatorSummary"];
 type Change = components["schemas"]["AuthenticatorChange"];
 type Result = components["schemas"]["AuthenticatorChangeResult"];
 
-export function AuthenticatorInventory() {
+export function AuthenticatorInventory({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -229,6 +229,7 @@ export function AuthenticatorInventory() {
           </form>
         )}
       </Modal>
+      {children}
     </Stack>
   );
 }

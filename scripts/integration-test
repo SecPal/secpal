@@ -174,9 +174,14 @@ dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 export SECPAL_TEST_DB="$db"
 export SECPAL_TEST_ENGINE="$engine"
-SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
-SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "locally authorized setup"
-SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
+browser_test() {
+  local reporter=()
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
+  SECPAL_TEST_URL="$base" npm --prefix web test -- "$@" "${reporter[@]}"
+}
+browser_test installation.spec.ts
+browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
+browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
@@ -264,7 +269,7 @@ fi
 start_app
 [[ $(http_status "$base/health/ready") == 503 ]]
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
-SECPAL_TEST_DATABASE=secpal_recovery SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop --grep "post-restore recovery"
+SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "post-restore recovery"
 [[ $(http_status "$base/health/ready") == 204 ]]
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
