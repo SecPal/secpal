@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh signed FIDO authenticator metadata for SecPal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/secpal/fido-metadata.env
+ExecStart=/usr/bin/dotnet /opt/secpal/SecPal.dll --refresh-fido-metadata
+NoNewPrivileges=true
+UMask=0077
+TimeoutStartSec=180

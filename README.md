@@ -1,6 +1,6 @@
 # SecPal
 
-SecPal displays the identity setup status for an installation. ASP.NET Core serves the React interface and its read-only API from the same origin. PostgreSQL stores the installation state. The browser remembers language and appearance locally.
+SecPal provides locally authorized first-administrator setup and passwordless sign-in with hardware security keys. ASP.NET Core serves the React interface and API from one origin, and PostgreSQL stores installation and identity state. Set up an installation using the identity configuration in [Deployment](deploy/README.md#enable-installation-identity).
 
 ## Development
 
@@ -27,7 +27,7 @@ To retain a development installation, provision a separate PostgreSQL 19 databas
 (cd artifacts/app && SECPAL_RUNTIME_CONNECTION_FILE=/path/to/runtime dotnet SecPal.dll --urls http://127.0.0.1:8080)
 ```
 
-Open `http://127.0.0.1:8080/`. The runtime role can read the singleton installation record. The migration role owns the SecPal schema and creates the initial state. The application returns HTTP 503 when it cannot read the record.
+Open `http://127.0.0.1:8080/` to check the installation status. Run the integration script for the HTTPS browser workflow with the disposable identity fixture.
 
 ## License
 

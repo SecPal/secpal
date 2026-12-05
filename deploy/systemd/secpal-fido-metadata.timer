@@ -1,0 +1,10 @@
+[Unit]
+Description=Check signed FIDO metadata for SecPal
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

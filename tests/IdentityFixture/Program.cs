@@ -1,0 +1,154 @@
+using System.Buffers.Text;
+using System.Formats.Asn1;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Fido2NetLib;
+using Fido2NetLib.Cbor;
+using Npgsql;
+using SecPal.Identity;
+
+var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? throw new InvalidOperationException();
+var modelFile = Path.Combine(directory, "fixture-model");
+var rootFile = Path.Combine(directory, "fixture-root.pfx");
+if (args is ["attest"])
+{
+    var json = JsonNode.Parse(await Console.In.ReadToEndAsync())!;
+    var raw = json.Deserialize<AuthenticatorAttestationRawResponse>()!;
+    var data = AuthenticatorAttestationResponse.Parse(raw).AttestationObject.AuthData;
+    var model = data.AttestedCredentialData!.AaGuid;
+    await File.WriteAllTextAsync(modelFile, model.ToString("D"));
+    if (!File.Exists(rootFile))
+    {
+        using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var rootRequest = new CertificateRequest("CN=SecPal Fixture CA", rootKey, HashAlgorithmName.SHA256);
+        rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var generated = rootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        await File.WriteAllBytesAsync(rootFile, generated.Export(X509ContentType.Pkcs12));
+    }
+
+    using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest("CN=Fixture Key, OU=Authenticator Attestation, O=SecPal Fixture, C=DE", key, HashAlgorithmName.SHA256);
+    var aaguid = new AsnWriter(AsnEncodingRules.DER);
+    aaguid.WriteOctetString(model.ToByteArray(bigEndian: true));
+    request.CertificateExtensions.Add(new X509Extension("1.3.6.1.4.1.45724.1.1.4", aaguid.Encode(), false));
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+    using var leaf = request.Create(root, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1), RandomNumberGenerator.GetBytes(16));
+
+    await File.WriteAllBytesAsync(Path.Combine(directory, "fixture-last-batch.der"), leaf.RawData);
+
+    var authData = data.ToByteArray();
+    var signed = authData.Concat(SHA256.HashData(raw.Response.ClientDataJson)).ToArray();
+    var statement = new CborMap
+    {
+        { "alg", -7 },
+        { "sig", key.SignData(signed, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence) },
+        { "x5c", new CborArray { leaf.RawData } }
+    };
+    var attestation = new CborMap { { "fmt", "packed" }, { "authData", authData }, { "attStmt", statement } };
+    json["response"]!["attestationObject"] = Base64Url.EncodeToString(attestation.Encode());
+    Console.WriteLine(json.ToJsonString());
+    return 0;
+}
+
+if (args is ["activate", var id, var protection, var validity])
+{
+    var model = Guid.Parse(await File.ReadAllTextAsync(modelFile));
+    using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
+    var metadata = new HardwareMetadata(new MetadataBLOBPayload
+    {
+        Number = 400,
+        NextUpdate = (validity == "expired" ? DateTime.UtcNow.AddDays(-1) : DateTime.UtcNow.AddDays(1)).ToString("yyyy-MM-dd"),
+        Entries = [
+            new MetadataBLOBPayloadEntry
+            {
+                AaGuid = model,
+                StatusReports = [new StatusReport { Status = AuthenticatorStatus.FIDO_CERTIFIED_L2 }],
+                MetadataStatement = new MetadataStatement
+                {
+                    AaGuid = model,
+                    KeyProtection = [protection],
+                    AttestationTypes = ["basic_full"],
+                    AttestationRootCertificates = [Convert.ToBase64String(root.RawData)]
+                }
+            }
+        ]
+    });
+    if (protection == "hardware" && validity == "current")
+    {
+        await MetadataRefreshFixture.PublishAsync(metadata);
+    }
+
+    var connectionFile = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
+    var origin = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!;
+    var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!;
+    await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
+    return await BootstrapCommand.ActivateAsync(database, origin, rpId, Guid.Parse(id), (_, _) => Task.FromResult(metadata), CancellationToken.None);
+}
+
+if (args is ["exercise-metadata"])
+{
+    await MetadataRefreshFixture.RunAsync();
+    return 0;
+}
+
+if (args is ["verify-test-signer"])
+{
+    await SignedMetadataFixture.RunAsync();
+    return 0;
+}
+
+if (args is ["publish-status", var testStatus])
+{
+    var model = Guid.Parse(await File.ReadAllTextAsync(modelFile));
+    using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
+    var report = new StatusReport
+    {
+        Status = testStatus == "batch" ? AuthenticatorStatus.USER_KEY_REMOTE_COMPROMISE : AuthenticatorStatus.UPDATE_AVAILABLE,
+        BatchCertificate = testStatus == "batch"
+            ? Convert.ToBase64String(await File.ReadAllBytesAsync(Path.Combine(directory, "fixture-last-batch.der")))
+            : null!
+    };
+    var metadata = new HardwareMetadata(new MetadataBLOBPayload
+    {
+        Number = testStatus == "batch" ? 402 : 401,
+        NextUpdate = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd"),
+        Entries = [new MetadataBLOBPayloadEntry
+        {
+            AaGuid = model,
+            StatusReports = [new StatusReport { Status = AuthenticatorStatus.FIDO_CERTIFIED_L2 }, report],
+            MetadataStatement = new MetadataStatement
+            {
+                AaGuid = model,
+                KeyProtection = ["hardware"],
+                AttestationTypes = ["basic_full"],
+                AttestationRootCertificates = [Convert.ToBase64String(root.RawData)]
+            }
+        }]
+    });
+    await MetadataRefreshFixture.PublishAsync(metadata);
+    return 0;
+}
+
+if (args is ["verify-mds"])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+    try
+    {
+        var path = Environment.GetEnvironmentVariable("SECPAL_FIDO_MDS_BLOB_FILE")!;
+        var signedBlob = await File.ReadAllTextAsync(path, deadline.Token);
+        var metadata = (await SignedFidoMetadata.VerifyAsync(signedBlob, deadline.Token)).Hardware;
+        Console.WriteLine($"FIDO MDS serial: {metadata.Serial}, Current: {metadata.IsCurrent}");
+        return metadata.IsCurrent ? 0 : 1;
+    }
+    catch (Fido2MetadataException exception)
+    {
+        Console.Error.WriteLine(exception.Message);
+        return 1;
+    }
+}
+
+return 1;

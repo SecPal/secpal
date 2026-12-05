@@ -7,11 +7,13 @@ engine=${CONTAINER_ENGINE:-podman}
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
 db="secpal-${scratch##*.}"
-base="http://127.0.0.1:${SECPAL_TEST_PORT:-18080}"
+base="https://localhost:${SECPAL_TEST_PORT:-18080}"
 app_pid=
+isolated_pid=
 cleanup() {
   local result=$?
   if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2; fi
+  if [[ -n $isolated_pid ]]; then kill "$isolated_pid" 2>/dev/null || true; wait "$isolated_pid" 2>/dev/null || true; fi
   if [[ -n $app_pid ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
   "$engine" rm -fv "$db" >/dev/null 2>&1 || true
   rm -rf "$scratch"
@@ -38,7 +40,7 @@ pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal 
 wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql
-for authority in migration runtime backup; do
+for authority in migration runtime backup fido_updater; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
   if [[ $authority == backup ]]; then
@@ -49,6 +51,22 @@ for authority in migration runtime backup; do
 done
 
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater"
+export SECPAL_IDENTITY_ORIGIN="$base"
+export SECPAL_IDENTITY_RP_ID=localhost
+export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
+export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/protection.pfx"
+export ASPNETCORE_Kestrel__Certificates__Default__Path="$scratch/tls.pfx"
+mkdir "$SECPAL_IDENTITY_KEY_DIRECTORY"
+for purpose in tls protection; do
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+    -addext 'subjectAltName=DNS:localhost' \
+    -keyout "$scratch/$purpose.key" -out "$scratch/$purpose.crt" 2>"$scratch/openssl.log"
+  openssl pkcs12 -export -in "$scratch/$purpose.crt" -inkey "$scratch/$purpose.key" \
+    -passout pass: -out "$scratch/$purpose.pfx"
+done
+
+curl() { command curl --insecure "$@"; }
 start_app() {
   (cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
   app_pid=$!
@@ -69,12 +87,21 @@ if SECPAL_MIGRATION_CONNECTION_FILE="$scratch/runtime" dotnet "$app_dir/SecPal.d
 fi
 echo 'Unmigrated service returns 503 and runtime migration is denied.'
 export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/migration"
+# Reproduce the previously shipped install and preserve its singleton.
+pg <<'SQL'
+SET ROLE secpal_migration;
+CREATE SCHEMA secpal;
+GRANT USAGE ON SCHEMA secpal TO secpal_runtime, secpal_backup;
+CREATE TABLE secpal.schema_migrations (version text PRIMARY KEY);
+INSERT INTO secpal.schema_migrations VALUES ('001_installation.sql');
+SQL
+{ printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 1 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 5 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
-  ('secpal_runtime', 'secpal_migration', 'secpal_backup')
-  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
+  ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
+  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
 [[ $(http_status "$base/health/ready") == 204 ]]
 curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: true}'
 [[ $(http_status "$base/api/absent") == 404 ]]
@@ -83,27 +110,35 @@ case $(http_status -X POST "$base/api/installation") in 404|405) ;; *) exit 1 ;;
 for sql in \
   'SET ROLE secpal_runtime; UPDATE secpal.installation SET identity_setup_required = false' \
   'SET ROLE secpal_runtime; CREATE TABLE secpal.disallowed (id integer)' \
+  'SET ROLE secpal_runtime; CREATE ROLE disallowed' \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.fido_metadata' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET serial = 1' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET checked_at = now()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET attempted_at = now()' \
+  'SET ROLE secpal_runtime; SELECT signed_blob FROM secpal.fido_metadata' \
+  "SET ROLE secpal_runtime; SELECT secpal.accept_fido_metadata(42, 'blob', decode(repeat('00',32),'hex'), current_date, ARRAY[]::uuid[], '[]', 'accepted')" \
+  "SET ROLE secpal_backup; SELECT secpal.accept_fido_metadata(42, 'blob', decode(repeat('00',32),'hex'), current_date, ARRAY[]::uuid[], '[]', 'accepted')" \
+  'SET ROLE secpal_fido_updater; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; UPDATE secpal.fido_metadata SET serial = 1' \
+  'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
-  'INSERT INTO secpal.installation (singleton) VALUES (false)'; do
+  'INSERT INTO secpal.installation (singleton) VALUES (false)' \
+  "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now(), decode('00','hex'))"; do
   if pg -c "$sql" >"$scratch/rejected" 2>&1; then
     echo "Unexpected database permission or constraint result: $sql" >&2
     exit 1
   fi
-  grep -Eq 'permission denied|violates check constraint' "$scratch/rejected"
+  grep -Eq 'permission denied|violates .*constraint' "$scratch/rejected"
 done
-PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
-  pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom > "$scratch/backup.dump"
-pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
-"$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
-  --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
-[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT identity_setup_required FROM secpal.installation' | tail -1) == t ]]
-pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = false'
-stop_app
-start_app
-curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: false}'
-pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = true'
-echo 'Migration, least-privilege roles, backup and persistence after application restart passed.'
+
+[[ $(pg -Atc "SELECT pg_has_role('secpal_runtime', 'secpal_fido_updater', 'MEMBER')
+   OR EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+       WHERE p.oid = 'secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)'::regprocedure
+           AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')") == f ]]
+echo 'Migration of the existing installation and least-privilege roles passed.'
 
 # Keep the published port stable across container engines while PostgreSQL
 # closes existing sessions and rejects all connections to the application DB.
@@ -116,4 +151,77 @@ pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
-SECPAL_TEST_URL="$base" npm --prefix web test
+dotnet build tests/IdentityFixture --nologo
+export SECPAL_TEST_APP="$app_dir/SecPal.dll"
+export SECPAL_TEST_FIXTURE="$scratch"
+export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
+dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
+export SECPAL_TEST_DB="$db"
+export SECPAL_TEST_ENGINE="$engine"
+SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
+SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop
+
+[[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
+grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
+
+# Back up active identity and exclude every transient setup, challenge and session.
+PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
+  pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
+  --no-unlogged-table-data > "$scratch/backup.dump"
+pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
+"$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
+  --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
+recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
+  (SELECT count(*) FROM secpal.identity_credential),
+  (SELECT count(*) FROM secpal.installation_identity_authority),
+  (SELECT count(*) FROM secpal.identity_bootstrap),
+  (SELECT count(*) FROM secpal.identity_login_challenge),
+  (SELECT count(*) FROM secpal.identity_session),
+  (SELECT count(*) FROM secpal.installation_identity_continuity) FROM secpal.installation")
+[[ $recovered == 'f|3|1|0|0|0|0' ]]
+
+# A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
+sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/runtime" > "$scratch/isolated-runtime"
+mkdir "$scratch/isolated-keys"
+openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=isolated.local' \
+  -keyout "$scratch/isolated.key" -out "$scratch/isolated.crt" 2>"$scratch/openssl.log"
+openssl pkcs12 -export -in "$scratch/isolated.crt" -inkey "$scratch/isolated.key" \
+  -passout pass: -out "$scratch/isolated.pfx"
+isolated="https://127.0.0.1:$((${SECPAL_TEST_PORT:-18080} + 1))"
+(
+  export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/isolated-runtime"
+  export SECPAL_IDENTITY_ORIGIN="$isolated"
+  export SECPAL_IDENTITY_RP_ID=127.0.0.1
+  export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/isolated-keys"
+  export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/isolated.pfx"
+  cd "$app_dir"
+  exec dotnet SecPal.dll --urls "$isolated"
+) > "$scratch/isolated.log" 2>&1 &
+isolated_pid=$!
+wait_for curl --fail --silent "$isolated/health/live"
+[[ $(http_status "$isolated/health/ready") == 503 ]]
+[[ $(http_status -H "@$scratch/active-session-header" "$isolated/api/identity/administration") == 401 ]]
+
+curl --fail --silent --cookie-jar "$scratch/csrf.jar" "$base/api/identity/csrf" > "$scratch/csrf.json"
+cp -a "$SECPAL_IDENTITY_KEY_DIRECTORY" "$scratch/recovered-keys"
+cp "$SECPAL_IDENTITY_KEY_CERTIFICATE_FILE" "$scratch/recovered-protection.pfx"
+stop_app
+export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/recovered-keys"
+export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/recovered-protection.pfx"
+start_app
+curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: false}'
+curl --fail --silent "$base/api/identity/csrf" | jq -e '.token | length > 0' >/dev/null
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
+jq -r '"X-CSRF-Token: " + .token' "$scratch/csrf.json" > "$scratch/csrf-header"
+[[ $(http_status --cookie "$scratch/csrf.jar" -H "@$scratch/csrf-header" \
+  -H "Origin: $base" -H 'Content-Type: application/json' --data '{"code":"invalid"}' \
+  "$base/api/identity/setup/redeem") == 401 ]]
+if dotnet "$app_dir/SecPal.dll" --bootstrap begin; then
+  echo 'Closed setup reopened after application restart' >&2
+  exit 1
+fi
+echo 'Identity backup, transient data exclusion, recovered encrypted key ring and closed setup after restart passed.'
