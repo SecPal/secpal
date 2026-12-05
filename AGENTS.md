@@ -9,7 +9,7 @@
 ## Dependency maintenance
 
 - Keep schedules and groups in `.github/dependabot.yml`. Ordinary compatible npm and NuGet updates may integrate automatically. Major changes and changes to Identity, persistence or the build and deployment trust boundary need individual qualification and any applicable independent review.
-- The read-only workflow uses Dependabot metadata and GitHub Dependency Review for the exact signed PR head. Product verification remains the required build and test gate. The development host's existing repository-scoped GitHub App submits qualified heads through GitHub in a brief scheduled job. The App preserves the push event consumed by reference deployment and keeps its credential on the development host.
+- The read-only workflow uses Dependabot metadata and GitHub Dependency Review for the exact signed PR head. Product verification remains the required build and test gate. The development host's existing repository-scoped GitHub App submits qualified heads through GitHub in a brief scheduled job. The job runs the reviewed, root-installed script and uses the existing root-owned GitHub CLI. Strict Product verification requires an up-to-date branch and successful CI. GitHub checks the expected head, verified signatures and applicable reviews at merge. The App preserves the reference pipeline’s push event and keeps its credential on the development host.
 
 ## Artifact integrity
 
