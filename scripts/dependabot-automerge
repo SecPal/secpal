@@ -196,7 +196,7 @@ def merge():
          "--limit", "50", "--json", "number,headRefOid,isDraft,isCrossRepository,mergeStateStatus"],
         text=True,
     )
-    candidates = [pr for pr in json.loads(pulls) if pr["mergeStateStatus"] == "CLEAN"
+    candidates = [pr for pr in json.loads(pulls) if pr["mergeStateStatus"] in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}
                   and not pr["isDraft"] and not pr["isCrossRepository"]]
     if not candidates:
         return
