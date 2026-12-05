@@ -26,6 +26,7 @@ import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { BrowserRouter, Link, Route, Routes } from "react-router";
 import type { paths } from "./api.schema";
+import { Administration, SetupIdentity, SignIn } from "./identity";
 import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
 
@@ -87,6 +88,8 @@ function Installation() {
       return data;
     },
     retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.identitySetupRequired ? 5000 : false,
   });
   const required = status.data?.identitySetupRequired;
   const Icon = status.isError
@@ -136,6 +139,8 @@ function Installation() {
               </Title>
               {detail && <Text mt={6}>{detail}</Text>}
             </div>
+            {!status.isError && required === true && <SetupIdentity />}
+            {!status.isError && required === false && <SignIn />}
             {status.isError && (
               <Button
                 variant="default"
@@ -177,6 +182,7 @@ function App() {
         <Container size="md" className={styles.content}>
           <Routes>
             <Route path="/" element={<Installation />} />
+            <Route path="/administration" element={<Administration />} />
             <Route
               path="*"
               element={

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Npgsql;
+using SecPal.Identity;
 using SecPal.Installation;
 
 if (args is ["--migrate"])
@@ -17,6 +18,40 @@ if (args is ["--migrate"])
     }
 }
 
+if (args is ["--refresh-fido-metadata"])
+{
+    try
+    {
+        await using var database = OpenDatabase("SECPAL_FIDO_UPDATER_CONNECTION_FILE");
+        return await FidoMetadataRefresh.RunAsync(database);
+    }
+    catch (Exception exception) when (exception is NpgsqlException || FidoMetadataRefresh.IsRefreshFailure(exception))
+    {
+        Console.Error.WriteLine("SecPal FIDO metadata refresh could not use the installation database.");
+        return 1;
+    }
+}
+
+if (args is ["--bootstrap", .. var bootstrapArgs])
+{
+    try
+    {
+        var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID");
+        var origin = IdentitySettings.ValidateOrigin(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN"), rpId);
+        await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+        return await BootstrapCommand.RunAsync(bootstrapArgs, database, origin, rpId!);
+    }
+    catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
+        or ArgumentException or FormatException or HttpRequestException or OperationCanceledException
+        or Fido2NetLib.Fido2VerificationException or Fido2NetLib.Fido2MetadataException
+        or Microsoft.IdentityModel.Tokens.SecurityTokenException or System.Security.Cryptography.CryptographicException
+        or System.Text.Json.JsonException)
+    {
+        Console.Error.WriteLine("SecPal setup failed. Verify local deployment authorization, database availability and FIDO metadata access.");
+        return 1;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var unixSocket = builder.Configuration["SECPAL_HTTP_SOCKET"];
 if (!string.IsNullOrEmpty(unixSocket))
@@ -26,8 +61,15 @@ if (!string.IsNullOrEmpty(unixSocket))
 
 builder.Services.AddSingleton(_ => OpenDatabase("SECPAL_RUNTIME_CONNECTION_FILE"));
 builder.Services.AddSingleton<InstallationStatusStore>();
+builder.Services.AddSingleton<FidoMetadataStore>();
 builder.Services.AddOpenApi(options =>
     options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_1);
+var identitySettings = IdentitySettings.Read(builder.Configuration);
+if (identitySettings is not null)
+{
+    builder.Services.AddIdentityWeb(identitySettings);
+}
+
 var app = builder.Build();
 
 app.Use(async (context, next) =>
@@ -45,14 +87,79 @@ app.Use(async (context, next) =>
 });
 
 app.UseStaticFiles();
-app.MapGet("/health/live", () => TypedResults.NoContent()).ExcludeFromDescription();
+if (identitySettings is not null)
+{
+    if (identitySettings.ProxyTerminatesHttps)
+    {
+        // This listener must only be reachable through the installation's trusted HTTPS proxy.
+        // In particular, do not accept scheme, host or RP identity from forwarding headers.
+        app.Use(async (context, next) =>
+        {
+            context.Request.Scheme = Uri.UriSchemeHttps;
+            await next();
+        });
+    }
+
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.UseRateLimiter();
+}
+else
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api/identity"))
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        await next();
+    });
+}
+
+app.MapIdentityEndpoints(identitySettings);
+app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/health/ready", async (HttpContext context) =>
 {
     var status = await ReadStatus(context);
-    return status is null
-        ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
-        : Results.NoContent();
-}).ExcludeFromDescription();
+    if (status is null)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    try
+    {
+        if (!status.IdentitySetupRequired && identitySettings is not null
+            && !await context.RequestServices.GetRequiredService<SessionStore>().IsIdentityReadyAsync(context.RequestAborted))
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+    catch (NpgsqlException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.NoContent();
+}).AllowAnonymous().ExcludeFromDescription();
+app.MapGet("/health/fido-metadata", async (HttpContext context, FidoMetadataStore store) =>
+{
+    if (identitySettings is null)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        var health = await store.ReadHealthAsync(context.RequestAborted);
+        return Results.Json(health, statusCode: health.Healthy ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (NpgsqlException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+}).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/api/installation", async Task<Results<Ok<InstallationStatus>, StatusCodeHttpResult>> (HttpContext context) =>
 {
     var status = await ReadStatus(context);
@@ -60,11 +167,12 @@ app.MapGet("/api/installation", async Task<Results<Ok<InstallationStatus>, Statu
         ? TypedResults.StatusCode(StatusCodes.Status503ServiceUnavailable)
         : TypedResults.Ok(status);
 })
+.AllowAnonymous()
 .WithName("GetInstallation")
 .Produces(StatusCodes.Status503ServiceUnavailable);
 
-app.MapFallbackToFile("index.html");
-app.MapFallback("/api/{**path}", () => Results.NotFound()).ExcludeFromDescription();
+app.MapFallbackToFile("index.html").AllowAnonymous();
+app.MapFallback("/api/{**path}", () => Results.NotFound()).AllowAnonymous().ExcludeFromDescription();
 
 await app.RunAsync();
 return 0;

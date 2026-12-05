@@ -1,0 +1,138 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Fido2NetLib;
+using Fido2NetLib.Cbor;
+using Fido2NetLib.Objects;
+
+namespace SecPal.Identity;
+
+internal sealed class Passkeys
+{
+    private readonly Fido2Configuration configuration;
+    private readonly Fido2 fido;
+
+    internal Passkeys(string origin, string rpId)
+    {
+        configuration = new Fido2Configuration
+        {
+            RPName = "SecPal",
+            RPID = rpId,
+            Origins = new HashSet<string>(StringComparer.Ordinal) { origin },
+            ChallengeSize = 32,
+            Timeout = 90_000,
+            BackupEligibleCredentialPolicy = Fido2Configuration.CredentialBackupPolicy.Disallowed,
+            BackedUpCredentialPolicy = Fido2Configuration.CredentialBackupPolicy.Disallowed
+        };
+        fido = new Fido2(configuration);
+    }
+
+    internal string CreateRegistration(Guid accountId, byte[][] excluded) =>
+        fido.RequestNewCredential(new RequestNewCredentialParams
+        {
+            User = new Fido2User
+            {
+                Id = accountId.ToByteArray(),
+                Name = "installation-administrator",
+                DisplayName = "SecPal installation administrator"
+            },
+            AuthenticatorSelection = new AuthenticatorSelection
+            {
+                AuthenticatorAttachment = AuthenticatorAttachment.CrossPlatform,
+                ResidentKey = ResidentKeyRequirement.Required,
+                UserVerification = UserVerificationRequirement.Required
+            },
+            AttestationPreference = AttestationConveyancePreference.Direct,
+            ExcludeCredentials = excluded.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray()
+        }).ToJson();
+
+    internal string CreateLogin() => fido.GetAssertionOptions([], UserVerificationRequirement.Required).ToJson();
+
+    internal async Task<RegisteredPublicKeyCredential?> RegisterAsync(
+        AuthenticatorAttestationRawResponse response, string options, IMetadataService? metadata, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var parsed = AuthenticatorAttestationResponse.Parse(response);
+            if (!IsExpectedOrigin(parsed) || parsed.AttestationObject.Fmt != "packed")
+            {
+                return null;
+            }
+
+            // Require a model identifier in the certificate. The library then checks that
+            // this identifier agrees with the signed authenticator data.
+            if (parsed.AttestationObject.AttStmt["x5c"] is not CborArray { Length: > 0 and <= 6 } chain
+                || chain[0] is not CborByteString leaf)
+            {
+                return null;
+            }
+
+            using var certificate = X509CertificateLoader.LoadCertificate(leaf.Value);
+            var aaguid = parsed.AttestationObject.AuthData.AttestedCredentialData?.AaGuid;
+            if (certificate.Extensions["1.3.6.1.4.1.45724.1.1.4"] is null
+                || aaguid is not { } model || model == Guid.Empty)
+            {
+                return null;
+            }
+
+            if (metadata is HardwareMetadata hardware
+                && (await hardware.GetEntryAsync(model, cancellationToken) is not { } entry
+                    || !hardware.PermitsEnrollment(model, AuthenticatorEvidence.Read(chain, entry))))
+            {
+                return null;
+            }
+
+            var verified = await parsed.VerifyAsync(CredentialCreateOptions.FromJson(options), configuration,
+                (_, _) => Task.FromResult(true), metadata, null, cancellationToken);
+            return verified.AttestationType == "attca" && verified.AaGuid != Guid.Empty ? verified : null;
+        }
+        catch (Exception exception) when (IsRejected(exception))
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<AuthenticatorEvidence> ReadEvidenceAsync(AuthenticatorAttestationRawResponse response,
+        Guid model, HardwareMetadata hardware, CancellationToken cancellationToken)
+    {
+        var entry = await hardware.GetEntryAsync(model, cancellationToken)
+            ?? throw new InvalidOperationException("Validated authenticator metadata is unavailable.");
+        var chain = (CborArray)AuthenticatorAttestationResponse.Parse(response).AttestationObject.AttStmt["x5c"]!;
+        return AuthenticatorEvidence.Read(chain, entry);
+    }
+
+    internal async Task<VerifyAssertionResult?> VerifyLoginAsync(AuthenticatorAssertionRawResponse response,
+        string options, Guid accountId, byte[] publicKey, uint counter, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var parsed = AuthenticatorAssertionResponse.Parse(response);
+            if (!IsExpectedOrigin(parsed) || response.Response.UserHandle is not { Length: 16 } handle
+                || !handle.AsSpan().SequenceEqual(accountId.ToByteArray()))
+            {
+                return null;
+            }
+
+            return await fido.MakeAssertionAsync(new MakeAssertionParams
+            {
+                AssertionResponse = response,
+                OriginalOptions = AssertionOptions.FromJson(options),
+                StoredPublicKey = publicKey,
+                StoredSignatureCounter = counter,
+                IsUserHandleOwnerOfCredentialIdCallback = (candidate, _) =>
+                    Task.FromResult(candidate.UserHandle.AsSpan().SequenceEqual(handle)
+                                    && candidate.CredentialId.AsSpan().SequenceEqual(response.RawId))
+            }, cancellationToken);
+        }
+        catch (Exception exception) when (IsRejected(exception))
+        {
+            return null;
+        }
+    }
+
+    private bool IsExpectedOrigin(AuthenticatorResponse response) =>
+        !response.CrossOrigin && response.TopOrigin is null && configuration.Origins.Contains(response.Origin);
+
+    private static bool IsRejected(Exception exception) => exception is Fido2VerificationException or
+        JsonException or CryptographicException or FormatException or ArgumentException or InvalidOperationException;
+}
