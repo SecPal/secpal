@@ -1,9 +1,11 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 
 namespace SecPal.Identity;
@@ -54,25 +56,45 @@ internal static class IdentityWeb
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddFixedWindowLimiter("identity-login", limiter =>
-            {
-                limiter.PermitLimit = 90;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("identity-lifecycle", limiter =>
-            {
-                limiter.PermitLimit = 90;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("identity-setup", limiter =>
-            {
-                limiter.PermitLimit = 45;
-                limiter.Window = TimeSpan.FromMinutes(1);
-                limiter.QueueLimit = 0;
-            });
+            options.AddPolicy("identity-login", context => FixedWindow(ClientAddress(context), 90));
+            options.AddPolicy("identity-setup", context => FixedWindow(ClientAddress(context), 45));
+            options.AddPolicy("identity-recovery", context => FixedWindow(ClientAddress(context), 90));
+            // Authorization and the server-side session check precede this policy.
+            options.AddPolicy("identity-management", context =>
+                FixedWindow(context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", 90));
         });
+    }
+
+    private static RateLimitPartition<string> FixedWindow(string key, int limit) =>
+        RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = limit,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+
+    private static string ClientAddress(HttpContext context)
+    {
+        if (context.Connection.RemoteIpAddress is not { } address)
+        {
+            return "unknown";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            // Privacy addresses in the same IPv6 subnet share an allowance.
+            Span<byte> bytes = stackalloc byte[16];
+            address.TryWriteBytes(bytes, out _);
+            bytes[8..].Clear();
+            address = new IPAddress(bytes);
+        }
+
+        return address.ToString();
     }
 
     private static Task WriteStatus(RedirectContext<CookieAuthenticationOptions> context, int status)

@@ -182,6 +182,7 @@ browser_test() {
 browser_test installation.spec.ts
 browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
 browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
+browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
@@ -274,3 +275,19 @@ SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project des
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
 echo 'Explicit recovery renewed only the restored administrator with two new devices and closed historical credential and session authority.'
+
+# Exercise the trusted proxy boundary on a fresh process in the isolated restore.
+stop_app
+export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1
+SECPAL_IDENTITY_TRUSTED_PROXY_IP=127.0.0.3 start_app
+browser_test identity.spec.ts --project desktop --grep "trusted proxy preserves"
+stop_app
+
+# Run by default. Some local development sandboxes prohibit Unix sockets.
+if [[ ${SECPAL_TEST_SKIP_UNIX_SOCKET:-0} != 1 ]]; then
+  socket="$scratch/identity.sock"
+  (cd "$app_dir" && SECPAL_HTTP_SOCKET="$socket" exec dotnet SecPal.dll) > "$scratch/app.log" 2>&1 &
+  app_pid=$!
+  wait_for curl --unix-socket "$socket" --fail --silent http://localhost/health/live
+  SECPAL_TEST_SOCKET="$socket" browser_test identity.spec.ts --project desktop --grep "trusted proxy preserves"
+fi

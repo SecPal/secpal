@@ -14,11 +14,11 @@ internal static partial class IdentityEndpoints
     {
         identity.MapGet("/authenticators", ListAuthenticatorsAsync).RequireAuthorization().Produces<AuthenticatorInventory>();
         var changes = ProtectWrites(identity.MapGroup("/authenticators").RequireAuthorization(IdentityWeb.SetupPolicy)
-            .RequireRateLimiting("identity-lifecycle"), settings);
+            .RequireRateLimiting("identity-management"), settings);
         changes.MapPost("/options", ChangeOptionsAsync).Produces<JsonElement>();
         changes.MapPost("/verify", ApplyChangeAsync).Produces<AuthenticatorChangeResult>();
 
-        var recovery = identity.MapGroup("/recovery").AllowAnonymous().RequireRateLimiting("identity-lifecycle");
+        var recovery = identity.MapGroup("/recovery").AllowAnonymous().RequireRateLimiting("identity-recovery");
         recovery.MapGet("/progress", RecoveryProgressAsync).Produces<RecoveryProgress>();
         var writes = ProtectWrites(recovery.MapGroup(""), settings);
         writes.MapPost("/redeem", RedeemRecoveryAsync).Produces<RecoveryProgress>();

@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import {
   expect,
@@ -1011,5 +1013,142 @@ test("post-restore recovery renews only the existing installation administrator"
       credential,
     });
     await signIn(page, 401);
+  }
+});
+
+function localStatus(
+  address: string,
+  method: "GET" | "POST",
+  path: string,
+  headers?: Record<string, string>,
+  body?: string,
+): Promise<number> {
+  const { port } = new URL(origin);
+  const socketPath = process.env.SECPAL_TEST_SOCKET;
+  const send = socketPath ? httpRequest : httpsRequest;
+  const connection = socketPath
+    ? { socketPath }
+    : {
+        hostname: "127.0.0.1",
+        port,
+        servername: "localhost",
+        rejectUnauthorized: false,
+        localAddress: address,
+      };
+  return new Promise((resolve, reject) => {
+    const probe = send(
+      {
+        ...connection,
+        method,
+        path: `/api/identity/${path}`,
+        headers,
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode!);
+      },
+    );
+    probe.setTimeout(5000, () =>
+      probe.destroy(new Error("Local identity probe timed out")),
+    );
+    probe.on("error", reject);
+    probe.end(body);
+  });
+}
+
+async function reachLimit(
+  probe: () => Promise<number>,
+  allowed: number,
+  expectedStatus: number,
+) {
+  for (let attempt = 0; attempt <= allowed; attempt++) {
+    const status = await probe();
+    if (status === 429) return;
+    expect(status).toBe(expectedStatus);
+  }
+  throw new Error("Identity policy did not enforce its request allowance");
+}
+
+test("identity rate limits isolate unrelated callers and credential management", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated PostgreSQL and virtual authenticator fixture",
+  );
+  const key = await addVirtualKey(page);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(page, 204);
+  const { credentials } = await key.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: key.authenticatorId,
+  });
+  saveCredential("pre-restore-key", credentials[0]);
+
+  const first = "127.0.0.2";
+  const second = "127.0.0.3";
+  const policies = [
+    { method: "GET", path: "recovery/progress", limit: 90, expected: 401 },
+    { method: "GET", path: "setup/progress", limit: 45, expected: 401 },
+    { method: "POST", path: "login/options", limit: 90, expected: 403 },
+  ] as const;
+  for (const { method, path, limit, expected } of policies) {
+    await reachLimit(() => localStatus(first, method, path), limit, expected);
+    expect(
+      await localStatus(first, method, path, {
+        "X-Forwarded-For": "192.0.2.9",
+      }),
+      path,
+    ).toBe(429);
+    expect.soft(await localStatus(second, method, path), path).toBe(expected);
+  }
+
+  const token = await csrf(page.request);
+  const cookies = await page.context().cookies(origin);
+  expect(
+    await localStatus(
+      first,
+      "POST",
+      "authenticators/options",
+      {
+        Origin: origin,
+        Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+        "X-CSRF-Token": token,
+        "Content-Type": "application/json",
+      },
+      JSON.stringify({ action: "add" }),
+    ),
+  ).toBe(200);
+});
+
+test("trusted proxy preserves independent recovery allowances", async ({}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated product listener",
+  );
+  const trusted = "127.0.0.3";
+  const progress = "recovery/progress";
+  const first = "2001:db8:1::1";
+  const viaProxy = (forwardedFor: string) =>
+    localStatus(trusted, "GET", progress, { "X-Forwarded-For": forwardedFor });
+  await reachLimit(() => viaProxy(first), 90, 401);
+  expect(await viaProxy("2001:db8:1::2")).toBe(429);
+  expect(await viaProxy(`192.0.2.9, ${first}`)).toBe(429);
+  expect(await viaProxy("2001:db8:2::1")).toBe(401);
+
+  if (!process.env.SECPAL_TEST_SOCKET) {
+    // This loopback peer is outside the configured, exact proxy address.
+    expect(
+      await localStatus("127.0.0.1", "GET", progress, {
+        "X-Forwarded-For": first,
+      }),
+    ).toBe(401);
   }
 });

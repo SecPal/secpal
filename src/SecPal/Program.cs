@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
 using SecPal.Identity;
 using SecPal.Installation;
@@ -112,6 +116,35 @@ if (identitySettings is not null)
 {
     if (identitySettings.ProxyTerminatesHttps)
     {
+        var forwarding = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor,
+            ForwardLimit = 1
+        };
+        forwarding.KnownIPNetworks.Clear();
+        forwarding.KnownProxies.Clear();
+        if (!string.IsNullOrEmpty(unixSocket))
+        {
+            // The socket permissions authenticate the proxy on this listener.
+            app.UseWhen(context => context.Features.Get<IConnectionSocketFeature>()?.Socket.LocalEndPoint
+                    is UnixDomainSocketEndPoint local && local.ToString() == unixSocket,
+                branch => branch.UseForwardedHeaders(forwarding));
+        }
+        else
+        {
+            if (identitySettings.TrustedProxy is { } proxy)
+            {
+                forwarding.KnownProxies.Add(proxy);
+            }
+            else
+            {
+                forwarding.KnownProxies.Add(IPAddress.Loopback);
+                forwarding.KnownProxies.Add(IPAddress.IPv6Loopback);
+            }
+
+            app.UseForwardedHeaders(forwarding);
+        }
+
         // This listener must only be reachable through the installation's trusted HTTPS proxy.
         // In particular, do not accept scheme, host or RP identity from forwarding headers.
         app.Use(async (context, next) =>
