@@ -599,6 +599,17 @@ test("administrator recovery lifecycle with fresh proof, quorum repair and compl
     credential: bootstrapKey,
   });
   await signIn(page, 204);
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByLabel("Language").selectOption("de");
+  await expect(
+    page.getByRole("heading", { name: "Installationsverwaltung" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  await page.getByLabel("Sprache").selectOption("en");
+  await page.setViewportSize(viewport);
   const currentCard = page
     .locator("section,article,.mantine-Paper-root")
     .filter({ hasText: "Used for this sign-in" })

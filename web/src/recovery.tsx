@@ -23,6 +23,7 @@ import {
   request,
   write,
 } from "./identity-client";
+import styles from "./main.module.css";
 
 type Progress = components["schemas"]["RecoveryProgress"];
 
@@ -110,7 +111,12 @@ export function Recovery() {
                   required
                   onChange={(event) => setCode(event.currentTarget.value)}
                 />
-                <Button type="submit" color="teal.9" loading={redeem.isPending}>
+                <Button
+                  className={styles.wrappingButton}
+                  type="submit"
+                  color="teal.9"
+                  loading={redeem.isPending}
+                >
                   {t("startRecovery")}
                 </Button>
                 <IdentityFeedback
@@ -162,6 +168,7 @@ export function Recovery() {
                 <>
                   <Text>{t("survivorHelp")}</Text>
                   <Button
+                    className={styles.wrappingButton}
                     color="teal.9"
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(true)}
@@ -181,6 +188,7 @@ export function Recovery() {
                     )}
                   </Text>
                   <Button
+                    className={styles.wrappingButton}
                     color="teal.9"
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(false)}

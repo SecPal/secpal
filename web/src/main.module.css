@@ -30,6 +30,19 @@
 
 .content {
   padding-block: clamp(2.75rem, 8vw, 6rem);
+  overflow-wrap: anywhere;
+}
+
+.wrappingButton {
+  height: auto;
+  min-height: var(--button-height);
+  max-width: 100%;
+  padding-block: 0.375rem;
+}
+
+.wrappingButton :global(.mantine-Button-label) {
+  white-space: normal;
+  line-height: 1.35;
 }
 
 .title {
