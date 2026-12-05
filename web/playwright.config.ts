@@ -5,6 +5,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.SECPAL_TEST_URL ?? "http://127.0.0.1:8080",
     ...devices["Desktop Chrome"],
+    ignoreHTTPSErrors:
+      process.env.SECPAL_TEST_URL?.startsWith("https://") ?? false,
   },
   projects: [
     { name: "desktop" },

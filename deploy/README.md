@@ -38,7 +38,7 @@ umask 077
 podman run --rm --network systemd-secpal --user 70:70 \
   --secret secpal-backup,target=pgpass,uid=70,mode=0400 \
   --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_dump "$pg_image" \
-  -h db -U secpal_backup -d secpal --schema=secpal --format=custom > secpal.dump
+  -h db -U secpal_backup -d secpal --schema=secpal --format=custom --no-unlogged-table-data > secpal.dump
 ```
 
 A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh database on an isolated network. For this example the fresh database has hostname `db` on `secpal-recovery`. Create a temporary `secpal-recovery-pgpass` Podman secret in libpq password file format for the migration role on that database.
@@ -51,3 +51,29 @@ podman run --rm -i --network secpal-recovery --user 70:70 \
 ```
 
 Verify readiness and the installation state using the restored database before relying on that backup. Remove the temporary recovery credential after verification.
+
+## Enable installation identity
+
+Provision the following separately for each installation before enabling its identity endpoints.
+
+- `SECPAL_IDENTITY_ORIGIN` is the canonical HTTPS origin without a trailing slash. `SECPAL_IDENTITY_RP_ID` is the exact hostname from that origin. Use `app.secpal.dev` only for the reference installation and `product.preview.secpal.dev` only for the product preview. Give persistent development installs their own hostnames. The development suite uses a disposable database and keys on `https://localhost`.
+- `SECPAL_IDENTITY_KEY_DIRECTORY` is a private persistent directory writable only by the application account. `SECPAL_IDENTITY_KEY_CERTIFICATE_FILE` points to a separately protected PKCS#12 file with an RSA private key. Mount the certificate read-only. For a password-protected file, use `SECPAL_IDENTITY_KEY_PASSWORD_FILE` to supply the password from a private file.
+- Set `SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1` only when the application listener is isolated behind the trusted HTTPS proxy. Its meaning is fixed for that listener. The application does not derive trust from incoming forwarding headers.
+- Run the schema migration using the existing migration credential. The web service receives only the runtime credential. A deployment restart closes browser sessions and invalidates incomplete setup authorizations issued before that process started.
+
+If the identity settings are absent, the status and health endpoints remain available and the identity endpoints return HTTP 503. Configure keys and proxy admission before enabling the identity endpoints on an existing installation. Back up the entire encrypted key directory, including old and revoked key XML files, and retain every wrapping certificate and corresponding password needed to read the backed-up generations. Keep the certificate and password on a separately protected backup path. Verify the key directory and certificates can be read on an isolated recovery installation before retiring an older backup.
+
+### First administrator
+
+A deployment operator runs the verified application's CLI locally with the migration credential and the same configured origin and RP ID. Run it in a private terminal without output capture.
+
+1. With the application running, invoke `dotnet SecPal.dll --bootstrap begin`. Enter the printed one-time code in the browser at the configured origin. The authorization expires after 15 minutes. A second operator cannot issue another code while the current transaction is live.
+2. With the identity owner present, observe registration with one approved external hardware key, then have them disconnect it and register a physically separate key. The browser requests discoverable credentials, user verification and direct attestation. Allow the browser to provide attestation when it asks. After registering both, compare the non-secret setup reference in the browser with the local transaction ID.
+3. When you have personally verified the key change, invoke `dotnet SecPal.dll --bootstrap activate <transaction-id> --confirm-independent-authenticators`. The command obtains and verifies current signed FIDO Alliance metadata and verifies both attestations against the corresponding model trust roots. This requires egress from the local CLI to FIDO MDS and, where required, the certified issuer's revocation endpoints. Use two keys with packed certificate attestation, a certificate-bound AAGUID and eligible certified hardware protection. Keep the keys in separate places.
+4. Sign in with each key, check access to the installation administration page, and verify sign-out. The operator's physical check is the independence evidence because batch attestation can be shared across devices. The database retains the confirmation time and per-credential model and metadata version.
+
+Use `dotnet SecPal.dll --bootstrap discard` to cancel an unfinished operation before issuing another code. If metadata or revocation status is unavailable or the attestation fails the policy, activation leaves the identity inactive. The operator can retry within the original time limit. Once activated, the setup command can no longer issue an authorization.
+
+### Identity backup and recovery boundary
+
+Use `pg_dump --no-unlogged-table-data` for current backups. Bootstrap state, challenges, and sessions are transient and are excluded from restore data. The dump contains installation, identity, credential public keys and the installation authority as of the snapshot. Verify the schema, credentials and key-ring readability only on an isolated instance. Keep the restored database off the live runtime network. A backup may predate identity changes, and this release has no mechanism to re-establish current identity and revocation authority from a restored snapshot. Full identity recovery, credential replacement and deployment recovery require qualification before productive use.

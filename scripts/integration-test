@@ -7,7 +7,7 @@ engine=${CONTAINER_ENGINE:-podman}
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
 db="secpal-${scratch##*.}"
-base="http://127.0.0.1:${SECPAL_TEST_PORT:-18080}"
+base="https://localhost:${SECPAL_TEST_PORT:-18080}"
 app_pid=
 cleanup() {
   local result=$?
@@ -49,6 +49,21 @@ for authority in migration runtime backup; do
 done
 
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+export SECPAL_IDENTITY_ORIGIN="$base"
+export SECPAL_IDENTITY_RP_ID=localhost
+export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
+export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/protection.pfx"
+export ASPNETCORE_Kestrel__Certificates__Default__Path="$scratch/tls.pfx"
+mkdir "$SECPAL_IDENTITY_KEY_DIRECTORY"
+for purpose in tls protection; do
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+    -addext 'subjectAltName=DNS:localhost' \
+    -keyout "$scratch/$purpose.key" -out "$scratch/$purpose.crt" 2>"$scratch/openssl.log"
+  openssl pkcs12 -export -in "$scratch/$purpose.crt" -inkey "$scratch/$purpose.key" \
+    -passout pass: -out "$scratch/$purpose.pfx"
+done
+
+curl() { command curl --insecure "$@"; }
 start_app() {
   (cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
   app_pid=$!
@@ -69,9 +84,18 @@ if SECPAL_MIGRATION_CONNECTION_FILE="$scratch/runtime" dotnet "$app_dir/SecPal.d
 fi
 echo 'Unmigrated service returns 503 and runtime migration is denied.'
 export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/migration"
+# Reproduce the previously shipped install and preserve its singleton.
+pg <<'SQL'
+SET ROLE secpal_migration;
+CREATE SCHEMA secpal;
+GRANT USAGE ON SCHEMA secpal TO secpal_runtime, secpal_backup;
+CREATE TABLE secpal.schema_migrations (version text PRIMARY KEY);
+INSERT INTO secpal.schema_migrations VALUES ('001_installation.sql');
+SQL
+{ printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 1 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 2 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
@@ -83,27 +107,21 @@ case $(http_status -X POST "$base/api/installation") in 404|405) ;; *) exit 1 ;;
 for sql in \
   'SET ROLE secpal_runtime; UPDATE secpal.installation SET identity_setup_required = false' \
   'SET ROLE secpal_runtime; CREATE TABLE secpal.disallowed (id integer)' \
+  'SET ROLE secpal_runtime; CREATE ROLE disallowed' \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
-  'INSERT INTO secpal.installation (singleton) VALUES (false)'; do
+  'INSERT INTO secpal.installation (singleton) VALUES (false)' \
+  "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now())"; do
   if pg -c "$sql" >"$scratch/rejected" 2>&1; then
     echo "Unexpected database permission or constraint result: $sql" >&2
     exit 1
   fi
-  grep -Eq 'permission denied|violates check constraint' "$scratch/rejected"
+  rg -q 'permission denied|violates .*constraint' "$scratch/rejected"
 done
-PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
-  pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom > "$scratch/backup.dump"
-pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
-"$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
-  --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
-[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT identity_setup_required FROM secpal.installation' | tail -1) == t ]]
-pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = false'
-stop_app
-start_app
-curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: false}'
-pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = true'
-echo 'Migration, least-privilege roles, backup and persistence after application restart passed.'
+
+echo 'Migration of the existing installation and least-privilege roles passed.'
 
 # Keep the published port stable across container engines while PostgreSQL
 # closes existing sessions and rejects all connections to the application DB.
@@ -116,4 +134,44 @@ pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
-SECPAL_TEST_URL="$base" npm --prefix web test
+dotnet build tests/IdentityFixture --nologo
+export SECPAL_TEST_APP="$app_dir/SecPal.dll"
+export SECPAL_TEST_FIXTURE="$scratch"
+export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
+export SECPAL_TEST_DB="$db"
+export SECPAL_TEST_ENGINE="$engine"
+SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
+SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop
+
+[[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
+rg -q 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
+
+# Back up active identity and exclude every transient setup, challenge and session.
+PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
+  pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
+  --no-unlogged-table-data > "$scratch/backup.dump"
+pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
+"$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
+  --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
+recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
+  (SELECT count(*) FROM secpal.identity_credential),
+  (SELECT count(*) FROM secpal.installation_identity_authority),
+  (SELECT count(*) FROM secpal.identity_bootstrap),
+  (SELECT count(*) FROM secpal.identity_login_challenge),
+  (SELECT count(*) FROM secpal.identity_session) FROM secpal.installation")
+[[ $recovered == 'f|2|1|0|0|0' ]]
+
+cp -a "$SECPAL_IDENTITY_KEY_DIRECTORY" "$scratch/recovered-keys"
+cp "$SECPAL_IDENTITY_KEY_CERTIFICATE_FILE" "$scratch/recovered-protection.pfx"
+stop_app
+export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/recovered-keys"
+export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/recovered-protection.pfx"
+start_app
+curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: false}'
+curl --fail --silent "$base/api/identity/csrf" | jq -e '.token | length > 0' >/dev/null
+[[ $(http_status "$base/api/identity/administration") == 401 ]]
+if dotnet "$app_dir/SecPal.dll" --bootstrap begin; then
+  echo 'Closed setup reopened after application restart' >&2
+  exit 1
+fi
+echo 'Identity backup, transient data exclusion, recovered encrypted key ring and closed setup after restart passed.'
