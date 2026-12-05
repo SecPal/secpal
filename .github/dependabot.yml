@@ -1,18 +1,45 @@
 version: 2
+
+# The cooldown applies only to routine version PRs. Security fixes are opened as
+# soon as Dependabot can resolve a fix. Major releases remain visible for qualification.
 updates:
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      mantine:
+        patterns: ["@mantine/core", "@mantine/hooks"]
+      react-runtime:
+        patterns: ["react", "react-dom"]
+      react-types:
+        patterns: ["@types/react", "@types/react-dom"]
   - package-ecosystem: nuget
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      aspnet-openapi:
+        patterns: ["Microsoft.AspNetCore.OpenApi", "Microsoft.Extensions.ApiDescription.Server"]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
