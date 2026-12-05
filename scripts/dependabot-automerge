@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Qualify signed dependency updates and submit eligible heads to GitHub."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+
+REPO = "SecPal/secpal"
+REPO_ID = 1484729628
+DEPENDABOT_ID = 49699333
+APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
+WORKFLOW = "dependabot-qualification.yml"
+PATHS = {
+    "npm": ("web/package.json", "web/package-lock.json"),
+    "nuget": ("src/SecPal/SecPal.csproj", "src/SecPal/packages.lock.json"),
+}
+CRITICAL = re.compile(
+    r"fido|webauthn|identity|auth|oauth|openid|oidc|passkey|jose|jwt|crypto|sodium|"
+    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/",
+    re.IGNORECASE,
+)
+TOOLCHAIN = re.compile(r"^(typescript|@typescript/|vite$|@vitejs/|rolldown|esbuild|@playwright/|playwright)")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.([0-9]+))?")
+
+
+class ManualReview(ValueError):
+    """This update needs individual qualification."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise ManualReview(reason)
+
+
+def api(gh, path):
+    return json.loads(subprocess.check_output([gh, "api", f"repos/{REPO}/{path}"], text=True))
+
+
+def read(path, ref):
+    return base64.b64decode(api("gh", f"contents/{path}?ref={ref}")["content"])
+
+
+def release(value):
+    match = VERSION.fullmatch(value)
+    require(match, "A package is not pinned to a stable version")
+    return tuple(int(part or 0) for part in match.groups())
+
+
+def manifest_state(ecosystem, data):
+    if ecosystem == "npm":
+        document = json.loads(data)
+        pins = {}
+        for group in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, value in document.get(group, {}).items():
+                pins[name] = value
+                document[group][name] = "<version>"
+        return document, pins
+
+    document = ET.fromstring(data)
+    pins = {}
+    for package in document.findall(".//PackageReference"):
+        name = package.attrib["Include"].lower()
+        version = package.attrib["Version"]
+        require(version.startswith("[") and version.endswith("]"), "NuGet versions must use exact pins")
+        pins[name] = version[1:-1]
+        package.set("Version", "<version>")
+    return ET.tostring(document), pins
+
+
+def lock_updates(ecosystem, before, after):
+    """Match the lockfile's changed versions with the dependency-review graph."""
+    old, new = json.loads(before), json.loads(after)
+    if ecosystem == "npm":
+        previous, current = old.pop("packages"), new.pop("packages")
+        # npm ci checks the lockfile root against the separately checked manifest.
+        previous.pop("")
+        current.pop("")
+        version_key = "version"
+    else:
+        def entries(lock):
+            return {f"{framework}/{name.lower()}": item
+                    for framework, packages in lock.pop("dependencies").items() for name, item in packages.items()}
+        previous, current = entries(old), entries(new)
+        version_key = "resolved"
+
+    require(old == new and previous.keys() == current.keys(), "Lockfile structure or package set changed")
+    updates = set()
+    for path, entry in current.items():
+        prior = previous[path]
+        if prior == entry:
+            continue
+        version = entry[version_key]
+        name = path.rsplit("node_modules/", 1)[-1] if ecosystem == "npm" else path.split("/", 1)[1]
+        require(prior[version_key] != version, "Lock metadata changed without a version update")
+        if ecosystem == "npm":
+            url = f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+            require(entry.get("resolved") == url and entry.get("integrity", "").startswith("sha512-")
+                    and not entry.get("hasInstallScript"), "Unexpected registry, integrity, or install hook")
+        updates.add((name, prior[version_key], version))
+    return updates
+
+
+def check_dependencies(base, head, metadata, graph, ecosystem, paths):
+    manifest, lock = PATHS[ecosystem]
+    allowed_manifests = {lock} if ecosystem == "npm" else {manifest, lock}
+    normalize = str.lower if ecosystem == "nuget" else str
+    declared = {normalize(item["dependencyName"]): item["newVersion"].strip("[]") for item in metadata}
+    require(len(declared) == len(metadata), "Ambiguous Dependabot metadata")
+
+    old_manifest, old_pins = manifest_state(ecosystem, read(manifest, base))
+    new_manifest, new_pins = manifest_state(ecosystem, read(manifest, head))
+    direct = {name for name in old_pins if old_pins[name] != new_pins.get(name)}
+    require(old_manifest == new_manifest and direct <= declared.keys() and (manifest in paths) == bool(direct),
+            "Manifest changes exceed the declared dependency updates")
+
+    updates = lock_updates(ecosystem, read(lock, base), read(lock, head))
+    new_versions = {(name, new) for name, _, new in updates}
+    require(set(declared.items()) <= new_versions
+            and all(declared[name] == new_pins[name] for name in direct),
+            "Dependabot metadata, manifest, and lockfile disagree")
+
+    for name, old, new in updates:
+        before, after = release(old), release(new)
+        require(not CRITICAL.search(name) and after > before and after[0] == before[0]
+                and (after[:2] == before[:2] or (before[0] > 0 and not TOOLCHAIN.search(name))),
+                "A critical, major, unstable-minor, or toolchain change needs review")
+        if name == "@types/node":
+            runtime = release(read(".node-version", base).decode().strip())
+            require(after[0] == runtime[0] and after[1] <= runtime[1],
+                    "Node declarations exceed the pinned runtime series")
+
+    removed, added = {}, {}
+    for change in graph:
+        name = change["name"].lower() if ecosystem == "nuget" else change["name"]
+        source = change.get("source_repository_url")
+        require(change["manifest"] in allowed_manifests and change["ecosystem"] == ecosystem
+                and change["change_type"] in {"added", "removed"} and source,
+                "GitHub dependency review lacks scope or source information")
+        entries = added if change["change_type"] == "added" else removed
+        entries[name, change["version"]] = source
+        if entries is added:
+            require(change.get("license") and change.get("vulnerabilities") == [],
+                    "GitHub dependency review reported an unresolved finding")
+    require(added.keys() == new_versions and removed.keys() == {(name, old) for name, old, _ in updates}
+            and all(added[name, new] == removed[name, old] for name, old, new in updates),
+            "GitHub dependency review lacks lockfile coverage or the package source changed")
+
+
+def qualify():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    base, head = os.environ["GITHUB_SHA"], event["pull_request"]["head"]["sha"]
+    number = event["number"]
+    live = api("gh", f"pulls/{number}")
+    require(live["state"] == "open" and not live["draft"] and live["user"]["id"] == DEPENDABOT_ID
+            and live["head"]["repo"]["id"] == REPO_ID and live["head"]["sha"] == head
+            and live["base"]["repo"]["id"] == REPO_ID and live["base"]["ref"] == "main",
+            "The live pull request does not match the Dependabot event")
+    commits = api("gh", f"pulls/{number}/commits")
+    require(live["commits"] == len(commits) == 1 and commits[0]["sha"] == head
+            and commits[0]["author"]["id"] == DEPENDABOT_ID and commits[0]["commit"]["verification"]["verified"]
+            and [parent["sha"] for parent in commits[0]["parents"]] == [base],
+            "Dependabot's verified head is not based on this main revision")
+
+    metadata = json.loads(os.environ["DEPENDABOT_METADATA"] or "[]")
+    require(metadata, "Verified Dependabot metadata is missing")
+    ecosystem = {"npm_and_yarn": "npm", "nuget": "nuget"}.get(metadata[0]["packageEcosystem"])
+    require(ecosystem, "This ecosystem needs individual qualification")
+    directories = {"/web"} if ecosystem == "npm" else {"/", "/src/SecPal"}
+    settings = {(item["packageEcosystem"], item["targetBranch"]) for item in metadata}
+    require(settings == {(metadata[0]["packageEcosystem"], "main")}
+            and all(item["directory"] in directories and not item["maintainerChanges"]
+                    and item["updateType"] in {"version-update:semver-patch", "version-update:semver-minor"}
+                    for item in metadata), "Dependabot metadata requires review")
+
+    files = api("gh", f"pulls/{number}/files")
+    paths = {file["filename"] for file in files if file["status"] == "modified"}
+    require(live["changed_files"] == len(files) == len(paths)
+            and PATHS[ecosystem][1] in paths and paths <= set(PATHS[ecosystem]),
+            "Unexpected files changed")
+    graph = json.loads(os.environ["DEPENDENCY_CHANGES"] or "[]")
+    check_dependencies(base, head, metadata, graph, ecosystem, paths)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print("eligible=true", file=out)
+
+
+def merge():
+    base = api(APP_GH, "branches/main")["commit"]["sha"]
+    pulls = subprocess.check_output(
+        [APP_GH, "pr", "list", "--repo", REPO, "--base", "main", "--author", "app/dependabot",
+         "--limit", "50", "--json", "number,headRefOid,isDraft,isCrossRepository,mergeStateStatus"],
+        text=True,
+    )
+    candidates = [pr for pr in json.loads(pulls) if pr["mergeStateStatus"] in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}
+                  and not pr["isDraft"] and not pr["isCrossRepository"]]
+    if not candidates:
+        return
+    runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request_target"
+                       "&per_page=50")["workflow_runs"]
+    for pr in candidates:
+        number, head = pr["number"], pr["headRefOid"]
+        title = f"Dependabot PR {number} at {head} on {base}"
+        run = next((run for run in runs if run["display_title"] == title), None)
+        if not run or run["conclusion"] != "success":
+            continue
+        jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
+        if not any(step["name"] == "Eligible dependency update" and step["conclusion"] == "success"
+                   for job in jobs if job["conclusion"] == "success" for step in job["steps"]):
+            continue
+        # GitHub enforces strict Product verification and all branch rules.
+        # Queueing a future merge could outlive this exact qualification.
+        if api(APP_GH, "branches/main")["commit"]["sha"] == base:
+            subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
+                            "--merge", "--match-head-commit", head], check=True)
+        return
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["qualify"]:
+        try:
+            qualify()
+        except ManualReview as error:
+            print(f"Individual qualification required: {error}")
+    elif sys.argv[1:] == ["merge"]:
+        merge()
+    else:
+        sys.exit("Usage: dependabot-automerge qualify|merge")
