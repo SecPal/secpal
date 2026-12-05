@@ -105,11 +105,14 @@ curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequir
 pg -c 'SET ROLE secpal_migration; UPDATE secpal.installation SET identity_setup_required = true'
 echo 'Migration, least-privilege roles, backup and persistence after application restart passed.'
 
-"$engine" stop "$db" >/dev/null
+# Keep the published port stable across container engines while PostgreSQL
+# closes existing sessions and rejects all connections to the application DB.
+pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS false'
+pg --dbname=postgres -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'secpal'"
 [[ $(http_status "$base/api/installation") == 503 ]]
 [[ $(http_status "$base/health/ready") == 503 ]]
 [[ $(http_status "$base/health/live") == 204 ]]
-"$engine" start "$db" >/dev/null
+pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
