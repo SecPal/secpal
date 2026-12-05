@@ -114,7 +114,7 @@ internal static class SignedMetadataFixture
             {
                 context = await listener.GetContextAsync();
             }
-            catch (HttpListenerException) when (!listener.IsListening)
+            catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException && !listener.IsListening)
             {
                 return;
             }
