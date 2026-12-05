@@ -1,0 +1,7 @@
+[Unit]
+Description=Enable native automerge for qualified SecPal dependency PRs
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/secpal-development/dependabot-automerge merge
+TimeoutStartSec=90

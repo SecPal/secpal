@@ -1,0 +1,37 @@
+name: Dependabot qualification
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  qualify:
+    name: Qualify dependency update
+    if: >-
+      github.repository == 'SecPal/secpal' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == 'SecPal/secpal' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Check the signed dependency change
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDABOT_METADATA: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/dependabot-automerge"
+          python3 "$RUNNER_TEMP/dependabot-automerge" qualify
+      - name: Eligible PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.sha }}
+        if: steps.policy.outputs.eligible == 'true'
+        run: true

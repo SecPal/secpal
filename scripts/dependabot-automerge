@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Qualify signed npm changes and use GitHub's protected merge path."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+REPO = "SecPal/secpal"
+REPO_ID = 1484729628
+DEPENDABOT = {"login": "dependabot[bot]", "id": 49699333}
+MANIFEST = "web/package.json"
+LOCK = "web/package-lock.json"
+QUALIFICATION = "dependabot-qualification.yml"
+PRODUCT_CI = "product.yml"
+APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
+TYPES = {"@types/node", "@types/react", "@types/react-dom"}
+DIRECT = TYPES | {"prettier"}
+TRANSITIVE = {"csstype", "undici-types"}
+LICENSES = {"MIT", "Apache-2.0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause"}
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+SHA = re.compile(r"[0-9a-f]{40}")
+MISSING = object()
+
+
+class Ineligible(ValueError):
+    """The change needs individual qualification."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Ineligible(reason)
+
+
+def api(gh, path):
+    return json.loads(subprocess.check_output([gh, "api", f"repos/{REPO}/{path}"], text=True))
+
+
+def contents(path, ref):
+    return base64.b64decode(api("gh", f"contents/{path}?ref={ref}")["content"])
+
+
+def changed(before, after):
+    return {key for key in before.keys() | after.keys() if before.get(key, MISSING) != after.get(key, MISSING)}
+
+
+def identity(user):
+    return bool(user) and all(user.get(key) == value for key, value in DEPENDABOT.items())
+
+
+def release(version):
+    match = VERSION.fullmatch(version)
+    require(match, "A version is not a stable exact SemVer pin")
+    return tuple(map(int, match.groups()))
+
+
+def check_package(name, before, after):
+    old, new = release(before["version"]), release(after["version"])
+    require(new > old and new[0] == old[0] != 0, "A lock entry crosses a major or unstable series")
+    require(new[1] == old[1] or name in TYPES | TRANSITIVE, "A tool update crosses a minor series")
+    require(after.get("dev") is True and not after.get("hasInstallScript"),
+            "A changed package is shipped or has an install script")
+    require(after.get("license") in LICENSES, "A changed package has an unapproved license")
+    tarball = f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{after['version']}.tgz"
+    require(after.get("resolved") == tarball and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", after["integrity"]),
+            "A changed package has an unexpected registry URL or integrity pin")
+    fields = changed(before, after) - {"version", "resolved", "integrity"}
+    if fields == {"dependencies"} and name in TYPES:
+        edges = before.get("dependencies", {}).keys()
+        if edges == after.get("dependencies", {}).keys() and edges <= (TYPES | TRANSITIVE):
+            return
+    require(not fields, "A changed lock entry includes unexpected metadata or dependency edges")
+
+
+def check_npm(base, head, metadata):
+    old, new = (json.loads(contents(MANIFEST, ref)) for ref in (base, head))
+    require(changed(old, new) == {"devDependencies"}, "Unexpected package manifest changes")
+    old_dev, new_dev = old["devDependencies"], new["devDependencies"]
+    direct_updates = changed(old_dev, new_dev)
+    names = {entry["dependencyName"] for entry in metadata}
+    require(direct_updates == names and len(names) == len(metadata) and names <= DIRECT,
+            "The manifest changes do not match the reviewed development packages")
+    for entry in metadata:
+        name = entry["dependencyName"]
+        require(entry["directory"] == "/web" and entry["packageEcosystem"] == "npm_and_yarn"
+                and entry["targetBranch"] == "main" and entry["dependencyType"] == "direct:development"
+                and entry["updateType"] in {"version-update:semver-patch", "version-update:semver-minor"}
+                and not entry["maintainerChanges"] and entry["newVersion"] == new_dev.get(name),
+                "Dependabot metadata requires individual qualification")
+    if "@types/node" in names:
+        node = release(contents(".node-version", base).decode().strip())
+        types = release(new_dev["@types/node"])
+        require(types[0] == node[0] and types[1] <= node[1], "Node types exceed the pinned runtime series")
+
+    old_lock, new_lock = (json.loads(contents(LOCK, ref)) for ref in (base, head))
+    require(old_lock["lockfileVersion"] == 3 and changed(old_lock, new_lock) == {"packages"},
+            "Unexpected lockfile format or root changes")
+    old_pkgs, new_pkgs = old_lock["packages"], new_lock["packages"]
+    require(old_pkgs.keys() == new_pkgs.keys(), "Packages were added, removed or moved")
+    require(changed(old_pkgs[""], new_pkgs[""]) == {"devDependencies"}
+            and old_pkgs[""]["devDependencies"] == old_dev and new_pkgs[""]["devDependencies"] == new_dev,
+            "The lockfile root does not match the manifest")
+    modified = changed(old_pkgs, new_pkgs) - {""}
+    expected = set()
+    for path in sorted(modified):
+        name = path.removeprefix("node_modules/")
+        require(path == f"node_modules/{name}" and name in names | TRANSITIVE,
+                "A changed direct or indirect package requires individual qualification")
+        before, after = old_pkgs[path], new_pkgs[path]
+        check_package(name, before, after)
+        if name in names:
+            require((before["version"], after["version"]) == (old_dev[name], new_dev[name]),
+                    "The locked versions do not match the direct dependency change")
+        expected.add((name, after["version"]))
+    require(names <= {name for name, _ in expected}, "A declared update is missing from the lockfile")
+    return expected
+
+
+def qualify():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    pr = event["pull_request"]
+    number, base, head = pr["number"], os.environ["GITHUB_SHA"], pr["head"]["sha"]
+    require(SHA.fullmatch(base) and SHA.fullmatch(head), "Malformed GitHub revision")
+    current = api("gh", f"pulls/{number}")
+    require(current["state"] == "open" and not current["draft"] and identity(current["user"])
+            and current["base"]["ref"] == "main" and current["base"]["repo"]["id"] == REPO_ID
+            and current["head"]["repo"]["id"] == REPO_ID and current["head"]["sha"] == head
+            and current["head"]["ref"].startswith("dependabot/npm_and_yarn/web/"),
+            "The live pull request does not match the trusted Dependabot event")
+    commits = api("gh", f"pulls/{number}/commits")
+    require(current["commits"] == len(commits) == 1 and commits[0]["sha"] == head
+            and identity(commits[0]["author"]) and commits[0]["commit"]["verification"]["verified"]
+            and [parent["sha"] for parent in commits[0]["parents"]] == [base],
+            "Dependabot's signed commit is not based on the verified main revision")
+    files = api("gh", f"pulls/{number}/files")
+    require(current["changed_files"] == len(files) == 2
+            and {entry["filename"] for entry in files if entry["status"] == "modified"} == {MANIFEST, LOCK},
+            "Unexpected files changed")
+    metadata = json.loads(os.environ["DEPENDABOT_METADATA"] or "[]")
+    require(isinstance(metadata, list) and metadata, "Dependabot metadata is missing")
+    expected = check_npm(base, head, metadata)
+    comparison = api("gh", f"dependency-graph/compare/{base}...{head}")
+    additions = [entry for entry in comparison if entry["change_type"] == "added"]
+    require({(entry["name"], entry["version"]) for entry in additions} == expected
+            and all(entry["manifest"] == LOCK and entry["ecosystem"] == "npm"
+                    and entry["scope"] == "development" and entry["license"] in LICENSES
+                    and entry["vulnerabilities"] == [] for entry in additions),
+            "GitHub dependency review found an advisory, license issue or incomplete graph")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        print("eligible=true", file=output)
+
+
+def successful_step(run, job_name, step_name):
+    jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
+    return any(job["name"] == job_name and job["conclusion"] == "success"
+               and any(step["name"] == step_name and step["conclusion"] == "success" for step in job["steps"])
+               for job in jobs)
+
+
+def merge():
+    base = api(APP_GH, "branches/main")["commit"]["sha"]
+    prs = api(APP_GH, "pulls?state=open&base=main&per_page=50")
+    candidates = [pr for pr in prs if identity(pr["user"]) and not pr["draft"]
+                  and pr["head"]["repo"] and pr["head"]["repo"]["id"] == REPO_ID]
+    if not candidates:
+        return
+    qualifications = api(APP_GH, f"actions/workflows/{QUALIFICATION}/runs?event=pull_request_target"
+                                "&status=success&per_page=30")["workflow_runs"]
+    for pr in candidates:
+        number, head = pr["number"], pr["head"]["sha"]
+        current = api(APP_GH, f"pulls/{number}")
+        if (current["head"]["sha"] != head or current["mergeable"] is not True
+                or current["mergeable_state"] != "clean"):
+            continue
+        proof = f"Eligible PR {number} at {head} on {base}"
+        if not any(successful_step(run, "Qualify dependency update", proof) for run in qualifications
+                   if run["head_sha"] in {base, head} and run["head_repository"]["id"] == REPO_ID):
+            continue
+        ci = api(APP_GH, f"actions/workflows/{PRODUCT_CI}/runs?event=pull_request&head_sha={head}&per_page=10")
+        runs = [run for run in ci["workflow_runs"] if run["head_sha"] == head]
+        if not runs or not successful_step(runs[0], "Product verification", "Build and inspect reference image"):
+            continue
+        if api(APP_GH, "branches/main")["commit"]["sha"] != base:
+            return
+
+        # A repository-scoped App preserves the push event consumed by the
+        # reference verifier. GitHub enforces strict CI and signatures at merge.
+        # Every check is already green. An immediate expected-head merge
+        # makes GitHub reject any intervening change instead of arming a
+        # request that could later merge a different head.
+        subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
+                        "--merge", "--match-head-commit", head], check=True)
+        return
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["qualify"]:
+        try:
+            qualify()
+        except Ineligible as error:
+            print(f"Individual qualification required: {error}")
+    elif sys.argv[1:] == ["merge"]:
+        merge()
+    else:
+        sys.exit("Usage: dependabot-automerge qualify|merge")

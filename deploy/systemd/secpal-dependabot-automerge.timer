@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for qualified SecPal dependency PRs
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target
