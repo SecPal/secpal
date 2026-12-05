@@ -842,6 +842,7 @@ test("administrator recovery lifecycle with fresh proof, quorum repair and compl
 
   // Starting or discarding a locally authorized request leaves existing authority in place.
   const abandoned = beginRecovery("full");
+  expect(recovery("target").stdout).toContain(abandoned.id);
   expect((await page.request.get(adminPath)).status()).toBe(200);
   const contenders = await Promise.all([
     browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true }),

@@ -47,6 +47,15 @@ internal static class RecoveryCommand
 
         Console.WriteLine($"Installation {target.InstallationId:D}, administrator {target.AccountId:D}, origin {origin}.");
         Console.WriteLine($"Continuity: {(target.Live ? "live" : "locked")}. Eligible credentials: {target.Eligible.Length}.");
+        await using var open = connection.Command("""
+            SELECT id FROM secpal.identity_recovery WHERE installation_id = $1 AND generation = $2
+                AND origin = $3 AND expires_at > clock_timestamp()
+            """, target.InstallationId, target.Generation, origin);
+        if (await open.ExecuteScalarAsync(cancellationToken) is Guid request)
+        {
+            Console.WriteLine($"Open recovery transaction {request:D}.");
+        }
+
         return 0;
     }
 
