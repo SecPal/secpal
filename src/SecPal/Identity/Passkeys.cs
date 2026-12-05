@@ -70,8 +70,14 @@ internal sealed class Passkeys
             using var certificate = X509CertificateLoader.LoadCertificate(leaf.Value);
             var aaguid = parsed.AttestationObject.AuthData.AttestedCredentialData?.AaGuid;
             if (certificate.Extensions["1.3.6.1.4.1.45724.1.1.4"] is null
-                || aaguid is not { } model || model == Guid.Empty
-                || (metadata is not null && await metadata.GetEntryAsync(model, cancellationToken) is null))
+                || aaguid is not { } model || model == Guid.Empty)
+            {
+                return null;
+            }
+
+            if (metadata is HardwareMetadata hardware
+                && (await hardware.GetEntryAsync(model, cancellationToken) is not { } entry
+                    || !hardware.PermitsEnrollment(model, AuthenticatorEvidence.Read(chain, entry))))
             {
                 return null;
             }
@@ -84,6 +90,15 @@ internal sealed class Passkeys
         {
             return null;
         }
+    }
+
+    internal static async Task<AuthenticatorEvidence> ReadEvidenceAsync(AuthenticatorAttestationRawResponse response,
+        Guid model, HardwareMetadata hardware, CancellationToken cancellationToken)
+    {
+        var entry = await hardware.GetEntryAsync(model, cancellationToken)
+            ?? throw new InvalidOperationException("Validated authenticator metadata is unavailable.");
+        var chain = (CborArray)AuthenticatorAttestationResponse.Parse(response).AttestationObject.AttStmt["x5c"]!;
+        return AuthenticatorEvidence.Read(chain, entry);
     }
 
     internal async Task<VerifyAssertionResult?> VerifyLoginAsync(AuthenticatorAssertionRawResponse response,

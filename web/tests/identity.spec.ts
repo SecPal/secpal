@@ -339,6 +339,9 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   await other.close();
 
   // The other independently simulated device can sign in as the same identity.
+  const secondCredentials = await connection.send("WebAuthn.getCredentials", {
+    authenticatorId: second.authenticatorId,
+  });
   await connection.send("WebAuthn.removeVirtualAuthenticator", {
     authenticatorId: second.authenticatorId,
   });
@@ -382,4 +385,59 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
     `Cookie: ${active.name}=${active.value}\n`,
     { mode: 0o600 },
   );
+
+  // Keep a second eligible synthetic device in reserve, then check the loss of quorum
+  // separately. Its key is never used for a browser assertion.
+  const insertReserve =
+    "INSERT INTO secpal.identity_credential " +
+    "(id,account_id,public_key,signature_counter,aaguid,metadata_serial,attestation_batch_key) " +
+    "SELECT decode('abcd','hex'),account_id,decode('bcde','hex'),0,aaguid,metadata_serial,'unaffected-reserve' " +
+    "FROM secpal.identity_credential LIMIT 1";
+  sql(insertReserve);
+  const revokedBrowser = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const revokedPage = await revokedBrowser.newPage();
+  const secondKey = await addVirtualKey(revokedPage);
+  await secondKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: secondKey.authenticatorId,
+    credential: secondCredentials.credentials[0]!,
+  });
+  await revokedPage.goto("/");
+  await revokedPage
+    .getByRole("button", { name: "Sign in with a security key" })
+    .click();
+  await expect(
+    revokedPage.getByRole("button", { name: "Sign out" }),
+  ).toBeVisible();
+
+  expect(run("dotnet", [fixture, "publish-status", "information"]).status).toBe(
+    0,
+  );
+  expect((await revokedPage.request.get(admin)).status()).toBe(200);
+  expect((await client.get(admin)).status()).toBe(200);
+
+  // The challenge and signature precede the update, but authorization must use the
+  // newly committed policy. The previously issued cookie is checked independently.
+  await revokedPage.goto("/");
+  await revokedPage.route("**/api/identity/login/verify", async (route) => {
+    expect(run("dotnet", [fixture, "publish-status", "batch"]).status).toBe(0);
+    expect((await client.get(admin)).status()).toBe(200);
+    expect((await revokedPage.request.get(admin)).status()).toBe(401);
+    await route.continue();
+  });
+  const rejected = revokedPage.waitForResponse("**/api/identity/login/verify");
+  await revokedPage
+    .getByRole("button", { name: "Sign in with a security key" })
+    .click();
+  expect((await rejected).status()).toBe(401);
+  await revokedBrowser.close();
+
+  sql("DELETE FROM secpal.identity_credential WHERE id = decode('abcd','hex')");
+  expect((await client.get(admin)).status()).toBe(403);
+  expect((await write(client, "login/options")).status()).toBe(503);
+  expect(bootstrap("begin").status).toBe(1);
+  sql(insertReserve);
+  expect((await client.get(admin)).status()).toBe(200);
 });

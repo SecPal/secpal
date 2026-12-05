@@ -123,7 +123,8 @@ internal static class IdentityWeb
             {
                 if (context.Resource is HttpContext http
                     && Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var accountId)
-                    && await store.CanAdministerAsync(accountId, http.RequestAborted))
+                    && IdentitySecrets.Hash(context.User.FindFirstValue(SessionClaim)) is { } secret
+                    && await store.CanAdministerAsync(secret, accountId, http.RequestAborted))
                 {
                     context.Succeed(requirement);
                 }

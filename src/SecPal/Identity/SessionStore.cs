@@ -22,7 +22,9 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
             WITH expired AS (DELETE FROM secpal.identity_login_challenge WHERE expires_at <= clock_timestamp())
             INSERT INTO secpal.identity_login_challenge
             SELECT $1, $2, $3, clock_timestamp() + interval '2 minutes' FROM secpal.live_installation_identity
-            WHERE origin = $4
+            WHERE origin = $4 AND EXISTS (SELECT 1 FROM secpal.administrator_assurance a
+                JOIN secpal.installation_identity_authority authority ON authority.account_id = a.account_id
+                WHERE authority.installation_id = live_installation_identity.id)
             """, challengeKey, process.Id, options, settings.Origin);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
@@ -48,11 +50,20 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        // The metadata publisher takes the matching exclusive transaction lock. Acquire
+        // before selecting credentials so the subsequent statement reads the committed policy.
+        await using (var policy = connection.Command("SELECT pg_advisory_xact_lock_shared(50500847412)"))
+        {
+            await policy.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         Guid accountId;
         byte[] publicKey;
         uint counter;
         await using (var command = connection.Command("""
             SELECT c.account_id, c.public_key, c.signature_counter FROM secpal.identity_credential AS c
+            JOIN secpal.eligible_identity_credential e ON e.id = c.id
+            JOIN secpal.administrator_assurance a ON a.account_id = c.account_id
             CROSS JOIN secpal.live_installation_identity AS i WHERE c.id = $1 AND i.origin = $2
             FOR NO KEY UPDATE OF c
             """, response.RawId, settings.Origin))
@@ -79,9 +90,15 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
             WITH updated AS (UPDATE secpal.identity_credential SET signature_counter = $2 WHERE id = $1),
                  expired AS (DELETE FROM secpal.identity_session
                      WHERE expires_at <= clock_timestamp() OR (hash = $7 AND process_id = $5))
-            INSERT INTO secpal.identity_session VALUES ($3, $4, $5, $6)
+            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id)
+            SELECT $3, $4, $5, $6, $1 FROM secpal.eligible_identity_credential e
+            JOIN secpal.administrator_assurance a ON a.account_id = e.account_id WHERE e.id = $1
             """, response.RawId, (long)assertion.SignCount, IdentitySecrets.Hash(session.Secret)!, accountId, process.Id, session.ExpiresAt, previousSession ?? Array.Empty<byte>());
-        await save.ExecuteNonQueryAsync(cancellationToken);
+        if (await save.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return null;
+        }
+
         await transaction.CommitAsync(cancellationToken);
         return session;
     }
@@ -90,21 +107,27 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.Command("""
-            SELECT EXISTS (SELECT 1 FROM secpal.identity_session AS s CROSS JOIN secpal.live_installation_identity AS i
+            SELECT EXISTS (SELECT 1 FROM secpal.identity_session AS s
+                JOIN secpal.eligible_identity_credential e ON e.id = s.credential_id
+                CROSS JOIN secpal.live_installation_identity AS i
                 WHERE s.hash = $1 AND s.account_id = $2 AND s.process_id = $3 AND s.expires_at > clock_timestamp()
                     AND i.origin = $4)
             """, secret, accountId, process.Id, settings.Origin);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    internal async Task<bool> CanAdministerAsync(Guid accountId, CancellationToken cancellationToken)
+    internal async Task<bool> CanAdministerAsync(byte[] secret, Guid accountId, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.Command("""
             SELECT EXISTS (SELECT 1 FROM secpal.installation_identity_authority AS a
                 JOIN secpal.live_installation_identity AS i ON i.id = a.installation_id
-                WHERE a.account_id = $1 AND i.origin = $2)
-            """, accountId, settings.Origin);
+                JOIN secpal.administrator_assurance assurance ON assurance.account_id = a.account_id
+                JOIN secpal.identity_session s ON s.account_id = a.account_id
+                JOIN secpal.eligible_identity_credential e ON e.id = s.credential_id
+                WHERE a.account_id = $1 AND i.origin = $2 AND s.hash = $3
+                    AND s.process_id = $4 AND s.expires_at > clock_timestamp())
+            """, accountId, settings.Origin, secret, process.Id);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 

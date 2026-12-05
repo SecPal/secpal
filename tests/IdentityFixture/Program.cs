@@ -38,6 +38,8 @@ if (args is ["attest"])
     request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
     using var leaf = request.Create(root, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1), RandomNumberGenerator.GetBytes(16));
 
+    await File.WriteAllBytesAsync(Path.Combine(directory, "fixture-last-batch.der"), leaf.RawData);
+
     var authData = data.ToByteArray();
     var signed = authData.Concat(SHA256.HashData(raw.Response.ClientDataJson)).ToArray();
     var statement = new CborMap
@@ -58,7 +60,7 @@ if (args is ["activate", var id, var protection, var validity])
     using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
     var metadata = new HardwareMetadata(new MetadataBLOBPayload
     {
-        Number = 1,
+        Number = 400,
         NextUpdate = (validity == "expired" ? DateTime.UtcNow.AddDays(-1) : DateTime.UtcNow.AddDays(1)).ToString("yyyy-MM-dd"),
         Entries = [
             new MetadataBLOBPayloadEntry
@@ -75,6 +77,11 @@ if (args is ["activate", var id, var protection, var validity])
             }
         ]
     });
+    if (protection == "hardware" && validity == "current")
+    {
+        await MetadataRefreshFixture.PublishAsync(metadata);
+    }
+
     var connectionFile = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
     var origin = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!;
     var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!;
@@ -85,6 +92,44 @@ if (args is ["activate", var id, var protection, var validity])
 if (args is ["exercise-metadata"])
 {
     await MetadataRefreshFixture.RunAsync();
+    return 0;
+}
+
+if (args is ["verify-test-signer"])
+{
+    await SignedMetadataFixture.RunAsync();
+    return 0;
+}
+
+if (args is ["publish-status", var testStatus])
+{
+    var model = Guid.Parse(await File.ReadAllTextAsync(modelFile));
+    using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
+    var report = new StatusReport
+    {
+        Status = testStatus == "batch" ? AuthenticatorStatus.USER_KEY_REMOTE_COMPROMISE : AuthenticatorStatus.UPDATE_AVAILABLE,
+        BatchCertificate = testStatus == "batch"
+            ? Convert.ToBase64String(await File.ReadAllBytesAsync(Path.Combine(directory, "fixture-last-batch.der")))
+            : null!
+    };
+    var metadata = new HardwareMetadata(new MetadataBLOBPayload
+    {
+        Number = testStatus == "batch" ? 402 : 401,
+        NextUpdate = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd"),
+        Entries = [new MetadataBLOBPayloadEntry
+        {
+            AaGuid = model,
+            StatusReports = [new StatusReport { Status = AuthenticatorStatus.FIDO_CERTIFIED_L2 }, report],
+            MetadataStatement = new MetadataStatement
+            {
+                AaGuid = model,
+                KeyProtection = ["hardware"],
+                AttestationTypes = ["basic_full"],
+                AttestationRootCertificates = [Convert.ToBase64String(root.RawData)]
+            }
+        }]
+    });
+    await MetadataRefreshFixture.PublishAsync(metadata);
     return 0;
 }
 

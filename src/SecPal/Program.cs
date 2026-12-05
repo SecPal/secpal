@@ -22,7 +22,7 @@ if (args is ["--refresh-fido-metadata"])
 {
     try
     {
-        await using var database = OpenDatabase("SECPAL_RUNTIME_CONNECTION_FILE");
+        await using var database = OpenDatabase("SECPAL_FIDO_UPDATER_CONNECTION_FILE");
         return await FidoMetadataRefresh.RunAsync(database);
     }
     catch (Exception exception) when (exception is NpgsqlException || FidoMetadataRefresh.IsRefreshFailure(exception))
@@ -152,9 +152,8 @@ app.MapGet("/health/fido-metadata", async (HttpContext context, FidoMetadataStor
 
     try
     {
-        return await store.IsHealthyAsync(context.RequestAborted)
-            ? Results.NoContent()
-            : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        var health = await store.ReadHealthAsync(context.RequestAborted);
+        return Results.Json(health, statusCode: health.Healthy ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
     catch (NpgsqlException)
     {

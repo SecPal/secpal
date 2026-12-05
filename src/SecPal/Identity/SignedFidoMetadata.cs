@@ -24,7 +24,7 @@ internal static class SignedFidoMetadata
         return await VerifyAsync(blob, root);
     }
 
-    private static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, X509Certificate2 root)
+    internal static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, X509Certificate2 root)
     {
         var handler = new JsonWebTokenHandler { MaximumTokenSizeInBytes = MaximumBlobSize };
         var jwt = handler.ReadJsonWebToken(blob);

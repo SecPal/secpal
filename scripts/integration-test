@@ -40,7 +40,7 @@ pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal 
 wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql
-for authority in migration runtime backup; do
+for authority in migration runtime backup fido_updater; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
   if [[ $authority == backup ]]; then
@@ -51,6 +51,7 @@ for authority in migration runtime backup; do
 done
 
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater"
 export SECPAL_IDENTITY_ORIGIN="$base"
 export SECPAL_IDENTITY_RP_ID=localhost
 export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
@@ -97,10 +98,10 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 4 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 5 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
-  ('secpal_runtime', 'secpal_migration', 'secpal_backup')
-  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 3 ]]
+  ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
+  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
 [[ $(http_status "$base/health/ready") == 204 ]]
 curl --fail --silent "$base/api/installation" | jq -e '. == {identitySetupRequired: true}'
 [[ $(http_status "$base/api/absent") == 404 ]]
@@ -115,10 +116,17 @@ for sql in \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.fido_metadata' \
   'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET serial = 1' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET checked_at = now()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET attempted_at = now()' \
+  'SET ROLE secpal_runtime; SELECT signed_blob FROM secpal.fido_metadata' \
+  "SET ROLE secpal_runtime; SELECT secpal.accept_fido_metadata(42, 'blob', decode(repeat('00',32),'hex'), current_date, ARRAY[]::uuid[], '[]', 'accepted')" \
+  "SET ROLE secpal_backup; SELECT secpal.accept_fido_metadata(42, 'blob', decode(repeat('00',32),'hex'), current_date, ARRAY[]::uuid[], '[]', 'accepted')" \
+  'SET ROLE secpal_fido_updater; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; UPDATE secpal.fido_metadata SET serial = 1' \
   'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
   'INSERT INTO secpal.installation (singleton) VALUES (false)' \
-  "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now())"; do
+  "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now(), decode('00','hex'))"; do
   if pg -c "$sql" >"$scratch/rejected" 2>&1; then
     echo "Unexpected database permission or constraint result: $sql" >&2
     exit 1
@@ -126,6 +134,10 @@ for sql in \
   grep -Eq 'permission denied|violates .*constraint' "$scratch/rejected"
 done
 
+[[ $(pg -Atc "SELECT pg_has_role('secpal_runtime', 'secpal_fido_updater', 'MEMBER')
+   OR EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+       WHERE p.oid = 'secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)'::regprocedure
+           AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')") == f ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
 
 # Keep the published port stable across container engines while PostgreSQL
@@ -144,6 +156,7 @@ export SECPAL_TEST_APP="$app_dir/SecPal.dll"
 export SECPAL_TEST_FIXTURE="$scratch"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
+dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 export SECPAL_TEST_DB="$db"
@@ -168,7 +181,7 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.identity_login_challenge),
   (SELECT count(*) FROM secpal.identity_session),
   (SELECT count(*) FROM secpal.installation_identity_continuity) FROM secpal.installation")
-[[ $recovered == 'f|2|1|0|0|0|0' ]]
+[[ $recovered == 'f|3|1|0|0|0|0' ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]

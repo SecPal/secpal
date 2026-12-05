@@ -78,7 +78,7 @@ internal static class BootstrapCommand
         }
 
         var passkeys = new Passkeys(origin, rpId);
-        var verified = new List<RegisteredPublicKeyCredential>(2);
+        var verified = new List<(RegisteredPublicKeyCredential Credential, AuthenticatorEvidence Evidence)>(2);
         foreach (var credential in pending)
         {
             var response = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(credential.Response);
@@ -90,7 +90,7 @@ internal static class BootstrapCommand
                 return Fail("Authenticator assurance could not be verified. No identity was activated.");
             }
 
-            verified.Add(result);
+            verified.Add((result, await Passkeys.ReadEvidenceAsync(response!, result.AaGuid, metadata, cancellationToken)));
         }
 
         await connection.LockBootstrapAsync(cancellationToken);
@@ -119,7 +119,7 @@ internal static class BootstrapCommand
             return Fail("The setup transaction is no longer available.");
         }
 
-        foreach (var credential in verified)
+        foreach (var (credential, evidence) in verified)
         {
             if (!credential.User.Id.AsSpan().SequenceEqual(accountId.ToByteArray()))
             {
@@ -127,10 +127,22 @@ internal static class BootstrapCommand
             }
 
             await using var save = connection.Command("""
-                INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, aaguid, metadata_serial)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                """, credential.Id, accountId, credential.PublicKey, (long)credential.SignCount, credential.AaGuid, metadata.Serial);
+                INSERT INTO secpal.identity_credential
+                    (id, account_id, public_key, signature_counter, aaguid, metadata_serial,
+                     attestation_batch_key, attestation_chain_keys, authenticator_version)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                """, credential.Id, accountId, credential.PublicKey, (long)credential.SignCount, credential.AaGuid,
+                metadata.Serial, evidence.BatchKey, (object?)evidence.ChainKeys ?? DBNull.Value,
+                (object?)evidence.Version ?? DBNull.Value);
             await save.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var assurance = connection.Command("""
+            SELECT EXISTS (SELECT 1 FROM secpal.administrator_assurance WHERE account_id = $1)
+            """, accountId);
+        if (await assurance.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return Fail("The two authenticators do not meet current administrator assurance.");
         }
 
         await transaction.CommitAsync(cancellationToken);
