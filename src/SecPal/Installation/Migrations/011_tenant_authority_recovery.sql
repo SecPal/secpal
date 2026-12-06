@@ -15,9 +15,9 @@ ALTER TABLE secpal.tenant_assignment ALTER COLUMN tenant_epoch SET NOT NULL;
 DELETE FROM secpal.tenant_continuity;
 DELETE FROM secpal.tenant_selection;
 
--- If continuity still exists, only a previous administrator whose personal
--- identity was recovered can use this path. An extant assignment capable of
--- managing access, including a scheduled one, retains the tenant's authority.
+-- A recovered former administrator can use this path when nobody can restore
+-- the standing administrator grant through ordinary delegation. Delegation
+-- requires one usable assignment covering the full role and its validity.
 CREATE FUNCTION secpal.may_recover_tenant(organization uuid, member uuid, previous_epoch uuid, user_epoch uuid)
 RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -30,9 +30,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
         SELECT 1 FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
         JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
         JOIN secpal.user_identity u ON u.account_id = m.account_id
-        WHERE a.tenant_id = organization AND a.tenant_epoch = previous_epoch AND m.tenant_epoch = previous_epoch
-            AND a.identity_epoch = u.authority_epoch AND m.state = 'active' AND a.revoked_at IS NULL
-            AND (r.permissions & 16) <> 0 AND (a.valid_until IS NULL OR a.valid_until > statement_timestamp())
+        JOIN secpal.tenant_hardware_assurance h ON h.account_id = u.account_id
+        WHERE a.tenant_id = organization AND a.scope_tenant_id = organization
+            AND a.tenant_epoch = previous_epoch AND m.tenant_epoch = previous_epoch
+            AND a.identity_epoch = u.authority_epoch AND m.state = 'active' AND u.state = 'active'
+            AND a.revoked_at IS NULL AND r.permissions = 31
+            AND a.valid_from <= statement_timestamp() AND a.valid_until IS NULL
+            AND EXISTS (SELECT 1 FROM secpal.active_identity_credential c WHERE c.account_id = u.account_id AND c.ordinary)
     );
 $$;
 

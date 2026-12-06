@@ -179,7 +179,7 @@ The protected logical dump retains tenant profiles, roles, memberships and assig
 3. Compare the full displayed fingerprint, request reference, tenant reference and proposed tenant-wide administrator role in the verified interaction. In **Installation administration**, use **Approve tenant authority recovery** with a fresh installation hardware assertion.
 4. The recipient selects the restored tenant. Verify the legal profile and the fresh administrator assignment. Historical grants remain ineligible. Explicitly review each other membership before readmitting the verified person and assigning new authority. Recorded revocations remain in effect. Recover other tenants separately.
 
-If a live tenant loses its sole authority through full personal identity recovery, the same request is available to the verified former administrator with a current qualifying hardware pair. The service requires a prior durable administrator grant and refuses this path while a current or scheduled access-management grant can maintain tenant authority. This path preserves the other live memberships and grants.
+If a live tenant loses its sole authority through full personal identity recovery, the same request is available to the verified former administrator with a current qualifying hardware pair. The service requires a prior durable administrator grant and refuses this path while an active member with an active identity and qualifying hardware holds a current, indefinite assignment that can delegate the full administrator role. This path preserves the other live memberships and grants.
 
 ### Targeted physical qualification for tenant hardware
 

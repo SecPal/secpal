@@ -1801,6 +1801,72 @@ async function tenantApproval(
   );
 }
 
+async function recoverFixturePersonalIdentity(
+  operator: Page,
+  page: Page,
+  account: string,
+  wasSuspended = false,
+) {
+  const act = async (action: object) => {
+    const options = await write(operator.request, "users/options", action);
+    expect(options.status()).toBe(200);
+    const changed = await write(
+      operator.request,
+      "users/verify",
+      await fixtureAssertion(operator, await options.json()),
+    );
+    expect(changed.status()).toBe(200);
+    return changed.json();
+  };
+  const issued = await act({
+    action: "recover",
+    target: account,
+    identityVerified: true,
+  });
+  await page.goto("/account/recovery");
+  const enroll = "user-enrollment/recover";
+  expect(
+    (
+      await write(page.request, `${enroll}/redeem`, {
+        code: issued.authorization.code,
+      })
+    ).status(),
+  ).toBe(200);
+  const options = await (await write(page.request, `${enroll}/options`)).json();
+  const passkey = await page.evaluate(async (options) => {
+    const credential = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, options);
+  expect(
+    (await write(page.request, `${enroll}/register`, passkey)).status(),
+  ).toBe(204);
+  const progress = await (
+    await page.request.get(`/api/identity/${enroll}/progress`)
+  ).json();
+  await act({
+    action: "approve",
+    target: account,
+    requestId: progress.requestId,
+    fingerprint: progress.fingerprint,
+    identityVerified: true,
+  });
+  if (wasSuspended) {
+    await act({ action: "reactivate", target: account });
+  }
+  const login = await (await write(page.request, "login/options")).json();
+  expect(
+    (
+      await write(
+        page.request,
+        "login/verify",
+        await fixtureAssertion(page, login),
+      )
+    ).status(),
+  ).toBe(204);
+}
+
 test("tenant WORK isolates real memberships, scopes, delegation and temporal access", async ({
   page: operator,
   browser,
@@ -1868,7 +1934,7 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   }
 
   type User = Awaited<ReturnType<typeof browserUser>>;
-  const leadA = await browserUser("Tenant A lead", true);
+  let leadA = await browserUser("Tenant A lead", true);
   const leadB = await browserUser("Tenant B lead", true, true);
   const userA = await browserUser("Tenant A only", false);
   const userB = await browserUser("Tenant B only", false);
@@ -2029,6 +2095,7 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     legalName: string;
     state: string;
     selected: boolean;
+    recoveryAvailable: boolean;
   };
   type Role = { id: string; name: string };
   type Effective = { permissions: number; hardwareVerified: boolean };
@@ -2428,6 +2495,133 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   await assign(dual, workDualA, aOnly, reader, 204, undefined, twoMinutes);
   await select(dual, dualB);
 
+  await test.step("live recovery remains available until an administrator can restore the full grant", async () => {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+    });
+    const page = await context.newPage();
+    const virtual = await addVirtualKey(page);
+    const previousEpoch = sql(
+      `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${leadA.id}'`,
+    );
+    await recoverFixturePersonalIdentity(operator, page, leadA.id);
+    expect(
+      sql(
+        `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${leadA.id}'`,
+      ),
+    ).not.toBe(previousEpoch);
+    expect((await leadA.request.get(personal)).status()).toBe(401);
+    await leadA.context.close();
+    leadA = { ...leadA, context, page, request: page.request, virtual };
+
+    const first = await fixtureTenantKey(
+      page,
+      leadA.id,
+      "Tenant A lead",
+      "hardware",
+    );
+    const second = await fixtureTenantKey(
+      page,
+      leadA.id,
+      "Tenant A lead",
+      "hardware",
+    );
+    const hardware = await stageSet(leadA, first, second);
+    expect(hardware.purpose).toBe("recovery");
+    await tenantApproval(operator, hardwareApproval, hardware);
+    await select(leadA, aMember);
+    expect((await effective(leadA, workA)).permissions).toBe(0);
+    await select(dual, dualA);
+    expect((await effective(dual, workDualA)).permissions).toBe(17);
+    const denied = await assign(dual, workDualA, aMember, ownerA, 403);
+    expect(await denied.json()).toEqual({ reason: "delegation" });
+
+    const recoveryAvailable = async () =>
+      (await memberships(leadA)).find(
+        ({ membershipId }) => membershipId === aMember,
+      )!.recoveryAvailable;
+    const requestRecovery = async (status: number) => {
+      const request = { membershipId: aMember };
+      const options = await (
+        await post(leadA.request, `${personal}/recovery/options`, request, 200)
+      ).json();
+      return post(
+        leadA.request,
+        `${personal}/recovery/request`,
+        { request, assertion: await fixtureAssertion(page, options) },
+        status,
+      );
+    };
+    const pending = await (await requestRecovery(200)).json();
+    expect(pending).toMatchObject({
+      tenantId: tenantA,
+      roleName: "Tenant administrator",
+    });
+    expect(await recoveryAvailable()).toBe(true);
+
+    // Advance one synthetic grant through the eligibility cases with PostgreSQL
+    // timestamps. It remains scoped to the same active member and tenant.
+    const extra = sql(`WITH added AS (
+      INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+      SELECT t.id, '${dualA}', '${ownerA}', t.id, u.authority_epoch, t.authority_epoch, now() + interval '1 hour'
+      FROM secpal.tenant t JOIN secpal.user_identity u ON u.account_id = '${dual.id}' WHERE t.id = '${tenantA}'
+      RETURNING id
+    ) SELECT id FROM added`);
+    expect(await recoveryAvailable(), "scheduled full grant").toBe(true);
+    sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 hours',
+      valid_until = now() - interval '1 hour' WHERE id = '${extra}'`);
+    expect(await recoveryAvailable(), "expired full grant").toBe(true);
+    sql(
+      `UPDATE secpal.tenant_assignment SET valid_until = now() + interval '1 hour' WHERE id = '${extra}'`,
+    );
+    expect(
+      await recoveryAvailable(),
+      "current full grant with a finite delegation window",
+    ).toBe(true);
+    await assign(dual, workDualA, aMember, ownerA, 403);
+
+    sql(
+      `UPDATE secpal.tenant_assignment SET valid_until = NULL WHERE id = '${extra}'`,
+    );
+    sql(
+      `UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = '${dualA}'`,
+    );
+    expect(await recoveryAvailable(), "suspended membership").toBe(true);
+    sql(
+      `UPDATE secpal.tenant_membership SET state = 'active' WHERE id = '${dualA}'`,
+    );
+    sql(
+      `UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = '${dual.id}'`,
+    );
+    expect(await recoveryAvailable(), "suspended identity").toBe(true);
+    sql(
+      `UPDATE secpal.user_identity SET state = 'active' WHERE account_id = '${dual.id}'`,
+    );
+    sql(
+      `UPDATE secpal.identity_credential SET revoked_at = now() WHERE reference = '${dual.keys[0]}'`,
+    );
+    expect(await recoveryAvailable(), "missing hardware quorum").toBe(true);
+    sql(
+      `UPDATE secpal.identity_credential SET revoked_at = NULL WHERE reference = '${dual.keys[0]}'`,
+    );
+
+    expect(await effective(dual, workDualA)).toMatchObject({
+      permissions: 31,
+      hardwareVerified: true,
+    });
+    expect(await recoveryAvailable(), "usable current full grant").toBe(false);
+    await requestRecovery(403);
+    const approval = `${establish}/approval/recovery`;
+    await tenantApproval(operator, approval, pending, 403);
+
+    sql(`DELETE FROM secpal.tenant_assignment WHERE id = '${extra}'`);
+    await tenantApproval(operator, approval, pending);
+    expect((await effective(leadA, workA)).permissions).toBe(31);
+    await prove(leadA);
+    await select(dual, dualB);
+  });
+
   const directory = await read<{
     assignments: { id: string; membershipId: string; roleId: string }[];
   }>(leadA.request, `${workA}/assignments`);
@@ -2624,76 +2818,18 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   );
   const work = `/api/work/tenants/${membership}`;
 
-  const login = async (page: Page) => {
-    const options = await (await write(page.request, "login/options")).json();
-    expect(
-      (
-        await write(
-          page.request,
-          "login/verify",
-          await fixtureAssertion(page, options),
-        )
-      ).status(),
-    ).toBe(204);
-  };
-  const act = async (action: object) => {
-    const options = await write(operatorRequest, "users/options", action);
-    expect(options.status()).toBe(200);
-    const changed = await write(
-      operatorRequest,
-      "users/verify",
-      await fixtureAssertion(operator, await options.json()),
-    );
-    expect(changed.status()).toBe(200);
-    return changed.json();
-  };
-  const issued = await act({
-    action: "recover",
-    target: account,
-    identityVerified: true,
-  });
   const context = await browser.newContext({
     baseURL: origin,
     ignoreHTTPSErrors: true,
   });
   const page = await context.newPage();
-  await page.goto("/account/recovery");
   await addVirtualKey(page);
-  const enroll = "user-enrollment/recover";
-  expect(
-    (
-      await write(page.request, `${enroll}/redeem`, {
-        code: issued.authorization.code,
-      })
-    ).status(),
-  ).toBe(200);
-  const options = await (await write(page.request, `${enroll}/options`)).json();
-  const passkey = await page.evaluate(async (options) => {
-    const credential = await navigator.credentials.create({
-      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
-    });
-    return (credential as PublicKeyCredential).toJSON();
-  }, options);
-  expect(
-    (await write(page.request, `${enroll}/register`, passkey)).status(),
-  ).toBe(204);
-  const progress = await (
-    await page.request.get(`/api/identity/${enroll}/progress`)
-  ).json();
-  await act({
-    action: "approve",
-    target: account,
-    requestId: progress.requestId,
-    fingerprint: progress.fingerprint,
-    identityVerified: true,
-  });
+  await recoverFixturePersonalIdentity(operator, page, account, true);
   expect(
     sql(
       `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${account}'`,
     ),
   ).not.toBe(personalEpoch);
-  await act({ action: "reactivate", target: account });
-  await login(page);
 
   const first = await fixtureTenantKey(
     page,
