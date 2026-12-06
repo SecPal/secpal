@@ -24,6 +24,11 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import {
+  TenantAuthorityReview,
+  TenantHardwareSet,
+  TenantRecoveryAction,
+} from "./tenant-authority";
 import styles from "./tenants.module.css";
 
 type Profile = components["schemas"]["TenantProfile"];
@@ -153,6 +158,12 @@ export function TenantEstablishment() {
           </Stack>
         </Paper>
       )}
+      {access.isSuccess && (
+        <>
+          <TenantAuthorityReview recovery={false} />
+          <TenantAuthorityReview recovery />
+        </>
+      )}
     </Stack>
   );
 }
@@ -160,7 +171,7 @@ export function TenantEstablishment() {
 export function PersonalTenants() {
   const { t } = useTranslation();
   const path = "/api/identity/tenants";
-  const list = useTenantQuery<PersonalTenant[]>(path);
+  const list = useTenantQuery<PersonalTenant[]>(path, true, 15000);
   const select = useTenantWrite();
   return (
     <Stack gap="lg" className={styles.actions}>
@@ -217,6 +228,9 @@ export function PersonalTenants() {
                     {t("tenantSelect")}
                   </Button>
                 ))}
+              {tenant.recoveryAvailable && (
+                <TenantRecoveryAction membershipId={tenant.membershipId} />
+              )}
             </Stack>
           </Paper>
         ))}
@@ -270,7 +284,14 @@ export function TenantHardware() {
       {status.isSuccess && (
         <>
           <Text role="status">
-            {t("tenantHardwareCount", { number: status.data.eligibleKeys })}
+            {t("tenantHardwareCount", { number: status.data.keys.length })}
+          </Text>
+          <Text>
+            {t(
+              status.data.assured
+                ? "tenantApprovedHardwareSet"
+                : "tenantUnapprovedHardwareSet",
+            )}
           </Text>
           {status.data.verified && (
             <Text role="status">{t("tenantHardwareFresh")}</Text>
@@ -283,7 +304,7 @@ export function TenantHardware() {
             >
               {t("tenantHardwareEnroll")}
             </Button>
-            {Number(status.data.eligibleKeys) >= 2 && (
+            {status.data.assured && (
               <Button
                 variant="light"
                 onClick={() => proof.mutate()}
@@ -294,6 +315,12 @@ export function TenantHardware() {
               </Button>
             )}
           </Group>
+          {status.data.keys.length >= 2 && (
+            <TenantHardwareSet
+              keys={status.data.keys}
+              disabled={proof.isPending || enrollment.isPending}
+            />
+          )}
         </>
       )}
     </Stack>

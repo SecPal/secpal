@@ -7,9 +7,22 @@ using SecPal.Identity;
 
 namespace SecPal.Tenants;
 
-internal sealed record TenantHardwareStatus(int EligibleKeys, bool Verified);
+internal sealed record TenantHardwareKey(Guid Reference, string? Label, DateTime RegisteredAt, bool Approved);
+internal sealed record TenantHardwareStatus(TenantHardwareKey[] Keys, bool Assured, bool Verified);
+internal sealed record TenantHardwareSetSelection(Guid First, Guid Second, bool IndependenceConfirmed);
+internal sealed record TenantHardwareSetRequest(Guid RequestId, string Fingerprint, string Purpose);
+internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprint, bool Confirmed)
+{
+    internal TenantAuthorityApproval? Normalize() => RequestId != Guid.Empty && Confirmed
+        && Fingerprint is { Length: 64 } && Fingerprint.All(Uri.IsHexDigit)
+            ? this with { Fingerprint = Fingerprint.ToLowerInvariant() } : null;
+}
+internal sealed record TenantAuthorityApprovalProof(TenantAuthorityApproval Request, System.Text.Json.JsonElement Assertion);
+internal sealed record TenantRecoveryTarget(Guid MembershipId);
+internal sealed record TenantRecoveryProof(TenantRecoveryTarget Request, System.Text.Json.JsonElement Assertion);
+internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName);
 
-internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
+internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
     SessionStore sessions, Passkeys passkeys)
 {
     internal async Task<TenantHardwareStatus?> StatusAsync(ManagedSession session, bool installation, CancellationToken cancellationToken)
@@ -20,13 +33,12 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
             return null;
         }
 
+        var keys = installation ? [] : await ListKeysAsync(connection, session.AccountId, cancellationToken);
         await using var command = connection.Command("""
-            SELECT (SELECT count(*)::integer FROM secpal.tenant_hardware_credential WHERE account_id = $1),
-                secpal.has_tenant_hardware_proof($2, $1, $3)
-            """, session.AccountId, session.Hash, installation);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        await reader.ReadAsync(cancellationToken);
-        return new TenantHardwareStatus(reader.GetInt32(0), reader.GetBoolean(1));
+            SELECT secpal.has_tenant_hardware_proof($1, $2, $3)
+            """, session.Hash, session.AccountId, installation);
+        return new TenantHardwareStatus(keys, keys.Count(key => key.Approved) == 2,
+            await command.ExecuteScalarAsync(cancellationToken) is true);
     }
 
     internal async Task<string?> BeginAsync(ManagedSession session, bool registration, CancellationToken cancellationToken)
@@ -43,7 +55,7 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         var options = passkeys.CreateLogin();
         if (!registration)
         {
-            var eligible = await ReadKeysAsync(connection, session.AccountId, eligibleOnly: true, cancellationToken);
+            var eligible = await ReadKeysAsync(connection, session.AccountId, approvedOnly: true, cancellationToken);
             if (eligible.Length < 2)
             {
                 return null;
@@ -100,7 +112,7 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
             return null;
         }
 
-        var excluded = await ReadKeysAsync(connection, session.AccountId, eligibleOnly: false, cancellationToken);
+        var excluded = await ReadKeysAsync(connection, session.AccountId, approvedOnly: false, cancellationToken);
         var options = passkeys.CreateTenantHardwareRegistration(session.AccountId, displayName, excluded);
         await SaveChallengeAsync(connection, session, "register", options, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -171,12 +183,7 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
             return false;
         }
 
-        await using var save = connection.Command("""
-            INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, expires_at)
-            VALUES ($1, $2, statement_timestamp() + interval '5 minutes')
-            ON CONFLICT (session_hash) DO UPDATE SET credential_id = excluded.credential_id, expires_at = excluded.expires_at
-            """, session.Hash, assertion.RawId);
-        await save.ExecuteNonQueryAsync(cancellationToken);
+        await StoreProofAsync(connection, session, assertion.RawId, installation: false, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
@@ -193,8 +200,7 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         uint counter;
         await using (var read = connection.Command("""
             SELECT c.public_key, c.signature_counter FROM secpal.identity_credential c
-            JOIN secpal.tenant_hardware_credential eligible ON eligible.id = c.id
-            JOIN secpal.tenant_hardware_assurance assurance ON assurance.account_id = c.account_id
+            JOIN secpal.approved_tenant_hardware_key eligible ON eligible.id = c.id
             WHERE c.id = $1 AND c.account_id = $2 FOR NO KEY UPDATE OF c
             """, credential, session.AccountId))
         await using (var row = await read.ExecuteReaderAsync(cancellationToken))
@@ -220,6 +226,19 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         return true;
     }
 
+    private static async Task<TenantHardwareKey[]> ListKeysAsync(NpgsqlConnection connection, Guid account,
+        CancellationToken cancellationToken)
+    {
+        await using var read = connection.Command("""
+            SELECT c.reference, c.label, c.attested_at, a.id IS NOT NULL
+            FROM secpal.tenant_hardware_credential h JOIN secpal.identity_credential c ON c.id = h.id
+            LEFT JOIN secpal.approved_tenant_hardware_key a ON a.id = c.id
+            WHERE h.account_id = $1 ORDER BY c.attested_at, c.reference
+            """, account);
+        return await TenantStore.ReadAsync(read, row => new TenantHardwareKey(row.GetGuid(0), row.IsDBNull(1) ? null : row.GetString(1),
+            row.GetDateTime(2), row.GetBoolean(3)), cancellationToken);
+    }
+
     private async Task<bool> IsActiveAsync(NpgsqlConnection connection, ManagedSession session, bool installation,
         CancellationToken cancellationToken)
     {
@@ -235,13 +254,13 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task<byte[][]> ReadKeysAsync(NpgsqlConnection connection, Guid account, bool eligibleOnly,
+    private static async Task<byte[][]> ReadKeysAsync(NpgsqlConnection connection, Guid account, bool approvedOnly,
         CancellationToken cancellationToken)
     {
         // Keep revoked IDs in the registration exclusion list to avoid overwriting
         // a previously enrolled resident credential on the same authenticator.
-        await using var read = connection.Command(eligibleOnly
-            ? "SELECT id FROM secpal.tenant_hardware_credential WHERE account_id = $1"
+        await using var read = connection.Command(approvedOnly
+            ? "SELECT id FROM secpal.approved_tenant_hardware_key WHERE account_id = $1"
             : "SELECT id FROM secpal.identity_credential WHERE account_id = $1 AND aaguid IS NOT NULL", account);
         return await TenantStore.ReadAsync(read, row => row.GetFieldValue<byte[]>(0), cancellationToken);
     }

@@ -3,6 +3,45 @@
 
 export const tenantTranslations = {
   en: {
+    tenantLocked: "Tenant authority locked",
+    tenantMembershipReview: "Membership needs review",
+    tenantApprovedHardwareSet: "An independently verified pair is active.",
+    tenantUnapprovedHardwareSet: "No qualifying pair is active.",
+    tenantPrepareSet: "Prepare hardware pair for approval",
+    tenantPrepareSetHelp:
+      "Select the exact two physical keys. The approval request expires after 15 minutes.",
+    tenantFirstHardware: "First hardware key",
+    tenantSecondHardware: "Second hardware key",
+    tenantIndependenceConfirm:
+      "I checked that these credentials are on two physically independent security keys.",
+    tenantInitialHardwareHelp:
+      "Show this request and exact key pair to the installation administrator during independent verification.",
+    tenantHardwareRecoveryHelp:
+      "Have the installation administrator verify your identity and the new physical key pair before approving recovery.",
+    tenantReplacementHelp:
+      "Use the retained key first. Then use the outgoing key to approve the exact replacement pair.",
+    tenantVerifyRetainedKey: "Verify the retained key",
+    tenantVerifyRetiringKey: "Verify the outgoing key and replace",
+    tenantApproveHardware: "Approve a tenant hardware pair",
+    tenantApproveHardwareHelp:
+      "Meet the person and independently verify their identity and both physical keys. Compare the exact request reference and fingerprint they show you.",
+    tenantApproveHardwareConfirm:
+      "I independently verified this person and the physical independence of the exact key pair.",
+    tenantApproveRecovery: "Approve tenant authority recovery",
+    tenantApproveRecoveryHelp:
+      "Verify the person, the exact tenant and the proposed administrator role against trusted records. Check for changes or revocations since the backup.",
+    tenantApproveRecoveryConfirm:
+      "I independently verified this identity and their current authority to administer this exact tenant.",
+    tenantApprovalRequest: "Approval request reference",
+    tenantApprovalFingerprint: "Approval fingerprint",
+    tenantRequestReference: "Request {{id}}",
+    tenantRecoveryReference: "Tenant {{id}}",
+    tenantRecoveryRole: "Proposed tenant-wide administrator role {{role}}",
+    tenantRequestRecovery: "Request tenant authority recovery",
+    tenantRequestRecoveryHelp:
+      "Compare this request with the installation administrator during independent verification.",
+    tenantAuthorityDenied:
+      "The exact approval, current hardware proof or recovery authority could not be verified. Prepare a new request if it expired.",
     tenantEstablish: "Establish a tenant",
     tenantEstablishHelp:
       "Enter the legal entity’s details and the first administrator’s personal identity reference. They must have two eligible hardware security keys enrolled.",
@@ -110,6 +149,49 @@ export const tenantTranslations = {
     tenantChoose: "Choose an option",
   },
   de: {
+    tenantLocked: "Mandantenberechtigungen gesperrt",
+    tenantMembershipReview: "Mitgliedschaft muss geprüft werden",
+    tenantApprovedHardwareSet:
+      "Ein unabhängig bestätigtes Schlüsselpaar ist aktiv.",
+    tenantUnapprovedHardwareSet: "Kein geeignetes Schlüsselpaar ist aktiv.",
+    tenantPrepareSet: "Schlüsselpaar zur Freigabe vorbereiten",
+    tenantPrepareSetHelp:
+      "Wählen Sie genau die zwei physischen Schlüssel aus. Die Freigabeanfrage läuft nach 15 Minuten ab.",
+    tenantFirstHardware: "Erster Hardware-Schlüssel",
+    tenantSecondHardware: "Zweiter Hardware-Schlüssel",
+    tenantIndependenceConfirm:
+      "Ich habe geprüft, dass die Anmeldedaten von zwei physisch unabhängigen Sicherheitsschlüsseln stammen.",
+    tenantInitialHardwareHelp:
+      "Zeigen Sie der Installationsadministration die Anfrage und das genaue Schlüsselpaar bei der unabhängigen Prüfung.",
+    tenantHardwareRecoveryHelp:
+      "Lassen Sie Ihre Identität und das neue physische Schlüsselpaar vor der Wiederherstellung unabhängig prüfen.",
+    tenantReplacementHelp:
+      "Verwenden Sie zuerst den verbleibenden Schlüssel und dann den ausgehenden Schlüssel, um genau dieses Ersatzpaar freizugeben.",
+    tenantVerifyRetainedKey: "Verbleibenden Schlüssel bestätigen",
+    tenantVerifyRetiringKey: "Ausgehenden Schlüssel bestätigen und ersetzen",
+    tenantApproveHardware: "Mandanten-Schlüsselpaar freigeben",
+    tenantApproveHardwareHelp:
+      "Treffen Sie die Person und prüfen Sie ihre Identität und beide physischen Schlüssel unabhängig. Vergleichen Sie die angezeigte Referenz und den Fingerabdruck.",
+    tenantApproveHardwareConfirm:
+      "Ich habe diese Person und die physische Unabhängigkeit dieses Schlüsselpaars unabhängig geprüft.",
+    tenantApproveRecovery:
+      "Wiederherstellung der Mandantenberechtigungen freigeben",
+    tenantApproveRecoveryHelp:
+      "Prüfen Sie die Person, den genauen Mandanten und die vorgeschlagene Administrationsrolle anhand vertrauenswürdiger Unterlagen. Prüfen Sie Änderungen und Entzüge seit der Sicherung.",
+    tenantApproveRecoveryConfirm:
+      "Ich habe diese Identität und ihre aktuelle Berechtigung zur Administration dieses Mandanten unabhängig geprüft.",
+    tenantApprovalRequest: "Freigabereferenz",
+    tenantApprovalFingerprint: "Freigabe-Fingerabdruck",
+    tenantRequestReference: "Anfrage {{id}}",
+    tenantRecoveryReference: "Mandant {{id}}",
+    tenantRecoveryRole:
+      "Vorgeschlagene Rolle für den gesamten Mandanten {{role}}",
+    tenantRequestRecovery:
+      "Wiederherstellung der Mandantenberechtigungen beantragen",
+    tenantRequestRecoveryHelp:
+      "Vergleichen Sie diese Anfrage mit der Installationsadministration bei der unabhängigen Prüfung.",
+    tenantAuthorityDenied:
+      "Die genaue Freigabe, der aktuelle Schlüsselnachweis oder die Wiederherstellungsberechtigung konnte nicht bestätigt werden. Erstellen Sie bei Ablauf eine neue Anfrage.",
     tenantEstablish: "Mandanten einrichten",
     tenantEstablishHelp:
       "Geben Sie die Daten des Rechtsträgers und die persönliche Identitätsreferenz der ersten administrierenden Person ein. Für diese Person müssen zwei geeignete Hardware-Sicherheitsschlüssel registriert sein.",

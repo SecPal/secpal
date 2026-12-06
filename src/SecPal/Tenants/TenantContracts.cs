@@ -54,7 +54,7 @@ internal sealed record TenantEstablishment(TenantProfile Profile, Guid FirstAdmi
 internal sealed record TenantEstablishmentProof(TenantEstablishment Request, JsonElement Assertion);
 internal sealed record TenantReference(Guid Id);
 internal sealed record TenantSelection(Guid MembershipId);
-internal sealed record PersonalTenant(Guid MembershipId, string LegalName, string State, bool Selected);
+internal sealed record PersonalTenant(Guid MembershipId, string LegalName, string State, bool Selected, bool RecoveryAvailable);
 internal sealed record TenantMembership(Guid Id, Guid AccountId, string DisplayName, string State);
 internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);

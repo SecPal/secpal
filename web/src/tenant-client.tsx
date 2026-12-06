@@ -48,6 +48,7 @@ export function TenantFeedback({
 }) {
   const { t } = useTranslation();
   const reasons = {
+    authority_approval: "tenantAuthorityDenied",
     work_endpoint: "tenantDeniedEndpoint",
     membership: "tenantDeniedMembership",
     permission: "tenantDeniedPermission",
@@ -89,6 +90,8 @@ export const permissions = [
 
 export const states = {
   active: "tenantActive",
+  locked: "tenantLocked",
+  review: "tenantMembershipReview",
   suspended: "tenantSuspended",
   revoked: "tenantRevoked",
   expired: "tenantExpired",

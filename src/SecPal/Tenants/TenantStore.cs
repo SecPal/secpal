@@ -16,7 +16,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await using var command = connection.Command("SELECT * FROM secpal.personal_tenants($1, $2, $3)",
             session.Hash, process.Id, settings.Origin);
         return await ReadAsync(command, row => new PersonalTenant(row.GetGuid(0), row.GetString(1), row.GetString(2),
-            row.GetBoolean(3)), cancellationToken);
+            row.GetBoolean(3), row.GetBoolean(4)), cancellationToken);
     }
 
     internal async Task<bool> SelectAsync(ManagedSession session, Guid membershipId, CancellationToken cancellationToken)
@@ -87,7 +87,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
 
         // Serialize authorization and writes for the same tenant. Locks are taken
         // before evaluating permissions, using Read Committed after every wait.
-        await LockAsync(connection, "tenant", tenant.Value.ToByteArray(), cancellationToken);
+        await LockAsync(connection, "tenant", tenant.Value.ToByteArray(bigEndian: true), cancellationToken);
         if (!await SetContextAsync(connection, session, tenant.Value, cancellationToken))
         {
             return Denied("membership");
@@ -158,7 +158,8 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await using var authority = connection.Command("""
             SELECT r.permissions, a.valid_from, a.valid_until
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
-            JOIN secpal.live_user_identity u ON u.account_id = $3 AND u.generation = a.identity_generation
+            JOIN secpal.live_user_identity u ON u.account_id = $3 AND u.authority_epoch = a.identity_epoch AND u.state = 'active'
+            JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (a.tenant_id, a.tenant_epoch)
             WHERE a.tenant_id = $1 AND a.membership_id = $2 AND a.scope_tenant_id = $1 AND a.revoked_at IS NULL
                 AND (a.valid_until IS NULL OR a.valid_until > $4)
             """, tenant, membership, session.AccountId, now);

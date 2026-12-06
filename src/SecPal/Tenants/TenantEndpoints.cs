@@ -28,6 +28,12 @@ internal static class TenantEndpoints
 
         var establishment = Configure(app.MapGroup("/api/identity/tenant-establishment"))
             .RequireAuthorization(IdentityWeb.SetupPolicy);
+        var installationApprovals = ProtectWrites(establishment.MapGroup("/approval"), settings);
+        MapApproval(installationApprovals.MapGroup("/hardware"), "approve-set", installation: true,
+            (hardware, session, request, assertion, token) => hardware.ApproveSetAsync(session, request, true, assertion, token));
+        MapApproval(installationApprovals.MapGroup("/recovery"), "approve-tenant-recovery", installation: true,
+            (hardware, session, request, assertion, token) => hardware.ApproveRecoveryAsync(session, request, assertion, token));
+        MapRecoveryRequest(ProtectWrites(personal.MapGroup("/recovery"), settings));
         MapHardware(establishment.MapGroup("/hardware"), settings, installation: true);
         var provisioning = ProtectWrites(establishment.MapGroup(""), settings);
         provisioning.MapPost("/options", async (HttpContext http, [FromServices] TenantHardware hardware,
@@ -143,6 +149,14 @@ internal static class TenantEndpoints
         }
 
         var writes = ProtectWrites(group.MapGroup(""), settings);
+        writes.MapPost("/set", async (HttpContext http, [FromServices] TenantHardware hardware,
+            TenantHardwareSetSelection selection) => ReadManagedSession(http) is { } session
+            && await hardware.StageSetAsync(session, selection, http.RequestAborted) is { } request
+                ? Results.Ok(request) : TenantStore.Denied("hardware")).Produces<TenantHardwareSetRequest>();
+        MapApproval(writes.MapGroup("/replace/retain"), "verify-replacement-survivor", installation: false,
+            (hardware, session, request, assertion, token) => hardware.VerifyReplacementSurvivorAsync(session, request, assertion, token));
+        MapApproval(writes.MapGroup("/replace"), "approve-replacement", installation: false,
+            (hardware, session, request, assertion, token) => hardware.ApproveSetAsync(session, request, false, assertion, token));
         writes.MapPost("/proof/options", async (HttpContext http, [FromServices] TenantHardware hardware) =>
             ReadManagedSession(http) is { } session
             && await hardware.BeginAsync(session, registration: false, http.RequestAborted) is { } options
@@ -165,4 +179,32 @@ internal static class TenantEndpoints
                 ReadCredential<AuthenticatorAttestationRawResponse>(body), http.RequestAborted)
                 ? Results.NoContent() : Results.UnprocessableEntity()).Produces(StatusCodes.Status204NoContent);
     }
+    private static void MapApproval(RouteGroupBuilder group, string purpose, bool installation,
+        Func<TenantHardware, ManagedSession, TenantAuthorityApproval, AuthenticatorAssertionRawResponse?,
+            CancellationToken, Task<bool>> complete)
+    {
+        group.MapPost("/options", async (HttpContext http, [FromServices] TenantHardware hardware, TenantAuthorityApproval request) =>
+            request.Normalize() is { } normalized && ReadManagedSession(http) is { } session
+            && await hardware.BeginAuthorityAsync(session, purpose, normalized, installation, http.RequestAborted) is { } options
+                ? JsonOptions(options) : TenantStore.Denied("authority_approval")).Produces<JsonElement>();
+        group.MapPost("/verify", async (HttpContext http, [FromServices] TenantHardware hardware, TenantAuthorityApprovalProof proof) =>
+            proof.Request?.Normalize() is { } normalized && ReadManagedSession(http) is { } session
+            && await complete(hardware, session, normalized, ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion),
+                http.RequestAborted) ? Results.NoContent() : TenantStore.Denied("authority_approval"))
+            .Produces(StatusCodes.Status204NoContent);
+    }
+
+    private static void MapRecoveryRequest(RouteGroupBuilder group)
+    {
+        group.MapPost("/options", async (HttpContext http, [FromServices] TenantHardware hardware, TenantRecoveryTarget request) =>
+            request.MembershipId != Guid.Empty && ReadManagedSession(http) is { } session
+            && await hardware.BeginAuthorityAsync(session, "request-tenant-recovery", request, false, http.RequestAborted) is { } options
+                ? JsonOptions(options) : TenantStore.Denied("authority_approval")).Produces<JsonElement>();
+        group.MapPost("/request", async (HttpContext http, [FromServices] TenantHardware hardware, TenantRecoveryProof proof) =>
+            proof.Request is { } request && request.MembershipId != Guid.Empty && ReadManagedSession(http) is { } session
+            && await hardware.RequestRecoveryAsync(session, request, ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion),
+                http.RequestAborted) is { } result ? Results.Ok(result) : TenantStore.Denied("authority_approval"))
+            .Produces<TenantRecoveryRequest>();
+    }
+
 }

@@ -47,9 +47,11 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
     private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false)
     {
         await using var command = connection.Command("""
-            SELECT m.id, m.account_id, u.display_name, m.state
+            SELECT m.id, m.account_id, u.display_name,
+                CASE WHEN m.state = 'active' AND m.tenant_epoch <> t.authority_epoch THEN 'review' ELSE m.state END
             FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
-            WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND u.state = 'active'))
+            JOIN secpal.tenant t ON t.id = m.tenant_id
+            WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND u.state = 'active' AND m.tenant_epoch = t.authority_epoch))
             ORDER BY u.display_name, m.id
             """, tenant, activeOnly);
         return await TenantStore.ReadAsync(command, row => new TenantMembership(row.GetGuid(0), row.GetGuid(1),
@@ -66,8 +68,8 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
         }
 
         await using var command = connection.Command("""
-            INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id)
-            SELECT t.installation_id, t.id, u.account_id FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
+            INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+            SELECT t.installation_id, t.id, u.account_id, t.authority_epoch FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
             WHERE t.id = $1 AND u.account_id = $2 AND u.state = 'active'
             ON CONFLICT DO NOTHING
             """, tenant, target);
@@ -77,7 +79,7 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
     internal async Task<IResult> ChangeMembershipAsync(Guid target, string state)
     {
         var found = await FindMembershipAsync(target);
-        if (found is not { } membership || membership.Account == actor)
+        if (found is not { } membership || membership.Account == actor || (state == "active" && !membership.AccountActive))
         {
             return TargetUnavailable();
         }
@@ -87,9 +89,11 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
             await using var assignments = connection.Command("""
                 SELECT r.permissions, a.valid_from, a.valid_until
                 FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+                JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (a.tenant_id, a.tenant_epoch)
+                JOIN secpal.user_identity u ON u.account_id = $4 AND u.authority_epoch = a.identity_epoch
                 WHERE a.tenant_id = $1 AND a.membership_id = $2 AND a.revoked_at IS NULL
                     AND (a.valid_until IS NULL OR a.valid_until > $3)
-                """, tenant, target, now);
+                """, tenant, target, now, membership.Account);
             var held = await TenantStore.ReadAsync(assignments, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
                 row.IsDBNull(2) ? null : row.GetDateTime(2)), cancellationToken);
             if (held.Any(grant => !MayDelegate(TenantPermission.ManageMemberships, grant.Permissions,
@@ -100,8 +104,11 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
         }
 
         await using var command = connection.Command("""
-            UPDATE secpal.tenant_membership SET state = $3
-            WHERE tenant_id = $1 AND id = $2 AND state <> 'revoked' AND state <> $3
+            UPDATE secpal.tenant_membership m SET state = $3,
+                tenant_epoch = CASE WHEN $3 = 'active' THEN t.authority_epoch ELSE m.tenant_epoch END
+            FROM secpal.tenant t WHERE m.tenant_id = $1 AND t.id = m.tenant_id AND m.id = $2
+                AND m.state <> 'revoked'
+                AND (m.state <> $3 OR ($3 = 'active' AND m.tenant_epoch <> t.authority_epoch))
             """, tenant, target, state);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
@@ -161,11 +168,13 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
             SELECT a.id, a.membership_id, a.role_id, u.display_name, r.name, a.valid_from, a.valid_until,
                 CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked'
                     WHEN a.valid_until <= $2 THEN 'expired'
-                    WHEN a.identity_generation <> u.generation OR m.state <> 'active' OR u.state <> 'active' THEN 'inactive'
+                    WHEN a.identity_epoch <> u.authority_epoch OR a.tenant_epoch <> t.authority_epoch
+                        OR m.tenant_epoch <> t.authority_epoch OR m.state <> 'active' OR u.state <> 'active' THEN 'inactive'
                     WHEN a.valid_from > $2 THEN 'future' ELSE 'active' END
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
             JOIN secpal.user_identity u ON u.account_id = m.account_id
+            JOIN secpal.tenant t ON t.id = a.tenant_id
             WHERE a.tenant_id = $1 ORDER BY a.valid_from DESC, a.id
             """, tenant, now);
         var assignments = await TenantStore.ReadAsync(command, row => new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
@@ -204,9 +213,9 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
 
         await using var insert = connection.Command("""
             INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id,
-                identity_generation, valid_from, valid_until)
-            VALUES ($1, $2, $3, $1, $4, $5, $6)
-            """, tenant, assignment.MembershipId, assignment.RoleId, membership.Generation, from, (object?)until ?? DBNull.Value);
+                identity_epoch, tenant_epoch, valid_from, valid_until)
+            SELECT $1, $2, $3, $1, $4, authority_epoch, $5, $6 FROM secpal.tenant WHERE id = $1
+            """, tenant, assignment.MembershipId, assignment.RoleId, membership.IdentityEpoch, from, (object?)until ?? DBNull.Value);
         return await insert.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
@@ -238,16 +247,18 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
         return await revoke.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
-    private async Task<(Guid Account, Guid Generation, bool Active)?> FindMembershipAsync(Guid membership)
+    private async Task<(Guid Account, Guid IdentityEpoch, bool Active, bool AccountActive)?> FindMembershipAsync(Guid membership)
     {
         await using var command = connection.Command("""
-            SELECT m.account_id, u.generation, m.state = 'active' AND u.state = 'active'
+            SELECT m.account_id, u.authority_epoch, m.state = 'active' AND u.state = 'active' AND m.tenant_epoch = t.authority_epoch,
+                u.state = 'active'
             FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
+            JOIN secpal.tenant t ON t.id = m.tenant_id
             WHERE m.tenant_id = $1 AND m.id = $2
             """, tenant, membership);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         return await row.ReadAsync(cancellationToken)
-            ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2)) : null;
+            ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2), row.GetBoolean(3)) : null;
     }
 
     private bool MayDelegate(TenantPermission required, int permissions, DateTime from, DateTime? until) =>

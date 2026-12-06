@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 9 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 11 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -324,8 +324,15 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
 
-# Exercise the trusted proxy boundary on a fresh process in the isolated restore.
+# Recover one tenant on the isolated restore and verify usable scoped WORK.
 stop_app
+app_dir=$synthetic_dir
+start_app
+SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "tenant authority recovers"
+stop_app
+app_dir=$production_dir
+
+# Exercise the trusted proxy boundary on a fresh process in the isolated restore.
 export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1
 SECPAL_IDENTITY_TRUSTED_PROXY_IP=127.0.0.3 start_app
 browser_test identity.spec.ts --project desktop --grep "trusted proxy preserves"
