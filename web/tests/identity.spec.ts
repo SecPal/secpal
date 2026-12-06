@@ -2144,53 +2144,89 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     );
   const context = `SET LOCAL secpal.tenant = '${tenantA}'; SET LOCAL secpal.session = '${binding[0]}';
     SET LOCAL secpal.process = '${binding[1]}'; SET LOCAL secpal.origin = '${site}';`;
-  const rls = sql(`SET ROLE secpal_runtime;
+  // Send statements separately in one connection so ROLLBACK checks the
+  // transaction-local settings without rolling back SET ROLE itself.
+  const isolation = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT current_user;
     SELECT count(*) FROM secpal.tenant;
-    BEGIN; SET LOCAL secpal.tenant = 'invalid'; SELECT count(*) FROM secpal.tenant; ROLLBACK;
-    BEGIN; ${context}
+    BEGIN;
+    ${context}
+    SET LOCAL secpal.tenant = 'invalid';
+    SELECT count(*) FROM secpal.tenant;
+    SET LOCAL secpal.tenant = '${tenantB}';
+    SELECT count(*) FROM secpal.tenant;
+    ROLLBACK;
+    BEGIN;
+    ${context}
     SELECT count(*) FROM secpal.tenant;
     SELECT count(*) FROM secpal.tenant WHERE id = '${tenantB}';
     SELECT count(*) FROM secpal.tenant_membership;
-    SAVEPOINT operation;
     UPDATE secpal.tenant SET trading_name = 'Blocked' WHERE id = '${tenantB}' RETURNING id;
-    ROLLBACK TO operation;
+    SAVEPOINT invalid_assignment;
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from)
+        VALUES ('${tenantA}', '${aOnly}', '${editor}', '${tenantA}', gen_random_uuid(), now());
+    ROLLBACK TO invalid_assignment;
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from)
+        VALUES ('${tenantA}', '${aOnly}', '${reader}', '${tenantB}', gen_random_uuid(), now());
     ROLLBACK;
-    SELECT count(*) FROM secpal.tenant;`);
-  expect(rls.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
+    SELECT current_user;
+    SELECT count(*) FROM secpal.tenant;
+  `,
+  );
+  expect(isolation.status, isolation.stderr).toBe(0);
+  expect(isolation.stderr).toContain("violates foreign key constraint");
+  expect(isolation.stderr).toContain("violates check constraint");
+  expect(isolation.stdout.trim().split("\n")).toEqual([
+    "secpal_runtime",
+    "0",
     "0",
     "0",
     "1",
     "0",
     "3",
+    "secpal_runtime",
     "0",
   ]);
 
-  const invalidFk = run(process.env.SECPAL_TEST_ENGINE!, [
-    "exec",
-    process.env.SECPAL_TEST_DB!,
-    "psql",
-    "-X",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-U",
-    "postgres",
-    "-d",
-    "secpal",
-    "-c",
-    `BEGIN; SET ROLE secpal_runtime; ${context}
-     INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from)
-     VALUES ('${tenantA}', '${aOnly}', '${editor}', '${tenantA}', gen_random_uuid(), now()); COMMIT;`,
-  ]);
-  expect(invalidFk.status).not.toBe(0);
-  expect(invalidFk.stderr).toContain("violates foreign key constraint");
+  await post(leadA.request, `${workA}/roles`, {
+    name: "Time-limited delegate",
+    permissions: 17,
+  });
+  const limited = await role(leadA, workA, "Time-limited delegate");
+  const twoMinutes = new Date(Date.now() + 120000).toISOString();
+  const fiveMinutes = new Date(Date.now() + 300000).toISOString();
+  await assign(leadA, workA, dualA, limited, 204, undefined, twoMinutes);
+  await select(dual, dualA);
+  await assign(dual, workDualA, aOnly, reader, 403);
+  await assign(dual, workDualA, aOnly, reader, 403, undefined, fiveMinutes);
+  await assign(dual, workDualA, aOnly, reader, 204, undefined, twoMinutes);
+  await select(dual, dualB);
 
   const directory = await read<{
     assignments: { id: string; membershipId: string; roleId: string }[];
   }>(leadA.request, `${workA}/assignments`);
-  const grant = directory.assignments.find(
-    ({ membershipId, roleId }) => membershipId === dualA && roleId === manager,
-  )!;
-  await post(leadA.request, `${workA}/assignments/${grant.id}/revoke`);
+  const revoked = directory.assignments.filter(
+    ({ membershipId, roleId }) =>
+      membershipId === dualA && [manager, limited].includes(roleId),
+  );
+  expect(revoked).toHaveLength(2);
+  for (const grant of revoked)
+    await post(leadA.request, `${workA}/assignments/${grant.id}/revoke`);
   await select(dual, dualA);
   expect((await effective(dual, workDualA)).permissions).toBe(1);
   await select(dual, dualB);
@@ -2217,6 +2253,18 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   await read(dual.request, `${workDualA}/effective`, 403);
   await select(dual, dualB);
   expect((await effective(dual, workDualB)).permissions).toBe(2);
+
+  sql(`UPDATE secpal.identity_credential SET revoked_at = now() WHERE id = (
+    SELECT id FROM secpal.tenant_hardware_credential WHERE account_id = '${leadB.id}' LIMIT 1)`);
+  expect(await effective(leadB, workB)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  await read(leadB.request, `${workB}/roles`, 403);
+  expect((await memberships(leadB))[0]).toMatchObject({
+    state: "active",
+    selected: true,
+  });
 
   for (const user of [leadA, leadB, userA, userB, dual])
     await user.context.close();

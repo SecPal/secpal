@@ -149,6 +149,10 @@ for sql in \
   'SET ROLE secpal_fido_updater; UPDATE secpal.fido_metadata SET serial = 1' \
   'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
+  'SET ROLE secpal_runtime; SELECT * FROM secpal.tenant_selection' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.tenant_continuity VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; SELECT * FROM secpal.tenant' \
+  'SET ROLE secpal_backup; UPDATE secpal.tenant_role SET permissions = 31' \
   'INSERT INTO secpal.installation (singleton) VALUES (false)' \
   "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now(), decode('00','hex'))"; do
   if pg -c "$sql" >"$scratch/rejected" 2>&1; then
@@ -200,9 +204,13 @@ browser_test identity.spec.ts --project desktop --grep "ordinary account lifecyc
 production_dir=$app_dir
 stop_app
 app_dir=$synthetic_dir
+# Force sequential requests from different callers to reuse the same connector.
+sed 's/$/;Maximum Pool Size=1/' "$scratch/runtime" > "$scratch/tenant-runtime"
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/tenant-runtime"
 start_app
 browser_test identity.spec.ts --project desktop --grep "tenant WORK isolates"
 stop_app
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
@@ -213,6 +221,8 @@ grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 # Back up active identity and exclude every transient authorization and session.
 source_credentials=$(pg -Atc 'SELECT count(*) FROM secpal.identity_credential')
 source_generation=$(pg -Atc 'SELECT generation FROM secpal.installation_identity_authority')
+source_revocations=$(pg -Atc 'SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL')
+[[ $source_revocations -ge 2 ]]
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
   pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
   --enable-row-security --no-unlogged-table-data > "$scratch/backup.dump"
@@ -239,7 +249,7 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL),
   (SELECT count(*) FROM secpal.tenant_continuity),
   (SELECT count(*) FROM secpal.tenant_selection),
-  (SELECT count(*) FROM secpal.tenant_hardware_proof)") == '2|2|0|0|0' ]]
+  (SELECT count(*) FROM secpal.tenant_hardware_proof)") == "2|$source_revocations|0|0|0" ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
