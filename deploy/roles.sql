@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 \set ON_ERROR_STOP on
 BEGIN;
 REVOKE ALL ON DATABASE secpal FROM PUBLIC;

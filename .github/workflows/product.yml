@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 name: SecPal product
 
 on:
@@ -47,6 +50,8 @@ jobs:
           npm --prefix web run typecheck
           npm --prefix web run build
           dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
+      - name: Check REUSE compliance
+        run: pipx run --spec 'reuse==6.3.0' reuse lint
       - name: Check runtime dependency licenses
         run: scripts/check-licenses artifacts/app/SecPal.deps.json
       - name: Test with PostgreSQL and Chromium

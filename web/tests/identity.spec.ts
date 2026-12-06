@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";

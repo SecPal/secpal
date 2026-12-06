@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 ALTER TABLE secpal.installation_identity_authority
     ADD COLUMN generation uuid NOT NULL DEFAULT gen_random_uuid(),
     ADD UNIQUE (installation_id, account_id);

@@ -1,4 +1,13 @@
+<!--
+SPDX-FileCopyrightText: NOASSERTION
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # SecPal development
+
+## Source licensing
+
+- Keep every covered file compliant with the [REUSE specification](https://reuse.software/spec/). Use SPDX headers where supported, `REUSE.toml` for generated or uncommentable files, and preserve third-party terms and attribution. Run `reuse lint` with the version pinned in Product verification.
 
 ## Git signatures and integration
 

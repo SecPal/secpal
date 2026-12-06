@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE secpal.fido_metadata (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     serial integer CHECK (serial > 0),

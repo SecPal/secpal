@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;

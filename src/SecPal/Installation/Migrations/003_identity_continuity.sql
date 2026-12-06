@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 -- An identity snapshot is historical. A logical restore has no live identity authority.
 CREATE UNLOGGED TABLE secpal.installation_identity_continuity (
     installation_id uuid PRIMARY KEY REFERENCES secpal.installation (id),

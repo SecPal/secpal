@@ -1,0 +1,21 @@
+version = 1
+
+# These files use formats without portable comments or are overwritten on regeneration.
+[[annotations]]
+path = [
+  ".node-version",
+  "global.json",
+  "src/SecPal/packages.lock.json",
+  "web/package.json",
+  "web/package-lock.json",
+  "web/src/api.schema.d.ts",
+  "web/tsconfig.json",
+]
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Public X.509 certificate issued by GlobalSign nv-sa. Keep the PEM intact.
+[[annotations]]
+path = "src/SecPal/Identity/GlobalSignRootR46.pem"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "LicenseRef-GlobalSign-Certificate-Redistribution"
