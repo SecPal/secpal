@@ -3067,8 +3067,8 @@ test("personnel WORK enforces scoped organization, employment and published pers
   await expect(
     b.getByRole("heading", { name: "Beschäftigungsverlauf" }),
   ).toBeVisible();
-  for (const mode of ["dark", "light", "system"]) {
-    await b.getByLabel("Darstellung").selectOption(mode);
+  for (const mode of ["dark", "light", "auto"]) {
+    await b.getByLabel("Darstellung").selectOption(mode, { timeout: 5000 });
     expect(
       await b.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(360);
