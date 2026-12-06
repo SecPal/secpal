@@ -20,7 +20,8 @@ npm --prefix web run typecheck
 npm --prefix web run build
 dotnet publish src/SecPal --no-restore -o artifacts/app
 (cd web && npx --no-install playwright install --with-deps chromium)
-scripts/integration-test artifacts/app
+dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+scripts/integration-test artifacts/app artifacts/synthetic
 ```
 
 OpenAPI 3.1 is generated at build time. After changing an endpoint, regenerate and commit `web/src/api.schema.d.ts`. Check formatting with `dotnet format src/SecPal/SecPal.csproj --no-restore --verify-no-changes` and `npm --prefix web run format`.

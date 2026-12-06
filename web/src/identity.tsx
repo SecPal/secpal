@@ -223,6 +223,9 @@ export function Administration() {
         <Anchor component={Link} to="/administration/users">
           {t("userAdministration")}
         </Anchor>
+        <Anchor component={Link} to="/administration/tenants">
+          {t("tenantEstablish")}
+        </Anchor>
         <Button
           onClick={() => signOut.mutate()}
           loading={signOut.isPending}

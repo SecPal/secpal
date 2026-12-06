@@ -1,0 +1,627 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import {
+  Anchor,
+  Button,
+  Checkbox,
+  Fieldset,
+  Group,
+  List,
+  Modal,
+  NativeSelect,
+  Paper,
+  SimpleGrid,
+  Stack,
+  Tabs,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { Link, useParams } from "react-router";
+import type { components } from "./api.schema";
+import {
+  readTenantProfile,
+  TenantProfileFields,
+  useTenantProof,
+} from "./tenant-account";
+import {
+  permissions,
+  states,
+  tenantDate,
+  TenantFeedback,
+  useTenantQuery,
+  useTenantWrite,
+} from "./tenant-client";
+import styles from "./tenants.module.css";
+
+type Schema = components["schemas"];
+
+function PermissionList({ mask }: { mask: number }) {
+  const { t } = useTranslation();
+  return (
+    <List>
+      {permissions
+        .filter(([value]) => Boolean(value & mask))
+        .map(([value, name]) => (
+          <List.Item key={value}>{t(name)}</List.Item>
+        ))}
+    </List>
+  );
+}
+
+function ConfirmAction({
+  label,
+  detail,
+  onConfirm,
+  disabled,
+}: {
+  label: string;
+  detail: string;
+  onConfirm: () => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        color="red"
+        variant="subtle"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {label}
+      </Button>
+      <Modal
+        opened={open}
+        onClose={() => setOpen(false)}
+        title={label}
+        centered
+      >
+        <Stack className={styles.actions}>
+          <Text>{detail}</Text>
+          <Group>
+            <Button
+              data-autofocus
+              variant="default"
+              onClick={() => setOpen(false)}
+            >
+              {t("tenantCancel")}
+            </Button>
+            <Button
+              color="red"
+              onClick={() => {
+                setOpen(false);
+                onConfirm();
+              }}
+            >
+              {t("tenantConfirm")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}
+
+function Panel({
+  permission,
+  writable,
+  path,
+}: {
+  permission: number;
+  writable: boolean;
+  path: string;
+}) {
+  const { t } = useTranslation();
+  const profile = useTenantQuery<Schema["TenantProfile"]>(
+    path,
+    Boolean(permission & 1),
+  );
+  const save = useTenantWrite();
+  const allowEdit = Boolean(permission & 2) && writable;
+  return (
+    <Stack gap="md">
+      <Title order={2} size="h3">
+        {t("tenantProfile")}
+      </Title>
+      <TenantFeedback
+        error={profile.error ?? save.error}
+        saved={save.isSuccess}
+      />
+      {profile.isFetching && !profile.data && (
+        <Text role="status">{t("loading")}</Text>
+      )}
+      {allowEdit && (!(permission & 1) || profile.isSuccess) ? (
+        <Stack
+          component="form"
+          key={JSON.stringify(profile.data)}
+          onSubmit={(event: FormEvent<HTMLElement>) => {
+            event.preventDefault();
+            save.mutate({
+              path,
+              value: readTenantProfile(
+                new FormData(event.currentTarget as HTMLFormElement),
+              ),
+            });
+          }}
+        >
+          <TenantProfileFields profile={profile.data} />
+          <Button type="submit" w="fit-content" loading={save.isPending}>
+            {t("tenantSave")}
+          </Button>
+        </Stack>
+      ) : (
+        profile.isSuccess && (
+          <TenantProfileFields profile={profile.data} readOnly />
+        )
+      )}
+    </Stack>
+  );
+}
+
+function Memberships({ path, mine }: { path: string; mine: string }) {
+  const { t } = useTranslation();
+  const members = useTenantQuery<Schema["TenantMembership"][]>(path);
+  const change = useTenantWrite();
+  function add(event: FormEvent<HTMLElement>) {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    change.mutate(
+      { path, value: { accountId: new FormData(form).get("accountId") } },
+      {
+        onSuccess: () => form.reset(),
+      },
+    );
+  }
+  return (
+    <Stack>
+      <Title order={2} size="h3">
+        {t("tenantMemberships")}
+      </Title>
+      <TenantFeedback
+        error={members.error ?? change.error}
+        saved={change.isSuccess}
+      />
+      {members.isPending && <Text role="status">{t("loading")}</Text>}
+      {members.isSuccess && (
+        <>
+          <Paper withBorder p="md">
+            <Stack component="form" onSubmit={add}>
+              <Text>{t("tenantMemberHelp")}</Text>
+              <TextInput
+                name="accountId"
+                label={t("tenantAccountRef")}
+                maxLength={36}
+                required
+                autoComplete="off"
+              />
+              <Button type="submit" w="fit-content" loading={change.isPending}>
+                {t("tenantAddMember")}
+              </Button>
+            </Stack>
+          </Paper>
+          {members.data.length === 0 && <Text>{t("tenantEmptyMembers")}</Text>}
+          {members.data.map((member) => {
+            const update = (state: string) =>
+              change.mutate({ path: `${path}/${member.id}`, value: { state } });
+            return (
+              <Paper withBorder p="md" key={member.id}>
+                <Stack gap="xs">
+                  <Title order={3} size="h4">
+                    {member.displayName}
+                  </Title>
+                  <Text size="sm">
+                    {t("userIdentityReference", { id: member.accountId })}
+                  </Text>
+                  <Text>{t(states[member.state as keyof typeof states])}</Text>
+                  {member.state !== "revoked" && member.id !== mine && (
+                    <Group>
+                      {member.state === "active" ? (
+                        <ConfirmAction
+                          label={t("tenantSuspend")}
+                          detail={t("tenantConfirmMembership")}
+                          disabled={change.isPending}
+                          onConfirm={() => update("suspended")}
+                        />
+                      ) : (
+                        <Button
+                          variant="light"
+                          disabled={change.isPending}
+                          onClick={() => update("active")}
+                        >
+                          {t("tenantReactivate")}
+                        </Button>
+                      )}
+                      <ConfirmAction
+                        label={t("tenantRevoke")}
+                        detail={t("tenantConfirmMembership")}
+                        disabled={change.isPending}
+                        onConfirm={() => update("revoked")}
+                      />
+                    </Group>
+                  )}
+                </Stack>
+              </Paper>
+            );
+          })}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+function Roles({ path }: { path: string }) {
+  const { t } = useTranslation();
+  const roles = useTenantQuery<Schema["TenantRole"][]>(path);
+  const change = useTenantWrite();
+  function define(event: FormEvent<HTMLElement>) {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const values = new FormData(form);
+    const mask = values
+      .getAll("permission")
+      .reduce((result, value) => result | Number(value), 0);
+    change.mutate(
+      { path, value: { name: values.get("name"), permissions: mask } },
+      { onSuccess: () => form.reset() },
+    );
+  }
+  return (
+    <Stack>
+      <Title order={2} size="h3">
+        {t("tenantRoles")}
+      </Title>
+      <TenantFeedback
+        error={roles.error ?? change.error}
+        saved={change.isSuccess}
+      />
+      {roles.isPending && <Text role="status">{t("loading")}</Text>}
+      {roles.isSuccess && (
+        <>
+          <Paper withBorder p="md">
+            <Stack component="form" onSubmit={define}>
+              <Text>{t("tenantRoleHelp")}</Text>
+              <TextInput
+                label={t("tenantRoleName")}
+                name="name"
+                required
+                maxLength={80}
+              />
+              <Fieldset legend={t("tenantRolePermissions")}>
+                <Stack gap="xs">
+                  {permissions.map(([value, label]) => (
+                    <Checkbox
+                      name="permission"
+                      value={value}
+                      label={t(label)}
+                      key={value}
+                    />
+                  ))}
+                </Stack>
+              </Fieldset>
+              <Button type="submit" w="fit-content" loading={change.isPending}>
+                {t("tenantDefineRole")}
+              </Button>
+            </Stack>
+          </Paper>
+          {roles.data.length === 0 && <Text>{t("tenantEmptyRoles")}</Text>}
+          {roles.data.map((role) => (
+            <Paper withBorder p="md" key={role.id}>
+              <Stack>
+                <Title order={3} size="h4">
+                  {role.name}
+                </Title>
+                <PermissionList mask={Number(role.permissions)} />
+                <Group
+                  component="form"
+                  align="flex-end"
+                  key={role.name}
+                  onSubmit={(event: FormEvent<HTMLElement>) => {
+                    event.preventDefault();
+                    change.mutate({
+                      path: `${path}/${role.id}`,
+                      value: {
+                        name: new FormData(
+                          event.currentTarget as HTMLFormElement,
+                        ).get("name"),
+                      },
+                    });
+                  }}
+                >
+                  <TextInput
+                    label={t("tenantRoleName")}
+                    name="name"
+                    required
+                    defaultValue={role.name}
+                    maxLength={80}
+                  />
+                  <Button
+                    type="submit"
+                    variant="light"
+                    disabled={change.isPending}
+                  >
+                    {t("tenantRenameRole")}
+                  </Button>
+                </Group>
+              </Stack>
+            </Paper>
+          ))}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+function Assignments({ path, mine }: { path: string; mine: string }) {
+  const { t, i18n } = useTranslation();
+  const directory = useTenantQuery<Schema["TenantAssignmentDirectory"]>(
+    path,
+    true,
+    20000,
+  );
+  const change = useTenantWrite();
+  function assign(event: FormEvent<HTMLElement>) {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const fields = new FormData(form);
+    const date = (key: string) => {
+      const value = fields.get(key);
+      return value ? new Date(String(value)).toISOString() : null;
+    };
+    change.mutate(
+      {
+        path,
+        value: {
+          membershipId: fields.get("membershipId"),
+          roleId: fields.get("roleId"),
+          validFrom: date("validFrom"),
+          validUntil: date("validUntil"),
+        },
+      },
+      { onSuccess: () => form.reset() },
+    );
+  }
+  return (
+    <Stack>
+      <Title order={2} size="h3">
+        {t("tenantAssignments")}
+      </Title>
+      <TenantFeedback
+        error={directory.error ?? change.error}
+        saved={change.isSuccess}
+      />
+      {directory.isPending && <Text role="status">{t("loading")}</Text>}
+      {directory.isSuccess && (
+        <>
+          <Paper withBorder p="md">
+            <Stack component="form" onSubmit={assign}>
+              <SimpleGrid cols={{ base: 1, xs: 2 }}>
+                <NativeSelect
+                  label={t("tenantAssignmentMember")}
+                  name="membershipId"
+                  required
+                  data={[
+                    { value: "", label: t("tenantChoose") },
+                    ...directory.data.memberships
+                      .filter(({ id }) => id !== mine)
+                      .map(({ id, displayName, accountId }) => ({
+                        value: id,
+                        label: `${displayName} (${accountId})`,
+                      })),
+                  ]}
+                />
+                <NativeSelect
+                  label={t("tenantAssignmentRole")}
+                  name="roleId"
+                  required
+                  data={[
+                    { value: "", label: t("tenantChoose") },
+                    ...directory.data.roles.map(({ id, name }) => ({
+                      value: id,
+                      label: name,
+                    })),
+                  ]}
+                />
+                <TextInput
+                  type="datetime-local"
+                  name="validFrom"
+                  label={t("tenantStart")}
+                />
+                <TextInput
+                  type="datetime-local"
+                  name="validUntil"
+                  label={t("tenantEnd")}
+                />
+              </SimpleGrid>
+              <Text size="sm">{t("tenantIntervalHelp")}</Text>
+              <Text>
+                <span className={styles.scope}>{t("tenantScope")}</span> ·{" "}
+                {t("tenantWide")}
+              </Text>
+              <Button type="submit" w="fit-content" loading={change.isPending}>
+                {t("tenantAssign")}
+              </Button>
+            </Stack>
+          </Paper>
+          {directory.data.assignments.length === 0 && (
+            <Text>{t("tenantEmptyAssignments")}</Text>
+          )}
+          {directory.data.assignments.map((grant) => (
+            <Paper key={grant.id} withBorder p="md">
+              <Stack gap="xs" align="flex-start">
+                <Title order={3} size="h4">
+                  {grant.membershipName}
+                </Title>
+                <Text>
+                  {grant.roleName} · {t("tenantWide")} ·{" "}
+                  {t(states[grant.status as keyof typeof states])}
+                </Text>
+                <Text size="sm">
+                  {t("tenantStartLabel", {
+                    time: tenantDate(grant.validFrom, i18n.language),
+                  })}
+                </Text>
+                <Text size="sm">
+                  {grant.validUntil
+                    ? t("tenantEndLabel", {
+                        time: tenantDate(grant.validUntil, i18n.language),
+                      })
+                    : t("tenantNoExpiry")}
+                </Text>
+                {grant.membershipId !== mine &&
+                  ["active", "future", "inactive"].includes(grant.status) && (
+                    <ConfirmAction
+                      label={t("tenantRevokeAssignment")}
+                      detail={t("tenantConfirmAssignment")}
+                      disabled={change.isPending}
+                      onConfirm={() =>
+                        change.mutate({ path: `${path}/${grant.id}/revoke` })
+                      }
+                    />
+                  )}
+              </Stack>
+            </Paper>
+          ))}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+export function TenantWorkArea() {
+  const { t, i18n } = useTranslation();
+  const { membershipId } = useParams();
+  const id = membershipId ?? "";
+  const path = `/api/work/tenants/${encodeURIComponent(id)}`;
+  const access = useTenantQuery<Schema["EffectiveTenantPermission"]>(
+    `${path}/effective`,
+    Boolean(id),
+    15000,
+  );
+  const personal = useTenantQuery<Schema["PersonalTenant"][]>(
+    "/api/identity/tenants",
+    access.isSuccess,
+  );
+  const proof = useTenantProof();
+  const [tab, setTab] = useState<string | null>("effective");
+  const effective = access.isSuccess ? access.data : undefined;
+  const mask = Number(effective?.permissions ?? 0);
+  const panels: { key: string; label: string; content: ReactNode }[] = [
+    {
+      key: "effective",
+      label: "tenantEffective",
+      content: (
+        <Stack>
+          <Title order={2} size="h3">
+            {t("tenantEffective")}
+          </Title>
+          {mask === 0 ? (
+            <Text>{t("tenantNoPermissions")}</Text>
+          ) : (
+            <PermissionList mask={mask} />
+          )}
+          {effective?.nextChange && (
+            <Text>
+              {t("tenantNextChange", {
+                time: tenantDate(effective.nextChange, i18n.language),
+              })}
+            </Text>
+          )}
+        </Stack>
+      ),
+    },
+  ];
+  if (mask & 3)
+    panels.push({
+      key: "profile",
+      label: "tenantProfile",
+      content: (
+        <Panel
+          path={`${path}/profile`}
+          permission={mask}
+          writable={Boolean(effective?.hardwareVerified)}
+        />
+      ),
+    });
+  if (effective?.hardwareVerified) {
+    if (mask & 4)
+      panels.push({
+        key: "memberships",
+        label: "tenantMemberships",
+        content: <Memberships path={`${path}/memberships`} mine={id} />,
+      });
+    if (mask & 8)
+      panels.push({
+        key: "roles",
+        label: "tenantRoles",
+        content: <Roles path={`${path}/roles`} />,
+      });
+    if (mask & 16)
+      panels.push({
+        key: "assignments",
+        label: "tenantAssignments",
+        content: <Assignments path={`${path}/assignments`} mine={id} />,
+      });
+  }
+  const selectedTab = panels.some(({ key }) => key === tab) ? tab : "effective";
+  const name = personal.isSuccess
+    ? personal.data.find((entry) => entry.membershipId === id && entry.selected)
+        ?.legalName
+    : undefined;
+  return (
+    <Stack gap="lg" className={styles.actions} key={id}>
+      <Anchor component={Link} to="/account/tenants">
+        {t("tenantSwitch")}
+      </Anchor>
+      <Title order={1}>{t("tenantWork")}</Title>
+      {name && (
+        <Text size="lg" fw={600}>
+          {name}
+        </Text>
+      )}
+      <TenantFeedback error={access.error ?? proof.error} />
+      {access.isPending && <Text role="status">{t("loading")}</Text>}
+      {effective && (
+        <>
+          {Boolean(mask & 30) && !effective.hardwareVerified && (
+            <Paper withBorder p="md">
+              <Stack align="flex-start">
+                <Text>{t("tenantHardwareRequired")}</Text>
+                <Group>
+                  <Button
+                    variant="light"
+                    onClick={() => proof.mutate()}
+                    loading={proof.isPending}
+                  >
+                    {t("tenantHardwareProve")}
+                  </Button>
+                  <Anchor component={Link} to="/account/tenants/security">
+                    {t("tenantHardware")}
+                  </Anchor>
+                </Group>
+              </Stack>
+            </Paper>
+          )}
+          <Tabs value={selectedTab} onChange={setTab} keepMounted={false}>
+            <Tabs.List className={styles.tabs}>
+              {panels.map(({ key, label }) => (
+                <Tabs.Tab key={key} value={key}>
+                  {t(label)}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+            {panels.map(({ key, content }) => (
+              <Tabs.Panel key={key} value={key} pt="lg">
+                {content}
+              </Tabs.Panel>
+            ))}
+          </Tabs>
+        </>
+      )}
+    </Stack>
+  );
+}

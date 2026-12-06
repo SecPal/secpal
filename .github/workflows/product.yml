@@ -59,7 +59,8 @@ jobs:
           cd web
           npx --no-install playwright install --with-deps chromium
           cd ..
-          scripts/integration-test artifacts/app
+          dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+          scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference

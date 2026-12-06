@@ -7,7 +7,7 @@ using Npgsql;
 
 namespace SecPal.Identity;
 
-internal sealed record UserPasskey(Guid Reference, string? Label, DateTime RegisteredAt, bool SyncEligible, bool Current);
+internal sealed record UserPasskey(Guid Reference, string? Label, DateTime RegisteredAt, bool SyncEligible, bool Current, bool Hardware);
 internal sealed record PersonalAccount(Guid AccountId, string DisplayName, UserPasskey[] Passkeys);
 internal sealed record UserEnrollmentSummary(Guid RequestId, string Purpose, DateTime ExpiresAt, bool Ready);
 internal sealed record UserIdentitySummary(Guid AccountId, string DisplayName, string State, bool HasPasskey,
@@ -42,7 +42,7 @@ internal sealed class UserAccountStore(NpgsqlDataSource dataSource, IdentitySett
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.Command("""
-            SELECT s.display_name, c.reference, c.label, c.attested_at, c.backup_eligible, c.id = s.credential_id
+            SELECT s.display_name, c.reference, c.label, c.attested_at, c.backup_eligible, c.id = s.credential_id, c.aaguid IS NOT NULL
             FROM secpal.live_user_session s JOIN secpal.identity_credential c ON c.account_id = s.account_id
             WHERE s.hash = $1 AND s.account_id = $2 AND s.process_id = $3 AND s.origin = $4 AND c.revoked_at IS NULL
             ORDER BY c.attested_at, c.reference
@@ -54,7 +54,7 @@ internal sealed class UserAccountStore(NpgsqlDataSource dataSource, IdentitySett
         {
             name = rows.GetString(0);
             credentials.Add(new(rows.GetGuid(1), rows.IsDBNull(2) ? null : rows.GetString(2),
-                rows.GetDateTime(3), rows.GetBoolean(4), rows.GetBoolean(5)));
+                rows.GetDateTime(3), rows.GetBoolean(4), rows.GetBoolean(5), rows.GetBoolean(6)));
         }
 
         return name is null ? null : new PersonalAccount(session.AccountId, name, credentials.ToArray());
@@ -72,7 +72,7 @@ internal sealed class UserAccountStore(NpgsqlDataSource dataSource, IdentitySett
 
         await using var command = connection.Command("""
             SELECT u.account_id, u.display_name, u.state, EXISTS (SELECT 1 FROM secpal.identity_credential
-                WHERE account_id = u.account_id AND revoked_at IS NULL),
+                WHERE account_id = u.account_id AND revoked_at IS NULL AND aaguid IS NULL),
                 r.id, r.purpose, r.expires_at, r.approval IS NOT NULL
             FROM secpal.live_user_identity u
             LEFT JOIN secpal.live_user_enrollment r ON r.account_id = u.account_id AND r.purpose <> 'add' AND r.completed_at IS NULL

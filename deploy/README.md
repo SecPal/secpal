@@ -36,14 +36,14 @@ GitHub's signed certificate carries the source and signer identities. Workflow-p
 
 ## Backup and recovery
 
-Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `--schema=secpal --format=custom`. Use a separate Podman secret as `PGPASSFILE` with mode 0400. Send the binary dump to the existing protected backup destination and record successful completion there. For example, with `pg_image` set to the pinned PostgreSQL image in the Quadlet:
+Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `--schema=secpal --format=custom --enable-row-security`. Use a separate Podman secret as `PGPASSFILE` with mode 0400. Send the binary dump to the existing protected backup destination and record successful completion there. For example, with `pg_image` set to the pinned PostgreSQL image in the Quadlet:
 
 ```sh
 umask 077
 podman run --rm --network systemd-secpal --user 70:70 \
   --secret secpal-backup,target=pgpass,uid=70,mode=0400 \
   --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_dump "$pg_image" \
-  -h db -U secpal_backup -d secpal --schema=secpal --format=custom --no-unlogged-table-data > secpal.dump
+  -h db -U secpal_backup -d secpal --schema=secpal --format=custom --enable-row-security --no-unlogged-table-data > secpal.dump
 ```
 
 A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh database on an isolated network. For this example the fresh database has hostname `db` on `secpal-recovery`. Create a temporary `secpal-recovery-pgpass` Podman secret in libpq password file format for the migration role on that database.
@@ -149,3 +149,38 @@ Use the dedicated protected preview with disposable test identities. Use the exi
 3. Stage recovery using a new passkey and confirm it cannot sign in while pending. Verify the exact fingerprint and approve. Confirm the old passkey and existing sessions are rejected and the replacement can sign in. Suspend and reactivate the account while checking the second identity remains signed in. Record screen sizes and test the German and English flows.
 
 Use automated Chromium and PostgreSQL evidence for server-side rejection cases and transaction rollback. Prior physical qualification covers the unchanged administrator hardware requirements and privileged local approval.
+
+## Tenant access
+
+Establish a tenant in **Installation administration** after verifying the person who will administer the legal entity. Obtain their personal identity reference and confirm their two qualified keys are registered. Establishment requires a fresh installation hardware assertion and explicitly binds the first tenant assignment to that personal identity. Installation administrators have no implied tenant assignment.
+
+In **My tenants**, people can view their memberships and select an active one. Business operations use the selected tenant in the WORK area. The reference build denies WORK until a qualified endpoint authority is available. The independently provisioned `tenants.product.preview.secpal.dev` may run the separate `-p:SecPalSyntheticWork=Preview` artifact for synthetic identities only. Keep the synthetic artifact and data out of reference deployment. The test artifact accepts loopback HTTPS only.
+
+### Personal hardware for privileged tenant work
+
+Registration uses a current signed snapshot from the existing FIDO updater. The web service verifies the cached signature and digest offline. The updater performs network revocation checks. Registered keys are candidates until the exact set is approved.
+
+- **Initial approval.** The person stages two keys in **Hardware security keys**. Independently verify the person's identity and observe that the selected credentials are on two physically independent keys. Compare the request reference and complete fingerprint with the person's screen. In **Installation administration**, select **Approve a tenant hardware pair** and confirm the exact pair with a fresh installation hardware assertion.
+- **Routine replacement.** While both approved keys are available and eligible, the person registers the incoming key and prepares the exact pair containing the retained and incoming keys. Verify their physical independence. Prove the retained key first, then the outgoing key. Approval retires the outgoing credential and invalidates earlier hardware proofs. The ordinary passkey and tenant grants remain usable with fresh proof.
+- **Loss of hardware authority.** If a previous key is lost, revoke it in the personal account when appropriate. Have the installation administrator independently verify the identity and the proposed physical pair, then approve the recovery request using the initial approval procedure. The ordinary account can still be used for personal sign-in. A registered candidate or a synchronized passkey alone cannot restore the pair.
+
+### Session and business authority
+
+Ordinary passkey revocation closes sessions and their hardware proofs while preserving tenant memberships and grants. Account suspension denies sign-in and use of grants. Explicit reactivation after a suspension permits still-valid authority. Full personal identity recovery closes sessions, revokes previous authenticators and makes the older business grants ineligible. A tenant administrator must verify authority and assign fresh grants.
+
+Tenant membership suspension ends current and future assignments. Reactivation starts with an empty set of grants. For tenant-wide delegation, one currently active assignment must cover the proposed role's permissions and full time window. Use a new role and explicit replacements to change a role's permission set.
+
+### Recover tenant authority after restore
+
+The protected logical dump retains tenant profiles, roles, memberships and assignment history, including revocations. It excludes tenant continuity, selected sessions, pending approvals and hardware proof. Historical access is locked after logical restore, loss of transient PostgreSQL continuity or upgrade from the earlier tenant review build.
+
+1. Complete installation identity recovery when required. Use the existing personal identity recovery and reactivation process for the verified recipient. Complete approval of their hardware pair if required.
+2. Establish that the person may currently administer the exact legal entity. Use records independent of the backup and reconcile authority changes and revocations since it was captured. The person opens **My tenants** and requests recovery from their existing locked membership with fresh hardware verification.
+3. Compare the full displayed fingerprint, request reference, tenant reference and proposed tenant-wide administrator role in the verified interaction. In **Installation administration**, use **Approve tenant authority recovery** with a fresh installation hardware assertion.
+4. The recipient selects the restored tenant. Verify the legal profile and the fresh administrator assignment. Historical grants remain ineligible. Explicitly review each other membership before readmitting the verified person and assigning new authority. Recorded revocations remain in effect. Recover other tenants separately.
+
+If a live tenant loses its sole authority through full personal identity recovery, the same request is available to the verified former administrator with a current qualifying hardware pair. The service requires a prior durable administrator grant and refuses this path while an active member with an active identity and qualifying hardware holds a current, indefinite assignment that can delegate the full administrator role. This path preserves the other live memberships and grants.
+
+### Targeted physical qualification for tenant hardware
+
+Use the isolated tenant preview with synthetic accounts. Stage and independently verify two physical keys on the same personal identity. Confirm that the synchronized ordinary passkey can still sign in and that staged devices cannot confer WORK assurance. Exercise both assertions of a routine replacement, loss of a qualified key and independently approved hardware recovery. Obtain fresh tenant hardware proof for a tenant recovery request and compare the exact approval on the installation side. Use the existing evidence for unchanged installation WebAuthn behavior and automated PostgreSQL and browser evidence for the authorization and restore matrix.
