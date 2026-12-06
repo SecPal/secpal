@@ -32,7 +32,7 @@ internal sealed partial class TenantHardware
                 return null;
             }
 
-            request = new(row.GetGuid(0), row.GetString(1), row.GetString(2));
+            request = new(row.GetGuid(0), row.GetString(1), row.GetString(2), row.GetGuid(3), row.GetGuid(4), row.GetGuid(5));
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -111,7 +111,7 @@ internal sealed partial class TenantHardware
                 session.Hash, process.Id, settings.Origin, request.MembershipId);
             await using var row = await command.ExecuteReaderAsync(cancellationToken);
             return await row.ReadAsync(cancellationToken)
-                ? new TenantRecoveryRequest(row.GetGuid(0), row.GetString(1), row.GetGuid(2), row.GetString(3)) : null;
+                ? new TenantRecoveryRequest(row.GetGuid(0), row.GetString(1), row.GetGuid(2), row.GetString(3), row.GetGuid(4)) : null;
         }, cancellationToken);
 
     internal async Task<bool> ApproveRecoveryAsync(ManagedSession session, TenantAuthorityApproval request,

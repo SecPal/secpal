@@ -170,7 +170,7 @@ END;
 $$;
 
 CREATE FUNCTION secpal.request_tenant_recovery(session_key bytea, process uuid, site text, member uuid)
-RETURNS TABLE (request_id uuid, fingerprint text, tenant_id uuid, role_name text)
+RETURNS TABLE (request_id uuid, fingerprint text, tenant_id uuid, role_name text, identity_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     owner_id uuid := secpal.active_tenant_session(session_key, process, site);
@@ -205,7 +205,7 @@ BEGIN
         session_hash = excluded.session_hash, lost_continuity = excluded.lost_continuity,
         approval = excluded.approval, expires_at = excluded.expires_at;
     DELETE FROM secpal.tenant_hardware_proof WHERE session_hash = session_key;
-    RETURN QUERY SELECT request, digest, target.id, target.name;
+    RETURN QUERY SELECT request, digest, target.id, target.name, owner_id;
 END;
 $$;
 

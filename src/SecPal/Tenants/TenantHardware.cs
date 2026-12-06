@@ -10,7 +10,7 @@ namespace SecPal.Tenants;
 internal sealed record TenantHardwareKey(Guid Reference, string? Label, DateTime RegisteredAt, bool Approved);
 internal sealed record TenantHardwareStatus(TenantHardwareKey[] Keys, bool Assured, bool Verified);
 internal sealed record TenantHardwareSetSelection(Guid First, Guid Second, bool IndependenceConfirmed);
-internal sealed record TenantHardwareSetRequest(Guid RequestId, string Fingerprint, string Purpose);
+internal sealed record TenantHardwareSetRequest(Guid RequestId, string Fingerprint, string Purpose, Guid IdentityId, Guid FirstReference, Guid SecondReference);
 internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprint, bool Confirmed)
 {
     internal TenantAuthorityApproval? Normalize() => RequestId != Guid.Empty && Confirmed
@@ -20,7 +20,7 @@ internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprin
 internal sealed record TenantAuthorityApprovalProof(TenantAuthorityApproval Request, System.Text.Json.JsonElement Assertion);
 internal sealed record TenantRecoveryTarget(Guid MembershipId);
 internal sealed record TenantRecoveryProof(TenantRecoveryTarget Request, System.Text.Json.JsonElement Assertion);
-internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName);
+internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName, Guid IdentityId);
 
 internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
     SessionStore sessions, Passkeys passkeys)

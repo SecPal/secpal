@@ -10,6 +10,8 @@ export const tenantTranslations = {
     tenantPrepareSet: "Prepare hardware pair for approval",
     tenantPrepareSetHelp:
       "Select the exact two physical keys. The approval request expires after 15 minutes.",
+    tenantHardwareApproved: "Approved",
+    tenantHardwareCandidate: "Candidate",
     tenantFirstHardware: "First hardware key",
     tenantSecondHardware: "Second hardware key",
     tenantIndependenceConfirm:
@@ -157,6 +159,8 @@ export const tenantTranslations = {
     tenantPrepareSet: "Schlüsselpaar zur Freigabe vorbereiten",
     tenantPrepareSetHelp:
       "Wählen Sie genau die zwei physischen Schlüssel aus. Die Freigabeanfrage läuft nach 15 Minuten ab.",
+    tenantHardwareApproved: "Freigegeben",
+    tenantHardwareCandidate: "Zur Freigabe",
     tenantFirstHardware: "Erster Hardware-Schlüssel",
     tenantSecondHardware: "Zweiter Hardware-Schlüssel",
     tenantIndependenceConfirm:

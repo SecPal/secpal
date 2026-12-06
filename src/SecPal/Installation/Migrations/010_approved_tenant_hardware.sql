@@ -88,7 +88,7 @@ ALTER TABLE secpal.identity_security_event DROP CONSTRAINT identity_security_eve
         'tenant-hardware-initial', 'tenant-hardware-replacement', 'tenant-hardware-recovery'));
 
 CREATE FUNCTION secpal.stage_tenant_hardware_set(session_key bytea, process uuid, site text, first_ref uuid, second_ref uuid)
-RETURNS TABLE (request_id uuid, fingerprint text, purpose text)
+RETURNS TABLE (request_id uuid, fingerprint text, purpose text, identity_id uuid, first_reference uuid, second_reference uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     owner_id uuid := secpal.active_tenant_session(session_key, process, site);
@@ -130,7 +130,7 @@ BEGIN
     ON CONFLICT (account_id) DO UPDATE SET id = excluded.id, session_hash = excluded.session_hash,
         previous_set = excluded.previous_set, first_key = excluded.first_key, second_key = excluded.second_key,
         kind = excluded.kind, approval = excluded.approval, expires_at = excluded.expires_at, survivor_verified_at = NULL;
-    RETURN QUERY SELECT request, digest, kind;
+    RETURN QUERY SELECT request, digest, kind, owner_id, first_device.reference, second_device.reference;
 END;
 $$;
 

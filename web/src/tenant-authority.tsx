@@ -34,6 +34,17 @@ function Evidence({ result }: { result: SetRequest | RecoveryRequest }) {
   return (
     <Stack gap="xs" className={styles.item} role="status">
       <Text>{t("tenantRequestReference", { id: result.requestId })}</Text>
+      <Text>{t("userIdentityReference", { id: result.identityId })}</Text>
+      {"firstReference" in result && (
+        <>
+          <Text>
+            {t("tenantFirstHardware")} · {result.firstReference}
+          </Text>
+          <Text>
+            {t("tenantSecondHardware")} · {result.secondReference}
+          </Text>
+        </>
+      )}
       {"tenantId" in result && (
         <>
           <Text>{t("tenantRecoveryReference", { id: result.tenantId })}</Text>
@@ -152,7 +163,7 @@ export function TenantHardwareSet({
     { value: "", label: t("tenantChoose") },
     ...keys.map((key) => ({
       value: key.reference,
-      label: `${key.label ?? tenantDate(key.registeredAt, i18n.language)} · ${key.reference}`,
+      label: `${key.label ?? tenantDate(key.registeredAt, i18n.language)} · ${t(key.approved ? "tenantHardwareApproved" : "tenantHardwareCandidate")} · ${key.reference}`,
     })),
   ];
   function stage(event: FormEvent<HTMLFormElement>) {

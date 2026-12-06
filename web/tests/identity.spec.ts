@@ -1975,6 +1975,11 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   for (const user of [leadA, leadB, dual]) {
     const pending = await stageSet(user, user.keys[0]!, user.keys[1]!);
     expect(pending.purpose).toBe("initial");
+    expect(pending).toMatchObject({
+      identityId: user.id,
+      firstReference: user.keys[0],
+      secondReference: user.keys[1],
+    });
     if (user === leadA) {
       await post(
         leadA.request,
@@ -2077,6 +2082,20 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     403,
   );
   await prove(leadA);
+  const target = { membershipId: aMember };
+  const stillLive = await fixtureAssertion(
+    leadA.page,
+    await (
+      await post(leadA.request, `${personal}/recovery/options`, target, 200)
+    ).json(),
+  );
+  await post(
+    leadA.request,
+    `${personal}/recovery/request`,
+    { request: target, assertion: stillLive },
+    403,
+  );
+
   await prove(leadB);
   expect(await effective(leadA, workA)).toMatchObject({
     permissions: 31,
@@ -2734,6 +2753,7 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   expect(request).toMatchObject({
     tenantId: tenant,
     roleName: "Tenant administrator",
+    identityId: account,
   });
   await expect(page.getByText(request.fingerprint)).toBeVisible();
 

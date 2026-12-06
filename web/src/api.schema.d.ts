@@ -2681,6 +2681,12 @@ export interface components {
       requestId: string;
       fingerprint: string;
       purpose: string;
+      /** Format: uuid */
+      identityId: string;
+      /** Format: uuid */
+      firstReference: string;
+      /** Format: uuid */
+      secondReference: string;
     };
     TenantHardwareSetSelection: {
       /** Format: uuid */
@@ -2725,6 +2731,8 @@ export interface components {
       /** Format: uuid */
       tenantId: string;
       roleName: string;
+      /** Format: uuid */
+      identityId: string;
     };
     TenantRecoveryTarget: {
       /** Format: uuid */
