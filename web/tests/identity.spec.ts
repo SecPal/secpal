@@ -1934,7 +1934,7 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   }
 
   type User = Awaited<ReturnType<typeof browserUser>>;
-  let leadA = await browserUser("Tenant A lead", true);
+  const leadA = await browserUser("Tenant A lead", true);
   const leadB = await browserUser("Tenant B lead", true, true);
   const userA = await browserUser("Tenant A only", false);
   const userB = await browserUser("Tenant B only", false);
@@ -2095,7 +2095,6 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     legalName: string;
     state: string;
     selected: boolean;
-    recoveryAvailable: boolean;
   };
   type Role = { id: string; name: string };
   type Effective = { permissions: number; hardwareVerified: boolean };
@@ -2495,133 +2494,6 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   await assign(dual, workDualA, aOnly, reader, 204, undefined, twoMinutes);
   await select(dual, dualB);
 
-  await test.step("live recovery remains available until an administrator can restore the full grant", async () => {
-    const context = await browser.newContext({
-      baseURL: origin,
-      ignoreHTTPSErrors: true,
-    });
-    const page = await context.newPage();
-    const virtual = await addVirtualKey(page);
-    const previousEpoch = sql(
-      `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${leadA.id}'`,
-    );
-    await recoverFixturePersonalIdentity(operator, page, leadA.id);
-    expect(
-      sql(
-        `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${leadA.id}'`,
-      ),
-    ).not.toBe(previousEpoch);
-    expect((await leadA.request.get(personal)).status()).toBe(401);
-    await leadA.context.close();
-    leadA = { ...leadA, context, page, request: page.request, virtual };
-
-    const first = await fixtureTenantKey(
-      page,
-      leadA.id,
-      "Tenant A lead",
-      "hardware",
-    );
-    const second = await fixtureTenantKey(
-      page,
-      leadA.id,
-      "Tenant A lead",
-      "hardware",
-    );
-    const hardware = await stageSet(leadA, first, second);
-    expect(hardware.purpose).toBe("recovery");
-    await tenantApproval(operator, hardwareApproval, hardware);
-    await select(leadA, aMember);
-    expect((await effective(leadA, workA)).permissions).toBe(0);
-    await select(dual, dualA);
-    expect((await effective(dual, workDualA)).permissions).toBe(17);
-    const denied = await assign(dual, workDualA, aMember, ownerA, 403);
-    expect(await denied.json()).toEqual({ reason: "delegation" });
-
-    const recoveryAvailable = async () =>
-      (await memberships(leadA)).find(
-        ({ membershipId }) => membershipId === aMember,
-      )!.recoveryAvailable;
-    const requestRecovery = async (status: number) => {
-      const request = { membershipId: aMember };
-      const options = await (
-        await post(leadA.request, `${personal}/recovery/options`, request, 200)
-      ).json();
-      return post(
-        leadA.request,
-        `${personal}/recovery/request`,
-        { request, assertion: await fixtureAssertion(page, options) },
-        status,
-      );
-    };
-    const pending = await (await requestRecovery(200)).json();
-    expect(pending).toMatchObject({
-      tenantId: tenantA,
-      roleName: "Tenant administrator",
-    });
-    expect(await recoveryAvailable()).toBe(true);
-
-    // Advance one synthetic grant through the eligibility cases with PostgreSQL
-    // timestamps. It remains scoped to the same active member and tenant.
-    const extra = sql(`WITH added AS (
-      INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
-      SELECT t.id, '${dualA}', '${ownerA}', t.id, u.authority_epoch, t.authority_epoch, now() + interval '1 hour'
-      FROM secpal.tenant t JOIN secpal.user_identity u ON u.account_id = '${dual.id}' WHERE t.id = '${tenantA}'
-      RETURNING id
-    ) SELECT id FROM added`);
-    expect(await recoveryAvailable(), "scheduled full grant").toBe(true);
-    sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 hours',
-      valid_until = now() - interval '1 hour' WHERE id = '${extra}'`);
-    expect(await recoveryAvailable(), "expired full grant").toBe(true);
-    sql(
-      `UPDATE secpal.tenant_assignment SET valid_until = now() + interval '1 hour' WHERE id = '${extra}'`,
-    );
-    expect(
-      await recoveryAvailable(),
-      "current full grant with a finite delegation window",
-    ).toBe(true);
-    await assign(dual, workDualA, aMember, ownerA, 403);
-
-    sql(
-      `UPDATE secpal.tenant_assignment SET valid_until = NULL WHERE id = '${extra}'`,
-    );
-    sql(
-      `UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = '${dualA}'`,
-    );
-    expect(await recoveryAvailable(), "suspended membership").toBe(true);
-    sql(
-      `UPDATE secpal.tenant_membership SET state = 'active' WHERE id = '${dualA}'`,
-    );
-    sql(
-      `UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = '${dual.id}'`,
-    );
-    expect(await recoveryAvailable(), "suspended identity").toBe(true);
-    sql(
-      `UPDATE secpal.user_identity SET state = 'active' WHERE account_id = '${dual.id}'`,
-    );
-    sql(
-      `UPDATE secpal.identity_credential SET revoked_at = now() WHERE reference = '${dual.keys[0]}'`,
-    );
-    expect(await recoveryAvailable(), "missing hardware quorum").toBe(true);
-    sql(
-      `UPDATE secpal.identity_credential SET revoked_at = NULL WHERE reference = '${dual.keys[0]}'`,
-    );
-
-    expect(await effective(dual, workDualA)).toMatchObject({
-      permissions: 31,
-      hardwareVerified: true,
-    });
-    expect(await recoveryAvailable(), "usable current full grant").toBe(false);
-    await requestRecovery(403);
-    const approval = `${establish}/approval/recovery`;
-    await tenantApproval(operator, approval, pending, 403);
-
-    sql(`DELETE FROM secpal.tenant_assignment WHERE id = '${extra}'`);
-    await tenantApproval(operator, approval, pending);
-    expect((await effective(leadA, workA)).permissions).toBe(31);
-    await prove(leadA);
-    await select(dual, dualB);
-  });
-
   const directory = await read<{
     assignments: { id: string; membershipId: string; roleId: string }[];
   }>(leadA.request, `${workA}/assignments`);
@@ -2691,6 +2563,19 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     authenticators.credentials.find((key) => key.isResidentCredential),
   );
 
+  for (const [label, lead] of [
+    ["A", leadA],
+    ["B", leadB],
+  ] as const) {
+    const { credentials } = await lead.virtual.connection.send(
+      "WebAuthn.getCredentials",
+      {
+        authenticatorId: lead.virtual.authenticatorId,
+      },
+    );
+    saveCredential(`tenant-recovery-${label}-keys`, credentials);
+  }
+
   const operatorCredentials = await adminKey.connection.send(
     "WebAuthn.getCredentials",
     {
@@ -2700,6 +2585,273 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   saveCredential("pre-restore-key", operatorCredentials.credentials[0]);
   for (const user of [leadA, leadB, userA, userB, dual])
     await user.context.close();
+});
+
+test("live tenant recovery checks for usable full delegation", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the tenant fixtures in an independent synthetic WORK process",
+  );
+  test.setTimeout(60_000);
+
+  const admin = await addVirtualKey(operator);
+  await admin.connection.send("WebAuthn.addCredential", {
+    authenticatorId: admin.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(operator, 204);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const tenantA = sql(
+    "SELECT id FROM secpal.tenant WHERE legal_name = 'Elbe Security GmbH'",
+  );
+  const aAccount = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Tenant A lead'",
+  );
+  const bAccount = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Tenant B lead'",
+  );
+  const aMember = sql(
+    `SELECT id FROM secpal.tenant_membership WHERE tenant_id = '${tenantA}' AND account_id = '${aAccount}'`,
+  );
+  const ownerA = sql(
+    `SELECT id FROM secpal.tenant_role WHERE tenant_id = '${tenantA}' AND permissions = 31`,
+  );
+  const manager = sql(
+    `SELECT id FROM secpal.tenant_role WHERE tenant_id = '${tenantA}' AND permissions = 16`,
+  );
+  const bHardware = sql(`SELECT c.reference FROM secpal.identity_credential c
+    JOIN secpal.approved_tenant_hardware_key h ON h.id = c.id WHERE h.account_id = '${bAccount}' LIMIT 1`);
+  const workA = `/api/work/tenants/${aMember}`;
+
+  async function signInMember(label: "A" | "B") {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+    });
+    const page = await context.newPage();
+    const device = await addVirtualKey(page);
+    for (const credential of JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, `tenant-recovery-${label}-keys`),
+        "utf8",
+      ),
+    )) {
+      await device.connection.send("WebAuthn.addCredential", {
+        authenticatorId: device.authenticatorId,
+        credential,
+      });
+    }
+    await page.goto("/");
+    const options = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, options),
+        )
+      ).status(),
+    ).toBe(204);
+    return page;
+  }
+  async function prove(page: Page) {
+    const options = await (
+      await post(
+        page.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    await post(
+      page.request,
+      `${personal}/hardware/proof/verify`,
+      await fixtureAssertion(page, options),
+    );
+  }
+  async function memberships(page: Page) {
+    const response = await page.request.get(personal);
+    expect(response.status()).toBe(200);
+    return response.json() as Promise<
+      { membershipId: string; legalName: string; recoveryAvailable: boolean }[]
+    >;
+  }
+  async function effective(page: Page, work: string) {
+    const response = await page.request.get(`${work}/effective`);
+    expect(response.status()).toBe(200);
+    return response.json();
+  }
+  const assign = (
+    page: Page,
+    work: string,
+    membershipId: string,
+    roleId: string,
+    status = 204,
+  ) =>
+    post(page.request, `${work}/assignments`, { membershipId, roleId }, status);
+
+  const previous = await signInMember("A");
+  const delegate = await signInMember("B");
+  await post(previous.request, `${personal}/select`, { membershipId: aMember });
+  await prove(previous);
+  await post(previous.request, `${workA}/memberships`, { accountId: bAccount });
+  const bMember = (await memberships(delegate)).find(
+    ({ legalName }) => legalName === "Elbe Security GmbH",
+  )!.membershipId;
+  const workB = `/api/work/tenants/${bMember}`;
+  await assign(previous, workA, bMember, manager);
+
+  const context = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const page = await context.newPage();
+  await addVirtualKey(page);
+  const previousEpoch = sql(
+    `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${aAccount}'`,
+  );
+  await recoverFixturePersonalIdentity(operator, page, aAccount);
+  expect(
+    sql(
+      `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${aAccount}'`,
+    ),
+  ).not.toBe(previousEpoch);
+  expect((await previous.request.get(personal)).status()).toBe(401);
+
+  const first = await fixtureTenantKey(
+    page,
+    aAccount,
+    "Tenant A lead",
+    "hardware",
+  );
+  const second = await fixtureTenantKey(
+    page,
+    aAccount,
+    "Tenant A lead",
+    "hardware",
+  );
+  const hardware = await (
+    await post(
+      page.request,
+      `${personal}/hardware/set`,
+      {
+        first,
+        second,
+        independenceConfirmed: true,
+      },
+      200,
+    )
+  ).json();
+  expect(hardware.purpose).toBe("recovery");
+  await tenantApproval(operator, `${establish}/approval/hardware`, hardware);
+  await post(page.request, `${personal}/select`, { membershipId: aMember });
+  expect((await effective(page, workA)).permissions).toBe(0);
+  await post(delegate.request, `${personal}/select`, { membershipId: bMember });
+  await prove(delegate);
+  expect((await effective(delegate, workB)).permissions).toBe(16);
+  const denied = await assign(delegate, workB, aMember, ownerA, 403);
+  expect(await denied.json()).toEqual({ reason: "delegation" });
+
+  const recoveryAvailable = async () =>
+    (await memberships(page)).find(
+      ({ membershipId }) => membershipId === aMember,
+    )!.recoveryAvailable;
+  const requestRecovery = async (status: number) => {
+    const request = { membershipId: aMember };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, request, 200)
+    ).json();
+    return post(
+      page.request,
+      `${personal}/recovery/request`,
+      { request, assertion: await fixtureAssertion(page, options) },
+      status,
+    );
+  };
+  const pending = await (await requestRecovery(200)).json();
+  expect(pending).toMatchObject({
+    tenantId: tenantA,
+    roleName: "Tenant administrator",
+  });
+  expect(await recoveryAvailable()).toBe(true);
+
+  // Advance one synthetic grant through the eligibility cases with PostgreSQL
+  // timestamps. It remains scoped to the same active member and tenant.
+  const extra = sql(`WITH added AS (
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    SELECT t.id, '${bMember}', '${ownerA}', t.id, u.authority_epoch, t.authority_epoch, now() + interval '1 hour'
+    FROM secpal.tenant t JOIN secpal.user_identity u ON u.account_id = '${bAccount}' WHERE t.id = '${tenantA}'
+    RETURNING id
+  ) SELECT id FROM added`);
+  expect(await recoveryAvailable(), "scheduled full grant").toBe(true);
+  sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 hours',
+    valid_until = now() - interval '1 hour' WHERE id = '${extra}'`);
+  expect(await recoveryAvailable(), "expired full grant").toBe(true);
+  sql(
+    `UPDATE secpal.tenant_assignment SET valid_until = now() + interval '1 hour' WHERE id = '${extra}'`,
+  );
+  expect(
+    await recoveryAvailable(),
+    "current full grant with a finite delegation window",
+  ).toBe(true);
+  await assign(delegate, workB, aMember, ownerA, 403);
+
+  sql(
+    `UPDATE secpal.tenant_assignment SET valid_until = NULL WHERE id = '${extra}'`,
+  );
+  sql(
+    `UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = '${bMember}'`,
+  );
+  expect(await recoveryAvailable(), "suspended membership").toBe(true);
+  sql(
+    `UPDATE secpal.tenant_membership SET state = 'active' WHERE id = '${bMember}'`,
+  );
+  sql(
+    `UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = '${bAccount}'`,
+  );
+  expect(await recoveryAvailable(), "suspended identity").toBe(true);
+  sql(
+    `UPDATE secpal.user_identity SET state = 'active' WHERE account_id = '${bAccount}'`,
+  );
+  sql(
+    `UPDATE secpal.identity_credential SET revoked_at = now() WHERE reference = '${bHardware}'`,
+  );
+  expect(await recoveryAvailable(), "missing hardware quorum").toBe(true);
+  sql(
+    `UPDATE secpal.identity_credential SET revoked_at = NULL WHERE reference = '${bHardware}'`,
+  );
+
+  expect(await effective(delegate, workB)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: true,
+  });
+  expect(await recoveryAvailable(), "usable current full grant").toBe(false);
+  await requestRecovery(403);
+  const approval = `${establish}/approval/recovery`;
+  await tenantApproval(operator, approval, pending, 403);
+
+  sql(`DELETE FROM secpal.tenant_assignment WHERE id = '${extra}'`);
+  await tenantApproval(operator, approval, pending);
+  expect((await effective(page, workA)).permissions).toBe(31);
+  await prove(page);
+
+  const { credentials } = await admin.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: admin.authenticatorId },
+  );
+  saveCredential("pre-restore-key", credentials[0]);
+  for (const member of [previous, delegate, page])
+    await member.context().close();
 });
 
 test("production WORK rejects caller qualification even with an authorized membership", async ({

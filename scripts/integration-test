@@ -210,6 +210,10 @@ export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/tenant-runtime"
 start_app
 browser_test identity.spec.ts --project desktop --grep "tenant WORK isolates"
 stop_app
+# Exercise live recovery independently from the access suite's rate budget.
+start_app
+browser_test identity.spec.ts --project desktop --grep "live tenant recovery checks"
+stop_app
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
