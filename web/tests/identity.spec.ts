@@ -2266,6 +2266,13 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     selected: true,
   });
 
+  const operatorCredentials = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", operatorCredentials.credentials[0]);
   for (const user of [leadA, leadB, userA, userB, dual])
     await user.context.close();
 });
@@ -2331,5 +2338,12 @@ test("production WORK rejects caller qualification even with an authorized membe
     `Cookie: ${cookie.name}=${cookie.value}\n`,
     { mode: 0o600 },
   );
+  const credentials = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials.credentials[0]);
   await adminContext.close();
 });
