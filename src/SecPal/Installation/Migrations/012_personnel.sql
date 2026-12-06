@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 
 ALTER TABLE secpal.tenant ADD COLUMN personal_access_months integer NOT NULL DEFAULT 6
-    CHECK (personal_access_months BETWEEN 0 AND 24);
+    CHECK (personal_access_months >= 0);
 ALTER TABLE secpal.tenant ADD COLUMN personnel_authority_established boolean NOT NULL DEFAULT false;
 GRANT UPDATE (personal_access_months) ON secpal.tenant TO secpal_runtime;
 
@@ -91,8 +91,9 @@ CREATE TABLE secpal.employment_period (
     ends_before date CHECK (isfinite(ends_before) AND ends_before > starts_on),
     personal_access boolean NOT NULL DEFAULT false,
     personal_access_until date CHECK (isfinite(personal_access_until)),
-    personal_access_months integer CHECK (personal_access_months BETWEEN 0 AND 24),
-    CHECK (personal_access = (personal_access_months IS NOT NULL)),
+    personal_access_months integer CHECK (personal_access_months >= 0),
+    personal_access_epoch uuid,
+    CHECK (num_nonnulls(personal_access_months, personal_access_epoch) = CASE WHEN personal_access THEN 2 ELSE 0 END),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, employee_id, id),
     FOREIGN KEY (tenant_id, employee_id, employee_key) REFERENCES secpal.employee (tenant_id, id, range_key),
@@ -183,7 +184,7 @@ GRANT INSERT (tenant_id, employee_id, title, issuer, evidence_reference, attaine
 GRANT UPDATE (reference, given_name, family_name, email, phone) ON secpal.employee TO secpal_runtime;
 GRANT UPDATE (unlinked_at) ON secpal.employee_membership TO secpal_runtime;
 GRANT UPDATE (ends_before) ON secpal.employee_placement TO secpal_runtime;
-GRANT UPDATE (ends_before, personal_access, personal_access_until, personal_access_months) ON secpal.employment_period TO secpal_runtime;
+GRANT UPDATE (ends_before, personal_access, personal_access_until, personal_access_months, personal_access_epoch) ON secpal.employment_period TO secpal_runtime;
 GRANT UPDATE (evidence_reference, verified_at, verified_by, invalidated_at, invalidated_by) ON secpal.employee_qualification TO secpal_runtime;
 GRANT USAGE ON SCHEMA secpal TO secpal_runtime;
 
@@ -214,11 +215,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (m.tenant_id, m.tenant_epoch)
     JOIN secpal.tenant_continuity live ON live.tenant_id = t.id
     CROSS JOIN LATERAL (
-        SELECT greatest((p.ends_before + make_interval(months => p.personal_access_months))::date,
-            p.personal_access_until) AS ends_before
+        SELECT CASE WHEN p.ends_before IS NOT NULL THEN greatest(
+            least((p.ends_before + make_interval(months => least(p.personal_access_months, 120000)))::date, date '9999-12-31'),
+            p.personal_access_until) END AS ends_before
     ) access
     WHERE m.account_id = secpal.active_tenant_session(session_key, process, site) AND m.state = 'active'
-        AND link.unlinked_at IS NULL
+        AND link.unlinked_at IS NULL AND p.personal_access_epoch = t.authority_epoch
         AND p.personal_access AND p.starts_on <= (statement_timestamp() AT TIME ZONE 'UTC')::date
         AND (p.ends_before IS NULL OR access.ends_before > (statement_timestamp() AT TIME ZONE 'UTC')::date)
     ORDER BY t.legal_name, p.starts_on DESC;

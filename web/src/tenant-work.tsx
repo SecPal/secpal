@@ -495,7 +495,7 @@ function Assignments({
                 />
               )}
               {periodOptions &&
-                employment.data &&
+                employment.isSuccess &&
                 employment.data.length > 0 && (
                   <NativeSelect
                     key={target}

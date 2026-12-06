@@ -59,29 +59,22 @@ function PersonnelForm({
   action,
   values,
   children,
-  onSaved,
 }: {
   path: string;
   title: string;
   action: string;
   values: (form: FormData) => unknown;
   children: ReactNode;
-  onSaved?: () => void;
 }) {
   const { t } = useTranslation();
   const write = useTenantWrite();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    write.mutate(
-      { path, value: values(new FormData(event.currentTarget)) },
-      {
-        onSuccess: onSaved,
-      },
-    );
+    write.mutate({ path, value: values(new FormData(event.currentTarget)) });
   }
   return (
     <Paper withBorder p={{ base: "sm", sm: "md" }}>
-      <form onSubmit={submit}>
+      <form onSubmit={submit} className={styles.personnelForm}>
         <Stack>
           <Title order={3} size="h4">
             {title}
@@ -97,19 +90,11 @@ function PersonnelForm({
   );
 }
 
-function UnitSelect({
-  units,
-  name = "establishmentId",
-  initial,
-}: {
-  units: Unit[];
-  name?: string;
-  initial?: string;
-}) {
+function UnitSelect({ units, initial }: { units: Unit[]; initial?: string }) {
   const { t } = useTranslation();
   return (
     <NativeSelect
-      name={name}
+      name="establishmentId"
       label={t("personnelUnit")}
       defaultValue={initial ?? ""}
       required
@@ -166,39 +151,40 @@ export function CompanyOrganization({
       {directory.fetchStatus === "fetching" && (
         <Text role="status">{t("loading")}</Text>
       )}
-      {directory.data?.map((unit) => (
-        <Stack key={unit.id}>
-          <Paper withBorder p="md">
-            <Group justify="space-between">
-              <Text fw={600}>{unit.name}</Text>
-              {unit.isDefault && (
-                <Badge variant="light">{t("personnelDefaultUnit")}</Badge>
+      {directory.isSuccess &&
+        directory.data.map((unit) => (
+          <Stack key={unit.id}>
+            <Paper withBorder p="md">
+              <Group justify="space-between">
+                <Text fw={600}>{unit.name}</Text>
+                {unit.isDefault && (
+                  <Badge variant="light">{t("personnelDefaultUnit")}</Badge>
+                )}
+              </Group>
+              {unit.location && <Text size="sm">{unit.location}</Text>}
+            </Paper>
+            {access.hardware &&
+              Boolean(
+                (access.tenant |
+                  Number(
+                    scopes.find(({ id }) => id === unit.id)?.permissions ?? 0,
+                  )) &
+                64,
+              ) && (
+                <details className={styles.disclosure}>
+                  <summary>{t("personnelEditUnit")}</summary>
+                  <PersonnelForm
+                    path={`${path}/organization/${unit.id}`}
+                    title={unit.name}
+                    action="personnelSave"
+                    values={unitValues}
+                  >
+                    {unitFields(unit)}
+                  </PersonnelForm>
+                </details>
               )}
-            </Group>
-            {unit.location && <Text size="sm">{unit.location}</Text>}
-          </Paper>
-          {access.hardware &&
-            Boolean(
-              (access.tenant |
-                Number(
-                  scopes.find(({ id }) => id === unit.id)?.permissions ?? 0,
-                )) &
-              64,
-            ) && (
-              <details className={styles.disclosure}>
-                <summary>{t("personnelEditUnit")}</summary>
-                <PersonnelForm
-                  path={`${path}/organization/${unit.id}`}
-                  title={unit.name}
-                  action="personnelSave"
-                  values={unitValues}
-                >
-                  {unitFields(unit)}
-                </PersonnelForm>
-              </details>
-            )}
-        </Stack>
-      ))}
+          </Stack>
+        ))}
       {access.hardware && Boolean(access.tenant & 64) && (
         <PersonnelForm
           path={`${path}/organization`}
@@ -220,7 +206,7 @@ function PersonalPolicy({ path }: { path: string }) {
   const { t } = useTranslation();
   const route = `${path}/personnel-policy`;
   const policy = useTenantQuery<Schema["PersonalEmploymentPolicy"]>(route);
-  if (!policy.data) return <TenantFeedback error={policy.error} />;
+  if (!policy.isSuccess) return <TenantFeedback error={policy.error} />;
   return (
     <PersonnelForm
       path={route}
@@ -233,7 +219,6 @@ function PersonalPolicy({ path }: { path: string }) {
         name="months"
         type="number"
         min={0}
-        max={24}
         defaultValue={policy.data.months}
         description={t("personnelAccessMonthsHelp")}
         required
@@ -316,6 +301,7 @@ export function PersonnelDirectory({
     establishment: "",
     state: "",
   });
+  const [unitFilter, setUnitFilter] = useState("");
   const [offset, setOffset] = useState(0);
   const query = new URLSearchParams(
     Object.entries(filters).filter(([, value]) => value),
@@ -324,6 +310,7 @@ export function PersonnelDirectory({
   const directory = useTenantQuery<Schema["PersonnelDirectory"]>(
     `${path}/personnel?${query}`,
     !detail,
+    15000,
   );
   if (detail) {
     return (
@@ -365,12 +352,14 @@ export function PersonnelDirectory({
               <NativeSelect
                 name="establishment"
                 label={t("personnelUnit")}
-                defaultValue={filters.establishment}
+                value={unitFilter}
+                onChange={(event) => setUnitFilter(event.currentTarget.value)}
                 data={[
                   { value: "", label: t("personnelAllUnits") },
-                  ...(directory.data?.establishments ?? []).map(
-                    ({ id, name }) => ({ value: id, label: name }),
-                  ),
+                  ...(directory.isSuccess
+                    ? directory.data.establishments
+                    : []
+                  ).map(({ id, name }) => ({ value: id, label: name })),
                 ]}
               />
               {Boolean(access.organization & 512) && (
@@ -398,7 +387,7 @@ export function PersonnelDirectory({
       </Paper>
       <TenantFeedback error={directory.error} />
       {directory.isPending && <Text role="status">{t("loading")}</Text>}
-      {directory.data && (
+      {directory.isSuccess && (
         <>
           {!directory.data.employees.length && (
             <Text role="status">{t("personnelNoResults")}</Text>
@@ -503,7 +492,7 @@ function PersonnelDetail({
   const date = usePersonnelDate();
   const route = `${path}/personnel/${id}`;
   const profile = useTenantQuery<Schema["EmployeeDetails"]>(route, true, 15000);
-  const data = profile.data;
+  const data = profile.isSuccess ? profile.data : undefined;
   const permitted = (mask: number) =>
     Boolean(access.hardware && data && Number(data.permissions) & mask);
   return (
@@ -1077,40 +1066,41 @@ export function PersonalEmployment() {
       {own.isSuccess && !own.data.length && (
         <Text>{t("personnelNoPersonalEmployment")}</Text>
       )}
-      {own.data?.map((period) => (
-        <Paper
-          key={`${period.legalName}:${period.personnelReference}:${period.startsOn}`}
-          withBorder
-          p="md"
-        >
-          <Stack>
-            <Title order={2} size="h3">
-              {period.legalName}
-            </Title>
-            <Text>
-              {period.personnelReference} · {date(period.startsOn)} –{" "}
-              {period.endsBefore
-                ? date(period.endsBefore)
-                : t("personnelOpenEnded")}
-            </Text>
-            {period.personalAccessUntil && (
+      {own.isSuccess &&
+        own.data.map((period) => (
+          <Paper
+            key={`${period.legalName}:${period.personnelReference}:${period.startsOn}`}
+            withBorder
+            p="md"
+          >
+            <Stack>
+              <Title order={2} size="h3">
+                {period.legalName}
+              </Title>
               <Text>
-                {t("personnelPersonalEnds", {
-                  date: date(period.personalAccessUntil),
-                })}
+                {period.personnelReference} · {date(period.startsOn)} –{" "}
+                {period.endsBefore
+                  ? date(period.endsBefore)
+                  : t("personnelOpenEnded")}
               </Text>
-            )}
-            {period.terms.map((term) => (
-              <Text key={term.effectiveOn}>
-                {date(term.effectiveOn)} · {term.position} ·{" "}
-                {term.workingTimeBasis === "fixed_weekly"
-                  ? t("personnelMinutes", { count: term.weeklyMinutes ?? 0 })
-                  : t("personnelVariable")}
-              </Text>
-            ))}
-          </Stack>
-        </Paper>
-      ))}
+              {period.personalAccessUntil && (
+                <Text>
+                  {t("personnelPersonalEnds", {
+                    date: date(period.personalAccessUntil),
+                  })}
+                </Text>
+              )}
+              {period.terms.map((term) => (
+                <Text key={term.effectiveOn}>
+                  {date(term.effectiveOn)} · {term.position} ·{" "}
+                  {term.workingTimeBasis === "fixed_weekly"
+                    ? t("personnelMinutes", { count: term.weeklyMinutes ?? 0 })
+                    : t("personnelVariable")}
+                </Text>
+              ))}
+            </Stack>
+          </Paper>
+        ))}
     </Stack>
   );
 }

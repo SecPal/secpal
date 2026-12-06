@@ -65,7 +65,7 @@ internal static partial class TenantEndpoints
             Run(http, store, membershipId, TenantPermission.ManagePersonalAccess, true, scope => scope.PersonalPolicyAsync()))
             .Produces<PersonalEmploymentPolicy>();
         writes.MapPost("/personnel-policy", (HttpContext http, [FromServices] TenantStore store, Guid membershipId,
-            PersonalEmploymentPolicy request) => request.Months is >= 0 and <= 24
+            PersonalEmploymentPolicy request) => request.Months >= 0
                 ? Run(http, store, membershipId, TenantPermission.ManagePersonalAccess, true, scope => scope.SetPersonalPolicyAsync(request))
                 : BadInput()).Produces(204);
         work.MapGet("/assignments/employment/{target:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId,

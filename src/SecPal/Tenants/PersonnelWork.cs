@@ -59,7 +59,8 @@ internal sealed partial class TenantWork
     }
 
     private const string DirectorySql = """
-        SELECT e.id, e.reference, e.given_name, e.family_name, unit.id, unit.name,
+        SELECT e.id AS employee_id, e.reference, e.given_name, e.family_name,
+            unit.id AS establishment_id, unit.name AS establishment_name,
             CASE WHEN ($3::uuid[] IS NULL OR unit.id = ANY($3)) THEN
                 CASE WHEN EXISTS (SELECT 1 FROM secpal.employment_period p
                     WHERE p.tenant_id = e.tenant_id AND p.employee_id = e.id AND p.starts_on <= $4
@@ -89,7 +90,7 @@ internal sealed partial class TenantWork
                 AND ($5::uuid IS NULL OR unit.id = $5)
                 AND strpos(lower(e.reference || ' ' || e.given_name || ' ' || e.family_name), lower($6)) > 0) directory
             WHERE $7::text IS NULL OR employment_state = $7
-            ORDER BY family_name, given_name, id LIMIT 51 OFFSET $8
+            ORDER BY family_name, given_name, employee_id LIMIT 51 OFFSET $8
             """, tenant, PersonnelInput.Db(allowed), PersonnelInput.Db(Scopes(TenantPermission.ReadEmployment)),
             Today, PersonnelInput.Db(unit), search, PersonnelInput.Db(state), offset);
         var employees = await TenantStore.ReadAsync(query, ReadEmployeeSummary, cancellationToken);

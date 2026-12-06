@@ -3006,7 +3006,9 @@ test("personnel WORK enforces scoped organization, employment and published pers
   await a.getByLabel("Unit name").fill("East branch");
   await a.getByLabel("Location or function").fill("Hamburg");
   await a.getByRole("button", { name: "Create record" }).click();
-  await expect(a.getByText("East branch", { exact: true })).toBeVisible();
+  await expect(
+    a.getByRole("paragraph").filter({ hasText: /^East branch$/ }),
+  ).toBeVisible();
   await post(a.request, `${workA}/organization`, { name: "West branch" });
   const units = (await read(a, `${workA}/organization`)) as Array<{
     id: string;
@@ -3186,6 +3188,7 @@ test("personnel WORK enforces scoped organization, employment and published pers
   });
   let own = await read(dual, `${personal}/employment`);
   expect(own).toHaveLength(2);
+  expect(await read(a, `${personal}/employment`)).toEqual([]);
   expect(own[0]).toMatchObject({
     personnelReference: "E-100",
     legalName: "Elbe Security GmbH",
@@ -3331,6 +3334,11 @@ test("personnel WORK enforces scoped organization, employment and published pers
     membershipId: dualMember,
   });
   expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
+    enabled: true,
+    until: date(45),
+  });
+  expect(await read(dual, `${personal}/employment`)).toHaveLength(1);
 
   const credentials = await operatorKey.connection.send(
     "WebAuthn.getCredentials",
@@ -3375,14 +3383,16 @@ test("production WORK rejects caller qualification even with an authorized membe
   expect(
     (await write(page.request, "tenants/select", { membershipId })).status(),
   ).toBe(204);
-  const work = await page.request.get(
-    `/api/work/tenants/${membershipId}/effective`,
-    {
-      headers: { "X-Work-Endpoint": "qualified", "X-Tenant": membershipId },
-    },
-  );
-  expect(work.status()).toBe(403);
-  expect(await work.json()).toEqual({ reason: "work_endpoint" });
+  for (const endpoint of ["effective", "organization", "personnel"]) {
+    const work = await page.request.get(
+      `/api/work/tenants/${membershipId}/${endpoint}`,
+      {
+        headers: { "X-Work-Endpoint": "qualified", "X-Tenant": membershipId },
+      },
+    );
+    expect(work.status()).toBe(403);
+    expect(await work.json()).toEqual({ reason: "work_endpoint" });
+  }
   const adminContext = await browser.newContext({
     baseURL: origin,
     ignoreHTTPSErrors: true,
@@ -3611,6 +3621,11 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   expect(detail.placements).toHaveLength(2);
   expect(detail.employment).toHaveLength(3);
   expect(detail.qualifications[0]).toMatchObject({ state: "invalid" });
+  expect(
+    sql(`SELECT count(*) FROM secpal.employment_period p JOIN secpal.tenant t ON t.id = p.tenant_id
+    WHERE p.employee_id = '${restoredEmployee.id}' AND p.personal_access AND p.personal_access_epoch <> t.authority_epoch`),
+  ).toBe("1");
+
   const proof = await fixtureAssertion(
     page,
     await (

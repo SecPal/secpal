@@ -12,8 +12,10 @@ internal sealed partial class TenantWork
     private async Task<EmploymentSummary[]> EmploymentAsync(Guid employeeId)
     {
         await using var query = connection.Command("""
-            SELECT id, starts_on, ends_before, personal_access, personal_access_until
-            FROM secpal.employment_period WHERE tenant_id = $1 AND employee_id = $2 ORDER BY starts_on DESC
+            SELECT p.id, p.starts_on, p.ends_before, p.personal_access AND p.personal_access_epoch = t.authority_epoch,
+                CASE WHEN p.personal_access_epoch = t.authority_epoch THEN p.personal_access_until END
+            FROM secpal.employment_period p JOIN secpal.tenant t ON t.id = p.tenant_id
+            WHERE p.tenant_id = $1 AND p.employee_id = $2 ORDER BY p.starts_on DESC
             """, tenant, employeeId);
         var periods = await TenantStore.ReadAsync(query, row =>
         {
@@ -171,7 +173,8 @@ internal sealed partial class TenantWork
 
         // A later link must never inherit the previous person's disclosure grant.
         await using var personal = connection.Command("""
-            UPDATE secpal.employment_period SET personal_access = false, personal_access_until = NULL, personal_access_months = NULL
+            UPDATE secpal.employment_period SET personal_access = false, personal_access_until = NULL,
+                personal_access_months = NULL, personal_access_epoch = NULL
             WHERE tenant_id = $1 AND employee_id = $2
             """, tenant, employeeId);
         await personal.ExecuteNonQueryAsync(cancellationToken);
@@ -188,7 +191,9 @@ internal sealed partial class TenantWork
 
         await using var update = connection.Command("""
             UPDATE secpal.employment_period p SET personal_access = $4, personal_access_until = $5,
-                personal_access_months = CASE WHEN $4 THEN coalesce(p.personal_access_months, t.personal_access_months) END
+                personal_access_months = CASE WHEN $4 THEN CASE
+                    WHEN p.personal_access_epoch = t.authority_epoch THEN p.personal_access_months ELSE t.personal_access_months END END,
+                personal_access_epoch = CASE WHEN $4 THEN t.authority_epoch END
             FROM secpal.tenant t WHERE p.tenant_id = $1 AND t.id = p.tenant_id AND p.employee_id = $2 AND p.id = $3
                 AND ($5::date IS NULL OR ($4 AND p.ends_before IS NOT NULL AND $5 > greatest(p.ends_before, $6::date)))
             """, tenant, id, period, request.Enabled, PersonnelInput.Db(request.Until), Today);

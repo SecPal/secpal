@@ -16,6 +16,10 @@
   overflow-wrap: anywhere;
 }
 
+.personnelForm :global(.mantine-InputWrapper-description) {
+  color: var(--mantine-color-text);
+}
+
 .disclosure > summary {
   width: fit-content;
   max-width: 100%;
