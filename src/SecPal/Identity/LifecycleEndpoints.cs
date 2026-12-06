@@ -83,7 +83,7 @@ internal static partial class IdentityEndpoints
         return Results.Ok(result);
     }
 
-    private static ManagedSession? ReadManagedSession(HttpContext context) =>
+    internal static ManagedSession? ReadManagedSession(HttpContext context) =>
         Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var account)
         && IdentitySecrets.Hash(context.User.FindFirstValue(IdentityWeb.SessionClaim)) is { } hash
             ? new ManagedSession(account, hash)

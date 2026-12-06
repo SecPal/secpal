@@ -54,7 +54,7 @@ internal static partial class IdentityEndpoints
             .MapPost("/logout", LogoutAsync).Produces(StatusCodes.Status204NoContent);
     }
 
-    private static RouteGroupBuilder ProtectWrites(RouteGroupBuilder group, IdentitySettings? settings)
+    internal static RouteGroupBuilder ProtectWrites(RouteGroupBuilder group, IdentitySettings? settings)
     {
         group.WithMetadata(new RequestSizeLimitAttribute(65536));
         group.AddEndpointFilter(async (invocation, next) =>
@@ -201,7 +201,7 @@ internal static partial class IdentityEndpoints
         return Results.NoContent();
     }
 
-    private static T? ReadCredential<T>(JsonElement body) where T : class
+    internal static T? ReadCredential<T>(JsonElement body) where T : class
     {
         try
         {
@@ -213,7 +213,7 @@ internal static partial class IdentityEndpoints
         }
     }
 
-    private static IResult JsonOptions(string options) => Results.Text(options, "application/json");
+    internal static IResult JsonOptions(string options) => Results.Text(options, "application/json");
 
     private static byte[]? ReadCookie(HttpContext context, string cookie) =>
         IdentitySecrets.Hash(context.Request.Cookies[cookie]);

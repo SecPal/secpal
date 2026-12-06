@@ -5,7 +5,10 @@ import { Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 
 export class IdentityError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly reason?: string,
+  ) {
     super("Identity request failed");
   }
 }
@@ -14,20 +17,38 @@ export async function request(
   path: string,
   init?: RequestInit,
 ): Promise<Response> {
-  const response = await fetch(`/api/identity/${path}`, {
+  return apiRequest(`/api/identity/${path}`, init);
+}
+
+export async function apiRequest(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  const response = await fetch(path, {
     cache: "no-store",
     redirect: "error",
     ...init,
   });
-  if (!response.ok) throw new IdentityError(response.status);
+  if (!response.ok) {
+    const reason =
+      response.status === 403 &&
+      response.headers.get("content-type")?.startsWith("application/json")
+        ? ((await response.json()) as { reason?: string }).reason
+        : undefined;
+    throw new IdentityError(response.status, reason);
+  }
   return response;
 }
 
-export async function write(path: string, value?: unknown) {
+export function write(path: string, value?: unknown) {
+  return apiWrite(`/api/identity/${path}`, value);
+}
+
+export async function apiWrite(path: string, value?: unknown) {
   const { token } = (await (await request("csrf")).json()) as {
     token: string;
   };
-  return request(path, {
+  return apiRequest(path, {
     method: "POST",
     headers: {
       "X-CSRF-Token": token,
@@ -91,10 +112,10 @@ export async function assertWithKey(path: string, value?: unknown) {
   return credential.toJSON();
 }
 
-export async function createWithKey(path: string) {
+export async function createWithKey(path: string, value?: unknown) {
   requirePasskeys();
   const options = (await (
-    await write(path)
+    await write(path, value)
   ).json()) as PublicKeyCredentialCreationOptionsJSON;
   const credential = await navigator.credentials.create({
     publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),

@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { Alert, Text } from "@mantine/core";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import {
+  apiRequest,
+  apiWrite,
+  IdentityError,
+  IdentityFeedback,
+} from "./identity-client";
+
+export function useTenantQuery<T>(
+  path: string,
+  enabled = true,
+  refresh?: number,
+) {
+  return useQuery({
+    queryKey: ["tenant", path],
+    queryFn: async ({ signal }) =>
+      (await (await apiRequest(path, { signal })).json()) as T,
+    enabled,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: refresh,
+  });
+}
+
+export function useTenantWrite(success?: () => void) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, value }: { path: string; value?: unknown }) =>
+      apiWrite(path, value),
+    onSuccess: success,
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["tenant"] });
+    },
+  });
+}
+
+export function TenantFeedback({
+  error,
+  saved,
+}: {
+  error: Error | null;
+  saved?: boolean;
+}) {
+  const { t } = useTranslation();
+  const reasons = {
+    work_endpoint: "tenantDeniedEndpoint",
+    membership: "tenantDeniedMembership",
+    permission: "tenantDeniedPermission",
+    hardware: "tenantHardwareUnverified",
+    delegation: "tenantDeniedDelegation",
+    target: "tenantDeniedTarget",
+    establishment: "tenantDeniedEstablishment",
+  };
+  if (error instanceof IdentityError && error.status === 403) {
+    const key = Object.hasOwn(reasons, error.reason ?? "")
+      ? reasons[error.reason as keyof typeof reasons]
+      : "tenantDeniedPermission";
+    return (
+      <Alert role="alert" color="orange">
+        {t(key)}
+      </Alert>
+    );
+  }
+  if (error instanceof IdentityError && error.status === 400) {
+    return (
+      <Alert role="alert" color="orange">
+        {t("tenantInvalid")}
+      </Alert>
+    );
+  }
+  if (error)
+    return <IdentityFeedback error={error} expired={t("userSignInRequired")} />;
+  if (saved) return <Text role="status">{t("tenantSaved")}</Text>;
+  return null;
+}
+
+export const permissions = [
+  [1, "tenantProfileRead"],
+  [2, "tenantProfileWrite"],
+  [4, "tenantMembershipManage"],
+  [8, "tenantRoleManage"],
+  [16, "tenantAssignmentManage"],
+] as const;
+
+export const states = {
+  active: "tenantActive",
+  suspended: "tenantSuspended",
+  revoked: "tenantRevoked",
+  expired: "tenantExpired",
+  future: "tenantFuture",
+  inactive: "tenantInactive",
+} as const;
+
+export function tenantDate(value: string, language: string) {
+  return new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}

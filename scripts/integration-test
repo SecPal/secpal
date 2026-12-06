@@ -6,6 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
+synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
 engine=${CONTAINER_ENGINE:-podman}
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
@@ -104,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 7 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 9 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -195,6 +196,17 @@ browser_test identity.spec.ts --project desktop --grep "administrator recovery l
 browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"
 browser_test identity.spec.ts --project desktop --grep "ordinary account lifecycle"
 
+# Only the separately compiled test artifact accepts synthetic WORK over loopback.
+production_dir=$app_dir
+stop_app
+app_dir=$synthetic_dir
+start_app
+browser_test identity.spec.ts --project desktop --grep "tenant WORK isolates"
+stop_app
+app_dir=$production_dir
+start_app
+browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
+
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 
@@ -203,7 +215,7 @@ source_credentials=$(pg -Atc 'SELECT count(*) FROM secpal.identity_credential')
 source_generation=$(pg -Atc 'SELECT generation FROM secpal.installation_identity_authority')
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
   pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
-  --no-unlogged-table-data > "$scratch/backup.dump"
+  --enable-row-security --no-unlogged-table-data > "$scratch/backup.dump"
 pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
 pg -c 'REVOKE ALL ON DATABASE secpal_recovery FROM PUBLIC'
 pg -c 'GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime, secpal_fido_updater, secpal_backup'
@@ -222,6 +234,12 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.user_enrollment),
   (SELECT count(*) FROM secpal.user_action_challenge) FROM secpal.installation")
 [[ $recovered == "f|$source_credentials|1|0|0|0|0|1|0|0|0|0" ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT
+  (SELECT count(*) FROM secpal.tenant),
+  (SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL),
+  (SELECT count(*) FROM secpal.tenant_continuity),
+  (SELECT count(*) FROM secpal.tenant_selection),
+  (SELECT count(*) FROM secpal.tenant_hardware_proof)") == '2|2|0|0|0' ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
@@ -291,6 +309,9 @@ SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project des
 [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.identity_credential WHERE account_kind = 'user' AND revoked_at IS NULL") == 0 ]]
 [[ $(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'") == 2 ]]
 echo 'Explicit recovery restored administrator access with two new devices and invalidated historical user credentials on the isolated restore.'
+[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
+echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
 
 # Exercise the trusted proxy boundary on a fresh process in the isolated restore.
 stop_app

@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+export const tenantTranslations = {
+  en: {
+    tenantEstablish: "Establish a tenant",
+    tenantEstablishHelp:
+      "Enter the legal entity’s details and the first administrator’s personal identity reference. They must have two eligible hardware security keys enrolled.",
+    tenantFirstAdmin: "First administrator’s identity reference",
+    tenantInitialRole: "Initial administrator role name",
+    tenantInitialRoleDefault: "Tenant administrator",
+    tenantCreated:
+      "Tenant established. The first administrator can select it from their personal account.",
+    tenantPersonal: "My tenants",
+    tenantPersonalHelp:
+      "Select a tenant to use it in the work area. Each membership is managed separately.",
+    tenantNothing: "You have no tenant memberships.",
+    tenantSelected: "Selected",
+    tenantSelect: "Select tenant",
+    tenantOpenWork: "Open work area",
+    tenantSwitch: "Switch tenant",
+    tenantWork: "Tenant work area",
+    tenantProfile: "Legal entity profile",
+    tenantMemberships: "Memberships",
+    tenantRoles: "Roles",
+    tenantAssignments: "Access assignments",
+    tenantEffective: "Your effective permissions",
+    tenantNextChange: "Next scheduled change {{time}}",
+    tenantNoPermissions:
+      "You have no active business assignments. An assignment may be pending, expired or revoked.",
+    tenantProfileRead: "View legal entity profile",
+    tenantProfileWrite: "Edit legal entity profile",
+    tenantMembershipManage: "Manage memberships",
+    tenantRoleManage: "Manage roles",
+    tenantAssignmentManage: "Manage access assignments",
+    tenantLegalName: "Legal name",
+    tenantLegalForm: "Legal form",
+    tenantTradingName: "Trading name (optional)",
+    tenantStreet: "Street and building number",
+    tenantPostalCode: "Postal code",
+    tenantCity: "City",
+    tenantCountry: "Country code (two letters)",
+    tenantSave: "Save changes",
+    tenantSaved: "Changes saved.",
+    tenantActive: "Active",
+    tenantSuspended: "Suspended",
+    tenantRevoked: "Revoked",
+    tenantExpired: "Expired",
+    tenantFuture: "Scheduled",
+    tenantInactive: "Inactive",
+    tenantAddMember: "Add a membership",
+    tenantMemberHelp:
+      "Ask the person for the identity reference shown in their SecPal personal account.",
+    tenantAccountRef: "Personal identity reference",
+    tenantSuspend: "Suspend membership",
+    tenantReactivate: "Reactivate membership",
+    tenantRevoke: "Revoke membership",
+    tenantConfirmMembership:
+      "Suspending or revoking a membership ends its access assignments. Reactivation requires new assignments.",
+    tenantEmptyMembers: "No memberships to display.",
+    tenantRoleName: "Role name",
+    tenantRolePermissions: "Role permissions",
+    tenantDefineRole: "Define a role",
+    tenantRoleHelp:
+      "To change a set of permissions, create a new role and replace the associated assignments.",
+    tenantRenameRole: "Rename role",
+    tenantEmptyRoles: "No roles to display.",
+    tenantAssignmentMember: "Membership",
+    tenantAssignmentRole: "Role",
+    tenantAssign: "Assign access",
+    tenantScope: "Scope",
+    tenantWide: "Entire tenant",
+    tenantStart: "Starts (optional, local time)",
+    tenantEnd: "Expires (optional, local time)",
+    tenantIntervalHelp:
+      "Leave the start blank to start now. Leave the end blank for an assignment without a scheduled expiry.",
+    tenantRevokeAssignment: "Revoke assignment",
+    tenantConfirmAssignment: "Revocation ends this assignment immediately.",
+    tenantEmptyAssignments: "No access assignments to display.",
+    tenantStartLabel: "Starts {{time}}",
+    tenantEndLabel: "Expires {{time}}",
+    tenantNoExpiry: "No scheduled expiry",
+    tenantHardware: "Hardware security keys",
+    tenantHardwareHelp:
+      "Register two eligible hardware security keys on your personal account to perform privileged tenant operations when your role permits them.",
+    tenantHardwareCredential: "Hardware security key {{number}}",
+    tenantHardwareCount: "Eligible hardware keys registered: {{number}}",
+    tenantHardwareEnroll: "Register a hardware security key",
+    tenantHardwareProve: "Verify with a hardware security key",
+    tenantHardwareFresh:
+      "Hardware verification is active for this session for up to five minutes.",
+    tenantHardwareRequired:
+      "Verify with an eligible hardware security key before using these permissions.",
+    tenantHardwareUnverified:
+      "Two eligible keys and a current hardware verification are required.",
+    tenantDeniedEndpoint: "This work area requires a qualified Work Endpoint.",
+    tenantDeniedMembership:
+      "Select an active membership in your personal account. This selection may have changed, or your membership may have ended.",
+    tenantDeniedPermission:
+      "Your current access assignments do not permit this operation. An assignment may have expired or been revoked.",
+    tenantDeniedDelegation:
+      "Your active assignment does not cover these permissions and their full validity period.",
+    tenantDeniedTarget:
+      "The requested role or membership is unavailable for this action.",
+    tenantDeniedEstablishment:
+      "Check the first administrator’s identity reference, active account and eligible keys, then repeat your security key verification.",
+    tenantInvalid: "Check the required fields and validity dates.",
+    tenantConfirm: "Confirm",
+    tenantCancel: "Cancel",
+    tenantChoose: "Choose an option",
+  },
+  de: {
+    tenantEstablish: "Mandanten einrichten",
+    tenantEstablishHelp:
+      "Geben Sie die Daten des Rechtsträgers und die persönliche Identitätsreferenz der ersten administrierenden Person ein. Für diese Person müssen zwei geeignete Hardware-Sicherheitsschlüssel registriert sein.",
+    tenantFirstAdmin: "Identitätsreferenz der ersten administrierenden Person",
+    tenantInitialRole: "Name der ersten Administrationsrolle",
+    tenantInitialRoleDefault: "Mandantenadministration",
+    tenantCreated:
+      "Der Mandant wurde eingerichtet. Die erste administrierende Person kann ihn im persönlichen Konto auswählen.",
+    tenantPersonal: "Meine Mandanten",
+    tenantPersonalHelp:
+      "Wählen Sie einen Mandanten für den Arbeitsbereich aus. Jede Mitgliedschaft wird separat verwaltet.",
+    tenantNothing: "Sie haben keine Mandantenmitgliedschaften.",
+    tenantSelected: "Ausgewählt",
+    tenantSelect: "Mandanten auswählen",
+    tenantOpenWork: "Arbeitsbereich öffnen",
+    tenantSwitch: "Mandanten wechseln",
+    tenantWork: "Mandantenarbeitsbereich",
+    tenantProfile: "Profil des Rechtsträgers",
+    tenantMemberships: "Mitgliedschaften",
+    tenantRoles: "Rollen",
+    tenantAssignments: "Zugriffszuweisungen",
+    tenantEffective: "Ihre wirksamen Berechtigungen",
+    tenantNextChange: "Nächste geplante Änderung {{time}}",
+    tenantNoPermissions:
+      "Sie haben keine aktiven fachlichen Zuweisungen. Eine Zuweisung kann noch ausstehen, abgelaufen oder entzogen worden sein.",
+    tenantProfileRead: "Profil des Rechtsträgers ansehen",
+    tenantProfileWrite: "Profil des Rechtsträgers bearbeiten",
+    tenantMembershipManage: "Mitgliedschaften verwalten",
+    tenantRoleManage: "Rollen verwalten",
+    tenantAssignmentManage: "Zugriffszuweisungen verwalten",
+    tenantLegalName: "Rechtlicher Name",
+    tenantLegalForm: "Rechtsform",
+    tenantTradingName: "Geschäftsbezeichnung (optional)",
+    tenantStreet: "Straße und Hausnummer",
+    tenantPostalCode: "Postleitzahl",
+    tenantCity: "Ort",
+    tenantCountry: "Ländercode (zwei Buchstaben)",
+    tenantSave: "Änderungen speichern",
+    tenantSaved: "Änderungen gespeichert.",
+    tenantActive: "Aktiv",
+    tenantSuspended: "Ausgesetzt",
+    tenantRevoked: "Entzogen",
+    tenantExpired: "Abgelaufen",
+    tenantFuture: "Geplant",
+    tenantInactive: "Inaktiv",
+    tenantAddMember: "Mitgliedschaft hinzufügen",
+    tenantMemberHelp:
+      "Bitten Sie die Person um die Identitätsreferenz aus ihrem persönlichen SecPal-Konto.",
+    tenantAccountRef: "Persönliche Identitätsreferenz",
+    tenantSuspend: "Mitgliedschaft aussetzen",
+    tenantReactivate: "Mitgliedschaft reaktivieren",
+    tenantRevoke: "Mitgliedschaft entziehen",
+    tenantConfirmMembership:
+      "Beim Aussetzen oder Entziehen einer Mitgliedschaft enden ihre Zugriffszuweisungen. Nach der Reaktivierung sind neue Zuweisungen erforderlich.",
+    tenantEmptyMembers: "Keine Mitgliedschaften vorhanden.",
+    tenantRoleName: "Rollenname",
+    tenantRolePermissions: "Rollenberechtigungen",
+    tenantDefineRole: "Rolle definieren",
+    tenantRoleHelp:
+      "Um Berechtigungen zu ändern, erstellen Sie eine neue Rolle und ersetzen Sie die zugehörigen Zuweisungen.",
+    tenantRenameRole: "Rolle umbenennen",
+    tenantEmptyRoles: "Keine Rollen vorhanden.",
+    tenantAssignmentMember: "Mitgliedschaft",
+    tenantAssignmentRole: "Rolle",
+    tenantAssign: "Zugriff zuweisen",
+    tenantScope: "Geltungsbereich",
+    tenantWide: "Gesamter Mandant",
+    tenantStart: "Gültig ab (optional, Ortszeit)",
+    tenantEnd: "Gültig bis (optional, Ortszeit)",
+    tenantIntervalHelp:
+      "Ohne Startdatum gilt die Zuweisung sofort. Ohne Enddatum läuft sie nicht planmäßig ab.",
+    tenantRevokeAssignment: "Zuweisung entziehen",
+    tenantConfirmAssignment: "Durch den Entzug endet diese Zuweisung sofort.",
+    tenantEmptyAssignments: "Keine Zugriffszuweisungen vorhanden.",
+    tenantStartLabel: "Gültig ab {{time}}",
+    tenantEndLabel: "Gültig bis {{time}}",
+    tenantNoExpiry: "Kein geplantes Ablaufdatum",
+    tenantHardware: "Hardware-Sicherheitsschlüssel",
+    tenantHardwareHelp:
+      "Registrieren Sie zwei geeignete Hardware-Sicherheitsschlüssel für Ihr persönliches Konto, um privilegierte Vorgänge auszuführen, wenn Ihre Mandantenrolle dies erlaubt.",
+    tenantHardwareCredential: "Hardware-Sicherheitsschlüssel {{number}}",
+    tenantHardwareCount:
+      "Registrierte geeignete Hardware-Schlüssel: {{number}}",
+    tenantHardwareEnroll: "Hardware-Sicherheitsschlüssel registrieren",
+    tenantHardwareProve: "Mit Hardware-Sicherheitsschlüssel bestätigen",
+    tenantHardwareFresh:
+      "Die Hardware-Bestätigung gilt in dieser Sitzung bis zu fünf Minuten.",
+    tenantHardwareRequired:
+      "Bestätigen Sie Ihre Anmeldung mit einem geeigneten Hardware-Sicherheitsschlüssel, bevor Sie diese Berechtigungen nutzen.",
+    tenantHardwareUnverified:
+      "Zwei geeignete Schlüssel und eine aktuelle Hardware-Bestätigung sind erforderlich.",
+    tenantDeniedEndpoint:
+      "Für diesen Arbeitsbereich ist ein qualifizierter Arbeitsendpunkt erforderlich.",
+    tenantDeniedMembership:
+      "Wählen Sie im persönlichen Konto eine aktive Mitgliedschaft aus. Möglicherweise hat sich die Auswahl geändert oder Ihre Mitgliedschaft ist beendet.",
+    tenantDeniedPermission:
+      "Ihre aktuellen Zugriffszuweisungen erlauben diesen Vorgang nicht. Möglicherweise ist eine Zuweisung abgelaufen oder wurde entzogen.",
+    tenantDeniedDelegation:
+      "Ihre aktive Zuweisung deckt diese Berechtigungen und ihren gesamten Gültigkeitszeitraum nicht ab.",
+    tenantDeniedTarget:
+      "Die angegebene Rolle oder Mitgliedschaft steht für diese Aktion nicht zur Verfügung.",
+    tenantDeniedEstablishment:
+      "Prüfen Sie die Identitätsreferenz, das aktive Konto und die geeigneten Schlüssel der ersten administrierenden Person. Bestätigen Sie anschließend erneut mit Ihrem Sicherheitsschlüssel.",
+    tenantInvalid: "Prüfen Sie die Pflichtfelder und die Gültigkeitsdaten.",
+    tenantConfirm: "Bestätigen",
+    tenantCancel: "Abbrechen",
+    tenantChoose: "Bitte auswählen",
+  },
+};

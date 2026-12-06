@@ -57,6 +57,28 @@ internal sealed class Passkeys
             ExcludeCredentials = excluded.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray()
         }).ToJson();
 
+    internal static byte[] TenantHardwareHandle(Guid accountId) =>
+        SHA256.HashData([.. "SecPal tenant hardware"u8, .. accountId.ToByteArray()]);
+
+    internal string CreateTenantHardwareRegistration(Guid accountId, string name, byte[][] excluded) =>
+        fido.RequestNewCredential(new RequestNewCredentialParams
+        {
+            User = new Fido2User
+            {
+                Id = TenantHardwareHandle(accountId),
+                Name = $"{name} ({accountId:D})",
+                DisplayName = name
+            },
+            AuthenticatorSelection = new AuthenticatorSelection
+            {
+                AuthenticatorAttachment = AuthenticatorAttachment.CrossPlatform,
+                ResidentKey = ResidentKeyRequirement.Discouraged,
+                UserVerification = UserVerificationRequirement.Required
+            },
+            AttestationPreference = AttestationConveyancePreference.Direct,
+            ExcludeCredentials = excluded.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray()
+        }).ToJson();
+
     internal string CreateUserRegistration(Guid accountId, string name, byte[][] excluded) =>
         userFido.RequestNewCredential(new RequestNewCredentialParams
         {
@@ -101,6 +123,9 @@ internal sealed class Passkeys
     }
 
     internal string CreateLogin() => fido.GetAssertionOptions([], UserVerificationRequirement.Required).ToJson();
+
+    internal string CreateTenantHardwareAssertion(byte[][] credentials) => fido.GetAssertionOptions(
+        credentials.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray(), UserVerificationRequirement.Required).ToJson();
 
     internal async Task<RegisteredPublicKeyCredential?> RegisterAsync(
         AuthenticatorAttestationRawResponse response, string options, IMetadataService? metadata, CancellationToken cancellationToken)
@@ -161,13 +186,17 @@ internal sealed class Passkeys
     }
 
     internal async Task<VerifyAssertionResult?> VerifyLoginAsync(AuthenticatorAssertionRawResponse response,
-        string options, Guid accountId, byte[] publicKey, uint counter, CancellationToken cancellationToken, bool ordinary = false)
+        string options, Guid accountId, byte[] publicKey, uint counter, CancellationToken cancellationToken, bool ordinary = false, bool tenantHardware = false)
     {
         try
         {
             var parsed = AuthenticatorAssertionResponse.Parse(response);
-            if (!IsExpectedOrigin(parsed) || response.Response.UserHandle is not { Length: 16 } handle
-                || !handle.AsSpan().SequenceEqual(accountId.ToByteArray()))
+            var expectedHandle = tenantHardware ? TenantHardwareHandle(accountId) : accountId.ToByteArray();
+            var handle = response.Response.UserHandle;
+            var assertionOptions = AssertionOptions.FromJson(options);
+            if (!IsExpectedOrigin(parsed) || (handle is null || handle.Length == 0
+                    ? !tenantHardware || !assertionOptions.AllowCredentials.Any(item => item.Id.AsSpan().SequenceEqual(response.RawId))
+                    : !handle.AsSpan().SequenceEqual(expectedHandle)))
             {
                 return null;
             }
@@ -175,11 +204,11 @@ internal sealed class Passkeys
             return await (ordinary ? userFido : fido).MakeAssertionAsync(new MakeAssertionParams
             {
                 AssertionResponse = response,
-                OriginalOptions = AssertionOptions.FromJson(options),
+                OriginalOptions = assertionOptions,
                 StoredPublicKey = publicKey,
                 StoredSignatureCounter = counter,
                 IsUserHandleOwnerOfCredentialIdCallback = (candidate, _) =>
-                    Task.FromResult(candidate.UserHandle.AsSpan().SequenceEqual(handle)
+                    Task.FromResult(candidate.UserHandle.AsSpan().SequenceEqual(expectedHandle)
                                     && candidate.CredentialId.AsSpan().SequenceEqual(response.RawId))
             }, cancellationToken);
         }

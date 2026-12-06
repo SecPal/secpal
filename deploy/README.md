@@ -36,14 +36,14 @@ GitHub's signed certificate carries the source and signer identities. Workflow-p
 
 ## Backup and recovery
 
-Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `--schema=secpal --format=custom`. Use a separate Podman secret as `PGPASSFILE` with mode 0400. Send the binary dump to the existing protected backup destination and record successful completion there. For example, with `pg_image` set to the pinned PostgreSQL image in the Quadlet:
+Run PostgreSQL 19 `pg_dump` on the isolated network under `secpal_backup` with `--schema=secpal --format=custom --enable-row-security`. Use a separate Podman secret as `PGPASSFILE` with mode 0400. Send the binary dump to the existing protected backup destination and record successful completion there. For example, with `pg_image` set to the pinned PostgreSQL image in the Quadlet:
 
 ```sh
 umask 077
 podman run --rm --network systemd-secpal --user 70:70 \
   --secret secpal-backup,target=pgpass,uid=70,mode=0400 \
   --env PGPASSFILE=/run/secrets/pgpass --entrypoint pg_dump "$pg_image" \
-  -h db -U secpal_backup -d secpal --schema=secpal --format=custom --no-unlogged-table-data > secpal.dump
+  -h db -U secpal_backup -d secpal --schema=secpal --format=custom --enable-row-security --no-unlogged-table-data > secpal.dump
 ```
 
 A successful dump is required before publishing the local file to the backup destination. Keep the role provisioning and access to independent credential recovery available. To test recovery, provision roles in a fresh database on an isolated network. For this example the fresh database has hostname `db` on `secpal-recovery`. Create a temporary `secpal-recovery-pgpass` Podman secret in libpq password file format for the migration role on that database.
@@ -149,3 +149,15 @@ Use the dedicated protected preview with disposable test identities. Use the exi
 3. Stage recovery using a new passkey and confirm it cannot sign in while pending. Verify the exact fingerprint and approve. Confirm the old passkey and existing sessions are rejected and the replacement can sign in. Suspend and reactivate the account while checking the second identity remains signed in. Record screen sizes and test the German and English flows.
 
 Use automated Chromium and PostgreSQL evidence for server-side rejection cases and transaction rollback. Prior physical qualification covers the unchanged administrator hardware requirements and privileged local approval.
+
+## Tenant access
+
+Establish a tenant in **Installation administration** after verifying the person who will administer the legal entity. Obtain their personal identity reference and confirm their two qualified keys are registered. Establishment requires a fresh installation hardware assertion and explicitly binds the first tenant assignment to that personal identity. Installation administrators have no implied tenant assignment.
+
+In **My tenants**, people can view their memberships and select an active one. Business operations use the selected tenant in the WORK area. The reference build denies WORK until a qualified endpoint authority is available. The independently provisioned `tenants.product.preview.secpal.dev` may run the separate `-p:SecPalSyntheticWork=Preview` artifact for synthetic identities only. Keep the synthetic artifact and data out of reference deployment. The test artifact accepts loopback HTTPS only.
+
+Privileged tenant operations require a current assertion using an eligible hardware security key and two currently eligible keys enrolled on the same personal identity. Registration uses the existing attestation and signed FIDO metadata trust path. Verify the new personal hardware enrollment and assertion cycle on two supported physical keys. Exercise personal sign-in with the original passkey, hardware removal, and rejection of an ineligible or synchronized authenticator.
+
+Tenant membership suspension ends current and future assignments. Reactivation starts with an empty set of grants. Identity recovery or a change to the user's identity generation also makes older assignments ineligible. Review the person's authority and assign fresh grants as appropriate. For tenant-wide delegation, one currently active assignment must cover the proposed role's permissions and full time window. Use a new role and explicit replacements to change a role's permission set.
+
+The protected logical dump retains tenant profiles, roles, memberships and assignment history, including revocations. It excludes tenant continuity, selected sessions and short-lived hardware proof. After restore, historical tenant access remains locked even after installation identity recovery. The same lock applies when an unclean PostgreSQL restart clears continuity. Keep the source or restored historical records isolated while arranging reviewed reauthorization. The slice provides no automatic reauthorization of historical tenants. Preserve the existing transient data exclusions and avoid restoring database file snapshots as live tenant authority.

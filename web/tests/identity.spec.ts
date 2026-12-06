@@ -1684,3 +1684,543 @@ test("ordinary account lifecycle isolates invitations, passkeys, suspension and 
   );
   saveCredential("pre-restore-key", credentials[0]);
 });
+
+test("tenant WORK isolates real memberships, scopes, delegation and temporal access", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const adminKey = await addVirtualKey(operator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(operator, 204);
+  const operatorRequest = operator.request;
+  const site = process.env.SECPAL_IDENTITY_ORIGIN!;
+  const model = sql("SELECT known_models[1] FROM secpal.fido_metadata");
+  expect(model).toMatch(/^[a-f0-9-]{36}$/);
+
+  async function browserUser(name: string, hardware: boolean, german = false) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale: german ? "de-DE" : "en-US",
+      viewport: german
+        ? { width: 360, height: 800 }
+        : { width: 1280, height: 900 },
+      colorScheme: german ? "dark" : "light",
+    });
+    const page = await context.newPage();
+    await page.goto("/");
+    const virtual = await addVirtualKey(page);
+    const id = sql("SELECT gen_random_uuid()");
+    sql(`INSERT INTO secpal.identity_account (id, kind, activated_at) VALUES ('${id}', 'user', now());
+      INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT '${id}', id, '${name}', 'active' FROM secpal.installation;`);
+
+    async function addKey(kind: "passkey" | "hardware") {
+      const fixtureOptions = run("dotnet", [
+        fixture,
+        "tenant-key-options",
+        id,
+        kind,
+        name,
+      ]);
+      expect(fixtureOptions.status, fixtureOptions.stderr).toBe(0);
+      const options = JSON.parse(fixtureOptions.stdout);
+      if (kind === "passkey") {
+        // Keep the single personal credential discoverable, and attest hardware separately.
+        options.authenticatorSelection.residentKey = "required";
+      }
+      const raw = await page.evaluate(async (options) => {
+        const created = await navigator.credentials.create({
+          publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+        });
+        return (created as PublicKeyCredential).toJSON();
+      }, options);
+      const parsed = run(
+        "dotnet",
+        [fixture, "tenant-key-material"],
+        JSON.stringify(raw),
+      );
+      expect(parsed.status, parsed.stderr).toBe(0);
+      const credential = JSON.parse(parsed.stdout) as {
+        id: string;
+        key: string;
+      };
+      expect(credential.id).toMatch(/^[A-F0-9]+$/);
+      expect(credential.key).toMatch(/^[A-F0-9]+$/);
+      // The fixture uses synthetic devices only. Production qualification requires
+      // verified attestation; the fixture seeds the resulting evidence directly.
+      sql(`INSERT INTO secpal.identity_credential
+        (id, account_id, account_kind, public_key, signature_counter, aaguid, metadata_serial)
+        VALUES (decode('${credential.id}', 'hex'), '${id}', 'user', decode('${credential.key}', 'hex'), 0,
+        ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata)` : "NULL, NULL"});`);
+    }
+    await addKey("passkey");
+    if (hardware) {
+      await addKey("hardware");
+      await addKey("hardware");
+    }
+    const result = page.waitForResponse("**/api/identity/login/verify");
+    await page
+      .getByRole("button", {
+        name: german ? "Mit Passkey anmelden" : "Sign in with a passkey",
+      })
+      .click();
+    expect((await result).status()).toBe(204);
+    const credentials = await virtual.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: virtual.authenticatorId },
+    );
+    saveCredential(
+      `tenant-${name}-key`,
+      credentials.credentials.find((key) => key.isResidentCredential),
+    );
+    return { context, page, request: page.request, id };
+  }
+
+  type User = Awaited<ReturnType<typeof browserUser>>;
+  const leadA = await browserUser("Tenant A lead", true);
+  const leadB = await browserUser("Tenant B lead", true, true);
+  const userA = await browserUser("Tenant A only", false);
+  const userB = await browserUser("Tenant B only", false);
+  const dual = await browserUser("Dual", true);
+
+  async function read<T>(
+    request: APIRequestContext,
+    path: string,
+    status = 200,
+  ) {
+    const response = await request.get(path);
+    expect(response.status(), path).toBe(status);
+    return response.json() as Promise<T>;
+  }
+
+  async function post(
+    request: APIRequestContext,
+    path: string,
+    data?: unknown,
+    status = 204,
+  ) {
+    const response = await request.post(path, {
+      headers: { Origin: site, "X-CSRF-Token": await csrf(request) },
+      data,
+    });
+    expect(response.status(), `${path}: ${await response.text()}`).toBe(status);
+    return response;
+  }
+
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const sample = {
+    legalForm: "GmbH",
+    street: "Hafenstraße 1",
+    city: "Hamburg",
+    postalCode: "20457",
+    country: "DE",
+  };
+  expect(await read(operatorRequest, personal)).toEqual([]);
+  expect(
+    (
+      await write(operatorRequest, "tenant-establishment", {
+        profile: { ...sample, legalName: "Unproven GbR" },
+        firstAdministrator: leadA.id,
+        administratorRole: "Lead",
+      })
+    ).status(),
+  ).toBe(403);
+  expect((await leadA.request.get(`${establish}/hardware`)).status()).toBe(403);
+
+  for (const [lead, label] of [
+    [leadA, "Elbe Security GmbH"],
+    [leadB, "Rhine Services GmbH"],
+  ] as const) {
+    await operator.goto("/administration/tenants");
+    await operator.getByLabel("Legal name").fill(label);
+    await operator.getByLabel("Legal form").fill(sample.legalForm);
+    await operator.getByLabel("Street and building number").fill(sample.street);
+    await operator.getByLabel("City").fill(sample.city);
+    await operator.getByLabel("Postal code").fill(sample.postalCode);
+    await operator
+      .getByLabel("Country code (two letters)")
+      .fill(sample.country);
+    await operator
+      .getByLabel("First administrator’s identity reference")
+      .fill(lead.id);
+    await operator.getByRole("button", { name: "Establish a tenant" }).click();
+    await expect(operator.getByRole("status")).toContainText(
+      "Tenant established",
+    );
+  }
+
+  type Membership = { id: string; accountId: string; state: string };
+  type Personal = {
+    membershipId: string;
+    legalName: string;
+    state: string;
+    selected: boolean;
+  };
+  type Role = { id: string; name: string };
+  type Effective = { permissions: number; hardwareVerified: boolean };
+
+  const memberships = (user: User) => read<Personal[]>(user.request, personal);
+  async function select(user: User, membershipId: string, status = 204) {
+    await post(user.request, `${personal}/select`, { membershipId }, status);
+    return `/api/work/tenants/${membershipId}`;
+  }
+  async function prove(user: User) {
+    const options = await (
+      await post(
+        user.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    const proof = await user.page.evaluate(async (options) => {
+      const credential = await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+      return (credential as PublicKeyCredential).toJSON();
+    }, options);
+    await post(user.request, `${personal}/hardware/proof/verify`, proof);
+    await post(user.request, `${personal}/hardware/proof/verify`, proof, 403);
+  }
+
+  const aMember = (await memberships(leadA))[0]!.membershipId;
+  const bMember = (await memberships(leadB))[0]!.membershipId;
+  const workA = await select(leadA, aMember);
+  const workB = await select(leadB, bMember);
+  const effective = (user: User, work: string) =>
+    read<Effective>(user.request, `${work}/effective`);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  await read(leadA.request, `${workA}/roles`, 403);
+  await post(
+    operatorRequest,
+    `${personal}/select`,
+    { membershipId: aMember },
+    403,
+  );
+  await read(operatorRequest, `${workA}/effective`, 403);
+  await post(
+    userA.request,
+    `${personal}/hardware/proof/options`,
+    undefined,
+    403,
+  );
+  await prove(leadA);
+  await prove(leadB);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: true,
+  });
+
+  await leadA.page.goto(`/work/${aMember}`);
+  const effectiveTab = leadA.page.getByRole("tab", {
+    name: "Your effective permissions",
+  });
+  await expect(effectiveTab).toBeVisible();
+  await effectiveTab.focus();
+  await leadA.page.keyboard.press("ArrowRight");
+  await expect(
+    leadA.page.getByRole("tab", { name: "Legal entity profile" }),
+  ).toBeFocused();
+  await leadA.page.keyboard.press("Enter");
+  await leadA.page.getByLabel("Trading name (optional)").fill("Elbe");
+  await leadA.page.getByRole("button", { name: "Save changes" }).click();
+  await expect(leadA.page.getByRole("status")).toContainText("Changes saved");
+  await leadA.page.getByRole("tab", { name: "Roles" }).click();
+  const definition = leadA.page
+    .locator("form")
+    .filter({ has: leadA.page.getByRole("button", { name: "Define a role" }) });
+  await definition.getByLabel("Role name").fill("Read legal profile");
+  await definition
+    .getByRole("checkbox", { name: "View legal entity profile" })
+    .check();
+  await definition.getByRole("button", { name: "Define a role" }).click();
+  await expect(
+    leadA.page.getByRole("heading", { name: "Read legal profile" }),
+  ).toBeVisible();
+
+  await leadB.page.goto(`/work/${bMember}`);
+  await leadB.page.getByRole("tab", { name: "Mitgliedschaften" }).click();
+  await expect(
+    leadB.page.getByRole("heading", { name: "Mitgliedschaften" }),
+  ).toBeVisible();
+  for (const mode of ["auto", "light", "dark"]) {
+    await leadB.page.getByLabel("Darstellung").selectOption(mode);
+    expect(
+      await leadB.page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: leadB.page })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  const membersAt = (user: User, work: string) =>
+    read<Membership[]>(user.request, `${work}/memberships`);
+  for (const [lead, work, targets] of [
+    [leadA, workA, [userA, dual]],
+    [leadB, workB, [userB, dual]],
+  ] as const) {
+    for (const user of targets)
+      await post(lead.request, `${work}/memberships`, { accountId: user.id });
+  }
+  await post(
+    leadA.request,
+    `${workA}/memberships`,
+    { accountId: leadA.id },
+    403,
+  );
+  await post(
+    leadA.request,
+    `${workA}/memberships/${aMember}`,
+    { state: "revoked" },
+    403,
+  );
+  await post(
+    leadA.request,
+    `${workA}/memberships/${bMember}`,
+    { state: "revoked" },
+    403,
+  );
+  expect(
+    (await membersAt(leadA, workA)).map(({ accountId }) => accountId).sort(),
+  ).toEqual([leadA.id, userA.id, dual.id].sort());
+  expect(
+    (await membersAt(leadB, workB)).map(({ accountId }) => accountId).sort(),
+  ).toEqual([leadB.id, userB.id, dual.id].sort());
+
+  const role = async (lead: User, work: string, name: string) =>
+    (await read<Role[]>(lead.request, `${work}/roles`)).find(
+      (candidate) => candidate.name === name,
+    )!.id;
+  await post(leadA.request, `${workA}/roles`, {
+    name: "Assignment manager",
+    permissions: 16,
+  });
+  await post(leadB.request, `${workB}/roles`, {
+    name: "Profile editor",
+    permissions: 2,
+  });
+  const reader = await role(leadA, workA, "Read legal profile");
+  const manager = await role(leadA, workA, "Assignment manager");
+  const editor = await role(leadB, workB, "Profile editor");
+  const ownerA = await role(leadA, workA, "Tenant administrator");
+  const aOnly = (await memberships(userA))[0]!.membershipId;
+  const bOnly = (await memberships(userB))[0]!.membershipId;
+  const dualA = (await memberships(dual)).find(({ legalName }) =>
+    legalName.includes("Elbe"),
+  )!.membershipId;
+  const dualB = (await memberships(dual)).find(({ legalName }) =>
+    legalName.includes("Rhine"),
+  )!.membershipId;
+  const assign = (
+    lead: User,
+    work: string,
+    member: string,
+    targetRole: string,
+    status = 204,
+    validFrom?: string,
+    validUntil?: string,
+  ) =>
+    post(
+      lead.request,
+      `${work}/assignments`,
+      { membershipId: member, roleId: targetRole, validFrom, validUntil },
+      status,
+    );
+  await assign(leadA, workA, dualA, editor, 403);
+  await assign(leadA, workA, bOnly, reader, 403);
+  await assign(leadA, workA, aMember, ownerA, 403);
+  await assign(leadA, workA, aOnly, reader);
+  await assign(leadA, workA, dualA, reader);
+  await assign(leadA, workA, dualA, manager);
+  await assign(leadB, workB, dualB, editor);
+  const workOnlyA = await select(userA, aOnly);
+  await select(userA, bOnly, 403);
+  const workOnlyB = await select(userB, bOnly);
+  await select(userB, aOnly, 403);
+  const workDualA = await select(dual, dualA);
+  expect((await effective(userA, workOnlyA)).permissions).toBe(1);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  expect((await effective(dual, workDualA)).permissions).toBe(17);
+  await prove(dual);
+  const delegated = await post(
+    dual.request,
+    `${workDualA}/assignments`,
+    { membershipId: aOnly, roleId: reader },
+    403,
+  );
+  expect(await delegated.json()).toEqual({ reason: "delegation" });
+  const workDualB = await select(dual, dualB);
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+  await read(dual.request, `${workDualB}/profile`, 403);
+  await read(dual.request, `${workDualA}/profile`, 403);
+  await read(userA.request, `${workOnlyB}/profile`, 403);
+  expect(await read(userA.request, `${workOnlyA}/profile`)).toMatchObject({
+    legalName: "Elbe Security GmbH",
+    tradingName: "Elbe",
+  });
+
+  const tenantA = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const tenantB = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${bMember}'`,
+  );
+  const binding =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection t ON t.session_hash = s.hash WHERE t.membership_id = '${aMember}'`).split(
+      "|",
+    );
+  const context = `SET LOCAL secpal.tenant = '${tenantA}'; SET LOCAL secpal.session = '${binding[0]}';
+    SET LOCAL secpal.process = '${binding[1]}'; SET LOCAL secpal.origin = '${site}';`;
+  const rls = sql(`SET ROLE secpal_runtime;
+    SELECT count(*) FROM secpal.tenant;
+    BEGIN; SET LOCAL secpal.tenant = 'invalid'; SELECT count(*) FROM secpal.tenant; ROLLBACK;
+    BEGIN; ${context}
+    SELECT count(*) FROM secpal.tenant;
+    SELECT count(*) FROM secpal.tenant WHERE id = '${tenantB}';
+    SELECT count(*) FROM secpal.tenant_membership;
+    SAVEPOINT operation;
+    UPDATE secpal.tenant SET trading_name = 'Blocked' WHERE id = '${tenantB}' RETURNING id;
+    ROLLBACK TO operation;
+    ROLLBACK;
+    SELECT count(*) FROM secpal.tenant;`);
+  expect(rls.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
+    "0",
+    "0",
+    "1",
+    "0",
+    "3",
+    "0",
+  ]);
+
+  const invalidFk = run(process.env.SECPAL_TEST_ENGINE!, [
+    "exec",
+    process.env.SECPAL_TEST_DB!,
+    "psql",
+    "-X",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-U",
+    "postgres",
+    "-d",
+    "secpal",
+    "-c",
+    `BEGIN; SET ROLE secpal_runtime; ${context}
+     INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from)
+     VALUES ('${tenantA}', '${aOnly}', '${editor}', '${tenantA}', gen_random_uuid(), now()); COMMIT;`,
+  ]);
+  expect(invalidFk.status).not.toBe(0);
+  expect(invalidFk.stderr).toContain("violates foreign key constraint");
+
+  const future = new Date(Date.now() + 3600000).toISOString();
+  await assign(leadB, workB, bOnly, editor, 204, future);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 seconds', valid_until = now() - interval '1 second'
+    WHERE membership_id = '${bOnly}'`);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "suspended",
+  });
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+  await select(dual, dualA, 403);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "active",
+  });
+  await select(dual, dualA);
+  expect((await effective(dual, workDualA)).permissions).toBe(0);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "revoked",
+  });
+  await read(dual.request, `${workDualA}/effective`, 403);
+  await select(dual, dualB);
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+
+  for (const user of [leadA, leadB, userA, userB, dual])
+    await user.context.close();
+});
+
+test("production WORK rejects caller qualification even with an authorized membership", async ({
+  page,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses a user from the synthetic integration fixture",
+  );
+  const key = await addVirtualKey(page);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "tenant-Dual-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await page.goto("/");
+  const result = page.waitForResponse("**/api/identity/login/verify");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  expect((await result).status()).toBe(204);
+  const list = await (await page.request.get("/api/identity/tenants")).json();
+  const membershipId = list.find(
+    (entry: { state: string }) => entry.state === "active",
+  ).membershipId;
+  expect(
+    (await write(page.request, "tenants/select", { membershipId })).status(),
+  ).toBe(204);
+  const work = await page.request.get(
+    `/api/work/tenants/${membershipId}/effective`,
+    {
+      headers: { "X-Work-Endpoint": "qualified", "X-Tenant": membershipId },
+    },
+  );
+  expect(work.status()).toBe(403);
+  expect(await work.json()).toEqual({ reason: "work_endpoint" });
+  const adminContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const administrator = await adminContext.newPage();
+  const adminKey = await addVirtualKey(administrator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(administrator, 204);
+  const cookie = (await adminContext.cookies()).find(
+    ({ name }) => name === "__Host-secpal-session",
+  )!;
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "active-session-header"),
+    `Cookie: ${cookie.name}=${cookie.value}\n`,
+    { mode: 0o600 },
+  );
+  await adminContext.close();
+});

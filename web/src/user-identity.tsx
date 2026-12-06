@@ -394,6 +394,9 @@ export function PersonalAccount() {
               {t("userIdentityReference", { id: account.data.accountId })}
             </Text>
           </Stack>
+          <Anchor component={Link} to="/account/tenants">
+            {t("tenantPersonal")}
+          </Anchor>
           <Title order={2} size="h3">
             {t("userPasskeys")}
           </Title>
@@ -402,7 +405,12 @@ export function PersonalAccount() {
             <PersonalPasskey
               key={passkey.reference}
               passkey={passkey}
-              defaultLabel={t("userDefaultPasskey", { number: index + 1 })}
+              defaultLabel={t(
+                passkey.hardware
+                  ? "tenantHardwareCredential"
+                  : "userDefaultPasskey",
+                { number: index + 1 },
+              )}
               allowRevoke={account.data.passkeys.length > 1}
               busy={adding || change.isPending}
               change={change.mutate}
