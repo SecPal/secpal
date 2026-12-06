@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Check publisher-declared licenses for the dependencies delivered by SecPal."""
 
 import json

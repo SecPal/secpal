@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;

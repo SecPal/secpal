@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: NOASSERTION
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # SecPal deployment
 
 ## Verify the reference image

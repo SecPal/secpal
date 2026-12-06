@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: NOASSERTION
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+
 # SecPal
 
 SecPal provides locally authorized first-administrator setup and passwordless sign-in with hardware security keys. ASP.NET Core serves the React interface and API from one origin, and PostgreSQL stores installation and identity state. Set up an installation using the identity configuration in [Deployment](deploy/README.md#enable-installation-identity).
@@ -31,4 +36,4 @@ Open `http://127.0.0.1:8080/` to check the installation status. Run the integrat
 
 ## License
 
-SecPal is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+SecPal's first-party files are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). File-level licensing follows [REUSE](https://reuse.software/spec/). The bundled GlobalSign Root R46 certificate is distributed in full under [GlobalSign's certificate redistribution terms](LICENSES/LicenseRef-GlobalSign-Certificate-Redistribution.txt).

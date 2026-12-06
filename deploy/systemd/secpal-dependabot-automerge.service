@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 [Unit]
 Description=Enable native automerge for qualified SecPal dependency PRs
 

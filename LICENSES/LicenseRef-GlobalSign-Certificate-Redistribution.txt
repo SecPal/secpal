@@ -1,0 +1,10 @@
+GlobalSign Root R46 certificate redistribution terms
+
+GlobalSign Combined Certificate Policy and Certification Practice Statement,
+Generic v1.1, section 9.5 (Intellectual Property Rights):
+
+“it grants permission to reproduce and distribute Certificates on a non-exclusive,
+royalty free basis, provided that they are reproduced and distributed in full.”
+
+GlobalSign identifies Root R46 and its SHA-256 fingerprint in section 1.1.1.
+https://www.globalsign.com/en/repository/GlobalSign-Generic-CPCPS-v1.1.pdf#page=114

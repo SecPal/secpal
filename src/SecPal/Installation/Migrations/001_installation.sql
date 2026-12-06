@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 CREATE TABLE secpal.installation (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     identity_setup_required boolean NOT NULL DEFAULT true

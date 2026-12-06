@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
 
 import json

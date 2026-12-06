@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """Qualify signed dependency updates and submit eligible heads to GitHub."""
 
 import base64

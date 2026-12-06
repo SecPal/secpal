@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -24,6 +27,7 @@ LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \
 ENV ASPNETCORE_HTTP_PORTS=8080
 COPY --from=backend /out ./
 COPY LICENSE ./
+COPY LICENSES/ ./LICENSES/
 # Podman needs existing bind targets on a read-only container filesystem.
 RUN mkdir /secrets && touch /secrets/runtime /secrets/migration
 USER $APP_UID

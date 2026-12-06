@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
 GRANT USAGE ON SCHEMA secpal TO secpal_fido_updater;
 REVOKE ALL ON secpal.fido_metadata FROM secpal_runtime;
 REVOKE UPDATE (attempted_at, refresh_failed) ON secpal.fido_metadata FROM secpal_runtime;

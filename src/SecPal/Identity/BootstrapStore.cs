@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
 using System.Data;
 using Npgsql;
 using static SecPal.Identity.IdentitySql;
