@@ -29,17 +29,28 @@ internal static class TenantEndpoints
         var establishment = Configure(app.MapGroup("/api/identity/tenant-establishment"))
             .RequireAuthorization(IdentityWeb.SetupPolicy);
         MapHardware(establishment.MapGroup("/hardware"), settings, installation: true);
-        ProtectWrites(establishment.MapGroup(""), settings).MapPost("", async (
-            HttpContext http, [FromServices] TenantStore tenants, TenantEstablishment request) =>
+        var provisioning = ProtectWrites(establishment.MapGroup(""), settings);
+        provisioning.MapPost("/options", async (HttpContext http, [FromServices] TenantHardware hardware,
+            TenantEstablishment request) =>
         {
-            if (request.Profile?.Normalize() is not { } profile || request.FirstAdministrator == Guid.Empty
-                || TenantProfile.Label(request.AdministratorRole, 80) is not { } name)
+            if (request.Normalize() is not { } normalized)
             {
                 return Results.BadRequest();
             }
 
-            return ReadManagedSession(http) is { } session && await tenants.EstablishAsync(session, request.FirstAdministrator,
-                profile, name, http.RequestAborted) is Guid id
+            return ReadManagedSession(http) is { } session
+                && await hardware.BeginEstablishmentAsync(session, normalized.Binding(), http.RequestAborted) is { } options
+                    ? JsonOptions(options) : TenantStore.Denied("establishment");
+        }).Produces<JsonElement>();
+        provisioning.MapPost("", async (HttpContext http, [FromServices] TenantStore tenants, TenantEstablishmentProof proof) =>
+        {
+            if (proof.Request?.Normalize() is not { } normalized)
+            {
+                return Results.BadRequest();
+            }
+
+            return ReadManagedSession(http) is { } session && await tenants.EstablishAsync(session, normalized,
+                ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion), http.RequestAborted) is Guid id
                 ? Results.Created("", new TenantReference(id)) : TenantStore.Denied("establishment");
         }).Produces<TenantReference>(StatusCodes.Status201Created);
 
@@ -126,30 +137,32 @@ internal static class TenantEndpoints
             ReadManagedSession(http) is { } session
             && await hardware.StatusAsync(session, installation, http.RequestAborted) is { } status
                 ? Results.Ok(status) : TenantStore.Denied("hardware")).Produces<TenantHardwareStatus>();
+        if (installation)
+        {
+            return;
+        }
+
         var writes = ProtectWrites(group.MapGroup(""), settings);
         writes.MapPost("/proof/options", async (HttpContext http, [FromServices] TenantHardware hardware) =>
             ReadManagedSession(http) is { } session
-            && await hardware.BeginAsync(session, installation, registration: false, http.RequestAborted) is { } options
+            && await hardware.BeginAsync(session, registration: false, http.RequestAborted) is { } options
                 ? JsonOptions(options) : TenantStore.Denied("hardware")).Produces<JsonElement>();
         writes.MapPost("/proof/verify", async (HttpContext http, [FromServices] TenantHardware hardware, JsonElement body) =>
-            ReadManagedSession(http) is { } session && await hardware.ProveAsync(session, installation,
+            ReadManagedSession(http) is { } session && await hardware.ProveAsync(session,
                 ReadCredential<AuthenticatorAssertionRawResponse>(body), http.RequestAborted)
                 ? Results.NoContent() : TenantStore.Denied("hardware")).Produces(StatusCodes.Status204NoContent);
 
-        if (!installation)
-        {
-            writes.MapPost("/enroll/options", async (HttpContext http, [FromServices] TenantHardware hardware) =>
-                ReadManagedSession(http) is { } session
-                && await hardware.BeginAsync(session, installation: false, registration: true, http.RequestAborted) is { } options
-                    ? JsonOptions(options) : TenantStore.Denied("hardware")).Produces<JsonElement>();
-            writes.MapPost("/enroll/verify", async (HttpContext http, [FromServices] TenantHardware hardware, JsonElement body) =>
-                ReadManagedSession(http) is { } session && await hardware.EnrollmentOptionsAsync(session,
-                    ReadCredential<AuthenticatorAssertionRawResponse>(body), http.RequestAborted) is { } options
-                    ? JsonOptions(options) : TenantStore.Denied("hardware")).Produces<JsonElement>();
-            writes.MapPost("/enroll/register", async (HttpContext http, [FromServices] TenantHardware hardware, JsonElement body) =>
-                ReadManagedSession(http) is { } session && await hardware.RegisterAsync(session,
-                    ReadCredential<AuthenticatorAttestationRawResponse>(body), http.RequestAborted)
-                    ? Results.NoContent() : Results.UnprocessableEntity()).Produces(StatusCodes.Status204NoContent);
-        }
+        writes.MapPost("/enroll/options", async (HttpContext http, [FromServices] TenantHardware hardware) =>
+            ReadManagedSession(http) is { } session
+            && await hardware.BeginAsync(session, registration: true, http.RequestAborted) is { } options
+                ? JsonOptions(options) : TenantStore.Denied("hardware")).Produces<JsonElement>();
+        writes.MapPost("/enroll/verify", async (HttpContext http, [FromServices] TenantHardware hardware, JsonElement body) =>
+            ReadManagedSession(http) is { } session && await hardware.EnrollmentOptionsAsync(session,
+                ReadCredential<AuthenticatorAssertionRawResponse>(body), http.RequestAborted) is { } options
+                ? JsonOptions(options) : TenantStore.Denied("hardware")).Produces<JsonElement>();
+        writes.MapPost("/enroll/register", async (HttpContext http, [FromServices] TenantHardware hardware, JsonElement body) =>
+            ReadManagedSession(http) is { } session && await hardware.RegisterAsync(session,
+                ReadCredential<AuthenticatorAttestationRawResponse>(body), http.RequestAborted)
+                ? Results.NoContent() : Results.UnprocessableEntity()).Produces(StatusCodes.Status204NoContent);
     }
 }

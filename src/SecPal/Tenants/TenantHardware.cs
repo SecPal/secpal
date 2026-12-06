@@ -29,19 +29,19 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         return new TenantHardwareStatus(reader.GetInt32(0), reader.GetBoolean(1));
     }
 
-    internal async Task<string?> BeginAsync(ManagedSession session, bool installation, bool registration, CancellationToken cancellationToken)
+    internal async Task<string?> BeginAsync(ManagedSession session, bool registration, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
-        if (!await IsActiveAsync(connection, session, installation, cancellationToken))
+        if (!await IsActiveAsync(connection, session, false, cancellationToken))
         {
             return null;
         }
 
         var purpose = registration ? "enroll-proof" : "prove";
         var options = passkeys.CreateLogin();
-        if (!registration && !installation)
+        if (!registration)
         {
             var eligible = await ReadKeysAsync(connection, session.AccountId, eligibleOnly: true, cancellationToken);
             if (eligible.Length < 2)
@@ -53,6 +53,22 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
         }
 
         await SaveChallengeAsync(connection, session, purpose, options, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return options;
+    }
+
+    internal async Task<string?> BeginEstablishmentAsync(ManagedSession session, byte[] binding, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await connection.LockLifecycleAsync(cancellationToken, shared: true);
+        if (!await sessions.CanAdministerAsync(connection, session.Hash, session.AccountId, cancellationToken))
+        {
+            return null;
+        }
+
+        var options = passkeys.CreateLogin();
+        await SaveChallengeAsync(connection, session, "establish", options, cancellationToken, binding);
         await transaction.CommitAsync(cancellationToken);
         return options;
     }
@@ -122,11 +138,18 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
             return false;
         }
 
+        await using var eligible = connection.Command("SELECT EXISTS (SELECT 1 FROM secpal.tenant_hardware_credential WHERE id = $1)",
+            credential.Id);
+        if (await eligible.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return false;
+        }
+
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
 
-    internal async Task<bool> ProveAsync(ManagedSession session, bool installation, AuthenticatorAssertionRawResponse? assertion,
+    internal async Task<bool> ProveAsync(ManagedSession session, AuthenticatorAssertionRawResponse? assertion,
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -138,15 +161,12 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
-        if (!await IsActiveAsync(connection, session, installation, cancellationToken))
+        if (!await IsActiveAsync(connection, session, false, cancellationToken))
         {
             return false;
         }
 
-        var valid = installation
-            ? await EligibleAssertion.VerifyAsync(connection, passkeys, assertion, challenge, cancellationToken, session.AccountId) is not null
-            : await VerifyTenantAssertionAsync(connection, session, assertion, challenge, cancellationToken);
-        if (!valid)
+        if (!await VerifyTenantAssertionAsync(connection, session, assertion, challenge, cancellationToken))
         {
             return false;
         }
@@ -250,26 +270,27 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
     }
 
     private static async Task SaveChallengeAsync(NpgsqlConnection connection, ManagedSession session, string purpose,
-        string options, CancellationToken cancellationToken)
+        string options, CancellationToken cancellationToken, byte[]? binding = null)
     {
         await using var command = connection.Command("""
-            INSERT INTO secpal.tenant_hardware_challenge (session_hash, purpose, options, expires_at)
-            VALUES ($1, $2, $3, statement_timestamp() + interval '2 minutes')
-            ON CONFLICT (session_hash) DO UPDATE SET purpose = excluded.purpose, options = excluded.options, expires_at = excluded.expires_at
-            """, session.Hash, purpose, options);
+            INSERT INTO secpal.tenant_hardware_challenge (session_hash, purpose, options, binding, expires_at)
+            VALUES ($1, $2, $3, $4, statement_timestamp() + interval '2 minutes')
+            ON CONFLICT (session_hash) DO UPDATE SET purpose = excluded.purpose, options = excluded.options,
+                binding = excluded.binding, expires_at = excluded.expires_at
+            """, session.Hash, purpose, options, (object?)binding ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<string?> TakeAsync(NpgsqlConnection connection, ManagedSession session, string purpose,
-        CancellationToken cancellationToken)
+    internal static async Task<string?> TakeAsync(NpgsqlConnection connection, ManagedSession session, string purpose,
+        CancellationToken cancellationToken, byte[]? binding = null)
     {
         await using var command = connection.Command("""
             WITH consumed AS (
                 DELETE FROM secpal.tenant_hardware_challenge WHERE session_hash = $1 AND purpose = $2
-                RETURNING options, expires_at
+                RETURNING options, expires_at, binding
             )
-            SELECT options FROM consumed WHERE expires_at > statement_timestamp()
-            """, session.Hash, purpose);
+            SELECT options FROM consumed WHERE expires_at > statement_timestamp() AND binding IS NOT DISTINCT FROM $3
+            """, session.Hash, purpose, (object?)binding ?? DBNull.Value);
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 }

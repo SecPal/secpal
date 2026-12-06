@@ -66,8 +66,8 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
         }
 
         await using var command = connection.Command("""
-            INSERT INTO secpal.tenant_membership (tenant_id, account_id)
-            SELECT t.id, u.account_id FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
+            INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id)
+            SELECT t.installation_id, t.id, u.account_id FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
             WHERE t.id = $1 AND u.account_id = $2 AND u.state = 'active'
             ON CONFLICT DO NOTHING
             """, tenant, target);

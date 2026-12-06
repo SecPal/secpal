@@ -1608,42 +1608,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/identity/tenant-establishment/hardware/proof/options": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post: {
-      parameters: {
-        query?: never;
-        header?: never;
-        path?: never;
-        cookie?: never;
-      };
-      requestBody?: never;
-      responses: {
-        /** @description OK */
-        200: {
-          headers: {
-            [name: string]: unknown;
-          };
-          content: {
-            "application/json": components["schemas"]["JsonElement"];
-          };
-        };
-      };
-    };
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/identity/tenant-establishment/hardware/proof/verify": {
+  "/api/identity/tenant-establishment/options": {
     parameters: {
       query?: never;
       header?: never;
@@ -1661,16 +1626,18 @@ export interface paths {
       };
       requestBody: {
         content: {
-          "application/json": components["schemas"]["JsonElement"];
+          "application/json": components["schemas"]["TenantEstablishment"];
         };
       };
       responses: {
-        /** @description No Content */
-        204: {
+        /** @description OK */
+        200: {
           headers: {
             [name: string]: unknown;
           };
-          content?: never;
+          content: {
+            "application/json": components["schemas"]["JsonElement"];
+          };
         };
       };
     };
@@ -1698,7 +1665,7 @@ export interface paths {
       };
       requestBody: {
         content: {
-          "application/json": components["schemas"]["TenantEstablishment"];
+          "application/json": components["schemas"]["TenantEstablishmentProof"];
         };
       };
       responses: {
@@ -2264,6 +2231,10 @@ export interface components {
       /** Format: uuid */
       firstAdministrator: string;
       administratorRole: string;
+    };
+    TenantEstablishmentProof: {
+      request: components["schemas"]["TenantEstablishment"];
+      assertion: components["schemas"]["JsonElement"];
     };
     TenantHardwareStatus: {
       /** Format: int32 */

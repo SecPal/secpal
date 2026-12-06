@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: NOASSERTION
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Security.Cryptography;
+using System.Text.Json;
+
 namespace SecPal.Tenants;
 
 [Flags]
@@ -38,7 +41,17 @@ internal sealed record TenantProfile(string LegalName, string LegalForm, string?
     internal object[] Parameters() => [LegalName, LegalForm, (object?)TradingName ?? DBNull.Value, Street, PostalCode, City, Country];
 }
 
-internal sealed record TenantEstablishment(TenantProfile Profile, Guid FirstAdministrator, string AdministratorRole);
+internal sealed record TenantEstablishment(TenantProfile Profile, Guid FirstAdministrator, string AdministratorRole)
+{
+    internal TenantEstablishment? Normalize() =>
+        Profile?.Normalize() is { } profile && FirstAdministrator != Guid.Empty
+        && TenantProfile.Label(AdministratorRole, 80) is { } name
+            ? new TenantEstablishment(profile, FirstAdministrator, name) : null;
+
+    internal byte[] Binding() => SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this));
+}
+
+internal sealed record TenantEstablishmentProof(TenantEstablishment Request, JsonElement Assertion);
 internal sealed record TenantReference(Guid Id);
 internal sealed record TenantSelection(Guid MembershipId);
 internal sealed record PersonalTenant(Guid MembershipId, string LegalName, string State, bool Selected);

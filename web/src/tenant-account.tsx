@@ -97,9 +97,11 @@ export function TenantEstablishment() {
   );
   const provision = useMutation({
     mutationFn: async (value: unknown) => {
-      const prefix = "tenant-establishment/hardware/proof";
-      await write(`${prefix}/verify`, await assertWithKey(`${prefix}/options`));
-      await write("tenant-establishment", value);
+      const assertion = await assertWithKey(
+        "tenant-establishment/options",
+        value,
+      );
+      await write("tenant-establishment", { request: value, assertion });
     },
   });
 

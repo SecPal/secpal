@@ -39,9 +39,11 @@ WHERE (SELECT current FROM secpal.fido_metadata_status);
 
 CREATE UNLOGGED TABLE secpal.tenant_hardware_challenge (
     session_hash bytea PRIMARY KEY REFERENCES secpal.identity_session (hash) ON DELETE CASCADE,
-    purpose text NOT NULL CHECK (purpose IN ('enroll-proof', 'register', 'prove')),
+    purpose text NOT NULL CHECK (purpose IN ('enroll-proof', 'register', 'prove', 'establish')),
+    binding bytea CHECK (binding IS NULL OR octet_length(binding) = 32),
     options text NOT NULL,
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    CHECK ((purpose = 'establish') = (binding IS NOT NULL))
 );
 
 CREATE UNLOGGED TABLE secpal.tenant_hardware_proof (

@@ -203,6 +203,11 @@ internal static partial class IdentityEndpoints
 
     internal static T? ReadCredential<T>(JsonElement body) where T : class
     {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
         try
         {
             return body.Deserialize<T>();

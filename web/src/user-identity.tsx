@@ -411,7 +411,10 @@ export function PersonalAccount() {
                   : "userDefaultPasskey",
                 { number: index + 1 },
               )}
-              allowRevoke={account.data.passkeys.length > 1}
+              allowRevoke={
+                passkey.hardware ||
+                account.data.passkeys.filter((key) => !key.hardware).length > 1
+              }
               busy={adding || change.isPending}
               change={change.mutate}
             />

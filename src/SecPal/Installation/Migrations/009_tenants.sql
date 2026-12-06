@@ -10,7 +10,8 @@ CREATE TABLE secpal.tenant (
     street text NOT NULL CHECK (char_length(street) BETWEEN 1 AND 160),
     postal_code text NOT NULL CHECK (char_length(postal_code) BETWEEN 1 AND 24),
     city text NOT NULL CHECK (char_length(city) BETWEEN 1 AND 120),
-    country text NOT NULL CHECK (country ~ '^[A-Z]{2}$')
+    country text NOT NULL CHECK (country ~ '^[A-Z]{2}$'),
+    UNIQUE (installation_id, id)
 );
 
 -- A logical backup retains the legal and historical records but no live access
@@ -19,13 +20,18 @@ CREATE UNLOGGED TABLE secpal.tenant_continuity (
     tenant_id uuid PRIMARY KEY REFERENCES secpal.tenant (id)
 );
 
+ALTER TABLE secpal.user_identity ADD UNIQUE (installation_id, account_id);
+
 CREATE TABLE secpal.tenant_membership (
-    tenant_id uuid NOT NULL REFERENCES secpal.tenant (id),
+    installation_id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
     id uuid NOT NULL DEFAULT gen_random_uuid(),
-    account_id uuid NOT NULL REFERENCES secpal.user_identity (account_id),
+    account_id uuid NOT NULL,
     state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'suspended', 'revoked')),
     PRIMARY KEY (tenant_id, id),
-    UNIQUE (id)
+    UNIQUE (id),
+    FOREIGN KEY (installation_id, tenant_id) REFERENCES secpal.tenant (installation_id, id),
+    FOREIGN KEY (installation_id, account_id) REFERENCES secpal.user_identity (installation_id, account_id)
 );
 CREATE UNIQUE INDEX ON secpal.tenant_membership (tenant_id, account_id) WHERE state <> 'revoked';
 CREATE INDEX ON secpal.tenant_membership (account_id, id);
@@ -126,13 +132,16 @@ CREATE POLICY tenant_backup ON secpal.tenant FOR SELECT TO secpal_backup USING (
 DO $$
 DECLARE relation text;
 BEGIN
-    FOREACH relation IN ARRAY ARRAY['tenant_membership', 'tenant_role', 'tenant_assignment'] LOOP
+    FOREACH relation IN ARRAY ARRAY['tenant_membership', 'tenant_role', 'tenant_assignment',
+        'tenant_selection', 'tenant_continuity'] LOOP
         EXECUTE format('ALTER TABLE secpal.%I ENABLE ROW LEVEL SECURITY', relation);
         EXECUTE format('ALTER TABLE secpal.%I FORCE ROW LEVEL SECURITY', relation);
-        EXECUTE format('CREATE POLICY tenant_runtime ON secpal.%I TO secpal_runtime
-            USING (tenant_id = (SELECT secpal.tenant_context()))', relation);
         EXECUTE format('CREATE POLICY tenant_migration ON secpal.%I TO secpal_migration USING (true)', relation);
         EXECUTE format('CREATE POLICY tenant_backup ON secpal.%I FOR SELECT TO secpal_backup USING (true)', relation);
+    END LOOP;
+    FOREACH relation IN ARRAY ARRAY['tenant_membership', 'tenant_role', 'tenant_assignment'] LOOP
+        EXECUTE format('CREATE POLICY tenant_runtime ON secpal.%I TO secpal_runtime
+            USING (tenant_id = (SELECT secpal.tenant_context()))', relation);
     END LOOP;
 END;
 $$;
@@ -140,7 +149,7 @@ $$;
 GRANT SELECT ON secpal.tenant, secpal.tenant_membership, secpal.tenant_role, secpal.tenant_assignment TO secpal_runtime, secpal_backup;
 GRANT SELECT ON secpal.tenant_continuity, secpal.tenant_selection TO secpal_backup;
 GRANT UPDATE (legal_name, legal_form, trading_name, street, postal_code, city, country) ON secpal.tenant TO secpal_runtime;
-GRANT INSERT (tenant_id, account_id), UPDATE (state) ON secpal.tenant_membership TO secpal_runtime;
+GRANT INSERT (installation_id, tenant_id, account_id), UPDATE (state) ON secpal.tenant_membership TO secpal_runtime;
 GRANT INSERT (tenant_id, name, permissions), UPDATE (name) ON secpal.tenant_role TO secpal_runtime;
 GRANT INSERT (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from, valid_until),
     UPDATE (revoked_at) ON secpal.tenant_assignment TO secpal_runtime;
@@ -175,7 +184,7 @@ BEGIN
     VALUES (installation, entity_name, entity_form, business_name, address_street, address_postal, address_city, address_country)
     RETURNING id INTO tenant_id;
     INSERT INTO secpal.tenant_continuity VALUES (tenant_id);
-    INSERT INTO secpal.tenant_membership (tenant_id, account_id) VALUES (tenant_id, first_admin) RETURNING id INTO member_id;
+    INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id) VALUES (installation, tenant_id, first_admin) RETURNING id INTO member_id;
     INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES (tenant_id, administrator_role, 31) RETURNING id INTO role_id;
     INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_generation, valid_from)
     VALUES (tenant_id, member_id, role_id, tenant_id, owner_generation, statement_timestamp());

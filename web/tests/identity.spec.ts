@@ -1763,9 +1763,9 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
       // The fixture uses synthetic devices only. Production qualification requires
       // verified attestation; the fixture seeds the resulting evidence directly.
       sql(`INSERT INTO secpal.identity_credential
-        (id, account_id, account_kind, public_key, signature_counter, aaguid, metadata_serial)
+        (id, account_id, account_kind, public_key, signature_counter, aaguid, metadata_serial, attestation_batch_key, attestation_chain_keys)
         VALUES (decode('${credential.id}', 'hex'), '${id}', 'user', decode('${credential.key}', 'hex'), 0,
-        ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata)` : "NULL, NULL"});`);
+        ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata), repeat('a',64), ARRAY[repeat('a',64)]` : "NULL, NULL, NULL, NULL"});`);
     }
     await addKey("passkey");
     if (hardware) {
@@ -1796,6 +1796,11 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   const userA = await browserUser("Tenant A only", false);
   const userB = await browserUser("Tenant B only", false);
   const dual = await browserUser("Dual", true);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.tenant_hardware_assurance WHERE account_id IN ('${leadA.id}', '${leadB.id}', '${dual.id}')`,
+    ),
+  ).toBe("3");
 
   async function read<T>(
     request: APIRequestContext,
@@ -1831,15 +1836,43 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     country: "DE",
   };
   expect(await read(operatorRequest, personal)).toEqual([]);
+  const unproven = {
+    profile: { ...sample, legalName: "Unproven GbR" },
+    firstAdministrator: leadA.id,
+    administratorRole: "Lead",
+  };
   expect(
     (
       await write(operatorRequest, "tenant-establishment", {
-        profile: { ...sample, legalName: "Unproven GbR" },
-        firstAdministrator: leadA.id,
-        administratorRole: "Lead",
+        request: unproven,
+        assertion: {},
       })
     ).status(),
   ).toBe(403);
+  const challenge = await (
+    await post(operatorRequest, `${establish}/options`, unproven, 200)
+  ).json();
+  const proofForUnproven = await operator.evaluate(async (options) => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, challenge);
+  await post(
+    operatorRequest,
+    establish,
+    {
+      request: { ...unproven, firstAdministrator: leadB.id },
+      assertion: proofForUnproven,
+    },
+    403,
+  );
+  await post(
+    operatorRequest,
+    establish,
+    { request: unproven, assertion: proofForUnproven },
+    403,
+  );
   expect((await leadA.request.get(`${establish}/hardware`)).status()).toBe(403);
 
   for (const [lead, label] of [
@@ -1977,9 +2010,16 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
 
   const membersAt = (user: User, work: string) =>
     read<Membership[]>(user.request, `${work}/memberships`);
+  await leadB.page.getByLabel("Persönliche Identitätsreferenz").fill(userB.id);
+  await leadB.page
+    .getByRole("button", { name: "Mitgliedschaft hinzufügen" })
+    .click();
+  await expect(
+    leadB.page.getByRole("heading", { name: "Tenant B only" }),
+  ).toBeVisible();
   for (const [lead, work, targets] of [
     [leadA, workA, [userA, dual]],
-    [leadB, workB, [userB, dual]],
+    [leadB, workB, [dual]],
   ] as const) {
     for (const user of targets)
       await post(lead.request, `${work}/memberships`, { accountId: user.id });
@@ -2051,7 +2091,17 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   await assign(leadA, workA, dualA, editor, 403);
   await assign(leadA, workA, bOnly, reader, 403);
   await assign(leadA, workA, aMember, ownerA, 403);
-  await assign(leadA, workA, aOnly, reader);
+  await leadA.page.getByRole("tab", { name: "Access assignments" }).click();
+  await leadA.page
+    .getByRole("combobox", { name: "Membership", exact: true })
+    .selectOption(aOnly);
+  await leadA.page
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(reader);
+  await leadA.page.getByRole("button", { name: "Assign access" }).click();
+  await expect(
+    leadA.page.getByRole("heading", { name: "Tenant A only" }),
+  ).toBeVisible();
   await assign(leadA, workA, dualA, reader);
   await assign(leadA, workA, dualA, manager);
   await assign(leadB, workB, dualB, editor);
@@ -2133,6 +2183,17 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
   ]);
   expect(invalidFk.status).not.toBe(0);
   expect(invalidFk.stderr).toContain("violates foreign key constraint");
+
+  const directory = await read<{
+    assignments: { id: string; membershipId: string; roleId: string }[];
+  }>(leadA.request, `${workA}/assignments`);
+  const grant = directory.assignments.find(
+    ({ membershipId, roleId }) => membershipId === dualA && roleId === manager,
+  )!;
+  await post(leadA.request, `${workA}/assignments/${grant.id}/revoke`);
+  await select(dual, dualA);
+  expect((await effective(dual, workDualA)).permissions).toBe(1);
+  await select(dual, dualB);
 
   const future = new Date(Date.now() + 3600000).toISOString();
   await assign(leadB, workB, bOnly, editor, 204, future);

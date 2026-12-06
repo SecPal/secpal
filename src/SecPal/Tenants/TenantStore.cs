@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: NOASSERTION
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using Fido2NetLib;
 using Npgsql;
 using SecPal.Identity;
 
 namespace SecPal.Tenants;
 
 internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
-    SessionStore sessions)
+    SessionStore sessions, Passkeys passkeys)
 {
     internal async Task<PersonalTenant[]> PersonalAsync(ManagedSession session, CancellationToken cancellationToken)
     {
@@ -31,23 +32,44 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         return selected;
     }
 
-    internal async Task<Guid?> EstablishAsync(ManagedSession session, Guid firstAdministrator, TenantProfile profile,
-        string administratorRole, CancellationToken cancellationToken)
+    internal async Task<Guid?> EstablishAsync(ManagedSession session, TenantEstablishment request,
+        AuthenticatorAssertionRawResponse? assertion, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await connection.LockLifecycleAsync(cancellationToken, shared: true);
-        if (!await sessions.CanAdministerAsync(connection, session.Hash, session.AccountId, cancellationToken))
+        var challenge = await TenantHardware.TakeAsync(connection, session, "establish", cancellationToken, request.Binding());
+        if (assertion is null || challenge is null)
         {
             return null;
         }
 
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await connection.LockLifecycleAsync(cancellationToken, shared: true);
+        if (!await sessions.CanAdministerAsync(connection, session.Hash, session.AccountId, cancellationToken)
+            || await EligibleAssertion.VerifyAsync(connection, passkeys, assertion, challenge, cancellationToken,
+                session.AccountId) is null)
+        {
+            return null;
+        }
+
+        await using (var verified = connection.Command("""
+            INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, expires_at)
+            VALUES ($1, $2, statement_timestamp() + interval '30 seconds')
+            ON CONFLICT (session_hash) DO UPDATE SET credential_id = excluded.credential_id, expires_at = excluded.expires_at
+            """, session.Hash, assertion.RawId))
+        {
+            await verified.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using var command = connection.Command("""
             SELECT secpal.establish_tenant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            """, [session.Hash, process.Id, settings.Origin, firstAdministrator, .. profile.Parameters(), administratorRole]);
-        var created = await command.ExecuteScalarAsync(cancellationToken);
+            """, [session.Hash, process.Id, settings.Origin, request.FirstAdministrator, .. request.Profile.Parameters(), request.AdministratorRole]);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not Guid created)
+        {
+            return null;
+        }
+
         await transaction.CommitAsync(cancellationToken);
-        return created is Guid id ? id : null;
+        return created;
     }
 
     internal async Task<IResult> WorkAsync(ManagedSession session, Guid intendedMembership, TenantPermission? permission,
