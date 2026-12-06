@@ -20,3 +20,6 @@ src/SecPal/bin/
 !web/vite.config.ts
 !web/src/
 !web/src/**
+!web/public/
+!web/public/brand/
+!web/public/brand/**

@@ -247,6 +247,25 @@ internal static class RecoveryCommand
                 ON CONFLICT (installation_id) DO UPDATE SET origin = EXCLUDED.origin, database_oid = EXCLUDED.database_oid
                 """, current.InstallationId, settings.Origin);
             await continuity.ExecuteNonQueryAsync(cancellationToken);
+
+            // Historical ordinary credentials cannot restore live authority. Each owner
+            // must recover their account before an administrator explicitly reactivates it.
+            await using var historicalUsers = connection.Command("""
+                WITH suspended AS (
+                    UPDATE secpal.user_identity SET state = 'suspended', generation = gen_random_uuid(),
+                        sign_in_since = clock_timestamp()
+                    WHERE installation_id = $1 AND state <> 'pending'
+                    RETURNING account_id, installation_id, generation
+                ), revoked AS (
+                    UPDATE secpal.identity_credential c SET revoked_at = clock_timestamp()
+                    FROM suspended u WHERE c.account_id = u.account_id AND c.revoked_at IS NULL
+                ), sessions AS (
+                    DELETE FROM secpal.identity_session WHERE account_id IN (SELECT account_id FROM suspended)
+                )
+                INSERT INTO secpal.identity_security_event (installation_id, account_id, event, purpose, generation)
+                SELECT installation_id, account_id, 'suspended', 'restore', generation FROM suspended
+                """, current.InstallationId);
+            await historicalUsers.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var finish = connection.Command("""

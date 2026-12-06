@@ -101,7 +101,7 @@ export function AuthenticatorInventory({ children }: { children: ReactNode }) {
           <Text size="sm">{t("replacementHelp")}</Text>
           <Button
             w="fit-content"
-            color="teal.9"
+
             loading={change.isPending && !dialog}
             onClick={() =>
               change.mutate({ action: "add", target: null, label: null })
@@ -127,7 +127,7 @@ export function AuthenticatorInventory({ children }: { children: ReactNode }) {
               <Badge
                 variant="light"
                 color={
-                  key.revokedAt ? "gray" : key.eligible ? "teal" : "orange"
+                  key.revokedAt ? "gray" : key.eligible ? undefined : "orange"
                 }
               >
                 {t(
@@ -220,7 +220,7 @@ export function AuthenticatorInventory({ children }: { children: ReactNode }) {
                 type="submit"
                 loading={change.isPending}
                 disabled={dialog.action === "rename" && !label.trim()}
-                color={dialog.action === "revoke" ? "red.9" : "teal.9"}
+                color={dialog.action === "revoke" ? "red.9" : undefined}
               >
                 {t("verifyWithKey")}
               </Button>

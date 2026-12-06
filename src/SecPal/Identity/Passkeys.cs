@@ -15,20 +15,28 @@ internal sealed class Passkeys
     private readonly Fido2Configuration configuration;
     private readonly Fido2 fido;
 
+    private readonly Fido2Configuration userConfiguration;
+    private readonly Fido2 userFido;
+
     internal Passkeys(string origin, string rpId)
     {
-        configuration = new Fido2Configuration
+        configuration = CreateConfiguration(origin, rpId, Fido2Configuration.CredentialBackupPolicy.Disallowed);
+        userConfiguration = CreateConfiguration(origin, rpId, Fido2Configuration.CredentialBackupPolicy.Allowed);
+        fido = new Fido2(configuration);
+        userFido = new Fido2(userConfiguration);
+    }
+
+    private static Fido2Configuration CreateConfiguration(string origin, string rpId,
+        Fido2Configuration.CredentialBackupPolicy backup) => new()
         {
             RPName = "SecPal",
             RPID = rpId,
             Origins = new HashSet<string>(StringComparer.Ordinal) { origin },
             ChallengeSize = 32,
             Timeout = 90_000,
-            BackupEligibleCredentialPolicy = Fido2Configuration.CredentialBackupPolicy.Disallowed,
-            BackedUpCredentialPolicy = Fido2Configuration.CredentialBackupPolicy.Disallowed
+            BackupEligibleCredentialPolicy = backup,
+            BackedUpCredentialPolicy = backup
         };
-        fido = new Fido2(configuration);
-    }
 
     internal string CreateRegistration(Guid accountId, byte[][] excluded) =>
         fido.RequestNewCredential(new RequestNewCredentialParams
@@ -48,6 +56,49 @@ internal sealed class Passkeys
             AttestationPreference = AttestationConveyancePreference.Direct,
             ExcludeCredentials = excluded.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray()
         }).ToJson();
+
+    internal string CreateUserRegistration(Guid accountId, string name, byte[][] excluded) =>
+        userFido.RequestNewCredential(new RequestNewCredentialParams
+        {
+            User = new Fido2User
+            {
+                Id = accountId.ToByteArray(),
+                Name = $"{name} ({accountId:D})",
+                DisplayName = name
+            },
+            AuthenticatorSelection = new AuthenticatorSelection
+            {
+                ResidentKey = ResidentKeyRequirement.Required,
+                UserVerification = UserVerificationRequirement.Required
+            },
+            AttestationPreference = AttestationConveyancePreference.None,
+            ExcludeCredentials = excluded.Select(id => new PublicKeyCredentialDescriptor(id)).ToArray()
+        }).ToJson();
+
+    internal async Task<RegisteredPublicKeyCredential?> RegisterUserAsync(
+        AuthenticatorAttestationRawResponse response, string options, CancellationToken cancellationToken)
+    {
+        if (response.Response is null || response.RawId is not { Length: > 0 and <= 1023 })
+        {
+            return null;
+        }
+
+        try
+        {
+            var parsed = AuthenticatorAttestationResponse.Parse(response);
+            if (!IsExpectedOrigin(parsed) || parsed.AttestationObject.Fmt != "none")
+            {
+                return null;
+            }
+
+            return await parsed.VerifyAsync(CredentialCreateOptions.FromJson(options), userConfiguration,
+                (_, _) => Task.FromResult(true), null, null, cancellationToken);
+        }
+        catch (Exception exception) when (IsRejected(exception))
+        {
+            return null;
+        }
+    }
 
     internal string CreateLogin() => fido.GetAssertionOptions([], UserVerificationRequirement.Required).ToJson();
 
@@ -110,7 +161,7 @@ internal sealed class Passkeys
     }
 
     internal async Task<VerifyAssertionResult?> VerifyLoginAsync(AuthenticatorAssertionRawResponse response,
-        string options, Guid accountId, byte[] publicKey, uint counter, CancellationToken cancellationToken)
+        string options, Guid accountId, byte[] publicKey, uint counter, CancellationToken cancellationToken, bool ordinary = false)
     {
         try
         {
@@ -121,7 +172,7 @@ internal sealed class Passkeys
                 return null;
             }
 
-            return await fido.MakeAssertionAsync(new MakeAssertionParams
+            return await (ordinary ? userFido : fido).MakeAssertionAsync(new MakeAssertionParams
             {
                 AssertionResponse = response,
                 OriginalOptions = AssertionOptions.FromJson(options),

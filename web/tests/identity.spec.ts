@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: NOASSERTION
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -40,7 +41,7 @@ function sql(query: string) {
     "-Atc",
     query,
   ]);
-  expect(result.status).toBe(0);
+  expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
 
@@ -278,20 +279,14 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
       await route.continue({ postData: JSON.stringify(body) });
     });
     const checked = page.waitForResponse("**/api/identity/login/verify");
-    await page
-      .getByRole("button", { name: "Sign in with a security key" })
-      .click();
+    await page.getByRole("button", { name: "Sign in with a passkey" }).click();
     expect((await checked).status()).toBe(401);
-    await expect(page.getByRole("alert")).toContainText(
-      "could not sign you in",
-    );
+    await expect(page.getByRole("alert")).toContainText("Sign-in failed");
     await page.unroute("**/api/identity/login/verify");
   }
 
   const signedIn = page.waitForResponse("**/api/identity/login/verify");
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   const assertion = await signedIn;
   expect(assertion.status()).toBe(204);
   await expect(
@@ -333,12 +328,15 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   );
   expect((await other.request.get(admin)).status()).toBe(401);
   sql(
-    "INSERT INTO secpal.installation_identity_authority SELECT * FROM secpal.test_saved_authority; DROP TABLE secpal.test_saved_authority",
+    "INSERT INTO secpal.installation_identity_authority " +
+      "(installation_id, account_id, independent_authenticators_confirmed_at, generation) " +
+      "SELECT installation_id, account_id, independent_authenticators_confirmed_at, generation " +
+      "FROM secpal.test_saved_authority; DROP TABLE secpal.test_saved_authority",
   );
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(
-    page.getByRole("button", { name: "Sign in with a security key" }),
+    page.getByRole("button", { name: "Sign in with a passkey" }),
   ).toBeVisible();
   expect((await other.request.get(admin)).status()).toBe(401);
   await other.close();
@@ -367,9 +365,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
     authenticatorId: replacement.authenticatorId,
     credential: firstCredentials.credentials[0]!,
   });
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(
     page.getByRole("heading", { name: "Installation administration" }),
   ).toBeVisible();
@@ -378,9 +374,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   );
   expect((await client.get(admin)).status()).toBe(401);
   await page.goto("/");
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   const active = (await page.context().cookies()).find(
     ({ name }) => name === "__Host-secpal-session",
@@ -411,7 +405,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   });
   await revokedPage.goto("/");
   await revokedPage
-    .getByRole("button", { name: "Sign in with a security key" })
+    .getByRole("button", { name: "Sign in with a passkey" })
     .click();
   await expect(
     revokedPage.getByRole("button", { name: "Sign out" }),
@@ -441,7 +435,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   });
   const rejected = revokedPage.waitForResponse("**/api/identity/login/verify");
   await revokedPage
-    .getByRole("button", { name: "Sign in with a security key" })
+    .getByRole("button", { name: "Sign in with a passkey" })
     .click();
   expect((await rejected).status()).toBe(401);
   await revokedBrowser.close();
@@ -525,9 +519,7 @@ async function attachFixtureAttestation(page: Page) {
 async function signIn(page: Page, expected: number) {
   await page.goto("/");
   const result = page.waitForResponse("**/api/identity/login/verify");
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   expect((await result).status()).toBe(expected);
   if (expected === 204) {
     await expect(
@@ -1154,4 +1146,541 @@ test("trusted proxy preserves independent recovery allowances", async ({}, info)
       }),
     ).toBe(401);
   }
+});
+
+test("ordinary account lifecycle isolates invitations, passkeys, suspension and exact recovery", async ({
+  page: administrator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated PostgreSQL and virtual authenticator fixture",
+  );
+  test.setTimeout(110_000);
+
+  const adminKey = await addVirtualKey(administrator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(administrator, 204);
+  const admin = administrator.request;
+  const firstContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const secondContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+    viewport: { width: 360, height: 800 },
+    locale: "de-DE",
+  });
+  const replacementContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const first = await firstContext.newPage();
+  const second = await secondContext.newPage();
+  const replacement = await replacementContext.newPage();
+  const firstKey = await addVirtualKey(first);
+  await firstKey.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: firstKey.authenticatorId,
+  });
+  const synchronized = await firstKey.connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        ...virtualOptions,
+        transport: "internal",
+        defaultBackupEligibility: true,
+        defaultBackupState: true,
+      },
+    },
+  );
+  const secondKey = await addVirtualKey(second);
+  const recoveryKey = await addVirtualKey(replacement);
+
+  async function assertion(
+    page: Page,
+    options: PublicKeyCredentialRequestOptionsJSON,
+  ) {
+    return page.evaluate(async (options) => {
+      const credential = await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+      return (credential as PublicKeyCredential).toJSON();
+    }, options);
+  }
+
+  async function verifyAction(
+    page: Page,
+    path: string,
+    action: object,
+    status = 200,
+  ) {
+    const options = await write(page.request, `${path}/options`, action);
+    expect(options.status()).toBe(200);
+    const proof = await assertion(page, await options.json());
+    const changed = await write(page.request, `${path}/verify`, proof);
+    expect(changed.status()).toBe(status);
+    return changed;
+  }
+
+  async function authenticate(page: Page, status: number) {
+    const options = await write(page.request, "login/options");
+    expect(options.status()).toBe(200);
+    const proof = await assertion(page, await options.json());
+    expect((await write(page.request, "login/verify", proof)).status()).toBe(
+      status,
+    );
+  }
+
+  async function stage(
+    page: Page,
+    purpose: "invite" | "recover",
+    code: string,
+    inUi = false,
+  ) {
+    const path = `user-enrollment/${purpose}`;
+    if (inUi) {
+      await page.goto(purpose === "invite" ? "/invite" : "/account/recovery");
+      await page.getByLabel("One-time code").fill(code);
+      await page.getByRole("button", { name: "Continue with code" }).click();
+      const saved = page.waitForResponse(`**/api/identity/${path}/register`);
+      await page.getByRole("button", { name: "Create a passkey" }).click();
+      expect((await saved).status()).toBe(204);
+      const replay = (await saved).request().postDataJSON();
+      expect(
+        (await write(page.request, `${path}/register`, replay)).status(),
+      ).toBe(422);
+    } else {
+      expect(
+        (await write(page.request, `${path}/redeem`, { code })).status(),
+      ).toBe(200);
+      const options = await (
+        await write(page.request, `${path}/options`)
+      ).json();
+      const credential = await page.evaluate(async (options) => {
+        const created = await navigator.credentials.create({
+          publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+        });
+        return (created as PublicKeyCredential).toJSON();
+      }, options);
+      expect(
+        (await write(page.request, `${path}/register`, credential)).status(),
+      ).toBe(204);
+    }
+    const progress = await (
+      await page.request.get(`/api/identity/${path}/progress`)
+    ).json();
+    expect(progress.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    return progress as { requestId: string; fingerprint: string };
+  }
+
+  async function accounts() {
+    return (await (await admin.get("/api/identity/users")).json()) as {
+      accountId: string;
+      displayName: string;
+      state: string;
+    }[];
+  }
+
+  async function identity(name: string) {
+    return (await accounts()).find((account) => account.displayName === name)!
+      .accountId;
+  }
+
+  async function codeFor(action: string, target: string) {
+    const issued = await verifyAction(administrator, "users", {
+      action,
+      target,
+      identityVerified: true,
+    });
+    return (await issued.json()).authorization.code as string;
+  }
+
+  async function personal(page: Page) {
+    const account = await page.request.get("/api/identity/account");
+    expect(account.status()).toBe(200);
+    return (await account.json()) as {
+      accountId: string;
+      passkeys: {
+        reference: string;
+        syncEligible: boolean;
+        label: string | null;
+      }[];
+    };
+  }
+
+  await first.goto("/invite");
+  await second.goto("/invite");
+  await replacement.goto("/account/recovery");
+  expect((await first.request.get("/api/identity/users")).status()).toBe(401);
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect(
+    (
+      await admin.post("/api/identity/users/options", {
+        data: {
+          action: "invite",
+          name: "Missing CSRF",
+          identityVerified: true,
+        },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await write(admin, "users/options", {
+        action: "invite",
+        name: "Unverified",
+      })
+    ).status(),
+  ).toBe(400);
+
+  await administrator
+    .getByRole("link", { name: "User identity administration" })
+    .click();
+  await administrator.getByRole("button", { name: "Invite a user" }).click();
+  await administrator.getByLabel("User display name").fill("Alex Example");
+  await administrator
+    .getByRole("checkbox", {
+      name: "I independently verified this person's identity.",
+    })
+    .check();
+  const issuance = administrator.waitForResponse(
+    "**/api/identity/users/verify",
+  );
+  await administrator
+    .getByRole("button", { name: "Verify and confirm" })
+    .click();
+  const initialCode = (await (await issuance).json()).authorization.code;
+  const alex = await identity("Alex Example");
+  sql(
+    "UPDATE secpal.user_enrollment SET expires_at = clock_timestamp() - interval '1 second'",
+  );
+  expect(
+    (
+      await write(first.request, "user-enrollment/invite/redeem", {
+        code: initialCode,
+      })
+    ).status(),
+  ).toBe(401);
+
+  const alexCode = await codeFor("invite", alex);
+  expect(
+    (
+      await write(first.request, "user-enrollment/recover/redeem", {
+        code: alexCode,
+      })
+    ).status(),
+  ).toBe(401);
+  expect(
+    (await write(first.request, "setup/redeem", { code: alexCode })).status(),
+  ).toBe(401);
+  expect(
+    (
+      await write(first.request, "recovery/redeem", { code: alexCode })
+    ).status(),
+  ).toBe(401);
+  const stagedAlex = await stage(first, "invite", alexCode, true);
+  expect(
+    (
+      await write(second.request, "user-enrollment/invite/redeem", {
+        code: alexCode,
+      })
+    ).status(),
+  ).toBe(401);
+  await authenticate(first, 401);
+
+  const issued = await verifyAction(administrator, "users", {
+    action: "invite",
+    name: "Kim Example",
+    identityVerified: true,
+  });
+  const kim = await identity("Kim Example");
+  const stagedKim = await stage(
+    second,
+    "invite",
+    (await issued.json()).authorization.code,
+  );
+  await verifyAction(
+    administrator,
+    "users",
+    { action: "approve", target: kim, ...stagedAlex, identityVerified: true },
+    403,
+  );
+  await verifyAction(
+    administrator,
+    "users",
+    {
+      action: "approve",
+      target: alex,
+      ...stagedAlex,
+      fingerprint: "0".repeat(64),
+      identityVerified: true,
+    },
+    403,
+  );
+  await verifyAction(administrator, "users", {
+    action: "approve",
+    target: kim,
+    ...stagedKim,
+    identityVerified: true,
+  });
+
+  await administrator.getByRole("button", { name: "Refresh list" }).click();
+  const alexPanel = administrator.locator(".mantine-Paper-root").filter({
+    has: administrator.getByRole("heading", { name: "Alex Example" }),
+  });
+  await alexPanel.getByRole("button", { name: "Approve passkey" }).click();
+  await administrator
+    .getByLabel("Passkey fingerprint")
+    .fill(stagedAlex.fingerprint);
+  await administrator
+    .getByRole("checkbox", {
+      name: "I verified the person and observed them create this passkey for this exact request.",
+    })
+    .check();
+  await administrator
+    .getByRole("button", { name: "Verify and confirm" })
+    .click();
+  await expect(first.getByText("Your passkey is active.")).toBeVisible();
+
+  await first.getByRole("link", { name: "Go to sign-in" }).click();
+  await first.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(
+    first.getByRole("heading", { name: "My account" }),
+  ).toBeVisible();
+  expect(await personal(first)).toMatchObject({
+    accountId: alex,
+    passkeys: [{ syncEligible: true }],
+  });
+  await authenticate(second, 204);
+  await second.goto("/account");
+  await expect(
+    second.getByRole("heading", { name: "Mein Konto" }),
+  ).toBeVisible();
+  const accountLogo = second
+    .getByRole("link", { name: "SecPal" })
+    .locator("img");
+  for (const scheme of ["light", "dark"] as const) {
+    await second.getByLabel("Darstellung").selectOption(scheme);
+    await expect(accountLogo).toHaveAttribute(
+      "src",
+      `/brand/logo-${scheme}.svg`,
+    );
+    expect(
+      (
+        await new AxeBuilder({ page: second })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+  expect(
+    await second.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  const kimAccount = await personal(second);
+  expect(kimAccount).toMatchObject({
+    accountId: kim,
+    passkeys: [{ syncEligible: false }],
+  });
+  expect((await first.request.get(adminPath)).status()).toBe(403);
+  expect((await first.request.get("/api/identity/users")).status()).toBe(403);
+  expect(
+    (await first.request.get("/api/identity/authenticators")).status(),
+  ).toBe(401);
+  expect(
+    (
+      await write(first.request, "users/options", {
+        action: "suspend",
+        target: kim,
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await write(first.request, "account/options", {
+        action: "rename",
+        target: kimAccount.passkeys[0]!.reference,
+        name: "Wrong account",
+      })
+    ).status(),
+  ).toBe(403);
+  expect((await write(first.request, "account/verify", {})).status()).toBe(403);
+  expect((await write(first.request, "account/enroll/options")).status()).toBe(
+    401,
+  );
+  expect(
+    (await write(admin, "account/options", { action: "add" })).status(),
+  ).toBe(403);
+  expect(
+    sql(`
+    DO \$\$ BEGIN
+      UPDATE secpal.installation_identity_authority SET account_id = '${alex}';
+      RAISE EXCEPTION 'User acquired installation authority';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END \$\$
+  `),
+  ).toBe("DO");
+
+  const firstReference = (await personal(first)).passkeys[0]!.reference;
+  const rename = await write(first.request, "account/options", {
+    action: "rename",
+    target: firstReference,
+    name: "Primary provider",
+  });
+  expect(rename.status()).toBe(200);
+  expect(
+    (
+      await write(
+        first.request,
+        "account/verify",
+        await assertion(second, await rename.json()),
+      )
+    ).status(),
+  ).toBe(403);
+  expect((await personal(first)).passkeys[0]!.label).toBeNull();
+  await verifyAction(first, "account", {
+    action: "rename",
+    target: firstReference,
+    name: "Primary provider",
+  });
+  expect((await personal(first)).passkeys[0]!.label).toBe("Primary provider");
+  await verifyAction(
+    first,
+    "account",
+    { action: "revoke", target: firstReference },
+    403,
+  );
+
+  await first.reload();
+  await first.getByRole("button", { name: "Add a passkey" }).click();
+  await expect(
+    first.getByRole("button", { name: "Create a passkey" }),
+  ).toBeVisible();
+  const copied = (
+    await firstKey.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: synchronized.authenticatorId,
+    })
+  ).credentials[0]!;
+  await firstKey.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: synchronized.authenticatorId,
+  });
+  const reserve = await firstKey.connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    { options: virtualOptions },
+  );
+  await first.getByRole("button", { name: "Create a passkey" }).click();
+  await expect(first.getByText("Your passkey is active.")).toBeVisible();
+  await expect(first.getByText("Passkey 2", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => (await personal(first)).passkeys.length)
+    .toBe(2);
+  await verifyAction(first, "account", {
+    action: "revoke",
+    target: firstReference,
+  });
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect((await personal(second)).accountId).toBe(kim);
+  await authenticate(first, 204);
+  const reserveCredential = (
+    await firstKey.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: reserve.authenticatorId,
+    })
+  ).credentials[0]!;
+
+  const staleOptions = await (
+    await write(first.request, "login/options")
+  ).json();
+  const staleLogin = await assertion(first, staleOptions);
+  await verifyAction(administrator, "users", {
+    action: "suspend",
+    target: alex,
+  });
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect((await personal(second)).accountId).toBe(kim);
+  // A different browser preserves the stale challenge while a fresh login is tried.
+  await recoveryKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: recoveryKey.authenticatorId,
+    credential: reserveCredential,
+  });
+  await authenticate(replacement, 401);
+  await recoveryKey.connection.send("WebAuthn.clearCredentials", {
+    authenticatorId: recoveryKey.authenticatorId,
+  });
+  await verifyAction(administrator, "users", {
+    action: "reactivate",
+    target: alex,
+  });
+  expect(
+    (await write(first.request, "login/verify", staleLogin)).status(),
+  ).toBe(401);
+  await authenticate(first, 204);
+
+  const recoveryCode = await codeFor("recover", alex);
+  expect(
+    (
+      await write(replacement.request, "user-enrollment/invite/redeem", {
+        code: recoveryCode,
+      })
+    ).status(),
+  ).toBe(401);
+  const staged = await stage(replacement, "recover", recoveryCode, true);
+  await authenticate(replacement, 401);
+  expect((await personal(first)).accountId).toBe(alex);
+  const decision = {
+    action: "approve",
+    target: alex,
+    ...staged,
+    identityVerified: true,
+  };
+  sql(`
+    CREATE FUNCTION secpal.reject_user_recovery() RETURNS trigger LANGUAGE plpgsql AS \$\$
+    BEGIN IF NEW.purpose = 'recover' AND NEW.event = 'activated' THEN RAISE EXCEPTION 'Injected failure'; END IF;
+    RETURN NEW; END \$\$;
+    CREATE TRIGGER reject_user_recovery BEFORE INSERT ON secpal.identity_security_event
+      FOR EACH ROW EXECUTE FUNCTION secpal.reject_user_recovery()
+  `);
+  try {
+    await verifyAction(administrator, "users", decision, 503);
+    expect((await personal(first)).accountId).toBe(alex);
+    await authenticate(replacement, 401);
+  } finally {
+    sql(
+      "DROP TRIGGER reject_user_recovery ON secpal.identity_security_event; DROP FUNCTION secpal.reject_user_recovery()",
+    );
+  }
+  await verifyAction(administrator, "users", decision);
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  await authenticate(first, 401);
+  await firstKey.connection.send("WebAuthn.clearCredentials", {
+    authenticatorId: reserve.authenticatorId,
+  });
+  await firstKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: reserve.authenticatorId,
+    credential: copied,
+  });
+  await authenticate(first, 401);
+  await verifyAction(administrator, "users", decision, 403);
+  await authenticate(replacement, 204);
+  expect(await personal(replacement)).toMatchObject({
+    accountId: alex,
+    passkeys: [{ syncEligible: false }],
+  });
+  expect(await personal(second)).toEqual(kimAccount);
+  expect((await admin.get(adminPath)).status()).toBe(200);
+  expect(sql("SELECT count(*) FROM secpal.administrator_assurance")).toBe("1");
+  const { credentials } = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials[0]);
 });

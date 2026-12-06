@@ -25,8 +25,10 @@
   min-height: 2rem;
 }
 
-.brand svg {
-  color: light-dark(var(--mantine-color-teal-8), var(--mantine-color-teal-3));
+.brand img {
+  display: block;
+  width: 2rem;
+  height: auto;
 }
 
 .main {

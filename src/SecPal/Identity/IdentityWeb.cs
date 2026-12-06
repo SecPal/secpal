@@ -30,6 +30,8 @@ internal static class IdentityWeb
         services.AddSingleton<IdentityKeyBinding>();
         services.AddSingleton<AuthenticatorManagement>();
         services.AddSingleton<RecoveryStore>();
+        services.AddSingleton<UserAccountStore>();
+        services.AddSingleton<UserEnrollmentStore>();
         services.AddSingleton<IAuthorizationHandler, InstallationAuthorityHandler>();
         services.AddAntiforgery(options =>
         {
@@ -62,6 +64,7 @@ internal static class IdentityWeb
             options.AddPolicy("identity-login", context => FixedWindow(ClientAddress(context), 90));
             options.AddPolicy("identity-setup", context => FixedWindow(ClientAddress(context), 45));
             options.AddPolicy("identity-recovery", context => FixedWindow(ClientAddress(context), 90));
+            options.AddPolicy("identity-user-enrollment", context => FixedWindow(ClientAddress(context), 90));
             // Authorization and the server-side session check precede this policy.
             options.AddPolicy("identity-management", context =>
                 FixedWindow(context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", 90));

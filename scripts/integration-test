@@ -104,7 +104,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 6 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 7 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -127,6 +127,13 @@ for sql in \
   'SET ROLE secpal_runtime; SELECT code_hash FROM secpal.identity_recovery' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.identity_recovery DEFAULT VALUES' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_security_event' \
+  'SET ROLE secpal_runtime; UPDATE secpal.user_identity SET state = $$active$$' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_account SET kind = $$administrator$$' \
+  'SET ROLE secpal_runtime; SELECT code_hash FROM secpal.user_enrollment' \
+  'SET ROLE secpal_runtime; UPDATE secpal.user_enrollment SET approval = NULL' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.user_enrollment DEFAULT VALUES' \
+  'SET ROLE secpal_backup; SELECT secpal.change_user_state(gen_random_uuid(), $$active$$, $$https://localhost$$, gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; SELECT secpal.approve_user_enrollment(gen_random_uuid(), gen_random_uuid(), $$invalid$$, $$https://localhost$$, gen_random_uuid())' \
   'SET ROLE secpal_backup; SELECT secpal.prune_identity_recovery()' \
   'SET ROLE secpal_fido_updater; UPDATE secpal.installation_identity_authority SET generation = gen_random_uuid()' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
@@ -186,6 +193,7 @@ browser_test installation.spec.ts
 browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
 browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
 browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"
+browser_test identity.spec.ts --project desktop --grep "ordinary account lifecycle"
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
@@ -210,8 +218,10 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.installation_identity_continuity),
   (SELECT count(*) FROM secpal.identity_key_binding),
   (SELECT count(*) FROM secpal.identity_recovery),
-  (SELECT count(*) FROM secpal.identity_recovery_completion) FROM secpal.installation")
-[[ $recovered == "f|$source_credentials|1|0|0|0|0|1|0|0" ]]
+  (SELECT count(*) FROM secpal.identity_recovery_completion),
+  (SELECT count(*) FROM secpal.user_enrollment),
+  (SELECT count(*) FROM secpal.user_action_challenge) FROM secpal.installation")
+[[ $recovered == "f|$source_credentials|1|0|0|0|0|1|0|0|0|0" ]]
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
@@ -277,7 +287,10 @@ SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project des
 [[ $(http_status "$base/health/ready") == 204 ]]
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
-echo 'Explicit recovery renewed only the restored administrator with two new devices and closed historical credential and session authority.'
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'suspended'") == 2 ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.identity_credential WHERE account_kind = 'user' AND revoked_at IS NULL") == 0 ]]
+[[ $(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'") == 2 ]]
+echo 'Explicit recovery restored administrator access with two new devices and invalidated historical user credentials on the isolated restore.'
 
 # Exercise the trusted proxy boundary on a fresh process in the isolated restore.
 stop_app

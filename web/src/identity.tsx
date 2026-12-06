@@ -102,7 +102,7 @@ export function SetupIdentity() {
             required
             w="100%"
           />
-          <Button type="submit" color="teal.9" loading={redeem.isPending}>
+          <Button type="submit" loading={redeem.isPending}>
             {t("startSetup")}
           </Button>
           <IdentityFeedback
@@ -145,22 +145,44 @@ export function SetupIdentity() {
 export function SignIn() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const client = useQueryClient();
   const signIn = useMutation({
     mutationFn: async () => {
       await write("login/verify", await assertWithKey("login/options"));
+      try {
+        await request("account");
+        return "/account";
+      } catch (error) {
+        if (error instanceof IdentityError && error.status === 403) {
+          return "/administration";
+        }
+        throw error;
+      }
     },
-    onSuccess: () => void navigate("/administration"),
+    onSuccess: (destination) => {
+      for (const key of [
+        "personal-account",
+        "installation-users",
+        "user-enrollment",
+        "authenticator-inventory",
+      ]) {
+        client.removeQueries({ queryKey: [key] });
+      }
+      void navigate(destination);
+    },
   });
   return (
     <Stack align="flex-start">
       <Text>{t("signInHelp")}</Text>
-      <Button
-        color="teal.9"
-        onClick={() => signIn.mutate()}
-        loading={signIn.isPending}
-      >
+      <Button onClick={() => signIn.mutate()} loading={signIn.isPending}>
         {t("signIn")}
       </Button>
+      <Anchor component={Link} to="/invite">
+        {t("userAccept")}
+      </Anchor>
+      <Anchor component={Link} to="/account/recovery">
+        {t("userRecover")}
+      </Anchor>
       <Anchor component={Link} to="/recovery">
         {t("recoverAccess")}
       </Anchor>
@@ -168,6 +190,7 @@ export function SignIn() {
         error={signIn.error}
         expired={t("signInRejected")}
         forbidden={t("assuranceMissing")}
+        cancelled={t("userPasskeyCancelled")}
       />
     </Stack>
   );
@@ -181,6 +204,7 @@ export function Administration() {
     mutationFn: () => write("logout"),
     onSuccess: () => {
       client.removeQueries({ queryKey: ["authenticator-inventory"] });
+      client.removeQueries({ queryKey: ["installation-users"] });
       void navigate("/", { replace: true });
     },
     onError: (error) => {
@@ -196,6 +220,9 @@ export function Administration() {
     <Stack gap="lg">
       <Title order={1}>{t("administration")}</Title>
       <AuthenticatorInventory>
+        <Anchor component={Link} to="/administration/users">
+          {t("userAdministration")}
+        </Anchor>
         <Button
           onClick={() => signOut.mutate()}
           loading={signOut.isPending}
