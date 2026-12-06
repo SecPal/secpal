@@ -16,8 +16,16 @@
   overflow-wrap: anywhere;
 }
 
-.scope {
-  font-weight: 600;
+.disclosure > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--mantine-spacing-xs) 0;
+  color: var(--mantine-color-anchor);
+  cursor: pointer;
+}
+
+.disclosure[open] > summary {
+  margin-bottom: var(--mantine-spacing-xs);
 }
 
 .actions button,

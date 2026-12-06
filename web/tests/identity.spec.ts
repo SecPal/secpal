@@ -2663,7 +2663,7 @@ test("live tenant recovery checks for usable full delegation", async ({
         )
       ).status(),
     ).toBe(204);
-    return page;
+    return { page, device };
   }
   async function prove(page: Page) {
     const options = await (
@@ -2701,8 +2701,8 @@ test("live tenant recovery checks for usable full delegation", async ({
   ) =>
     post(page.request, `${work}/assignments`, { membershipId, roleId }, status);
 
-  const previous = await signInMember("A");
-  const delegate = await signInMember("B");
+  const { page: previous } = await signInMember("A");
+  const { page: delegate, device: delegateKey } = await signInMember("B");
   await post(previous.request, `${personal}/select`, { membershipId: aMember });
   await prove(previous);
   await post(previous.request, `${workA}/memberships`, { accountId: bAccount });
@@ -2858,6 +2858,13 @@ test("live tenant recovery checks for usable full delegation", async ({
     },
   );
   saveCredential("tenant-personnel-A-keys", recovered.credentials);
+  const retained = await delegateKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: delegateKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-personnel-B-keys", retained.credentials);
   for (const member of [previous, delegate, page])
     await member.context().close();
 });
@@ -2912,7 +2919,7 @@ test("personnel WORK enforces scoped organization, employment and published pers
         )
       ).status(),
     ).toBe(204);
-    return page;
+    return { page, device };
   }
   function fixtureCredential(file: string) {
     return JSON.parse(
@@ -2983,9 +2990,9 @@ test("personnel WORK enforces scoped organization, employment and published pers
     await proof(page);
     expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
   }
-  const a = await signedIn("tenant-personnel-A-keys");
-  const b = await signedIn("tenant-recovery-B-keys", true);
-  const dual = await signedIn("tenant-Dual-key");
+  const { page: a } = await signedIn("tenant-personnel-A-keys");
+  const { page: b } = await signedIn("tenant-personnel-B-keys", true);
+  const { page: dual, device: dualKey } = await signedIn("tenant-Dual-key");
   const workA = await select(a, "Elbe Security GmbH");
   const workB = await select(b, "Rhine Services GmbH");
   await enable(a, workA);
@@ -3192,6 +3199,7 @@ test("personnel WORK enforces scoped organization, employment and published pers
     weeklyMinutes: null,
   });
   const scheduled = (await read(a, alicePath)).employment[0];
+  expect(scheduled.applicableTermsOn).toBe(date(-20));
   expect(
     scheduled.terms.map((term: { position: string }) => term.position),
   ).toEqual(["Future role", "Field role"]);
@@ -3331,6 +3339,10 @@ test("personnel WORK enforces scoped organization, employment and published pers
     },
   );
   saveCredential("pre-restore-key", credentials.credentials[0]);
+  const updatedDual = await dualKey.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: dualKey.authenticatorId,
+  });
+  saveCredential("tenant-Dual-key", updatedDual.credentials[0]);
   for (const context of contexts) await context.close();
 });
 

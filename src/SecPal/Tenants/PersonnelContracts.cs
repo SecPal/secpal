@@ -47,7 +47,7 @@ internal sealed record EmploymentTermsInput(DateOnly EffectiveOn, string Positio
 }
 
 internal sealed record EmploymentSummary(Guid Id, DateOnly StartsOn, DateOnly? EndsBefore, string State,
-    bool PersonalAccess, DateOnly? PersonalAccessUntil, EmploymentTermsVersion[] Terms);
+    bool PersonalAccess, DateOnly? PersonalAccessUntil, DateOnly? ApplicableTermsOn, EmploymentTermsVersion[] Terms);
 internal sealed record EmploymentTermsVersion(DateOnly EffectiveOn, string Position, string WorkingTimeBasis,
     int? WeeklyMinutes, DateTime ConfirmedAt);
 internal sealed record PersonalEmployment(string LegalName, string PersonnelReference, DateOnly StartsOn,

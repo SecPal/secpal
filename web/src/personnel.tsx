@@ -185,7 +185,7 @@ export function CompanyOrganization({
                 )) &
               64,
             ) && (
-              <details>
+              <details className={styles.disclosure}>
                 <summary>{t("personnelEditUnit")}</summary>
                 <PersonnelForm
                   path={`${path}/organization/${unit.id}`}
@@ -534,7 +534,7 @@ function PersonnelDetail({
             )}
           </Group>
           {permitted(256) && (
-            <details>
+            <details className={styles.disclosure}>
               <summary>{t("personnelEditRecord")}</summary>
               <PersonnelForm
                 path={route}
@@ -623,7 +623,7 @@ function EmployeeLink({
 }) {
   const { t } = useTranslation();
   return (
-    <details>
+    <details className={styles.disclosure}>
       <summary>{t("personnelIdentityLink")}</summary>
       <PersonnelForm
         path={path}
@@ -709,17 +709,14 @@ function termsValues(form: FormData) {
 function TermsHistory({
   terms,
   endsBefore,
+  applicableOn,
 }: {
   terms: Terms[];
   endsBefore?: string | null;
+  applicableOn?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const date = usePersonnelDate();
-  const current = terms.find(
-    (term) =>
-      term.effectiveOn <= today() &&
-      (!endsBefore || term.effectiveOn < endsBefore),
-  );
   return (
     <Stack gap="xs">
       {terms.map((term) => (
@@ -734,7 +731,7 @@ function TermsHistory({
           <Text size="sm">
             {endsBefore && term.effectiveOn >= endsBefore
               ? t("personnelTermsOutsidePeriod")
-              : current === term
+              : applicableOn === term.effectiveOn
                 ? t(
                     endsBefore && endsBefore <= today()
                       ? "personnelLastTerms"
@@ -787,10 +784,14 @@ function EmploymentHistory({
                 {t(`personnelState_${period.state}`)}
               </Badge>
             </Group>
-            <TermsHistory terms={period.terms} endsBefore={period.endsBefore} />
+            <TermsHistory
+              terms={period.terms}
+              endsBefore={period.endsBefore}
+              applicableOn={period.applicableTermsOn}
+            />
             {canEdit && period.state !== "completed" && (
               <>
-                <details>
+                <details className={styles.disclosure}>
                   <summary>{t("personnelConfirmTerms")}</summary>
                   <PersonnelForm
                     path={`${route}/${period.id}/terms`}
@@ -805,7 +806,7 @@ function EmploymentHistory({
                     />
                   </PersonnelForm>
                 </details>
-                <details>
+                <details className={styles.disclosure}>
                   <summary>{t("personnelEndEmployment")}</summary>
                   <PersonnelForm
                     path={`${route}/${period.id}/end`}
@@ -828,7 +829,7 @@ function EmploymentHistory({
               </>
             )}
             {canPublish && (
-              <details>
+              <details className={styles.disclosure}>
                 <summary>{t("personnelPersonalAccess")}</summary>
                 <PersonnelForm
                   path={`${route}/${period.id}/personal-access`}
@@ -956,7 +957,7 @@ function QualificationHistory({
               </Text>
             )}
             {canEdit && ["claimed", "evidence"].includes(record.state) && (
-              <details>
+              <details className={styles.disclosure}>
                 <summary>{t("personnelRecordEvidence")}</summary>
                 <PersonnelForm
                   path={`${route}/${record.id}/evidence`}
@@ -977,7 +978,7 @@ function QualificationHistory({
               </details>
             )}
             {canVerify && record.state === "evidence" && (
-              <details>
+              <details className={styles.disclosure}>
                 <summary>{t("personnelVerify")}</summary>
                 <PersonnelForm
                   path={`${route}/${record.id}/verify`}
@@ -990,7 +991,7 @@ function QualificationHistory({
               </details>
             )}
             {canVerify && record.state !== "invalid" && (
-              <details>
+              <details className={styles.disclosure}>
                 <summary>{t("personnelInvalidate")}</summary>
                 <PersonnelForm
                   path={`${route}/${record.id}/invalidate`}

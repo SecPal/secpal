@@ -22,7 +22,7 @@ internal sealed partial class TenantWork
             return new EmploymentSummary(row.GetGuid(0), start, end,
                 start > Today ? "planned" : end <= Today ? "completed" : "current",
                 hardware && Has(TenantPermission.ManagePersonalAccess) && row.GetBoolean(3),
-                hardware && Has(TenantPermission.ManagePersonalAccess) ? Date(row, 4) : null, []);
+                hardware && Has(TenantPermission.ManagePersonalAccess) ? Date(row, 4) : null, null, []);
         }, cancellationToken);
         await using var terms = connection.Command("""
             SELECT t.period_id, t.effective_on, t.position, t.working_time_basis, t.weekly_minutes, t.confirmed_at
@@ -33,7 +33,13 @@ internal sealed partial class TenantWork
             row.GetFieldValue<DateOnly>(1), row.GetString(2), row.GetString(3), row.IsDBNull(4) ? null : row.GetInt32(4),
             row.GetDateTime(5))), cancellationToken);
         var history = versions.ToLookup(version => version.Period, version => version.Version);
-        return periods.Select(period => period with { Terms = history[period.Id].ToArray() }).ToArray();
+        return periods.Select(period =>
+        {
+            var periodVersions = history[period.Id].ToArray();
+            var applicable = periodVersions.FirstOrDefault(version => version.EffectiveOn <= Today
+                && (period.EndsBefore is null || version.EffectiveOn < period.EndsBefore));
+            return period with { ApplicableTermsOn = applicable?.EffectiveOn, Terms = periodVersions };
+        }).ToArray();
     }
 
     private async Task<bool> CanManageEmploymentAsync(Guid id, DateOnly effectiveOn)

@@ -3415,6 +3415,8 @@ export interface components {
       personalAccess: boolean;
       /** Format: date */
       personalAccessUntil: null | string;
+      /** Format: date */
+      applicableTermsOn: null | string;
       terms: components["schemas"]["EmploymentTermsVersion"][];
     };
     EmploymentTermsInput: {
