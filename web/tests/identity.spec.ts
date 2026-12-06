@@ -3092,7 +3092,9 @@ test("personnel WORK enforces scoped organization, employment and published pers
   const [session, processId] =
     sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
     FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
-    WHERE selected.membership_id = '${aMember}'`).split("|");
+    WHERE selected.membership_id = '${aMember}'
+    ORDER BY s.expires_at DESC LIMIT 1`).split("|");
+  expect(processId).toMatch(/^[a-f0-9]{32}$/);
   const isolated = run(
     process.env.SECPAL_TEST_ENGINE!,
     [
