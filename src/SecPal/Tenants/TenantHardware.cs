@@ -18,9 +18,9 @@ internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprin
             ? this with { Fingerprint = Fingerprint.ToLowerInvariant() } : null;
 }
 internal sealed record TenantAuthorityApprovalProof(TenantAuthorityApproval Request, System.Text.Json.JsonElement Assertion);
-internal sealed record TenantRecoveryTarget(Guid MembershipId);
+internal sealed record TenantRecoveryTarget(Guid MembershipId, bool EnablePersonnel = false);
 internal sealed record TenantRecoveryProof(TenantRecoveryTarget Request, System.Text.Json.JsonElement Assertion);
-internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName, Guid IdentityId);
+internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName, Guid IdentityId, int Permissions);
 
 internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
     SessionStore sessions, Passkeys passkeys)

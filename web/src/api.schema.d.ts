@@ -1318,6 +1318,41 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/identity/tenants/employment": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["PersonalEmployment"][];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/identity/tenants/select": {
     parameters: {
       query?: never;
@@ -2107,6 +2142,695 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/organization": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["EstablishmentSummary"][];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EstablishmentInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/organization/{unit}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          unit: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EstablishmentInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: {
+          search?: string;
+          establishment?: string;
+          state?: string;
+          offset?: number | string;
+        };
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["PersonnelDirectory"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["NewEmployee"];
+        };
+      };
+      responses: {
+        /** @description Created */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["TenantReference"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["EmployeeDetails"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EmployeeInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/transfer": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["TransferEmployee"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/membership": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["LinkEmployee"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel-policy": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["PersonalEmploymentPolicy"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["PersonalEmploymentPolicy"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/employment": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EmploymentInput"];
+        };
+      };
+      responses: {
+        /** @description Created */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["TenantReference"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/employment/{period}/terms": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          period: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EmploymentTermsInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/employment/{period}/end": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          period: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["EmploymentEnd"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/employment/{period}/personal-access": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          period: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["PersonalEmploymentAccess"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/qualifications": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["QualificationInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/qualifications/{qualification}/evidence": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          qualification: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["QualificationEvidence"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/qualifications/{qualification}/verify": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          qualification: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/qualifications/{qualification}/invalidate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+          qualification: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/profile": {
     parameters: {
       query?: never;
@@ -2463,6 +3187,44 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/assignments/employment/{target}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          target: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["AssignmentEmploymentOption"][];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/effective": {
     parameters: {
       query?: never;
@@ -2524,6 +3286,15 @@ export interface components {
       /** Format: uuid */
       accountId: string;
     };
+    AssignmentEmploymentOption: {
+      /** Format: uuid */
+      id: string;
+      personnelReference: string;
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+    };
     AuthenticatorChange: {
       action: string;
       /** Format: uuid */
@@ -2571,6 +3342,10 @@ export interface components {
       validFrom: null | string;
       /** Format: date-time */
       validUntil: null | string;
+      /** Format: uuid */
+      establishmentId: null | string;
+      /** Format: uuid */
+      employmentPeriodId: null | string;
     };
     CsrfToken: {
       token: string;
@@ -2586,6 +3361,90 @@ export interface components {
       hardwareVerified: boolean;
       /** Format: date-time */
       nextChange: null | string;
+      establishments: components["schemas"]["PersonnelScope"][];
+    };
+    EmployeeDetails: {
+      summary: components["schemas"]["EmployeeSummary"];
+      employee: components["schemas"]["EmployeeInput"];
+      /** Format: int32 */
+      permissions: number | string;
+      placements: null | components["schemas"]["PlacementSummary"][];
+      employment: null | components["schemas"]["EmploymentSummary"][];
+      qualifications: null | components["schemas"]["QualificationSummary"][];
+      /** Format: uuid */
+      linkedMembershipId: null | string;
+      transferTargets: components["schemas"]["EstablishmentSummary"][];
+    };
+    EmployeeInput: {
+      reference: string;
+      givenName: string;
+      familyName: string;
+      email: null | string;
+      phone: null | string;
+    };
+    EmployeeSummary: {
+      /** Format: uuid */
+      id: string;
+      reference: string;
+      givenName: string;
+      familyName: string;
+      /** Format: uuid */
+      establishmentId: string;
+      establishmentName: string;
+      employmentState: null | string;
+    };
+    EmploymentEnd: {
+      /** Format: date */
+      endsBefore: string;
+    };
+    EmploymentInput: {
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+      terms: components["schemas"]["EmploymentTermsInput"];
+    };
+    EmploymentSummary: {
+      /** Format: uuid */
+      id: string;
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+      state: string;
+      personalAccess: boolean;
+      /** Format: date */
+      personalAccessUntil: null | string;
+      terms: components["schemas"]["EmploymentTermsVersion"][];
+    };
+    EmploymentTermsInput: {
+      /** Format: date */
+      effectiveOn: string;
+      position: string;
+      workingTimeBasis: string;
+      /** Format: int32 */
+      weeklyMinutes: null | number | string;
+    };
+    EmploymentTermsVersion: {
+      /** Format: date */
+      effectiveOn: string;
+      position: string;
+      workingTimeBasis: string;
+      /** Format: int32 */
+      weeklyMinutes: null | number | string;
+      /** Format: date-time */
+      confirmedAt: string;
+    };
+    EstablishmentInput: {
+      name: string;
+      location: null | string;
+    };
+    EstablishmentSummary: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      location: null | string;
+      isDefault: boolean;
     };
     InstallationAccess: {
       authority: string;
@@ -2599,11 +3458,50 @@ export interface components {
       code: string;
     };
     JsonElement: unknown;
+    LinkEmployee: {
+      /** Format: uuid */
+      membershipId: null | string;
+    };
+    NewEmployee: {
+      employee: components["schemas"]["EmployeeInput"];
+      /** Format: uuid */
+      establishmentId: string;
+      /** Format: date */
+      placementStartsOn: string;
+    };
     PersonalAccount: {
       /** Format: uuid */
       accountId: string;
       displayName: string;
       passkeys: components["schemas"]["UserPasskey"][];
+    };
+    PersonalEmployment: {
+      legalName: string;
+      personnelReference: string;
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+      /** Format: date */
+      personalAccessUntil: null | string;
+      terms: components["schemas"]["PersonalEmploymentTerms"][];
+    };
+    PersonalEmploymentAccess: {
+      enabled: boolean;
+      /** Format: date */
+      until: null | string;
+    };
+    PersonalEmploymentPolicy: {
+      /** Format: int32 */
+      months: number | string;
+    };
+    PersonalEmploymentTerms: {
+      /** Format: date */
+      effectiveOn: string;
+      position: string;
+      workingTimeBasis: string;
+      /** Format: int32 */
+      weeklyMinutes: null | number | string;
     };
     PersonalTenant: {
       /** Format: uuid */
@@ -2612,6 +3510,56 @@ export interface components {
       state: string;
       selected: boolean;
       recoveryAvailable: boolean;
+      personnelAuthorityAvailable: boolean;
+    };
+    PersonnelDirectory: {
+      employees: components["schemas"]["EmployeeSummary"][];
+      establishments: components["schemas"]["EstablishmentSummary"][];
+      hasMore: boolean;
+      /** Format: int32 */
+      offset: number | string;
+    };
+    PersonnelScope: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: int32 */
+      permissions: number | string;
+    };
+    PlacementSummary: {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      establishmentId: string;
+      establishmentName: string;
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+    };
+    QualificationEvidence: {
+      evidenceReference: string;
+    };
+    QualificationInput: {
+      title: string;
+      issuer: null | string;
+      evidenceReference: null | string;
+      /** Format: date */
+      attainedOn: null | string;
+      /** Format: date */
+      validThrough: null | string;
+    };
+    QualificationSummary: {
+      /** Format: uuid */
+      id: string;
+      qualification: components["schemas"]["QualificationInput"];
+      state: string;
+      /** Format: date-time */
+      verifiedAt: null | string;
+      verifiedBy: null | string;
+      /** Format: date-time */
+      invalidatedAt: null | string;
+      invalidatedBy: null | string;
     };
     RecoveryProgress: {
       /** Format: uuid */
@@ -2642,11 +3590,16 @@ export interface components {
       /** Format: date-time */
       validUntil: null | string;
       status: string;
+      /** Format: uuid */
+      establishmentId: null | string;
+      /** Format: uuid */
+      employmentPeriodId: null | string;
     };
     TenantAssignmentDirectory: {
       memberships: components["schemas"]["TenantMembership"][];
       roles: components["schemas"]["TenantRole"][];
       assignments: components["schemas"]["TenantAssignment"][];
+      establishments: components["schemas"]["EstablishmentSummary"][];
     };
     TenantAuthorityApproval: {
       /** Format: uuid */
@@ -2733,10 +3686,14 @@ export interface components {
       roleName: string;
       /** Format: uuid */
       identityId: string;
+      /** Format: int32 */
+      permissions: number | string;
     };
     TenantRecoveryTarget: {
       /** Format: uuid */
       membershipId: string;
+      /** @default false */
+      enablePersonnel: boolean;
     };
     TenantReference: {
       /** Format: uuid */
@@ -2752,6 +3709,12 @@ export interface components {
     TenantSelection: {
       /** Format: uuid */
       membershipId: string;
+    };
+    TransferEmployee: {
+      /** Format: uuid */
+      establishmentId: string;
+      /** Format: date */
+      startsOn: string;
     };
     UserAction: {
       action: string;

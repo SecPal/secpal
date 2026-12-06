@@ -16,7 +16,7 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 import { assertWithKey, write } from "./identity-client";
-import { tenantDate, TenantFeedback } from "./tenant-client";
+import { permissions, tenantDate, TenantFeedback } from "./tenant-client";
 import styles from "./tenants.module.css";
 
 type Schema = components["schemas"];
@@ -49,6 +49,13 @@ function Evidence({ result }: { result: SetRequest | RecoveryRequest }) {
         <>
           <Text>{t("tenantRecoveryReference", { id: result.tenantId })}</Text>
           <Text>{t("tenantRecoveryRole", { role: result.roleName })}</Text>
+          <Text size="sm">
+            {t("personnelAuthorityPermissions")} ·{" "}
+            {permissions
+              .filter(([value]) => Boolean(value & Number(result.permissions)))
+              .map(([, key]) => t(key))
+              .join(", ")}
+          </Text>
         </>
       )}
       <Text>{t("tenantApprovalFingerprint")}</Text>
@@ -86,6 +93,7 @@ export function TenantAuthorityReview({ recovery }: { recovery: boolean }) {
           <Title order={2} size="h3">
             {t(recovery ? "tenantApproveRecovery" : "tenantApproveHardware")}
           </Title>
+          {recovery && <Text>{t("personnelApproveAuthorityHelp")}</Text>}
           <Text>
             {t(
               recovery
@@ -261,13 +269,15 @@ export function TenantHardwareSet({
 
 export function TenantRecoveryAction({
   membershipId,
+  enablePersonnel = false,
 }: {
   membershipId: string;
+  enablePersonnel?: boolean;
 }) {
   const { t } = useTranslation();
   const request = useMutation({
     mutationFn: async () => {
-      const target = { membershipId };
+      const target = { membershipId, enablePersonnel };
       const assertion = await assertWithKey("tenants/recovery/options", target);
       return (await (
         await write("tenants/recovery/request", { request: target, assertion })
@@ -281,12 +291,22 @@ export function TenantRecoveryAction({
         onClick={() => request.mutate()}
         loading={request.isPending}
       >
-        {t("tenantRequestRecovery")}
+        {t(
+          enablePersonnel
+            ? "personnelAuthorityRequest"
+            : "tenantRequestRecovery",
+        )}
       </Button>
       <TenantFeedback error={request.error} />
       {request.data && (
         <>
-          <Text>{t("tenantRequestRecoveryHelp")}</Text>
+          <Text>
+            {t(
+              enablePersonnel
+                ? "personnelAuthorityRequestHelp"
+                : "tenantRequestRecoveryHelp",
+            )}
+          </Text>
           <Evidence result={request.data} />
         </>
       )}

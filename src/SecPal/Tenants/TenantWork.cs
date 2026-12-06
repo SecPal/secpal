@@ -6,10 +6,10 @@ using SecPal.Identity;
 
 namespace SecPal.Tenants;
 
-internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid actor, DateTime now, bool hardware,
+internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenant, Guid membershipId, Guid actor, DateTime now, bool hardware,
     TenantGrant[] grants, CancellationToken cancellationToken)
 {
-    internal int Permissions { get; } = grants.Where(grant => grant.ValidFrom <= now)
+    internal int Permissions { get; } = grants.Where(grant => grant.EstablishmentId is null && grant.IsActive(now))
         .Aggregate(0, (mask, grant) => mask | grant.Permissions);
 
     internal bool HardwareVerified => hardware;
@@ -17,10 +17,15 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
     private static IResult Changed() => Results.Conflict();
     private static IResult TargetUnavailable() => TenantStore.Denied("target");
 
-    internal IResult Effective()
+    internal async Task<IResult> EffectiveAsync()
     {
         var next = grants.Select(grant => grant.ValidFrom > now ? grant.ValidFrom : grant.ValidUntil).Min();
-        return Results.Ok(new EffectiveTenantPermission(Permissions, hardware, next));
+        var scopeMasks = grants.Where(grant => grant.EstablishmentId.HasValue && grant.IsActive(now))
+            .GroupBy(grant => grant.EstablishmentId!.Value)
+            .ToDictionary(group => group.Key, group => group.Aggregate(0, (mask, grant) => mask | grant.Permissions));
+        var scopes = scopeMasks.Count == 0 ? [] : (await EstablishmentsAsync(scopeMasks.Keys.ToArray()))
+            .Select(unit => new PersonnelScope(unit.Id, unit.Name, scopeMasks[unit.Id])).ToArray();
+        return Results.Ok(new EffectiveTenantPermission(Permissions, hardware, next, scopes));
     }
 
     internal async Task<IResult> ProfileAsync()
@@ -87,7 +92,7 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
         if (state != "active")
         {
             await using var assignments = connection.Command("""
-                SELECT r.permissions, a.valid_from, a.valid_until
+                SELECT r.permissions, a.valid_from, a.valid_until, a.establishment_id, a.employment_period_id
                 FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
                 JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (a.tenant_id, a.tenant_epoch)
                 JOIN secpal.user_identity u ON u.account_id = $4 AND u.authority_epoch = a.identity_epoch
@@ -95,7 +100,8 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
                     AND (a.valid_until IS NULL OR a.valid_until > $3)
                 """, tenant, target, now, membership.Account);
             var held = await TenantStore.ReadAsync(assignments, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
-                row.IsDBNull(2) ? null : row.GetDateTime(2)), cancellationToken);
+                row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
+                row.IsDBNull(4) ? null : row.GetGuid(4), true), cancellationToken);
             if (held.Any(grant => !MayDelegate(TenantPermission.ManageMemberships, grant.Permissions,
                     grant.ValidFrom > now ? grant.ValidFrom : now, grant.ValidUntil)))
             {
@@ -155,6 +161,18 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
 
     internal async Task<IResult> RenameRoleAsync(Guid target, string name)
     {
+        await using var permission = connection.Command("SELECT permissions FROM secpal.tenant_role WHERE tenant_id = $1 AND id = $2",
+            tenant, target);
+        if (await permission.ExecuteScalarAsync(cancellationToken) is not int mask)
+        {
+            return TargetUnavailable();
+        }
+
+        if (!MayDelegate(TenantPermission.ManageRoles, mask, now, now))
+        {
+            return TenantStore.Denied("delegation");
+        }
+
         await using var command = connection.Command("""
             UPDATE secpal.tenant_role SET name = $3 WHERE tenant_id = $1 AND id = $2
                 AND NOT EXISTS (SELECT 1 FROM secpal.tenant_role WHERE tenant_id = $1 AND name = $3 AND id <> $2)
@@ -170,17 +188,28 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
                     WHEN a.valid_until <= $2 THEN 'expired'
                     WHEN a.identity_epoch <> u.authority_epoch OR a.tenant_epoch <> t.authority_epoch
                         OR m.tenant_epoch <> t.authority_epoch OR m.state <> 'active' OR u.state <> 'active' THEN 'inactive'
-                    WHEN a.valid_from > $2 THEN 'future' ELSE 'active' END
+                    WHEN a.valid_from > $2 THEN 'future'
+                    WHEN a.employment_period_id IS NOT NULL AND NOT coalesce(link.unlinked_at IS NULL
+                        AND p.starts_on <= $3 AND (p.ends_before IS NULL OR $3 < p.ends_before)
+                        AND (a.establishment_id IS NULL OR EXISTS (SELECT 1 FROM secpal.employee_placement placement
+                            WHERE placement.tenant_id = a.tenant_id AND placement.employee_id = p.employee_id
+                                AND placement.establishment_id = a.establishment_id AND placement.starts_on <= $3
+                                AND (placement.ends_before IS NULL OR $3 < placement.ends_before))), false)
+                        THEN 'employment'
+                    ELSE 'active' END, a.establishment_id, a.employment_period_id
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
             JOIN secpal.user_identity u ON u.account_id = m.account_id
             JOIN secpal.tenant t ON t.id = a.tenant_id
+            LEFT JOIN secpal.employee_membership link ON (link.tenant_id, link.id) = (a.tenant_id, a.employment_link_id)
+            LEFT JOIN secpal.employment_period p ON (p.tenant_id, p.id) = (a.tenant_id, a.employment_period_id)
             WHERE a.tenant_id = $1 ORDER BY a.valid_from DESC, a.id
-            """, tenant, now);
+            """, tenant, now, DateOnly.FromDateTime(now));
         var assignments = await TenantStore.ReadAsync(command, row => new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
             row.GetGuid(2), row.GetString(3), row.GetString(4), row.GetDateTime(5),
-            row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7)), cancellationToken);
-        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), await RolesAsync(), assignments));
+            row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7), row.IsDBNull(8) ? null : row.GetGuid(8),
+            row.IsDBNull(9) ? null : row.GetGuid(9)), cancellationToken);
+        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), await RolesAsync(), assignments, await EstablishmentsAsync(null)));
     }
 
     internal async Task<IResult> AssignAsync(CreateTenantAssignment assignment)
@@ -211,13 +240,54 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
             return TenantStore.Denied("delegation");
         }
 
+        if (assignment.EstablishmentId is { } unit
+            && ((permissions & ~(int)TenantPermission.EstablishmentScoped) != 0
+                || (await EstablishmentsAsync([unit])).Length != 1))
+        {
+            return TargetUnavailable();
+        }
+
+        AssignmentEmployment? employment = null;
+        if (assignment.EmploymentPeriodId is { } period)
+        {
+            if (!Has(TenantPermission.LinkPersonnel | TenantPermission.ReadEmployment)
+                || (permissions & ~(int)TenantPermission.EmploymentDependent) != 0)
+            {
+                return TenantStore.Denied("delegation");
+            }
+
+            employment = await FindAssignmentEmploymentAsync(assignment.MembershipId, period);
+            if (employment is null || employment.EndsBefore is { } end && DateOnly.FromDateTime(from) >= end)
+            {
+                return TargetUnavailable();
+            }
+        }
+
         await using var insert = connection.Command("""
             INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id,
-                identity_epoch, tenant_epoch, valid_from, valid_until)
-            SELECT $1, $2, $3, $1, $4, authority_epoch, $5, $6 FROM secpal.tenant WHERE id = $1
-            """, tenant, assignment.MembershipId, assignment.RoleId, membership.IdentityEpoch, from, (object?)until ?? DBNull.Value);
+                identity_epoch, tenant_epoch, valid_from, valid_until, establishment_id,
+                employment_employee_id, employment_period_id, employment_link_id)
+            SELECT $1, $2, $3, $1, $4, authority_epoch, $5, $6, $7, $8, $9, $10 FROM secpal.tenant WHERE id = $1
+            """, tenant, assignment.MembershipId, assignment.RoleId, membership.IdentityEpoch, from,
+            (object?)until ?? DBNull.Value, (object?)assignment.EstablishmentId ?? DBNull.Value,
+            (object?)employment?.EmployeeId ?? DBNull.Value, (object?)assignment.EmploymentPeriodId ?? DBNull.Value,
+            (object?)employment?.LinkId ?? DBNull.Value);
         return await insert.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
+
+    private async Task<AssignmentEmployment?> FindAssignmentEmploymentAsync(Guid targetMembership, Guid period)
+    {
+        await using var command = connection.Command("""
+            SELECT p.employee_id, link.id, p.ends_before FROM secpal.employee_membership link
+            JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id) = (link.tenant_id, link.employee_id)
+            WHERE link.tenant_id = $1 AND link.membership_id = $2 AND p.id = $3 AND link.unlinked_at IS NULL
+            """, tenant, targetMembership, period);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken) ? new AssignmentEmployment(row.GetGuid(0), row.GetGuid(1),
+            row.IsDBNull(2) ? null : row.GetFieldValue<DateOnly>(2)) : null;
+    }
+
+    private sealed record AssignmentEmployment(Guid EmployeeId, Guid LinkId, DateOnly? EndsBefore);
 
     internal async Task<IResult> RevokeAssignmentAsync(Guid id)
     {
@@ -262,5 +332,5 @@ internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid 
     }
 
     private bool MayDelegate(TenantPermission required, int permissions, DateTime from, DateTime? until) =>
-        grants.Any(grant => grant.ValidFrom <= now && grant.Covers(required, permissions, from, until));
+        grants.Any(grant => grant.IsActive(now) && grant.Covers(required, permissions, from, until));
 }

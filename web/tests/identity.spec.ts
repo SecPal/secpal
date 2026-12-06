@@ -11,6 +11,7 @@ import {
   expect,
   test,
   type APIRequestContext,
+  type BrowserContext,
   type Page,
 } from "@playwright/test";
 
@@ -2716,7 +2717,7 @@ test("live tenant recovery checks for usable full delegation", async ({
     ignoreHTTPSErrors: true,
   });
   const page = await context.newPage();
-  await addVirtualKey(page);
+  const recoveredKey = await addVirtualKey(page);
   const previousEpoch = sql(
     `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${aAccount}'`,
   );
@@ -2850,8 +2851,487 @@ test("live tenant recovery checks for usable full delegation", async ({
     { authenticatorId: admin.authenticatorId },
   );
   saveCredential("pre-restore-key", credentials[0]);
+  const recovered = await recoveredKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: recoveredKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-personnel-A-keys", recovered.credentials);
   for (const member of [previous, delegate, page])
     await member.context().close();
+});
+
+test("personnel WORK enforces scoped organization, employment and published personal access", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const approval = "/api/identity/tenant-establishment/approval/recovery";
+  const operatorKey = await addVirtualKey(operator);
+  await operatorKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: operatorKey.authenticatorId,
+    credential: fixtureCredential("pre-restore-key"),
+  });
+  await signIn(operator, 204);
+  const contexts: BrowserContext[] = [];
+  async function signedIn(file: string, mobile = false) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale: mobile ? "de-DE" : "en-US",
+      viewport: mobile
+        ? { width: 360, height: 800 }
+        : { width: 1280, height: 900 },
+      colorScheme: mobile ? "dark" : "light",
+    });
+    contexts.push(context);
+    const page = await context.newPage();
+    const device = await addVirtualKey(page);
+    const saved = fixtureCredential(file);
+    for (const credential of Array.isArray(saved) ? saved : [saved]) {
+      await device.connection.send("WebAuthn.addCredential", {
+        authenticatorId: device.authenticatorId,
+        credential,
+      });
+    }
+    await page.goto("/");
+    const options = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, options),
+        )
+      ).status(),
+    ).toBe(204);
+    return page;
+  }
+  function fixtureCredential(file: string) {
+    return JSON.parse(
+      readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, file), "utf8"),
+    );
+  }
+  async function read(page: Page, path: string, status = 200) {
+    const response = await page.request.get(path);
+    expect(response.status(), `${path}: ${await response.text()}`).toBe(status);
+    return response.json();
+  }
+  async function select(page: Page, company: string) {
+    const members = await read(page, personal);
+    const member = members.find(
+      (item: { legalName: string; state: string }) =>
+        item.legalName === company && item.state === "active",
+    );
+    expect(member).toBeTruthy();
+    await post(page.request, `${personal}/select`, {
+      membershipId: member.membershipId,
+    });
+    return `/api/work/tenants/${member.membershipId}`;
+  }
+  async function proof(page: Page) {
+    const options = await (
+      await post(
+        page.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    await post(
+      page.request,
+      `${personal}/hardware/proof/verify`,
+      await fixtureAssertion(page, options),
+    );
+  }
+  async function enable(page: Page, work: string) {
+    expect((await read(page, `${work}/effective`)).permissions).toBe(31);
+    await read(page, `${work}/personnel`, 403);
+    const request = {
+      membershipId: work.split("/").at(-1),
+      enablePersonnel: true,
+    };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, request, 200)
+    ).json();
+    const staged = await (
+      await post(
+        page.request,
+        `${personal}/recovery/request`,
+        {
+          request,
+          assertion: await fixtureAssertion(page, options),
+        },
+        200,
+      )
+    ).json();
+    expect(staged.permissions).toBe(65535);
+    await tenantApproval(operator, approval, staged, 403, {
+      requestId: staged.requestId,
+      fingerprint: "0".repeat(64),
+    });
+    await read(page, `${work}/personnel`, 403);
+    await tenantApproval(operator, approval, staged);
+    await tenantApproval(operator, approval, staged, 403);
+    await proof(page);
+    expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
+  }
+  const a = await signedIn("tenant-personnel-A-keys");
+  const b = await signedIn("tenant-recovery-B-keys", true);
+  const dual = await signedIn("tenant-Dual-key");
+  const workA = await select(a, "Elbe Security GmbH");
+  const workB = await select(b, "Rhine Services GmbH");
+  await enable(a, workA);
+  await enable(b, workB);
+  const date = (delta: number) =>
+    new Date(Date.now() + delta * 86400000).toISOString().slice(0, 10);
+
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Company organization" }).focus();
+  await a.keyboard.press("Enter");
+  await a.getByLabel("Unit name").fill("East branch");
+  await a.getByLabel("Location or function").fill("Hamburg");
+  await a.getByRole("button", { name: "Create record" }).click();
+  await expect(a.getByText("East branch", { exact: true })).toBeVisible();
+  await post(a.request, `${workA}/organization`, { name: "West branch" });
+  const units = (await read(a, `${workA}/organization`)) as Array<{
+    id: string;
+    name: string;
+    isDefault: boolean;
+  }>;
+  expect(units.filter((unit) => unit.isDefault)).toHaveLength(1);
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  const bUnit = (await read(b, `${workB}/organization`))[0].id;
+
+  async function create(
+    page: Page,
+    work: string,
+    establishmentId: string,
+    reference: string,
+    givenName: string,
+  ) {
+    return (
+      await (
+        await post(
+          page.request,
+          `${work}/personnel`,
+          {
+            employee: {
+              reference,
+              givenName,
+              familyName: "Synthetic",
+              email: null,
+              phone: null,
+            },
+            establishmentId,
+            placementStartsOn: date(-280),
+          },
+          201,
+        )
+      ).json()
+    ).id as string;
+  }
+  const alice = await create(a, workA, east, "E-100", "Alice Transfer");
+  const other = await create(a, workA, west, "W-200", "Hidden Branch");
+  const otherTenant = await create(b, workB, bUnit, "B-100", "Hidden Tenant");
+  const alicePath = `${workA}/personnel/${alice}`;
+  await read(a, `${workA}/personnel/${otherTenant}`, 403);
+  const search = await read(a, `${workA}/personnel?search=Hidden%20Tenant`);
+  expect(search.employees).toEqual([]);
+
+  await b.goto(`/work/${workB.split("/").at(-1)}`);
+  await b.getByRole("tab", { name: "Personalverzeichnis" }).click();
+  await expect(
+    b.getByRole("heading", { name: "Hidden Tenant Synthetic" }),
+  ).toBeVisible();
+  await b
+    .getByRole("button", { name: "Akte für Hidden Tenant Synthetic öffnen" })
+    .click();
+  await expect(
+    b.getByRole("heading", { name: "Beschäftigungsverlauf" }),
+  ).toBeVisible();
+  for (const mode of ["dark", "light", "system"]) {
+    await b.getByLabel("Darstellung").selectOption(mode);
+    expect(
+      await b.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: b })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  const aMember = workA.split("/").at(-1);
+  const bMember = workB.split("/").at(-1);
+  const tenantA = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const tenantB = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${bMember}'`,
+  );
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}'`).split("|");
+  const isolated = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT count(*) FROM secpal.employee;
+    BEGIN;
+    SET LOCAL secpal.tenant = '${tenantA}'; SET LOCAL secpal.session = '${session}';
+    SET LOCAL secpal.process = '${processId}'; SET LOCAL secpal.origin = '${process.env.SECPAL_IDENTITY_ORIGIN}';
+    SELECT count(*) FROM secpal.employee;
+    SELECT count(*) FROM secpal.employee WHERE id = '${otherTenant}';
+    SAVEPOINT bad_link;
+    INSERT INTO secpal.employee_membership (tenant_id, employee_id, membership_id, linked_by)
+    VALUES ('${tenantA}', '${alice}', '${bMember}', '${aMember}');
+    ROLLBACK TO bad_link;
+    SET LOCAL secpal.tenant = '${tenantB}';
+    SELECT count(*) FROM secpal.employee;
+    ROLLBACK;
+    SELECT count(*) FROM secpal.employee;
+  `,
+  );
+  expect(isolated.status, isolated.stderr).toBe(0);
+  expect(isolated.stderr).toContain("violates foreign key constraint");
+  expect(isolated.stdout.trim().split("\n")).toEqual(["0", "2", "0", "0", "0"]);
+
+  const account = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Dual'",
+  );
+  await post(a.request, `${workA}/memberships`, { accountId: account });
+  const dualB = await select(dual, "Rhine Services GmbH");
+  expect((await read(dual, `${dualB}/effective`)).permissions).toBe(2);
+  const dualA = await select(dual, "Elbe Security GmbH");
+  const dualMember = dualA.split("/").at(-1);
+  const foreignMember = dualB.split("/").at(-1);
+  await post(
+    a.request,
+    `${alicePath}/membership`,
+    { membershipId: foreignMember },
+    403,
+  );
+  await post(a.request, `${alicePath}/membership`, {
+    membershipId: dualMember,
+  });
+  await post(
+    a.request,
+    `${workA}/personnel/${other}/membership`,
+    { membershipId: dualMember },
+    409,
+  );
+
+  async function period(start: number, end?: number, status = 201) {
+    return post(
+      a.request,
+      `${alicePath}/employment`,
+      {
+        startsOn: date(start),
+        endsBefore: end === undefined ? null : date(end),
+        terms: {
+          effectiveOn: date(start),
+          position: "Field role",
+          workingTimeBasis: "fixed_weekly",
+          weeklyMinutes: 2400,
+        },
+      },
+      status,
+    );
+  }
+  const past = (await (await period(-260, -230)).json()).id;
+  const current = (await (await period(-20)).json()).id;
+  await period(-5, 5, 409);
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${past}/personal-access`, {
+    enabled: true,
+  });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${past}/personal-access`, {
+    enabled: true,
+    until: date(45),
+  });
+  await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
+    enabled: true,
+  });
+  let own = await read(dual, `${personal}/employment`);
+  expect(own).toHaveLength(2);
+  expect(own[0]).toMatchObject({
+    personnelReference: "E-100",
+    legalName: "Elbe Security GmbH",
+  });
+  await post(a.request, `${workA}/personnel-policy`, { months: 0 });
+
+  await post(a.request, `${alicePath}/employment/${current}/terms`, {
+    effectiveOn: date(4),
+    position: "Future role",
+    workingTimeBasis: "variable",
+    weeklyMinutes: null,
+  });
+  const scheduled = (await read(a, alicePath)).employment[0];
+  expect(
+    scheduled.terms.map((term: { position: string }) => term.position),
+  ).toEqual(["Future role", "Field role"]);
+
+  await post(a.request, `${workA}/roles`, {
+    name: "East employment reader",
+    permissions: 32 | 128 | 512,
+  });
+  const roles = (await read(a, `${workA}/roles`)) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const scopedRole = roles.find(
+    (role) => role.name === "East employment reader",
+  )!.id;
+  await post(
+    a.request,
+    `${workA}/assignments`,
+    { membershipId: dualMember, roleId: scopedRole, establishmentId: bUnit },
+    403,
+  );
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+    employmentPeriodId: current,
+  });
+  expect(await read(dual, `${dualA}/effective`)).toMatchObject({
+    permissions: 0,
+    establishments: [{ id: east, permissions: 672 }],
+  });
+  const scopedDirectory = await read(dual, `${dualA}/personnel`);
+  expect(
+    scopedDirectory.employees.map((employee: { id: string }) => employee.id),
+  ).toEqual([alice]);
+  expect(scopedDirectory.hasMore).toBe(false);
+  expect(
+    (await read(dual, `${dualA}/personnel?search=W-200&establishment=${west}`))
+      .employees,
+  ).toEqual([]);
+  expect(await read(dual, `${dualA}/personnel/${other}`, 403)).toEqual({
+    reason: "target",
+  });
+  await post(
+    dual.request,
+    `${dualA}/assignments`,
+    { membershipId: dualMember, roleId: scopedRole, establishmentId: east },
+    403,
+  );
+
+  await post(a.request, `${alicePath}/employment/${current}/end`, {
+    endsBefore: date(0),
+  });
+  expect((await read(dual, `${dualA}/effective`)).establishments).toEqual([]);
+  await read(dual, `${dualA}/personnel/${alice}`, 403);
+  own = await read(dual, `${personal}/employment`);
+  expect(own[0].endsBefore).toBe(date(0));
+  expect(own[0].personalAccessUntil > date(160)).toBe(true);
+  expect(
+    own[0].terms.map((term: { position: string }) => term.position),
+  ).toEqual(["Field role"]);
+  const future = (await (await period(2)).json()).id;
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+    employmentPeriodId: future,
+  });
+  expect((await read(dual, `${dualA}/effective`)).establishments).toEqual([]);
+  expect(
+    (await read(dual, `${await select(dual, "Rhine Services GmbH")}/effective`))
+      .permissions,
+  ).toBe(2);
+
+  await select(dual, "Elbe Security GmbH");
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+  });
+  await read(dual, `${dualA}/personnel/${alice}`);
+  await post(a.request, `${alicePath}/transfer`, {
+    establishmentId: west,
+    startsOn: date(0),
+  });
+  await read(dual, `${dualA}/personnel/${alice}`, 403);
+  const after = await read(a, alicePath);
+  expect(
+    after.placements.map(
+      (row: { establishmentId: string }) => row.establishmentId,
+    ),
+  ).toEqual([west, east]);
+  expect(after.placements[1].endsBefore).toBe(date(0));
+  expect(after.employment.map((item: { state: string }) => item.state)).toEqual(
+    ["planned", "completed", "completed"],
+  );
+
+  await post(a.request, `${alicePath}/qualifications`, {
+    title: "Synthetic course",
+    issuer: "Example issuer",
+  });
+  let qualification = (await read(a, alicePath)).qualifications[0];
+  expect(qualification.state).toBe("claimed");
+  const record = `${alicePath}/qualifications/${qualification.id}`;
+  await post(a.request, `${record}/verify`, undefined, 409);
+  await post(a.request, `${record}/evidence`, {
+    evidenceReference: "EVIDENCE-7",
+  });
+  expect((await read(a, alicePath)).qualifications[0].state).toBe("evidence");
+  await post(a.request, `${record}/verify`);
+  qualification = (await read(a, alicePath)).qualifications[0];
+  expect(qualification).toMatchObject({
+    state: "verified",
+    verifiedBy: "Tenant A lead",
+  });
+  expect(qualification.verifiedAt).toBeTruthy();
+  await post(a.request, `${record}/invalidate`);
+  expect((await read(a, alicePath)).qualifications[0].state).toBe("invalid");
+  await post(a.request, `${record}/verify`, undefined, 409);
+
+  await dual.goto("/account/employment");
+  await expect(
+    dual.getByRole("heading", { name: "My employment information" }),
+  ).toBeVisible();
+  await expect(dual.getByText(/E-100/).first()).toBeVisible();
+  await post(a.request, `${alicePath}/membership`, { membershipId: null });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/membership`, {
+    membershipId: dualMember,
+  });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+
+  const credentials = await operatorKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: operatorKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials.credentials[0]);
+  for (const context of contexts) await context.close();
 });
 
 test("production WORK rejects caller qualification even with an authorized membership", async ({
@@ -3040,8 +3520,9 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   const request = await response.json();
   expect(request).toMatchObject({
     tenantId: tenant,
-    roleName: "Tenant administrator",
+    roleName: expect.stringMatching(/^Company and personnel administration /),
     identityId: account,
+    permissions: 65535,
   });
   await expect(page.getByText(request.fingerprint)).toBeVisible();
 
@@ -3103,6 +3584,21 @@ test("tenant authority recovers one initialized tenant after logical restore", a
     legalName: "Elbe Security GmbH",
     tradingName: "Elbe",
   });
+  const people = await page.request.get(`${work}/personnel`);
+  expect(people.status()).toBe(200);
+  const restoredEmployee = (await people.json()).employees.find(
+    (employee: { reference: string }) => employee.reference === "E-100",
+  );
+  expect(restoredEmployee).toMatchObject({
+    establishmentName: "West branch",
+    givenName: "Alice Transfer",
+  });
+  const detail = await (
+    await page.request.get(`${work}/personnel/${restoredEmployee.id}`)
+  ).json();
+  expect(detail.placements).toHaveLength(2);
+  expect(detail.employment).toHaveLength(3);
+  expect(detail.qualifications[0]).toMatchObject({ state: "invalid" });
   const proof = await fixtureAssertion(
     page,
     await (

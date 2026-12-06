@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 11 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 13 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -166,6 +166,12 @@ done
    OR EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
        WHERE p.oid = 'secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)'::regprocedure
            AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')") == f ]]
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname IN ('establishment', 'employee', 'employee_placement', 'employee_membership', 'employment_period',
+    'employment_terms', 'employee_qualification') AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT (SELECT count(*) FROM secpal.employee) +
+  (SELECT count(*) FROM secpal.employment_period) + (SELECT count(*) FROM secpal.employee_qualification)') == $'SET
+0' ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
 
 # Keep the published port stable across container engines while PostgreSQL
@@ -213,6 +219,13 @@ stop_app
 # Exercise live recovery independently from the access suite's rate budget.
 start_app
 browser_test identity.spec.ts --project desktop --grep "live tenant recovery checks"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "personnel WORK enforces scoped"
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
+0' ]]
+[[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.employee') == $'SET
+3' ]]
 stop_app
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
@@ -327,6 +340,12 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
+  (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
+  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '3|3|4|1' ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
+0' ]]
+echo 'Logical restore retained personnel and employment history and denied contextless access.'
 
 # Recover one tenant on the isolated restore and verify usable scoped WORK.
 stop_app

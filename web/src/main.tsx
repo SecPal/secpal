@@ -37,6 +37,7 @@ import {
   TenantEstablishment,
   TenantHardware,
 } from "./tenant-account";
+import { PersonalEmployment } from "./personnel";
 import { TenantWorkArea } from "./tenant-work";
 import {
   PersonalAccount,
@@ -242,6 +243,10 @@ function App() {
             <Route
               path="/administration/tenants"
               element={<TenantEstablishment />}
+            />
+            <Route
+              path="/account/employment"
+              element={<PersonalEmployment />}
             />
             <Route path="/account/tenants" element={<PersonalTenants />} />
             <Route

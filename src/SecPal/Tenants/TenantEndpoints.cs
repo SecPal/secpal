@@ -10,7 +10,7 @@ using static SecPal.Identity.IdentityEndpoints;
 
 namespace SecPal.Tenants;
 
-internal static class TenantEndpoints
+internal static partial class TenantEndpoints
 {
     internal static void MapTenantEndpoints(this WebApplication app, IdentitySettings? settings)
     {
@@ -24,6 +24,7 @@ internal static class TenantEndpoints
             ReadManagedSession(http) is { } session
             && await tenants.SelectAsync(session, request.MembershipId, http.RequestAborted)
                 ? Results.NoContent() : TenantStore.Denied("membership")).Produces(StatusCodes.Status204NoContent);
+        MapPersonalEmployment(personal);
         MapHardware(personal.MapGroup("/hardware"), settings, installation: false);
 
         var establishment = Configure(app.MapGroup("/api/identity/tenant-establishment"))
@@ -64,8 +65,9 @@ internal static class TenantEndpoints
         work.AddEndpointFilter((invocation, next) => WorkClient.IsQualified(settings)
             ? next(invocation) : ValueTask.FromResult<object?>(TenantStore.Denied("work_endpoint")));
         var writes = ProtectWrites(work.MapGroup(""), settings);
+        MapPersonnel(work, writes);
         work.MapGet("/effective", (HttpContext http, [FromServices] TenantStore store, Guid membershipId) =>
-            Run(http, store, membershipId, null, false, scope => Task.FromResult(scope.Effective())))
+            Run(http, store, membershipId, null, false, scope => scope.EffectiveAsync()))
             .Produces<EffectiveTenantPermission>();
         work.MapGet("/profile", (HttpContext http, [FromServices] TenantStore store, Guid membershipId) =>
             Run(http, store, membershipId, TenantPermission.ReadProfile, false, scope => scope.ProfileAsync()))
@@ -92,7 +94,7 @@ internal static class TenantEndpoints
             Run(http, store, membershipId, TenantPermission.ManageRoles, true, scope => scope.ListRolesAsync()))
             .Produces<TenantRole[]>();
         writes.MapPost("/roles", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, DefineTenantRole request) =>
-            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= 31
+            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (int)TenantPermission.Catalog
                 ? Run(http, store, membershipId, TenantPermission.ManageRoles, true,
                     scope => scope.DefineRoleAsync(name, request.Permissions))
                 : Task.FromResult(Results.BadRequest())).Produces(StatusCodes.Status204NoContent);
@@ -122,6 +124,11 @@ internal static class TenantEndpoints
             try
             {
                 return await next(invocation);
+            }
+            catch (PostgresException exception) when (exception.SqlState is PostgresErrorCodes.UniqueViolation
+                or PostgresErrorCodes.ExclusionViolation)
+            {
+                return Results.Conflict();
             }
             catch (Exception exception) when (exception is NpgsqlException or Fido2MetadataException)
             {

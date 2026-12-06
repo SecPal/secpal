@@ -67,10 +67,10 @@ export function TenantFeedback({
       </Alert>
     );
   }
-  if (error instanceof IdentityError && error.status === 400) {
+  if (error instanceof IdentityError && [400, 409].includes(error.status)) {
     return (
       <Alert role="alert" color="orange">
-        {t("tenantInvalid")}
+        {t(error.status === 409 ? "personnelConflict" : "tenantInvalid")}
       </Alert>
     );
   }
@@ -86,10 +86,22 @@ export const permissions = [
   [4, "tenantMembershipManage"],
   [8, "tenantRoleManage"],
   [16, "tenantAssignmentManage"],
+  [32, "personnelReadOrganization"],
+  [64, "personnelManageOrganization"],
+  [128, "personnelReadEmployees"],
+  [256, "personnelManageEmployees"],
+  [512, "personnelReadEmployment"],
+  [1024, "personnelManageEmployment"],
+  [2048, "personnelReadQualifications"],
+  [4096, "personnelManageQualifications"],
+  [8192, "personnelLinkPermission"],
+  [16384, "personnelPersonalPermission"],
+  [32768, "personnelVerifyQualifications"],
 ] as const;
 
 export const states = {
   active: "tenantActive",
+  employment: "personnelAssignmentEmploymentInactive",
   locked: "tenantLocked",
   review: "tenantMembershipReview",
   suspended: "tenantSuspended",

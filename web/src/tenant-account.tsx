@@ -179,6 +179,9 @@ export function PersonalTenants() {
         <Anchor component={Link} to="/account">
           {t("userAccount")}
         </Anchor>
+        <Anchor component={Link} to="/account/employment">
+          {t("personnelMyEmployment")}
+        </Anchor>
         <Anchor component={Link} to="/account/tenants/security">
           {t("tenantHardware")}
         </Anchor>
@@ -228,6 +231,12 @@ export function PersonalTenants() {
                     {t("tenantSelect")}
                   </Button>
                 ))}
+              {tenant.personnelAuthorityAvailable && (
+                <TenantRecoveryAction
+                  membershipId={tenant.membershipId}
+                  enablePersonnel
+                />
+              )}
               {tenant.recoveryAvailable && (
                 <TenantRecoveryAction membershipId={tenant.membershipId} />
               )}

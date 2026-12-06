@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Text.Json;
+using Npgsql;
+using SecPal.Identity;
+
+namespace SecPal.Tenants;
+
+internal sealed partial class TenantWork
+{
+    private async Task<EmploymentSummary[]> EmploymentAsync(Guid employeeId)
+    {
+        await using var query = connection.Command("""
+            SELECT id, starts_on, ends_before, personal_access, personal_access_until
+            FROM secpal.employment_period WHERE tenant_id = $1 AND employee_id = $2 ORDER BY starts_on DESC
+            """, tenant, employeeId);
+        var periods = await TenantStore.ReadAsync(query, row =>
+        {
+            var start = row.GetFieldValue<DateOnly>(1);
+            var end = Date(row, 2);
+            return new EmploymentSummary(row.GetGuid(0), start, end,
+                start > Today ? "planned" : end <= Today ? "completed" : "current",
+                hardware && Has(TenantPermission.ManagePersonalAccess) && row.GetBoolean(3),
+                hardware && Has(TenantPermission.ManagePersonalAccess) ? Date(row, 4) : null, []);
+        }, cancellationToken);
+        await using var terms = connection.Command("""
+            SELECT t.period_id, t.effective_on, t.position, t.working_time_basis, t.weekly_minutes, t.confirmed_at
+            FROM secpal.employment_terms t JOIN secpal.employment_period p ON (p.tenant_id, p.id) = (t.tenant_id, t.period_id)
+            WHERE t.tenant_id = $1 AND p.employee_id = $2 ORDER BY t.effective_on DESC
+            """, tenant, employeeId);
+        var versions = await TenantStore.ReadAsync(terms, row => (Period: row.GetGuid(0), Version: new EmploymentTermsVersion(
+            row.GetFieldValue<DateOnly>(1), row.GetString(2), row.GetString(3), row.IsDBNull(4) ? null : row.GetInt32(4),
+            row.GetDateTime(5))), cancellationToken);
+        var history = versions.ToLookup(version => version.Period, version => version.Version);
+        return periods.Select(period => period with { Terms = history[period.Id].ToArray() }).ToArray();
+    }
+
+    private async Task<bool> CanManageEmploymentAsync(Guid id, DateOnly effectiveOn)
+    {
+        if (await EmployeeHomeAsync(id, TenantPermission.ManageEmployment) is null || await IsOwnEmployeeAsync(id))
+        {
+            return false;
+        }
+
+        if (Has(TenantPermission.ManageEmployment))
+        {
+            return true;
+        }
+
+        await using var query = connection.Command("""
+            SELECT establishment_id FROM secpal.employee_placement
+            WHERE tenant_id = $1 AND employee_id = $2
+            ORDER BY starts_on > $3, CASE WHEN starts_on <= $3 THEN starts_on END DESC NULLS LAST, starts_on
+            LIMIT 1
+            """, tenant, id, effectiveOn);
+        return await query.ExecuteScalarAsync(cancellationToken) is Guid unit
+            && InScope(TenantPermission.ManageEmployment, unit);
+    }
+
+    internal async Task<IResult> AddEmploymentAsync(Guid id, EmploymentInput request, EmploymentTermsInput terms)
+    {
+        if (!await CanManageEmploymentAsync(id, request.StartsOn))
+        {
+            return TargetUnavailable();
+        }
+
+        await using var insert = connection.Command("""
+            INSERT INTO secpal.employment_period (tenant_id, employee_id, employee_key, starts_on, ends_before)
+            SELECT $1, $2, range_key, $3, $4 FROM secpal.employee WHERE tenant_id = $1 AND id = $2 RETURNING id
+            """, tenant, id, request.StartsOn, PersonnelInput.Db(request.EndsBefore));
+        // Exclusion is enforced again by PostgreSQL across all writers.
+        if (await insert.ExecuteScalarAsync(cancellationToken) is not Guid period)
+        {
+            return Changed();
+        }
+
+        await AddTermsAsync(period, terms);
+        return Results.Created("", new TenantReference(period));
+    }
+
+    internal async Task<IResult> ConfirmTermsAsync(Guid id, Guid period, EmploymentTermsInput terms)
+    {
+        if (!await CanManageEmploymentAsync(id, terms.EffectiveOn))
+        {
+            return TargetUnavailable();
+        }
+
+        await using var check = connection.Command("""
+            SELECT 1 FROM secpal.employment_period p WHERE tenant_id = $1 AND employee_id = $2 AND id = $3
+                AND p.starts_on <= $4 AND (p.ends_before IS NULL OR $4 < p.ends_before)
+                AND NOT EXISTS (SELECT 1 FROM secpal.employment_terms t WHERE t.tenant_id = $1 AND t.period_id = $3
+                    AND t.effective_on >= $4)
+            """, tenant, id, period, terms.EffectiveOn);
+        if (terms.EffectiveOn < Today || await check.ExecuteScalarAsync(cancellationToken) is null)
+        {
+            return Changed();
+        }
+
+        await AddTermsAsync(period, terms);
+        return Results.NoContent();
+    }
+
+    private async Task AddTermsAsync(Guid period, EmploymentTermsInput terms)
+    {
+        await using var insert = connection.Command("""
+            INSERT INTO secpal.employment_terms
+                (tenant_id, period_id, effective_on, position, working_time_basis, weekly_minutes, confirmed_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            """, tenant, period, terms.EffectiveOn, terms.Position, terms.WorkingTimeBasis,
+            PersonnelInput.Db(terms.WeeklyMinutes), membershipId);
+        await insert.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    internal async Task<IResult> EndEmploymentAsync(Guid id, Guid period, EmploymentEnd request)
+    {
+        if (request.EndsBefore < Today)
+        {
+            return Results.BadRequest();
+        }
+
+        if (!await CanManageEmploymentAsync(id, request.EndsBefore))
+        {
+            return TargetUnavailable();
+        }
+
+        await using var update = connection.Command("""
+            UPDATE secpal.employment_period SET ends_before = $4
+            WHERE tenant_id = $1 AND employee_id = $2 AND id = $3
+                AND starts_on < $4 AND (ends_before IS NULL OR ends_before > $4)
+            """, tenant, id, period, request.EndsBefore);
+        return await update.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+    }
+
+    internal async Task<IResult> SaveEmployeeLinkAsync(Guid employeeId, LinkEmployee request)
+    {
+        if (!Has(TenantPermission.LinkPersonnel) || await EmployeeHomeAsync(employeeId, TenantPermission.LinkPersonnel) is null
+            || await IsOwnEmployeeAsync(employeeId) || request.MembershipId == membershipId)
+        {
+            return TargetUnavailable();
+        }
+
+        if (request.MembershipId is { } member)
+        {
+            if (await FindMembershipAsync(member) is not { Active: true })
+            {
+                return TargetUnavailable();
+            }
+
+            await using var link = connection.Command("""
+                INSERT INTO secpal.employee_membership (tenant_id, employee_id, membership_id, linked_by)
+                VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
+                """, tenant, employeeId, member, membershipId);
+            return await link.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+        }
+
+        await using var unlink = connection.Command("""
+            UPDATE secpal.employee_membership SET unlinked_at = $3
+            WHERE tenant_id = $1 AND employee_id = $2 AND unlinked_at IS NULL
+            """, tenant, employeeId, now);
+        if (await unlink.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return Changed();
+        }
+
+        // A later link must never inherit the previous person's disclosure grant.
+        await using var personal = connection.Command("""
+            UPDATE secpal.employment_period SET personal_access = false, personal_access_until = NULL, personal_access_months = NULL
+            WHERE tenant_id = $1 AND employee_id = $2
+            """, tenant, employeeId);
+        await personal.ExecuteNonQueryAsync(cancellationToken);
+        return Results.NoContent();
+    }
+
+    internal async Task<IResult> SavePersonalAccessAsync(Guid id, Guid period, PersonalEmploymentAccess request)
+    {
+        if (await EmployeeHomeAsync(id, TenantPermission.ManagePersonalAccess) is null
+            || await EmployeeLinkAsync(id) is not Guid linked || linked == membershipId)
+        {
+            return TargetUnavailable();
+        }
+
+        await using var update = connection.Command("""
+            UPDATE secpal.employment_period p SET personal_access = $4, personal_access_until = $5,
+                personal_access_months = CASE WHEN $4 THEN coalesce(p.personal_access_months, t.personal_access_months) END
+            FROM secpal.tenant t WHERE p.tenant_id = $1 AND t.id = p.tenant_id AND p.employee_id = $2 AND p.id = $3
+                AND ($5::date IS NULL OR ($4 AND p.ends_before IS NOT NULL AND $5 > greatest(p.ends_before, $6::date)))
+            """, tenant, id, period, request.Enabled, PersonnelInput.Db(request.Until), Today);
+        return await update.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+    }
+
+    internal async Task<IResult> PersonalPolicyAsync()
+    {
+        await using var query = connection.Command("SELECT personal_access_months FROM secpal.tenant WHERE id = $1", tenant);
+        return await query.ExecuteScalarAsync(cancellationToken) is int months
+            ? Results.Ok(new PersonalEmploymentPolicy(months)) : TargetUnavailable();
+    }
+
+    internal async Task<IResult> SetPersonalPolicyAsync(PersonalEmploymentPolicy request)
+    {
+        await using var update = connection.Command("UPDATE secpal.tenant SET personal_access_months = $2 WHERE id = $1",
+            tenant, request.Months);
+        return await update.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    internal async Task<IResult> AssignmentEmploymentAsync(Guid member)
+    {
+        if (!Has(TenantPermission.ReadEmployment | TenantPermission.LinkPersonnel)
+            || await FindMembershipAsync(member) is not { Active: true })
+        {
+            return TargetUnavailable();
+        }
+
+        await using var query = connection.Command("""
+            SELECT p.id, e.reference, p.starts_on, p.ends_before FROM secpal.employee_membership link
+            JOIN secpal.employee e ON (e.tenant_id, e.id) = (link.tenant_id, link.employee_id)
+            JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id) = (link.tenant_id, link.employee_id)
+            WHERE link.tenant_id = $1 AND link.membership_id = $2 AND link.unlinked_at IS NULL
+                AND (p.ends_before IS NULL OR p.ends_before > $3)
+            ORDER BY p.starts_on
+            """, tenant, member, Today);
+        return Results.Ok(await TenantStore.ReadAsync(query, row => new AssignmentEmploymentOption(row.GetGuid(0),
+            row.GetString(1), row.GetFieldValue<DateOnly>(2), Date(row, 3)), cancellationToken));
+    }
+
+    private async Task<QualificationSummary[]> QualificationsAsync(Guid id)
+    {
+        await using var query = connection.Command("""
+            SELECT q.id, q.title, q.issuer, q.evidence_reference, q.attained_on, q.valid_through,
+                CASE WHEN q.invalidated_at IS NOT NULL THEN 'invalid'
+                    WHEN q.verified_at IS NOT NULL AND q.valid_through < $3 THEN 'expired'
+                    WHEN q.verified_at IS NOT NULL THEN 'verified'
+                    WHEN q.evidence_reference IS NOT NULL THEN 'evidence'
+                    ELSE 'claimed' END, q.verified_at, verifier_name.display_name, q.invalidated_at, invalidator_name.display_name
+            FROM secpal.employee_qualification q
+            LEFT JOIN secpal.tenant_membership verifier ON (verifier.tenant_id, verifier.id) = (q.tenant_id, q.verified_by)
+            LEFT JOIN secpal.user_identity verifier_name ON verifier_name.account_id = verifier.account_id
+            LEFT JOIN secpal.tenant_membership invalidator ON (invalidator.tenant_id, invalidator.id) = (q.tenant_id, q.invalidated_by)
+            LEFT JOIN secpal.user_identity invalidator_name ON invalidator_name.account_id = invalidator.account_id
+            WHERE q.tenant_id = $1 AND q.employee_id = $2 ORDER BY q.title, q.id
+            """, tenant, id, Today);
+        return await TenantStore.ReadAsync(query, row => new QualificationSummary(row.GetGuid(0),
+            new QualificationInput(row.GetString(1), Text(row, 2), Text(row, 3), Date(row, 4), Date(row, 5)),
+            row.GetString(6), Timestamp(row, 7), Text(row, 8), Timestamp(row, 9), Text(row, 10)), cancellationToken);
+    }
+
+    internal async Task<IResult> AddQualificationAsync(Guid id, QualificationInput input)
+    {
+        if (await EmployeeHomeAsync(id, TenantPermission.ManageQualifications) is null)
+        {
+            return TargetUnavailable();
+        }
+
+        await using var query = connection.Command("""
+            INSERT INTO secpal.employee_qualification (tenant_id, employee_id, title, issuer, evidence_reference,
+                attained_on, valid_through) VALUES ($1, $2, $3, $4, $5, $6, $7)
+            """, tenant, id, input.Title, PersonnelInput.Db(input.Issuer), PersonnelInput.Db(input.EvidenceReference),
+            PersonnelInput.Db(input.AttainedOn), PersonnelInput.Db(input.ValidThrough));
+        await query.ExecuteNonQueryAsync(cancellationToken);
+        return Results.NoContent();
+    }
+
+    internal async Task<IResult> AddQualificationEvidenceAsync(Guid id, Guid qualification, string reference)
+    {
+        if (await EmployeeHomeAsync(id, TenantPermission.ManageQualifications) is null)
+        {
+            return TargetUnavailable();
+        }
+
+        await using var query = connection.Command("""
+            UPDATE secpal.employee_qualification SET evidence_reference = $4
+            WHERE tenant_id = $1 AND employee_id = $2 AND id = $3 AND verified_at IS NULL AND invalidated_at IS NULL
+            """, tenant, id, qualification, reference);
+        return await query.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+    }
+
+    internal async Task<IResult> ReviewQualificationAsync(Guid id, Guid qualification, bool verify)
+    {
+        if (await EmployeeHomeAsync(id, TenantPermission.VerifyQualifications) is null || await IsOwnEmployeeAsync(id))
+        {
+            return TargetUnavailable();
+        }
+
+        await using var query = verify ? connection.Command("""
+            UPDATE secpal.employee_qualification SET verified_at = $5, verified_by = $4
+            WHERE tenant_id = $1 AND employee_id = $2 AND id = $3
+                AND invalidated_at IS NULL AND verified_at IS NULL AND evidence_reference IS NOT NULL
+                AND (attained_on IS NULL OR attained_on <= $6) AND (valid_through IS NULL OR valid_through >= $6)
+            """, tenant, id, qualification, membershipId, now, Today) : connection.Command("""
+            UPDATE secpal.employee_qualification SET invalidated_at = $5, invalidated_by = $4
+            WHERE tenant_id = $1 AND employee_id = $2 AND id = $3 AND invalidated_at IS NULL
+            """, tenant, id, qualification, membershipId, now);
+        return await query.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+    }
+}
+
+internal sealed partial class TenantStore
+{
+    internal async Task<PersonalEmployment[]> PersonalEmploymentAsync(ManagedSession session, CancellationToken token)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var query = connection.Command("SELECT * FROM secpal.personal_employments($1, $2, $3)",
+            session.Hash, process.Id, settings.Origin);
+        return await ReadAsync(query, row => new PersonalEmployment(row.GetString(0), row.GetString(1),
+            row.GetFieldValue<DateOnly>(2), row.IsDBNull(3) ? null : row.GetFieldValue<DateOnly>(3),
+            row.IsDBNull(4) ? null : row.GetFieldValue<DateOnly>(4), JsonSerializer.Deserialize<PersonalEmploymentTerms[]>(row.GetString(5), JsonSerializerOptions.Web) ?? []), token);
+    }
+}

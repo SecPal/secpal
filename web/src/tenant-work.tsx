@@ -35,6 +35,7 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import styles from "./tenants.module.css";
 
 type Schema = components["schemas"];
@@ -217,6 +218,9 @@ function Memberships({ path, mine }: { path: string; mine: string }) {
                   <Text size="sm">
                     {t("userIdentityReference", { id: member.accountId })}
                   </Text>
+                  <Text size="sm">
+                    {t("personnelMembershipReference")} · {member.id}
+                  </Text>
                   <Text>{t(states[member.state as keyof typeof states])}</Text>
                   {member.state !== "revoked" && member.id !== mine && (
                     <Group>
@@ -356,7 +360,15 @@ function Roles({ path }: { path: string }) {
   );
 }
 
-function Assignments({ path, mine }: { path: string; mine: string }) {
+function Assignments({
+  path,
+  mine,
+  canBindEmployment,
+}: {
+  path: string;
+  mine: string;
+  canBindEmployment: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const directory = useTenantQuery<Schema["TenantAssignmentDirectory"]>(
     path,
@@ -364,6 +376,25 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
     20000,
   );
   const change = useTenantWrite();
+  const [target, setTarget] = useState("");
+  const [role, setRole] = useState("");
+  const roleMask = Number(
+    directory.data?.roles.find((option) => option.id === role)?.permissions ??
+      0,
+  );
+  const scopedPermissions =
+    32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768;
+  const scopeOptions = Boolean(roleMask && !(roleMask & ~scopedPermissions));
+  const periodOptions = Boolean(
+    canBindEmployment &&
+    target &&
+    roleMask &&
+    !(roleMask & ~(scopedPermissions | 1)),
+  );
+  const employment = useTenantQuery<Schema["AssignmentEmploymentOption"][]>(
+    `${path}/employment/${encodeURIComponent(target)}`,
+    periodOptions,
+  );
   function assign(event: FormEvent<HTMLElement>) {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
@@ -380,9 +411,17 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
           roleId: fields.get("roleId"),
           validFrom: date("validFrom"),
           validUntil: date("validUntil"),
+          establishmentId: fields.get("establishmentId") || null,
+          employmentPeriodId: fields.get("employmentPeriodId") || null,
         },
       },
-      { onSuccess: () => form.reset() },
+      {
+        onSuccess: () => {
+          form.reset();
+          setTarget("");
+          setRole("");
+        },
+      },
     );
   }
   return (
@@ -403,6 +442,8 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
                 <NativeSelect
                   label={t("tenantAssignmentMember")}
                   name="membershipId"
+                  value={target}
+                  onChange={(event) => setTarget(event.currentTarget.value)}
                   required
                   data={[
                     { value: "", label: t("tenantChoose") },
@@ -417,6 +458,8 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
                 <NativeSelect
                   label={t("tenantAssignmentRole")}
                   name="roleId"
+                  value={role}
+                  onChange={(event) => setRole(event.currentTarget.value)}
                   required
                   data={[
                     { value: "", label: t("tenantChoose") },
@@ -438,10 +481,36 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
                 />
               </SimpleGrid>
               <Text size="sm">{t("tenantIntervalHelp")}</Text>
-              <Text>
-                <span className={styles.scope}>{t("tenantScope")}</span> ·{" "}
-                {t("tenantWide")}
-              </Text>
+              {scopeOptions && (
+                <NativeSelect
+                  name="establishmentId"
+                  label={t("tenantScope")}
+                  data={[
+                    { value: "", label: t("tenantWide") },
+                    ...directory.data.establishments.map((unit) => ({
+                      value: unit.id,
+                      label: unit.name,
+                    })),
+                  ]}
+                />
+              )}
+              {periodOptions &&
+                employment.data &&
+                employment.data.length > 0 && (
+                  <NativeSelect
+                    key={target}
+                    name="employmentPeriodId"
+                    label={t("personnelEmploymentDependency")}
+                    data={[
+                      { value: "", label: t("personnelNonEmployment") },
+                      ...employment.data.map((period) => ({
+                        value: period.id,
+                        label: `${period.personnelReference} · ${period.startsOn} – ${period.endsBefore ?? t("personnelOpenEnded")}`,
+                      })),
+                    ]}
+                  />
+                )}
+              {periodOptions && <TenantFeedback error={employment.error} />}
               <Button type="submit" w="fit-content" loading={change.isPending}>
                 {t("tenantAssign")}
               </Button>
@@ -457,8 +526,15 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
                   {grant.membershipName}
                 </Title>
                 <Text>
-                  {grant.roleName} · {t("tenantWide")} ·{" "}
-                  {t(states[grant.status as keyof typeof states])}
+                  {grant.roleName} ·{" "}
+                  {grant.establishmentId
+                    ? directory.data.establishments.find(
+                        (unit) => unit.id === grant.establishmentId,
+                      )?.name
+                    : t("tenantWide")}{" "}
+                  · {t(states[grant.status as keyof typeof states])}
+                  {grant.employmentPeriodId &&
+                    ` · ${t("personnelAssignmentEmployment")}`}
                 </Text>
                 <Text size="sm">
                   {t("tenantStartLabel", {
@@ -473,7 +549,9 @@ function Assignments({ path, mine }: { path: string; mine: string }) {
                     : t("tenantNoExpiry")}
                 </Text>
                 {grant.membershipId !== mine &&
-                  ["active", "future", "inactive"].includes(grant.status) && (
+                  ["active", "future", "inactive", "employment"].includes(
+                    grant.status,
+                  ) && (
                     <ConfirmAction
                       label={t("tenantRevokeAssignment")}
                       detail={t("tenantConfirmAssignment")}
@@ -510,6 +588,16 @@ export function TenantWorkArea() {
   const [tab, setTab] = useState<string | null>("effective");
   const effective = access.isSuccess ? access.data : undefined;
   const mask = Number(effective?.permissions ?? 0);
+  const scopes = effective?.establishments ?? [];
+  const combined = scopes.reduce(
+    (value, scope) => value | Number(scope.permissions),
+    mask,
+  );
+  const personnelAccess = {
+    tenant: mask,
+    organization: combined,
+    hardware: Boolean(effective?.hardwareVerified),
+  };
   const panels: { key: string; label: string; content: ReactNode }[] = [
     {
       key: "effective",
@@ -519,10 +607,27 @@ export function TenantWorkArea() {
           <Title order={2} size="h3">
             {t("tenantEffective")}
           </Title>
-          {mask === 0 ? (
+          {combined === 0 ? (
             <Text>{t("tenantNoPermissions")}</Text>
           ) : (
-            <PermissionList mask={mask} />
+            <>
+              {mask !== 0 && (
+                <>
+                  <Title order={3} size="h4">
+                    {t("tenantWide")}
+                  </Title>
+                  <PermissionList mask={mask} />
+                </>
+              )}
+              {scopes.map((scope) => (
+                <Stack key={scope.id} gap="xs">
+                  <Title order={3} size="h4">
+                    {scope.name}
+                  </Title>
+                  <PermissionList mask={Number(scope.permissions)} />
+                </Stack>
+              ))}
+            </>
           )}
           {effective?.nextChange && (
             <Text>
@@ -547,6 +652,24 @@ export function TenantWorkArea() {
         />
       ),
     });
+  if (combined & (32 | 64 | 16384))
+    panels.push({
+      key: "organization",
+      label: "personnelOrganization",
+      content: (
+        <CompanyOrganization
+          path={path}
+          access={personnelAccess}
+          scopes={scopes}
+        />
+      ),
+    });
+  if (combined & 128)
+    panels.push({
+      key: "personnel",
+      label: "personnelDirectory",
+      content: <PersonnelDirectory path={path} access={personnelAccess} />,
+    });
   if (effective?.hardwareVerified) {
     if (mask & 4)
       panels.push({
@@ -564,7 +687,13 @@ export function TenantWorkArea() {
       panels.push({
         key: "assignments",
         label: "tenantAssignments",
-        content: <Assignments path={`${path}/assignments`} mine={id} />,
+        content: (
+          <Assignments
+            path={`${path}/assignments`}
+            mine={id}
+            canBindEmployment={Boolean(mask & 8192) && Boolean(mask & 512)}
+          />
+        ),
       });
   }
   const selectedTab = panels.some(({ key }) => key === tab) ? tab : "effective";
@@ -587,25 +716,28 @@ export function TenantWorkArea() {
       {access.isPending && <Text role="status">{t("loading")}</Text>}
       {effective && (
         <>
-          {Boolean(mask & 30) && !effective.hardwareVerified && (
-            <Paper withBorder p="md">
-              <Stack align="flex-start">
-                <Text>{t("tenantHardwareRequired")}</Text>
-                <Group>
-                  <Button
-                    variant="light"
-                    onClick={() => proof.mutate()}
-                    loading={proof.isPending}
-                  >
-                    {t("tenantHardwareProve")}
-                  </Button>
-                  <Anchor component={Link} to="/account/tenants/security">
-                    {t("tenantHardware")}
-                  </Anchor>
-                </Group>
-              </Stack>
-            </Paper>
-          )}
+          {Boolean(
+            combined & (30 | 64 | 256 | 1024 | 4096 | 8192 | 16384 | 32768),
+          ) &&
+            !effective.hardwareVerified && (
+              <Paper withBorder p="md">
+                <Stack align="flex-start">
+                  <Text>{t("tenantHardwareRequired")}</Text>
+                  <Group>
+                    <Button
+                      variant="light"
+                      onClick={() => proof.mutate()}
+                      loading={proof.isPending}
+                    >
+                      {t("tenantHardwareProve")}
+                    </Button>
+                    <Anchor component={Link} to="/account/tenants/security">
+                      {t("tenantHardware")}
+                    </Anchor>
+                  </Group>
+                </Stack>
+              </Paper>
+            )}
           <Tabs value={selectedTab} onChange={setTab} keepMounted={false}>
             <Tabs.List className={styles.tabs}>
               {panels.map(({ key, label }) => (
