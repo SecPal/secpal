@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 # SecPal
 
-SecPal provides locally authorized first-administrator setup and passwordless sign-in with hardware security keys. ASP.NET Core serves the React interface and API from one origin, and PostgreSQL stores installation and identity state. Set up an installation using the identity configuration in [Deployment](deploy/README.md#enable-installation-identity).
+SecPal provides locally authorized first-administrator setup and passwordless sign-in. Installation administrators use hardware security keys. Ordinary users can activate an independently verified invitation, sign in with a passkey and manage their own authenticators. ASP.NET Core serves the React interface and API from one origin, and PostgreSQL stores installation and identity state. Set up an installation using the identity configuration in [Deployment](deploy/README.md#enable-installation-identity). See [ordinary user identity](deploy/README.md#ordinary-user-identity) for onboarding and recovery.
 
 ## Development
 

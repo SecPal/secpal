@@ -120,3 +120,32 @@ A PostgreSQL logical restore excludes the live identity continuity marker, chall
 3. Confirm that the activation replaced every historical credential, created a new authorization generation, resealed continuity and preserved the original account. Verify readiness, authentication with both newly approved keys, rejection of historical keys and cookies, and closure of bootstrap. If key material, identity verification, current FIDO policy or the staged attestations cannot be established, leave the restored installation locked.
 
 The same locked-identity procedure applies if an unclean PostgreSQL restart clears continuity. Keep restoring and replacing credentials confined to the specified deployment. Reference activation uses the existing attested deployment process.
+
+## Ordinary user identity
+
+An ordinary identity belongs to this installation. The personal account provides passkey sign-in and self-service. Tenant membership and employment are separate from this identity, and signing in with a personal passkey grants no installation administration.
+
+### Invite and activate
+
+1. Open **Installation administration**, then **User identity administration**. Identify the intended person against your existing records, in person or through an independently verified identity process with a trusted callback. Confirm the person's identity and issue the invitation with fresh verification using an eligible administrator key. Use the resulting identity reference in your existing protected identity records if names could be ambiguous.
+2. Hand the code privately to the verified person. They choose **Accept a user invitation**, enter the code and create a passkey. The code can be redeemed once within 15 minutes. A new code for the same identity supersedes the earlier request.
+3. Observe passkey creation during the verified interaction. Compare the displayed request reference with the administrator's list and enter the full fingerprint from the person's browser. Confirm the exact request and passkey with a fresh administrator assertion before the authorization expires. The person can then sign in using that passkey.
+
+One passkey is sufficient for a personal account. Users can register a suitable synchronized passkey or a device-bound passkey. In **My account**, users can add an independent second passkey, name their passkeys and revoke one using a different passkey. Each change requires fresh user verification. Revocation closes that account's sessions. The installation administrator still uses two independent qualifying hardware keys and the protected local administrator recovery procedure.
+
+### Suspension and loss of all passkeys
+
+- **Suspend account** immediately revokes the target's sessions, blocks sign-in and cancels open enrollment. **Reactivate account** enables sign-in using its existing active passkey after another fresh administrator assertion. Other identities retain their sessions.
+- After total passkey loss, verify the person again using existing identity records. Use **Authorize recovery** and deliver the 15-minute one-time code privately. The person opens **Recover a personal account** and creates a replacement passkey while you observe. Verify the exact request reference and fingerprint in the verified interaction and approve it with fresh administrator verification. Approval activates the new passkey, revokes every prior passkey and closes existing sessions for that identity in one transaction. If the account was suspended, explicitly reactivate it when appropriate.
+- SecPal has no verified contact directory or notification transport. Where you already hold a verified contact through your established identity process, use it to notify the person of issuance, suspension, reactivation or recovery completion as applicable. Record the identity verification and notification outcome in your existing protected records against the identity and request references. Keep codes out of tickets and operational logs.
+- Logical restore retains identity records and security events and omits enrollment codes, pending passkeys, sessions and challenges. After protected administrator restore activation, historical personal credentials are revoked and previous active identities are suspended. Complete individual verified recovery and explicitly reactivate each account. Pending identities can receive a new invitation.
+
+### Targeted physical qualification for ordinary passkeys
+
+Use the dedicated protected preview with disposable test identities. Use the existing qualified administrator hardware workflow to authorize actions on that preview. Record the exact source revision, operating system, browser, passkey provider and devices used.
+
+1. Invite a user and create a passkey with a synchronized provider. Verify the browser and administrator request references and approve the fingerprint. Sign in, then exercise the provider's actual synchronization on a second device using the same account. Verify a separate personal identity can sign in without accessing the first account or installation administration.
+2. Using fresh verification with the synchronized passkey, add an independent device-bound passkey. Sign in with each and confirm both appear in the personal account. Revoke the synchronized passkey using the independent device. Confirm both revocation of the previous sessions and refusal of the revoked passkey from the second device.
+3. Stage recovery using a new passkey and confirm it cannot sign in while pending. Verify the exact fingerprint and approve. Confirm the old passkey and existing sessions are rejected and the replacement can sign in. Suspend and reactivate the account while checking the second identity remains signed in. Record screen sizes and test the German and English flows.
+
+Use automated Chromium and PostgreSQL evidence for server-side rejection cases and transaction rollback. Prior physical qualification covers the unchanged administrator hardware requirements and privileged local approval.

@@ -46,6 +46,7 @@ internal static partial class IdentityEndpoints
         login.MapPost("/verify", LoginAsync).Produces(StatusCodes.Status204NoContent);
 
         MapLifecycleEndpoints(identity, settings);
+        MapUserEndpoints(identity, settings);
 
         identity.MapGet("/administration", () => TypedResults.Ok(new InstallationAccess("installation.identity.setup")))
             .RequireAuthorization(IdentityWeb.SetupPolicy);
@@ -182,6 +183,7 @@ internal static partial class IdentityEndpoints
             new AuthenticationProperties { ExpiresUtc = session.ExpiresAt, AllowRefresh = false });
         context.Response.Cookies.Delete(BootstrapCookie, SecureCookie(null));
         context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(UserEnrollmentCookie, SecureCookie(null));
         return Results.NoContent();
     }
 
@@ -194,6 +196,7 @@ internal static partial class IdentityEndpoints
 
         await store.RevokeAsync(secret, context.RequestAborted);
         context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(UserEnrollmentCookie, SecureCookie(null));
         await context.SignOutAsync(IdentityWeb.Scheme);
         return Results.NoContent();
     }

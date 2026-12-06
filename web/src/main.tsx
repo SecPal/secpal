@@ -31,6 +31,11 @@ import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router";
 import type { paths } from "./api.schema";
 import { Administration, SetupIdentity, SignIn } from "./identity";
 import { Recovery } from "./recovery";
+import {
+  PersonalAccount,
+  UserAdministration,
+  UserEnrollment,
+} from "./user-identity";
 import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
 
@@ -117,6 +122,7 @@ function Installation() {
 
   return (
     <Stack gap="xl">
+      {state?.userRevoked && <Text role="status">{t("userRevokeSaved")}</Text>}
       {state?.revoked && <Text role="status">{t("revocationSaved")}</Text>}
       <Stack gap="xs">
         <Title order={1} className={styles.title}>
@@ -190,6 +196,19 @@ function App() {
             <Route path="/" element={<Installation />} />
             <Route path="/administration" element={<Administration />} />
             <Route path="/recovery" element={<Recovery />} />
+            <Route
+              path="/administration/users"
+              element={<UserAdministration />}
+            />
+            <Route
+              path="/invite"
+              element={<UserEnrollment purpose="invite" />}
+            />
+            <Route
+              path="/account/recovery"
+              element={<UserEnrollment purpose="recover" />}
+            />
+            <Route path="/account" element={<PersonalAccount />} />
             <Route
               path="*"
               element={

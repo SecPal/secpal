@@ -3,6 +3,7 @@
 
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { userIdentityTranslations } from "./user-identity-translations";
 
 export const languages = ["en", "de"] as const;
 export type Language = (typeof languages)[number];
@@ -41,6 +42,7 @@ export const translations = i18n.init({
   resources: {
     en: {
       translation: {
+        ...userIdentityTranslations.en,
         language: "Language",
         theme: "Appearance",
         system: "System",
@@ -90,11 +92,11 @@ export const translations = i18n.init({
           "Identity services are unavailable for this installation.",
         passkeysUnsupported:
           "Use a current browser with security key support over HTTPS.",
-        signIn: "Sign in with a security key",
+        signIn: "Sign in with a passkey",
         signInHelp:
-          "Connect one of your registered security keys and follow the browser prompts.",
+          "Choose a registered passkey or connect a security key and follow the browser prompts.",
         signInRejected:
-          "SecPal could not sign you in with this key. Use a registered key and try again.",
+          "Sign-in failed. Choose an active passkey for this installation and try again.",
         checkingAccess: "Checking access…",
         accessExpired:
           "Sign in with a registered security key to open this area.",
@@ -158,6 +160,7 @@ export const translations = i18n.init({
     },
     de: {
       translation: {
+        ...userIdentityTranslations.de,
         language: "Sprache",
         theme: "Darstellung",
         system: "System",
@@ -212,11 +215,11 @@ export const translations = i18n.init({
           "Die Identitätsfunktionen sind für diese Installation derzeit nicht verfügbar.",
         passkeysUnsupported:
           "Verwenden Sie einen aktuellen Browser mit Unterstützung für Sicherheitsschlüssel über HTTPS.",
-        signIn: "Mit Sicherheitsschlüssel anmelden",
+        signIn: "Mit Passkey anmelden",
         signInHelp:
-          "Schließen Sie einen Ihrer registrierten Sicherheitsschlüssel an und folgen Sie den Browserhinweisen.",
+          "Wählen Sie einen registrierten Passkey oder schließen Sie einen Sicherheitsschlüssel an. Folgen Sie den Hinweisen Ihres Browsers.",
         signInRejected:
-          "Die Anmeldung mit diesem Schlüssel ist fehlgeschlagen. Verwenden Sie einen registrierten Schlüssel und versuchen Sie es erneut.",
+          "Die Anmeldung ist fehlgeschlagen. Wählen Sie einen aktiven Passkey für diese Installation und versuchen Sie es erneut.",
         checkingAccess: "Zugriff wird geprüft…",
         accessExpired:
           "Melden Sie sich mit einem registrierten Sicherheitsschlüssel an, um diesen Bereich zu öffnen.",

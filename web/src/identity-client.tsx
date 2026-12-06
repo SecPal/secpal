@@ -53,20 +53,24 @@ export function IdentityFeedback({
   error,
   expired,
   forbidden,
+  rejected,
+  cancelled,
 }: {
   error: Error | null;
   expired?: string;
   forbidden?: string;
+  rejected?: string;
+  cancelled?: string;
 }) {
   const { t } = useTranslation();
   if (!error) return null;
   let message = t("identityFailed");
   if (error instanceof DOMException && error.name === "NotAllowedError") {
-    message = t("authenticatorCancelled");
+    message = cancelled ?? t("authenticatorCancelled");
   } else if (error instanceof IdentityError) {
     if (error.status === 401 && expired) message = expired;
     if (error.status === 403 && forbidden) message = forbidden;
-    if (error.status === 422) message = t("authenticatorRejected");
+    if (error.status === 422) message = rejected ?? t("authenticatorRejected");
     if (error.status === 409) message = t("identityChanged");
     if (error.status === 429) message = t("identityBusy");
     if (error.status === 501) message = t("passkeysUnsupported");
