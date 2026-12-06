@@ -44,10 +44,11 @@ internal static class SignedMetadataFixture
         listener.Prefixes.Add(address);
         listener.Start();
         var serve = ServeAsync(listener, crl);
+        var signed = Sign(valid, root, signerKey);
+        VerifiedFidoMetadata verified;
         try
         {
-            var signed = Sign(valid, root, signerKey);
-            var verified = await SignedFidoMetadata.VerifyAsync(signed, root);
+            verified = await SignedFidoMetadata.VerifyAsync(signed, root);
             MetadataRefreshFixture.Require(verified.Hardware.Serial == 17 && verified.Hardware.IsCurrent);
             var signatureStart = signed.LastIndexOf('.') + 1;
             var tampered = signed[..signatureStart] + (signed[signatureStart] == 'A' ? 'B' : 'A') + signed[(signatureStart + 1)..];
@@ -62,7 +63,10 @@ internal static class SignedMetadataFixture
             await serve;
         }
 
-        Console.WriteLine("Production metadata verifier accepted the isolated signed chain and denied tampering, revoked signer, wrong host and wrong root.");
+        var offline = await SignedFidoMetadata.VerifyAsync(signed, root, verified.PayloadDigest);
+        MetadataRefreshFixture.Require(offline.Hardware.Serial == verified.Hardware.Serial);
+        await RejectAsync(signed, root, new byte[32]);
+        Console.WriteLine("Production metadata verification and offline consumption of the accepted snapshot passed.");
     }
 
     private static X509Certificate2 CreateSigner(string host, string crlName, RSA key, X509Certificate2 root,
@@ -96,11 +100,11 @@ internal static class SignedMetadataFixture
         return $"{data}.{Base64Url.EncodeToString(signature)}";
     }
 
-    private static async Task RejectAsync(string blob, X509Certificate2 root)
+    private static async Task RejectAsync(string blob, X509Certificate2 root, byte[]? acceptedDigest = null)
     {
         try
         {
-            await SignedFidoMetadata.VerifyAsync(blob, root);
+            await SignedFidoMetadata.VerifyAsync(blob, root, acceptedDigest);
             throw new InvalidOperationException("Untrusted FIDO metadata passed validation.");
         }
         catch (Fido2MetadataException)

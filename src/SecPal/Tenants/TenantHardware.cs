@@ -264,9 +264,8 @@ internal sealed class TenantHardware(NpgsqlDataSource dataSource, IdentityProces
             digest = row.GetFieldValue<byte[]>(2);
         }
 
-        var verified = await SignedFidoMetadata.VerifyAsync(blob, cancellationToken);
-        return verified.Hardware.IsCurrent && verified.Hardware.Serial == serial && verified.PayloadDigest.AsSpan().SequenceEqual(digest)
-            ? verified.Hardware : null;
+        var verified = await SignedFidoMetadata.VerifyAcceptedSnapshotAsync(blob, digest, cancellationToken);
+        return verified.Hardware.IsCurrent && verified.Hardware.Serial == serial ? verified.Hardware : null;
     }
 
     private static async Task SaveChallengeAsync(NpgsqlConnection connection, ManagedSession session, string purpose,

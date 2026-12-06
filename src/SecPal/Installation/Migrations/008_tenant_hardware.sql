@@ -26,6 +26,13 @@ SELECT c.id, c.account_id, true
 FROM secpal.identity_credential c JOIN secpal.live_user_identity u ON u.account_id = c.account_id
 WHERE c.revoked_at IS NULL AND c.aaguid IS NULL AND u.state = 'active';
 
+CREATE OR REPLACE VIEW secpal.live_user_session AS
+SELECT s.*, u.display_name, u.origin
+FROM secpal.identity_session s
+JOIN secpal.live_user_identity u ON u.account_id = s.account_id AND u.generation = s.generation
+JOIN secpal.identity_credential c ON c.id = s.credential_id AND c.account_id = s.account_id
+WHERE u.state = 'active' AND c.aaguid IS NULL AND c.revoked_at IS NULL AND s.expires_at > clock_timestamp();
+
 CREATE VIEW secpal.tenant_hardware_credential AS
 SELECT h.id, h.account_id FROM secpal.permitted_hardware_credential h
 JOIN secpal.live_user_identity u ON u.account_id = h.account_id WHERE u.state = 'active';

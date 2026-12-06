@@ -221,6 +221,7 @@ grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 # Back up active identity and exclude every transient authorization and session.
 source_credentials=$(pg -Atc 'SELECT count(*) FROM secpal.identity_credential')
 source_generation=$(pg -Atc 'SELECT generation FROM secpal.installation_identity_authority')
+source_active_users=$(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'")
 source_revocations=$(pg -Atc 'SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL')
 [[ $source_revocations -ge 2 ]]
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
@@ -315,9 +316,9 @@ SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project des
 [[ $(http_status "$base/health/ready") == 204 ]]
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
-[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'suspended'") == 2 ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'suspended'") == "$source_active_users" ]]
 [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.identity_credential WHERE account_kind = 'user' AND revoked_at IS NULL") == 0 ]]
-[[ $(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'") == 2 ]]
+[[ $(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'") == "$source_active_users" ]]
 echo 'Explicit recovery restored administrator access with two new devices and invalidated historical user credentials on the isolated restore.'
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
