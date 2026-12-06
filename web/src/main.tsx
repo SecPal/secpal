@@ -33,6 +33,12 @@ import type { paths } from "./api.schema";
 import { Administration, SetupIdentity, SignIn } from "./identity";
 import { Recovery } from "./recovery";
 import {
+  PersonalTenants,
+  TenantEstablishment,
+  TenantHardware,
+} from "./tenant-account";
+import { TenantWorkArea } from "./tenant-work";
+import {
   PersonalAccount,
   UserAdministration,
   UserEnrollment,
@@ -233,6 +239,16 @@ function App() {
             <Route path="/" element={<Installation />} />
             <Route path="/administration" element={<Administration />} />
             <Route path="/recovery" element={<Recovery />} />
+            <Route
+              path="/administration/tenants"
+              element={<TenantEstablishment />}
+            />
+            <Route path="/account/tenants" element={<PersonalTenants />} />
+            <Route
+              path="/account/tenants/security"
+              element={<TenantHardware />}
+            />
+            <Route path="/work/:membershipId" element={<TenantWorkArea />} />
             <Route
               path="/administration/users"
               element={<UserAdministration />}

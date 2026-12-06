@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using Npgsql;
+using SecPal.Identity;
+
+namespace SecPal.Tenants;
+
+internal sealed class TenantWork(NpgsqlConnection connection, Guid tenant, Guid actor, DateTime now, bool hardware,
+    TenantGrant[] grants, CancellationToken cancellationToken)
+{
+    internal int Permissions { get; } = grants.Where(grant => grant.ValidFrom <= now)
+        .Aggregate(0, (mask, grant) => mask | grant.Permissions);
+
+    internal bool HardwareVerified => hardware;
+
+    private static IResult Changed() => Results.Conflict();
+    private static IResult TargetUnavailable() => TenantStore.Denied("target");
+
+    internal IResult Effective()
+    {
+        var next = grants.Select(grant => grant.ValidFrom > now ? grant.ValidFrom : grant.ValidUntil).Min();
+        return Results.Ok(new EffectiveTenantPermission(Permissions, hardware, next));
+    }
+
+    internal async Task<IResult> ProfileAsync()
+    {
+        await using var command = connection.Command("""
+            SELECT legal_name, legal_form, trading_name, street, postal_code, city, country FROM secpal.tenant WHERE id = $1
+            """, tenant);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken)
+            ? Results.Ok(new TenantProfile(row.GetString(0), row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2),
+                row.GetString(3), row.GetString(4), row.GetString(5), row.GetString(6)))
+            : TargetUnavailable();
+    }
+
+    internal async Task<IResult> UpdateProfileAsync(TenantProfile profile)
+    {
+        await using var command = connection.Command("""
+            UPDATE secpal.tenant SET legal_name = $2, legal_form = $3, trading_name = $4, street = $5,
+                postal_code = $6, city = $7, country = $8 WHERE id = $1
+            """, [tenant, .. profile.Parameters()]);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false)
+    {
+        await using var command = connection.Command("""
+            SELECT m.id, m.account_id, u.display_name, m.state
+            FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
+            WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND u.state = 'active'))
+            ORDER BY u.display_name, m.id
+            """, tenant, activeOnly);
+        return await TenantStore.ReadAsync(command, row => new TenantMembership(row.GetGuid(0), row.GetGuid(1),
+            row.GetString(2), row.GetString(3)), cancellationToken);
+    }
+
+    internal async Task<IResult> ListMembershipsAsync() => Results.Ok(await MembershipsAsync());
+
+    internal async Task<IResult> AddMembershipAsync(Guid target)
+    {
+        if (target == actor)
+        {
+            return TargetUnavailable();
+        }
+
+        await using var command = connection.Command("""
+            INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id)
+            SELECT t.installation_id, t.id, u.account_id FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
+            WHERE t.id = $1 AND u.account_id = $2 AND u.state = 'active'
+            ON CONFLICT DO NOTHING
+            """, tenant, target);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    internal async Task<IResult> ChangeMembershipAsync(Guid target, string state)
+    {
+        var found = await FindMembershipAsync(target);
+        if (found is not { } membership || membership.Account == actor)
+        {
+            return TargetUnavailable();
+        }
+
+        if (state != "active")
+        {
+            await using var assignments = connection.Command("""
+                SELECT r.permissions, a.valid_from, a.valid_until
+                FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+                WHERE a.tenant_id = $1 AND a.membership_id = $2 AND a.revoked_at IS NULL
+                    AND (a.valid_until IS NULL OR a.valid_until > $3)
+                """, tenant, target, now);
+            var held = await TenantStore.ReadAsync(assignments, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
+                row.IsDBNull(2) ? null : row.GetDateTime(2)), cancellationToken);
+            if (held.Any(grant => !MayDelegate(TenantPermission.ManageMemberships, grant.Permissions,
+                    grant.ValidFrom > now ? grant.ValidFrom : now, grant.ValidUntil)))
+            {
+                return TenantStore.Denied("delegation");
+            }
+        }
+
+        await using var command = connection.Command("""
+            UPDATE secpal.tenant_membership SET state = $3
+            WHERE tenant_id = $1 AND id = $2 AND state <> 'revoked' AND state <> $3
+            """, tenant, target, state);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return Changed();
+        }
+
+        if (state != "active")
+        {
+            await using var revoke = connection.Command("""
+                UPDATE secpal.tenant_assignment SET revoked_at = $3
+                WHERE tenant_id = $1 AND membership_id = $2 AND revoked_at IS NULL
+                    AND (valid_until IS NULL OR valid_until > $3)
+                """, tenant, target, now);
+            await revoke.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return Results.NoContent();
+    }
+
+    private async Task<TenantRole[]> RolesAsync()
+    {
+        await using var command = connection.Command("""
+            SELECT id, name, permissions FROM secpal.tenant_role WHERE tenant_id = $1 ORDER BY name, id
+            """, tenant);
+        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), row.GetInt32(2)),
+            cancellationToken);
+    }
+
+    internal async Task<IResult> ListRolesAsync() => Results.Ok(await RolesAsync());
+
+    internal async Task<IResult> DefineRoleAsync(string name, int permissions)
+    {
+        if (!MayDelegate(TenantPermission.ManageRoles, permissions, now, now))
+        {
+            return TenantStore.Denied("delegation");
+        }
+
+        await using var command = connection.Command("""
+            INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+            VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+            """, tenant, name, permissions);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : Changed();
+    }
+
+    internal async Task<IResult> RenameRoleAsync(Guid target, string name)
+    {
+        await using var command = connection.Command("""
+            UPDATE secpal.tenant_role SET name = $3 WHERE tenant_id = $1 AND id = $2
+                AND NOT EXISTS (SELECT 1 FROM secpal.tenant_role WHERE tenant_id = $1 AND name = $3 AND id <> $2)
+            """, tenant, target, name);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    internal async Task<IResult> ListAssignmentsAsync()
+    {
+        await using var command = connection.Command("""
+            SELECT a.id, a.membership_id, a.role_id, u.display_name, r.name, a.valid_from, a.valid_until,
+                CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked'
+                    WHEN a.valid_until <= $2 THEN 'expired'
+                    WHEN a.identity_generation <> u.generation OR m.state <> 'active' OR u.state <> 'active' THEN 'inactive'
+                    WHEN a.valid_from > $2 THEN 'future' ELSE 'active' END
+            FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+            JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
+            JOIN secpal.user_identity u ON u.account_id = m.account_id
+            WHERE a.tenant_id = $1 ORDER BY a.valid_from DESC, a.id
+            """, tenant, now);
+        var assignments = await TenantStore.ReadAsync(command, row => new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
+            row.GetGuid(2), row.GetString(3), row.GetString(4), row.GetDateTime(5),
+            row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7)), cancellationToken);
+        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), await RolesAsync(), assignments));
+    }
+
+    internal async Task<IResult> AssignAsync(CreateTenantAssignment assignment)
+    {
+        var from = assignment.ValidFrom?.UtcDateTime ?? now;
+        var until = assignment.ValidUntil?.UtcDateTime;
+        if (from < now || until <= from)
+        {
+            return Results.BadRequest();
+        }
+
+        var found = await FindMembershipAsync(assignment.MembershipId);
+        if (found is not { } membership || membership.Account == actor || !membership.Active)
+        {
+            return TargetUnavailable();
+        }
+
+        await using var role = connection.Command("""
+            SELECT permissions FROM secpal.tenant_role WHERE tenant_id = $1 AND id = $2
+            """, tenant, assignment.RoleId);
+        if (await role.ExecuteScalarAsync(cancellationToken) is not int permissions)
+        {
+            return TargetUnavailable();
+        }
+
+        if (!MayDelegate(TenantPermission.ManageAssignments, permissions, from, until))
+        {
+            return TenantStore.Denied("delegation");
+        }
+
+        await using var insert = connection.Command("""
+            INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id,
+                identity_generation, valid_from, valid_until)
+            VALUES ($1, $2, $3, $1, $4, $5, $6)
+            """, tenant, assignment.MembershipId, assignment.RoleId, membership.Generation, from, (object?)until ?? DBNull.Value);
+        return await insert.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    internal async Task<IResult> RevokeAssignmentAsync(Guid id)
+    {
+        await using var lookup = connection.Command("""
+            SELECT m.account_id, r.permissions, greatest(a.valid_from, $3), a.valid_until
+            FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+            JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
+            WHERE a.tenant_id = $1 AND a.id = $2 AND a.revoked_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > $3)
+            """, tenant, id, now);
+        await using (var row = await lookup.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await row.ReadAsync(cancellationToken) || row.GetGuid(0) == actor)
+            {
+                return TargetUnavailable();
+            }
+
+            if (!MayDelegate(TenantPermission.ManageAssignments, row.GetInt32(1), row.GetDateTime(2),
+                row.IsDBNull(3) ? null : row.GetDateTime(3)))
+            {
+                return TenantStore.Denied("delegation");
+            }
+        }
+
+        await using var revoke = connection.Command("""
+            UPDATE secpal.tenant_assignment SET revoked_at = $3 WHERE tenant_id = $1 AND id = $2
+            """, tenant, id, now);
+        return await revoke.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
+    private async Task<(Guid Account, Guid Generation, bool Active)?> FindMembershipAsync(Guid membership)
+    {
+        await using var command = connection.Command("""
+            SELECT m.account_id, u.generation, m.state = 'active' AND u.state = 'active'
+            FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
+            WHERE m.tenant_id = $1 AND m.id = $2
+            """, tenant, membership);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken)
+            ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2)) : null;
+    }
+
+    private bool MayDelegate(TenantPermission required, int permissions, DateTime from, DateTime? until) =>
+        grants.Any(grant => grant.ValidFrom <= now && grant.Covers(required, permissions, from, until));
+}

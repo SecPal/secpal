@@ -16,6 +16,30 @@ using SecPal.Identity;
 var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? throw new InvalidOperationException();
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");
+// These commands work only against the integration database passed to the fixture.
+if (args is ["tenant-key-options", var account, var kind, var displayName])
+{
+    var passkeys = new Passkeys(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!,
+        Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!);
+    Console.WriteLine(kind == "hardware"
+        ? passkeys.CreateTenantHardwareRegistration(Guid.Parse(account), displayName, [])
+        : passkeys.CreateUserRegistration(Guid.Parse(account), displayName, []));
+    return 0;
+}
+
+if (args is ["tenant-key-material"])
+{
+    var json = JsonNode.Parse(await Console.In.ReadToEndAsync())!;
+    var raw = json.Deserialize<AuthenticatorAttestationRawResponse>()!;
+    var data = AuthenticatorAttestationResponse.Parse(raw).AttestationObject.AuthData;
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        id = Convert.ToHexString(raw.RawId),
+        key = Convert.ToHexString(data.AttestedCredentialData!.CredentialPublicKey.GetBytes())
+    }));
+    return 0;
+}
+
 if (args is ["attest"])
 {
     var json = JsonNode.Parse(await Console.In.ReadToEndAsync())!;

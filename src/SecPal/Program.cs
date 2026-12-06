@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
 using SecPal.Identity;
 using SecPal.Installation;
+using SecPal.Tenants;
 
 if (args is ["--migrate"])
 {
@@ -96,6 +97,8 @@ var identitySettings = IdentitySettings.Read(builder.Configuration);
 if (identitySettings is not null)
 {
     builder.Services.AddIdentityWeb(identitySettings);
+    builder.Services.AddSingleton<TenantStore>();
+    builder.Services.AddSingleton<TenantHardware>();
 }
 
 var app = builder.Build();
@@ -165,7 +168,8 @@ else
 {
     app.Use(async (context, next) =>
     {
-        if (context.Request.Path.StartsWithSegments("/api/identity"))
+        if (context.Request.Path.StartsWithSegments("/api/identity")
+            || context.Request.Path.StartsWithSegments("/api/work"))
         {
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
@@ -176,6 +180,7 @@ else
 }
 
 app.MapIdentityEndpoints(identitySettings);
+app.MapTenantEndpoints(identitySettings);
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/health/ready", async (HttpContext context) =>
 {
