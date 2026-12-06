@@ -15,6 +15,7 @@ COPY global.json ./
 COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/
 RUN dotnet restore src/SecPal --locked-mode
 COPY src/SecPal/ src/SecPal/
+COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/
 COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o /out
 

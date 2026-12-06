@@ -17,13 +17,14 @@ import {
   ThemeIcon,
   Title,
   useMantineColorScheme,
+  useComputedColorScheme,
 } from "@mantine/core";
 import {
   QueryClient,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { AlertCircle, Check, KeyRound, Shield } from "lucide-react";
+import { AlertCircle, Check, KeyRound } from "lucide-react";
 import createClient from "openapi-fetch";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
@@ -40,7 +41,35 @@ import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
 
 const theme = createTheme({
-  primaryColor: "teal",
+  primaryColor: "secpal",
+  primaryShade: 7,
+  autoContrast: true,
+  colors: {
+    secpal: [
+      "#eff8ff",
+      "#d8eeff",
+      "#b9e2f9",
+      "#86c8ee",
+      "#6bb6e8",
+      "#4c9ee0",
+      "#398ed9",
+      "#1d6fa5",
+      "#175785",
+      "#123f63",
+    ],
+    dark: [
+      "#fafafa",
+      "#d4d4d8",
+      "#a1a1aa",
+      "#71717a",
+      "#52525b",
+      "#3f3f46",
+      "#18181b",
+      "#09090b",
+      "#060608",
+      "#000000",
+    ],
+  },
   defaultRadius: "md",
   focusRing: "auto",
   fontFamily: "system-ui, sans-serif",
@@ -137,7 +166,7 @@ function Installation() {
           <ThemeIcon
             size={44}
             variant="light"
-            color={status.isError ? "red" : "teal"}
+            color={status.isError ? "red" : undefined}
           >
             <Icon size={22} aria-hidden="true" />
           </ThemeIcon>
@@ -172,6 +201,9 @@ function Installation() {
 
 function App() {
   const { t } = useTranslation();
+  const colorScheme = useComputedColorScheme("light", {
+    getInitialValueInEffect: false,
+  });
   return (
     <AppShell>
       <header className={styles.header}>
@@ -182,7 +214,12 @@ function App() {
             className={styles.brand}
             underline="never"
           >
-            <Shield size={23} strokeWidth={2.25} aria-hidden="true" />
+            <img
+              src={`/brand/logo-${colorScheme}.svg`}
+              alt=""
+              width={816}
+              height={757}
+            />
             <Text component="span" size="xl" fw={750}>
               SecPal
             </Text>

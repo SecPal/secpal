@@ -102,7 +102,7 @@ export function SetupIdentity() {
             required
             w="100%"
           />
-          <Button type="submit" color="teal.9" loading={redeem.isPending}>
+          <Button type="submit" loading={redeem.isPending}>
             {t("startSetup")}
           </Button>
           <IdentityFeedback
@@ -174,11 +174,7 @@ export function SignIn() {
   return (
     <Stack align="flex-start">
       <Text>{t("signInHelp")}</Text>
-      <Button
-        color="teal.9"
-        onClick={() => signIn.mutate()}
-        loading={signIn.isPending}
-      >
+      <Button onClick={() => signIn.mutate()} loading={signIn.isPending}>
         {t("signIn")}
       </Button>
       <Anchor component={Link} to="/invite">

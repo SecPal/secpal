@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: NOASSERTION
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -1464,6 +1465,23 @@ test("ordinary account lifecycle isolates invitations, passkeys, suspension and 
   await expect(
     second.getByRole("heading", { name: "Mein Konto" }),
   ).toBeVisible();
+  const accountLogo = second
+    .getByRole("link", { name: "SecPal" })
+    .locator("img");
+  for (const scheme of ["light", "dark"] as const) {
+    await second.getByLabel("Darstellung").selectOption(scheme);
+    await expect(accountLogo).toHaveAttribute(
+      "src",
+      `/brand/logo-${scheme}.svg`,
+    );
+    expect(
+      (
+        await new AxeBuilder({ page: second })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
   expect(
     await second.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(360);

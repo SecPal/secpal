@@ -34,6 +34,10 @@ To retain a development installation, provision a separate PostgreSQL 19 databas
 
 Open `http://127.0.0.1:8080/` to check the installation status. Run the integration script for the HTTPS browser workflow with the disposable identity fixture.
 
+## Brand identity
+
+The application uses the original SecPal shield and browser icons from the archived frontend at revision `48f42a14e08de7e97314ff0b2fa5f1a62807490e`. Preserve these assets when developing the application. The shared Mantine theme uses the established SecPal blue and neutral palette, with separate contrast settings for light and dark surfaces. [Original assets](https://github.com/SecPal/legacy-frontend/tree/48f42a14e08de7e97314ff0b2fa5f1a62807490e/public)
+
 ## License
 
-SecPal's first-party files are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). File-level licensing follows [REUSE](https://reuse.software/spec/). The bundled GlobalSign Root R46 certificate is distributed in full under [GlobalSign's certificate redistribution terms](LICENSES/LicenseRef-GlobalSign-Certificate-Redistribution.txt).
+SecPal's first-party files are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The original brand assets retain [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt) and their original copyright notices. File-level licensing follows [REUSE](https://reuse.software/spec/). The bundled GlobalSign Root R46 certificate is distributed in full under [GlobalSign's certificate redistribution terms](LICENSES/LicenseRef-GlobalSign-Certificate-Redistribution.txt).

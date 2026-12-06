@@ -23,6 +23,31 @@ test("reads the installation and supports accessible, persistent preferences", a
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(page.viewportSize()!.width);
+  const logo = page.getByRole("link", { name: "SecPal" }).locator("img");
+  const expectLogo = async (scheme: "light" | "dark") => {
+    await expect(logo).toHaveAttribute("src", `/brand/logo-${scheme}.svg`);
+    await expect
+      .poll(() =>
+        logo.evaluate((image) =>
+          image instanceof HTMLImageElement ? image.naturalWidth : 0,
+        ),
+      )
+      .toBeGreaterThan(0);
+  };
+  await expectLogo("dark");
+  for (const asset of [
+    "/brand/logo-source.svg",
+    "/brand/favicon-light.ico",
+    "/brand/favicon-dark.ico",
+    "/brand/apple-touch-icon.png",
+    "/licenses/AGPL-3.0-or-later.txt",
+  ]) {
+    expect((await page.request.get(asset)).status(), asset).toBe(200);
+  }
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute(
+    "href",
+    "/brand/apple-touch-icon.png",
+  );
   const scan = () =>
     new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
@@ -49,6 +74,7 @@ test("reads the installation and supports accessible, persistent preferences", a
     "data-mantine-color-scheme",
     "light",
   );
+  await expectLogo("light");
   expect((await scan()).violations).toEqual([]);
 
   await page.reload();
@@ -59,12 +85,14 @@ test("reads the installation and supports accessible, persistent preferences", a
     "data-mantine-color-scheme",
     "dark",
   );
+  await expectLogo("dark");
   await page.getByLabel("Darstellung").selectOption("auto");
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveAttribute(
     "data-mantine-color-scheme",
     "light",
   );
+  await expectLogo("light");
 });
 
 test("shows an unavailable status and retries on request", async ({ page }) => {

@@ -154,7 +154,7 @@ function EnrollmentProgress({ path }: { path: string }) {
             required
             w="100%"
           />
-          <Button type="submit" color="teal.9" loading={redeem.isPending}>
+          <Button type="submit" loading={redeem.isPending}>
             {t("userRedeem")}
           </Button>
           <IdentityFeedback
@@ -196,7 +196,6 @@ function EnrollmentProgress({ path }: { path: string }) {
         <>
           <Text>{t("userRegisterHelp")}</Text>
           <Button
-            color="teal.9"
             loading={register.isPending}
             onClick={() => register.mutate()}
           >
@@ -282,7 +281,7 @@ function PersonalPasskey({
                 maxLength={80}
                 required
               />
-              <Button type="submit" color="teal.9" disabled={busy}>
+              <Button type="submit" disabled={busy}>
                 {t("userVerifySave")}
               </Button>
             </Stack>
@@ -321,7 +320,7 @@ function PersonalPasskey({
           {!editing && allowRevoke && (
             <Button
               variant="subtle"
-              color="red.9"
+              color="red"
               disabled={busy}
               onClick={() => setRevoking(!revoking)}
             >
@@ -420,7 +419,6 @@ export function PersonalAccount() {
             </Paper>
           ) : (
             <Button
-              color="teal.9"
               loading={change.isPending && change.variables?.action === "add"}
               disabled={change.isPending}
               w="fit-content"
@@ -558,7 +556,7 @@ function AdminActionForm({
               type="submit"
               loading={busy}
               disabled={needsVerification && !verified}
-              color={action === "suspend" ? "red.9" : "teal.9"}
+              color={action === "suspend" ? "red.9" : undefined}
             >
               {t("userVerifyConfirm")}
             </Button>
@@ -611,7 +609,6 @@ export function UserAdministration() {
           <Text>{t("userAdministrationHelp")}</Text>
           <Group>
             <Button
-              color="teal.9"
               disabled={change.isPending}
               onClick={() => select({ action: "invite" })}
             >
@@ -728,7 +725,6 @@ export function UserAdministration() {
                 <Group gap="sm">
                   {user.enrollment?.ready && (
                     <Button
-                      color="teal.9"
                       disabled={change.isPending}
                       onClick={() => select({ action: "approve", user })}
                     >
@@ -755,7 +751,7 @@ export function UserAdministration() {
                       {user.state === "active" ? (
                         <Button
                           variant="subtle"
-                          color="red.9"
+                          color="red"
                           disabled={change.isPending}
                           onClick={() => select({ action: "suspend", user })}
                         >

@@ -117,7 +117,7 @@ export function Recovery() {
                 <Button
                   className={styles.wrappingButton}
                   type="submit"
-                  color="teal.9"
+
                   loading={redeem.isPending}
                 >
                   {t("startRecovery")}
@@ -131,7 +131,7 @@ export function Recovery() {
           ) : current.activated ? (
             <>
               <Text role="status">{t("recoveryActivated")}</Text>
-              <Button component={Link} color="teal.9" to="/">
+              <Button component={Link} to="/">
                 {t("home")}
               </Button>
               <Button variant="subtle" onClick={() => setEnterCode(true)}>
@@ -172,7 +172,7 @@ export function Recovery() {
                   <Text>{t("survivorHelp")}</Text>
                   <Button
                     className={styles.wrappingButton}
-                    color="teal.9"
+
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(true)}
                   >
@@ -192,7 +192,7 @@ export function Recovery() {
                   </Text>
                   <Button
                     className={styles.wrappingButton}
-                    color="teal.9"
+
                     loading={ceremony.isPending}
                     onClick={() => ceremony.mutate(false)}
                   >
