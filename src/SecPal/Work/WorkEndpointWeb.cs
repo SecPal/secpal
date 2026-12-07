@@ -14,7 +14,7 @@ using SecPal.Tenants;
 
 namespace SecPal.Work;
 
-internal sealed record EnrollmentChallenge(string Challenge);
+internal sealed record EnrollmentChallenge(string Challenge, string Profile);
 internal sealed record AndroidEnrollment(string Challenge, string[] Chain);
 internal sealed record EndpointReference(Guid Id, string Fingerprint);
 internal sealed record AndroidEndpointStatus(Guid Id, string Fingerprint, WorkTenant[] Tenants);
@@ -89,9 +89,9 @@ internal static class WorkEndpointWeb
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        endpoints.MapPost("/challenge", async (WorkEndpointStore store, CancellationToken token) =>
+        endpoints.MapPost("/challenge", async (WorkEndpointStore store, AndroidWorkPolicy policy, CancellationToken token) =>
             await store.StartEnrollmentAsync(token) is { } challenge
-                ? Results.Ok(new EnrollmentChallenge(Convert.ToBase64String(challenge)))
+                ? Results.Ok(new EnrollmentChallenge(Convert.ToBase64String(challenge), policy.Profile.Name))
                 : Results.StatusCode(StatusCodes.Status503ServiceUnavailable))
             .Produces<EnrollmentChallenge>().ExcludeFromDescription();
         endpoints.MapPost("", async (HttpContext http, AndroidEnrollment request, WorkEndpointStore store,

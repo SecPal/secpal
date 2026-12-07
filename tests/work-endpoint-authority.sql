@@ -21,15 +21,18 @@ BEGIN
 
     IF secpal.register_work_endpoint(native_candidate.installation_id, 'https://other.invalid', first_key, first_key,
         first_key, 1, first_key, 170000, 202612, 20261201, 20261201, ARRAY['1','2','3'],
-        statement_timestamp() + interval '1 day') IS NOT NULL
+        statement_timestamp() + interval '1 day', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT',
+        'GENERATED', 'VERIFIED', true) IS NOT NULL
     THEN RAISE EXCEPTION 'Cross-installation endpoint enrollment succeeded'; END IF;
 
     endpoint := secpal.register_work_endpoint(native_candidate.installation_id, native_candidate.origin, first_key, first_key,
         first_key, 1, first_key, 170000, 202612, 20261201, 20261201, ARRAY['1','2','3'],
-        statement_timestamp() + interval '1 day');
+        statement_timestamp() + interval '1 day', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT',
+        'GENERATED', 'VERIFIED', true);
     second_endpoint := secpal.register_work_endpoint(native_candidate.installation_id, native_candidate.origin, second_key, second_key,
         second_key, 1, second_key, 170000, 202612, 20261201, 20261201, ARRAY['1','2','3'],
-        statement_timestamp() + interval '1 day');
+        statement_timestamp() + interval '1 day', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT',
+        'GENERATED', 'VERIFIED', true);
     IF endpoint IS NULL OR second_endpoint IS NULL THEN RAISE EXCEPTION 'Endpoint registration failed'; END IF;
 
     IF secpal.work_endpoint_approved(native_candidate.hash, native_candidate.process_id, native_candidate.origin,

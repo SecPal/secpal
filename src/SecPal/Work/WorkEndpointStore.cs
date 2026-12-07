@@ -41,14 +41,21 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
 
     internal async Task<Guid?> RegisterAsync(Guid installation, AndroidAttestationEvidence evidence, CancellationToken cancellationToken)
     {
+        if (evidence.KeyOrigin is not { } keyOrigin || !policy.Accepts(evidence, DateTimeOffset.UtcNow))
+        {
+            return null;
+        }
+
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
         await using var command = connection.Command("""
-            SELECT secpal.register_work_endpoint($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            SELECT secpal.register_work_endpoint($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
             """, installation, policy.Origin, Convert.FromHexString(evidence.PublicKeyHash), Convert.FromHexString(evidence.CertificateHash),
             Convert.FromHexString(evidence.ApplicationSigner), evidence.ApplicationVersion, Convert.FromHexString(evidence.BootKey),
-            evidence.OsVersion, evidence.OsPatch, evidence.VendorPatch, evidence.BootPatch, evidence.AttestationSerials, evidence.ExpiresAt);
+            evidence.OsVersion, evidence.OsPatch, evidence.VendorPatch, evidence.BootPatch, evidence.AttestationSerials, evidence.ExpiresAt,
+            evidence.ApplicationId, evidence.AttestationSecurityLevel, evidence.KeyMintSecurityLevel, keyOrigin,
+            evidence.VerifiedBootState, evidence.DeviceLocked);
         var endpoint = await command.ExecuteScalarAsync(cancellationToken) as Guid?;
         await transaction.CommitAsync(cancellationToken);
         return endpoint;
@@ -77,7 +84,7 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
         }
 
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await row.ReadAsync(cancellationToken))
+        if (!await row.ReadAsync(cancellationToken) || row.IsDBNull(row.GetOrdinal("application_id")))
         {
             return null;
         }
@@ -87,7 +94,10 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
             row.GetInt32(row.GetOrdinal("os_version")), row.GetInt32(row.GetOrdinal("os_patch")),
             row.GetInt32(row.GetOrdinal("vendor_patch")), row.GetInt32(row.GetOrdinal("boot_patch")),
             row.GetFieldValue<string[]>(row.GetOrdinal("attestation_serials")),
-            row.GetFieldValue<DateTimeOffset>(row.GetOrdinal("evidence_expires_at")));
+            row.GetFieldValue<DateTimeOffset>(row.GetOrdinal("evidence_expires_at")),
+            row.GetString(row.GetOrdinal("application_id")), row.GetString(row.GetOrdinal("attestation_security_level")),
+            row.GetString(row.GetOrdinal("keymint_security_level")), row.GetString(row.GetOrdinal("key_origin")),
+            row.GetString(row.GetOrdinal("verified_boot_state")), row.GetBoolean(row.GetOrdinal("device_locked")));
         return policy.Accepts(evidence, DateTimeOffset.UtcNow) && !evidence.AttestationSerials.Any(restricted.Contains)
             ? new WorkEndpoint(row.GetGuid(row.GetOrdinal("id")), evidence) : null;
     }

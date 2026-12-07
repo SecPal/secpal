@@ -9,7 +9,8 @@ namespace SecPal.Work;
 
 internal sealed record AndroidAttestationEvidence(string PublicKeyHash, string CertificateHash, string ApplicationSigner,
     long ApplicationVersion, string BootKey, int OsVersion, int OsPatch, int VendorPatch, int BootPatch,
-    string[] AttestationSerials, DateTimeOffset ExpiresAt);
+    string[] AttestationSerials, DateTimeOffset ExpiresAt, string ApplicationId, string AttestationSecurityLevel,
+    string KeyMintSecurityLevel, string? KeyOrigin, string VerifiedBootState, bool DeviceLocked);
 
 internal sealed class AndroidAttestation(AndroidWorkPolicy policy, AndroidAttestationStatus status)
 {

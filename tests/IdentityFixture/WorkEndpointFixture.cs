@@ -17,21 +17,46 @@ internal static class WorkEndpointFixture
         await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
         var process = new IdentityProcess();
         const string signer = "1111111111111111111111111111111111111111111111111111111111111111";
-        const string boot = "cd7479653aa88208f9f03034810ef9b7b0af8a9d41e2000e458ac403a2acb233";
+        const string samsungBoot = "21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff";
+        const string grapheneBoot = "cd7479653aa88208f9f03034810ef9b7b0af8a9d41e2000e458ac403a2acb233";
         var now = DateTimeOffset.UtcNow;
-        var policy = new AndroidWorkPolicy(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!, "", signer,
-            100, 170000, 202612, 20261205, 20261205);
-        var evidence = new AndroidAttestationEvidence(signer, signer, signer, 101, boot, 170000, 202612,
-            20261205, 20261205, ["1", "2", "3"], now.AddDays(1));
-        Check(policy.Accepts(evidence, now), "Expected qualification policy rejected matching evidence");
+        var origin = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!;
+        var policy = new AndroidWorkPolicy(origin, "", signer, 2026120702,
+            AndroidWorkProfile.Read("samsung-xcover7-tee")!, 170000, 202611, 20261105, 20261105);
+        var graphenePolicy = policy with { Profile = AndroidWorkProfile.Read("grapheneos-pixel8-strongbox")! };
+        Check(AndroidWorkProfile.Read(null) is null && AndroidWorkProfile.Read("automatic") is null,
+            "An absent or unrecognized qualification profile was selected");
+        var evidence = new AndroidAttestationEvidence(signer, signer, signer, 2026120702, samsungBoot, 170000, 202611,
+            20261105, 20261105, ["1", "2", "3"], now.AddTicks(-(now.Ticks % 10)).AddDays(1), "io.secpal",
+            "TRUSTED_ENVIRONMENT", "TRUSTED_ENVIRONMENT", "GENERATED", "VERIFIED", true);
+        var graphene = evidence with
+        {
+            BootKey = grapheneBoot, AttestationSecurityLevel = "STRONG_BOX",
+            KeyMintSecurityLevel = "STRONG_BOX", VerifiedBootState = "SELF_SIGNED",
+        };
+        Check(policy.Accepts(evidence, now) && graphenePolicy.Accepts(graphene, now),
+            "An explicitly qualified profile rejected matching evidence");
+        Check(!policy.Accepts(graphene, now) && !graphenePolicy.Accepts(evidence, now)
+            && !graphenePolicy.Accepts(graphene with { BootKey = samsungBoot }, now)
+            && !graphenePolicy.Accepts(graphene with { VerifiedBootState = "VERIFIED" }, now),
+            "Evidence crossed a qualification profile boundary");
         foreach (var invalid in new[]
         {
-            evidence with { BootKey = signer }, evidence with { ApplicationSigner = boot }, evidence with { ApplicationVersion = 99 },
-            evidence with { OsVersion = 160000 }, evidence with { OsPatch = 202611 }, evidence with { BootPatch = 20261201 },
-            evidence with { VendorPatch = 20261105 }, evidence with { ExpiresAt = now.AddTicks(-1) },
+            evidence with { BootKey = signer }, evidence with { BootKey = grapheneBoot },
+            evidence with { ApplicationSigner = samsungBoot }, evidence with { ApplicationId = "io.secpal.diagnostic" },
+            evidence with { ApplicationVersion = 2026120701 }, evidence with { ApplicationVersion = 2026120703 },
+            evidence with { OsVersion = 160000 }, evidence with { OsPatch = 202610 }, evidence with { BootPatch = 20261104 },
+            evidence with { VendorPatch = 20261104 }, evidence with { ExpiresAt = now.AddTicks(-1) },
+            evidence with { AttestationSecurityLevel = "SOFTWARE", KeyMintSecurityLevel = "SOFTWARE" },
+            evidence with { AttestationSecurityLevel = "STRONG_BOX" }, evidence with { KeyMintSecurityLevel = "STRONG_BOX" },
+            evidence with { KeyOrigin = null }, evidence with { KeyOrigin = "IMPORTED" },
+            evidence with { KeyOrigin = "SECURELY_IMPORTED" }, evidence with { KeyOrigin = "DERIVED" },
+            evidence with { KeyOrigin = "RESERVED" }, evidence with { DeviceLocked = false },
+            evidence with { VerifiedBootState = "SELF_SIGNED" }, evidence with { VerifiedBootState = "UNVERIFIED" },
+            evidence with { VerifiedBootState = "FAILED" },
         })
         {
-            Check(!policy.Accepts(invalid, now), "Invalid Android qualification evidence was accepted");
+            Check(!policy.Accepts(invalid, now), $"Invalid Android qualification evidence was accepted: {invalid}");
         }
         using var restrictions = JsonDocument.Parse("""
             {"entries":{"01":{"status":"REVOKED"},"02":{"status":"SUSPENDED"}}}
@@ -76,6 +101,25 @@ internal static class WorkEndpointFixture
         }
         Check(await store.ConsumeChallengeAsync(expired, CancellationToken.None) is null, "Expired enrollment challenge was accepted");
 
+        var installation = used.Single(result => result is not null)!.Value;
+        using (var attestationHttp = new HttpClient(new RestrictionFixture("""{"entries":{}}""")))
+        {
+            var verifiedStore = new WorkEndpointStore(database, process, policy, new AndroidAttestationStatus(attestationHttp));
+            var registered = await verifiedStore.RegisterAsync(installation, evidence, CancellationToken.None);
+            var retained = registered is Guid id ? await verifiedStore.FindAsync(id, CancellationToken.None) : null;
+            Check(retained is not null && retained.Evidence.AttestationSerials.SequenceEqual(evidence.AttestationSerials)
+                && (retained.Evidence with { AttestationSerials = evidence.AttestationSerials }) == evidence,
+                "Stored endpoint lost its verified evidence");
+            var crossPolicy = new WorkEndpointStore(database, process, graphenePolicy, new AndroidAttestationStatus(attestationHttp));
+            Check(await crossPolicy.FindAsync(retained!.Id, CancellationToken.None) is null,
+                "Persisted evidence was eligible under a different profile");
+
+            using var suspendedHttp = new HttpClient(new RestrictionFixture("""{"entries":{"2":{"status":"SUSPENDED"}}}"""));
+            var restrictedStore = new WorkEndpointStore(database, process, policy, new AndroidAttestationStatus(suspendedHttp));
+            Check(await restrictedStore.FindAsync(retained.Id, CancellationToken.None) is null,
+                "An endpoint remained eligible after its attestation chain was restricted");
+        }
+
         // The SQL fixture creates historical endpoint records for the backup test.
         await using var endpointCommand = connection.Command("SELECT id FROM secpal.work_endpoint WHERE revoked_at IS NULL ORDER BY id LIMIT 1");
         var endpoint = (Guid)(await endpointCommand.ExecuteScalarAsync())!;
@@ -99,6 +143,12 @@ internal static class WorkEndpointFixture
         await remove.ExecuteNonQueryAsync();
         Check(!await store.IsActiveAsync(session, endpoint, CancellationToken.None), "Native session outlived its originating user session");
         Console.WriteLine("Android policy, certificate restrictions, challenge expiry and replay, and atomic code/session binding passed.");
+    }
+
+    private sealed class RestrictionFixture(string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json) });
     }
 
     private static X509Certificate2 Certificate(string commonName, DateTimeOffset now)

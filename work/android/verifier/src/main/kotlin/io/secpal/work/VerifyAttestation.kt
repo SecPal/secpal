@@ -7,6 +7,7 @@ import com.android.keyattestation.verifier.challengecheckers.ChallengeMatcher
 import com.android.keyattestation.verifier.GoogleTrustAnchors
 import com.android.keyattestation.verifier.KeyDescription
 import com.android.keyattestation.verifier.LogHook
+import com.android.keyattestation.verifier.Origin
 import com.android.keyattestation.verifier.PatchLevel
 import com.android.keyattestation.verifier.SecurityLevel
 import com.android.keyattestation.verifier.VerificationResult
@@ -41,6 +42,12 @@ internal data class Evidence(
     val bootPatch: Int,
     val attestationSerials: List<String>,
     val expiresAt: String,
+    val applicationId: String,
+    val attestationSecurityLevel: SecurityLevel,
+    val keyMintSecurityLevel: SecurityLevel,
+    val keyOrigin: Origin,
+    val verifiedBootState: VerifiedBootState,
+    val deviceLocked: Boolean,
 )
 
 private fun ByteArray.hex() = HexFormat.formatHex(this)
@@ -61,9 +68,14 @@ internal fun verify(request: VerificationRequest): Evidence? = try {
     null
 }
 
-internal fun qualifiedHardware(result: VerificationResult.Success) =
-    result.securityLevel == SecurityLevel.STRONG_BOX && result.deviceLocked &&
-        result.verifiedBootState == VerifiedBootState.SELF_SIGNED
+internal fun qualifiedHardware(attestation: SecurityLevel, keyMint: SecurityLevel, origin: Origin?) =
+    attestation == keyMint && (attestation == SecurityLevel.TRUSTED_ENVIRONMENT || attestation == SecurityLevel.STRONG_BOX) &&
+        origin == Origin.GENERATED
+
+internal fun trustedRoot(presented: X509Certificate) = GoogleTrustAnchors().singleOrNull {
+    val root = it.trustedCert
+    root.subjectX500Principal == presented.subjectX500Principal && root.publicKey == presented.publicKey
+}
 
 private fun verifyChain(request: VerificationRequest): Evidence? {
     require(request.chain.size in 3..8)
@@ -78,11 +90,16 @@ private fun verifyChain(request: VerificationRequest): Evidence? {
             require(it.encoded.contentEquals(der))
         }
     }
-    val serials = chain.map { it.serialNumber.toString(16) }
-    if (serials.any { it in request.restrictedSerials }) return null
+    val presentedRoot = chain.last()
+    val anchor = trustedRoot(presentedRoot) ?: return null
+    presentedRoot.verify(anchor.trustedCert.publicKey)
+    // The upstream path validator excludes the presented root. Check both X.509 serials
+    // because a reissued root with the same trusted key can have a different serial.
+    val serials = (chain + anchor.trustedCert).map { it.serialNumber.toString(16) }.distinct()
+    if (serials.size > 8 || serials.any { it in request.restrictedSerials }) return null
 
     var description: KeyDescription? = null
-    val verifier = Verifier(GoogleTrustAnchors, { request.restrictedSerials }, { Instant.now() })
+    val verifier = Verifier({ setOf(anchor) }, { request.restrictedSerials }, { Instant.now() })
     val result = verifier.verify(chain, ChallengeMatcher(ByteString.copyFrom(challenge)), log = object : LogHook {
         override fun createRequestLog() = object : VerifyRequestLog {
             override fun logKeyDescription(keyDescription: KeyDescription) {
@@ -90,12 +107,14 @@ private fun verifyChain(request: VerificationRequest): Evidence? {
             }
         }
     })
-    if (result !is VerificationResult.Success || !qualifiedHardware(result) ||
+    if (result !is VerificationResult.Success ||
         !result.publicKey.encoded.contentEquals(chain.first().publicKey.encoded)
     ) return null
 
     val key = requireNotNull(description)
     val authorized = key.hardwareEnforced
+    val origin = authorized.origin ?: return null
+    if (!qualifiedHardware(key.attestationSecurityLevel, key.keyMintSecurityLevel, origin)) return null
     // KeyMint EC and P-256, with signing as its sole purpose. Android TLS can supply the digest itself.
     if (authorized.algorithms != BigInteger.valueOf(3) || authorized.keySize != BigInteger.valueOf(256) ||
         authorized.ecCurve != BigInteger.ONE || authorized.purposes != setOf(BigInteger.valueOf(2)) ||
@@ -106,13 +125,15 @@ private fun verifyChain(request: VerificationRequest): Evidence? {
     val app = key.softwareEnforced.attestationApplicationId ?: return null
     val pkg = app.packages.singleOrNull()?.takeIf { it.name == "io.secpal" } ?: return null
     val signer = app.signatures.singleOrNull()?.takeIf { it.size() == 32 } ?: return null
-    val bootKey = authorized.rootOfTrust?.verifiedBootKey?.takeIf { it.size() == 32 } ?: return null
+    val boot = authorized.rootOfTrust ?: return null
+    val bootKey = boot.verifiedBootKey.takeIf { it.size() == 32 } ?: return null
     return Evidence(
         sha256(result.publicKey.encoded), sha256(chain.first().encoded), signer.toByteArray().hex(),
         pkg.version.longValueExact(), bootKey.toByteArray().hex(), requireNotNull(authorized.osVersion).intValueExact(),
         requireNotNull(authorized.osPatchLevel).number(false), requireNotNull(authorized.vendorPatchLevel).number(true),
         requireNotNull(authorized.bootPatchLevel).number(true), serials,
-        chain.minOf { it.notAfter.toInstant() }.toString(),
+        chain.minOf { it.notAfter.toInstant() }.toString(), pkg.name, key.attestationSecurityLevel, key.keyMintSecurityLevel,
+        origin, boot.verifiedBootState, boot.deviceLocked,
     )
 }
 

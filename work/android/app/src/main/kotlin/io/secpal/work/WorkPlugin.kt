@@ -43,10 +43,12 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun enroll(call: PluginCall) = execute(call) {
         check(savedEndpoint() == null)
-        val challenge = WorkTransport().request("${WorkTransport.API}/enrollment/challenge", "POST").getString("challenge")
+        val enrollment = WorkTransport().request("${WorkTransport.API}/enrollment/challenge", "POST")
+        val challenge = enrollment.getString("challenge")
+        val profile = EnrollmentProfile.read(enrollment.getString("profile"))
         val key = EndpointKey.new()
         try {
-            val entry = key.generate(Base64.decode(challenge, Base64.NO_WRAP))
+            val entry = key.generate(Base64.decode(challenge, Base64.NO_WRAP), profile)
             val chain = JSONArray(entry.x509Chain().map { Base64.encodeToString(it.encoded, Base64.NO_WRAP) })
             val endpoint = WorkTransport(entry).request("${WorkTransport.API}/enrollment", "POST",
                 JSONObject().put("challenge", challenge).put("chain", chain))
