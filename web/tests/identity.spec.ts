@@ -4824,12 +4824,16 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     parsed.publicKey.export({ type: "spki", format: "der" }),
   ).digest("hex");
   const account = randomUUID();
+  const administrator = randomUUID();
   const participant = "Android OAuth fixture";
 
   sql(`UPDATE secpal.installation SET identity_setup_required = false;
     INSERT INTO secpal.installation_identity_continuity
       SELECT id, '${origin}', (SELECT oid FROM pg_database WHERE datname = current_database()) FROM secpal.installation;
-    INSERT INTO secpal.identity_account (id, kind, activated_at) VALUES ('${account}', 'user', now());
+    INSERT INTO secpal.identity_account (id, kind, activated_at)
+      VALUES ('${account}', 'user', now()), ('${administrator}', 'administrator', now());
+    INSERT INTO secpal.installation_identity_authority (installation_id, account_id)
+      SELECT id, '${administrator}' FROM secpal.installation;
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
       SELECT '${account}', id, '${participant}', 'active' FROM secpal.installation;`);
   const serials = Array.from(
