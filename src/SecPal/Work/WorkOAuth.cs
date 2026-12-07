@@ -58,7 +58,13 @@ internal static class WorkOAuth
                 .SetTokenEndpointUris(TokenPath).SetAuthorizationCodeLifetime(TimeSpan.FromMinutes(2))
                 .SetAccessTokenLifetime(TimeSpan.FromMinutes(15)).RegisterScopes(Scope)
                 .AddSigningCertificate(signing).AddEncryptionKey(new SymmetricSecurityKey(encryption))
-                .UseClientCertificateBoundAccessTokens();
+                .UseClientCertificateBoundAccessTokens()
+                .Configure(configuration =>
+                {
+                    configuration.CodeChallengeMethods.Remove(CodeChallengeMethods.Plain);
+                    configuration.ResponseModes.Remove(ResponseModes.FormPost);
+                    configuration.ResponseModes.Remove(ResponseModes.Fragment);
+                });
             options.AddEventHandler<ValidateAuthorizationRequestContext>(handler => handler.UseInlineHandler(context =>
             {
                 var request = context.Request;
