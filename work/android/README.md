@@ -1,0 +1,86 @@
+<!--
+SPDX-FileCopyrightText: NOASSERTION
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+
+# Android WORK qualification
+
+The online `io.secpal` WORK path was physically qualified for the isolated [Android preview](https://android.product.preview.secpal.dev/) on a dedicated Samsung Galaxy XCover7 SM-G556B with stock Android 17 (API 37), assessed at build `CP2A.260605.016` and firmware `G556BXXSKFZK1`. Its hardware-generated key and attestation used TEE. The separate `grapheneos-pixel8-strongbox` profile retains the official GrapheneOS Pixel 8 boot key and locked `SelfSigned` state. [XCover7 qualification evidence](https://github.com/SecPal/secpal/issues/28#issuecomment-7487560574)
+
+## Qualification record
+
+- On the handset, remote attestation accepted a hardware-generated, non-exportable endpoint key with both security levels at TEE and locked verified boot. Chrome Custom Tabs and Samsung Internet completed the passkey flow, launched AppAuth and established a certificate-bound native session. Cancellation, stale return, activity recreation and process interruptions granted no new WORK session. The expired fallback opened AppAuth and the token exchange failed closed.
+- The pending endpoint exposed no business scope. After explicit approval, the app selected the authorized synthetic tenant, listed the granted site and opened its details. Suspension denied the previously working site. Tenant and installation revocation withdrew authority. A fresh hardware key required a new enrollment and explicit approval. The previous revocation remained recorded and ordinary USER passkey access continued.
+- Accepted automated coverage uses the same issued access token with its matching, missing or different client certificate. It also checks direct requests for unauthorized sites and tenants through the shared authorization layer. On the handset the unauthorized site was absent from the list. The physical exercise used only absent credentials and a dummy bearer for direct unbound requests. Native access tokens stayed in the release app.
+- A guarded database fixture created only the named participant's synthetic membership in the isolated preview. The reviewed site seed granted `ReadSites` on one of two fixture sites. Platform and tenant approvers used the product flow to approve the exact endpoints. The membership fixture is exclusively qualification data setup.
+- One operator facilitated the synthetic exercise. Productive use still requires independent organizational and custody evidence, the remaining recovery and backup exercises, and explicit activation authority. General Android compatibility and the separate GrapheneOS profile require their own physical evidence. [Issue #22](https://github.com/SecPal/secpal/issues/22)
+
+| Retained component | Qualified identity |
+| --- | --- |
+| Installed APK | `io.secpal`, version code `2026120702`, source `0288414bd694f672b23ad95a29e4ae0a30b84157` |
+| Signed APK SHA-256 | `88d3ebadccb6e491888b2813d138884838865d5ddd1dbf472152a4c649d6164a` |
+| Isolated signing certificate SHA-256 | `2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2` |
+| Verifier | Source `0288414bd694f672b23ad95a29e4ae0a30b84157`, archive SHA-256 `16204bbf8f79728292585c98d299da2b1149452059958d92272ae20864da0254` |
+
+The accepted physical exercise ran against server revision `c02dcd48ff7c6389a922d5fe0d51823b81e55b75` with the temporary administrative logging override. [Deployment and physical PR evidence](https://github.com/SecPal/secpal/pull/29#issuecomment-7487561099)
+
+## Build and test
+
+Use the Node version from `.node-version`, JDK 21, the checked Gradle wrapper and the Android SDK platform selected in `app/build.gradle`.
+
+```sh
+npm --prefix web ci
+npm --prefix web run build:work
+work/android/gradlew -p work/android :app:processReleaseMainManifest :app:assembleDebugAndroidTest
+work/android/gradlew -p work/android :app:connectedDebugAndroidTest
+work/android/build-verifier "$PWD/artifacts/android-attestation"
+```
+
+The Android workflow checks the merged release manifest and runs debug instrumentation. It covers AppAuth and explicit hardware profiles. The qualification server workflow also runs the logging and certificate-bound OAuth regressions on Chromium and PostgreSQL. Reuse the identified signed APK for server-only updates.
+
+The JVM verifier runs only when submitting enrollment evidence. It uses the official [Android Key Attestation Verifier](https://github.com/android/keyattestation/tree/621149c4ebaeeea844d6f43098687c73c4d370a3) for the Android certificate format, chain and challenge. SecPal consumes the verified result and retains the evidence needed for approval and revocation. The verifier's pinned source supplies both current Google roots published by Android, the legacy RSA root (SHA-256 `cedb1cb6dc896ae5ec797348bce9286753c2b38ee71ce0fbe34a9a1248800dfc`) and ECC Key Attestation CA1 (`6d9db4ce6c5c0b293166d08986e05774a8776ceb525d9e4329520de12ba4bcc0`). Check the published roots when updating the pin. The verifier requires hardware-enforced `GENERATED` origin, EC P-256, signing-only purpose and the SHA-256 and NONE digests. [Official roots](https://android.googleapis.com/attestation/root) · [Android chain and restriction guidance](https://developer.android.com/privacy-and-security/security-key-attestation)
+
+The server refreshes the [official restriction list](https://android.googleapis.com/attestation/status) over HTTPS, rejects both `REVOKED` and `SUSPENDED` certificates across the presented chain and the configured anchor and denies endpoint authority when it cannot establish a fresh list. The [GrapheneOS attestation guide](https://grapheneos.org/articles/attestation-compatibility-guide) identifies the Pixel 8 boot key and explains the `SelfSigned` state.
+
+OpenIddict handles OAuth authorization code and S256 PKCE. The Android app uses AppAuth with the system browser and a verified HTTPS App Link. SecPal uses OpenIddict's [RFC 8705 certificate-bound access tokens](https://documentation.openiddict.com/configuration/mutual-tls-authentication). Ordinary website sign-in uses the existing cookie and passkey flow. OpenIddict does not currently implement DPoP. A certificate-bound token uses the same native key that was verified at enrollment. The Android WebView receives only operation results. The native app keeps its access token in memory and requests a fresh sign-in at expiry.
+
+## Prepare a fresh isolated preview
+
+1. Use the authorized 840G11 handoff to preserve the completed tenant preview in a verified cold archive before reassigning its slot. Preserve its database, credentials, protected key material, exact artifact and configuration. Give Android a fresh database, origin, RP ID, identity keys and synthetic identities in the protected preview broker. Publish the exact checked qualification server and the static web build through the broker. Keep the separately built upstream-backed verifier beside the application in the preview artifact. Restore executable permission on the verifier launcher after extracting a workflow artifact. The preview runtime needs JDK 21 to launch it.
+2. In the authorized administrative environment use the staged Android-only HTTPS route in the existing TLS proxy. Request an optional client certificate on this origin. Forward the leaf DER selected by the completed TLS handshake to the application over its protected Unix socket. The backend accepts `SecPal-Work-Client-Cert` only on the configured listener. The proxy must always discard caller-provided values and set the header from `{http.request.tls.client.certificate_der_base64}`. A missing TLS client certificate must yield an absent or empty header. Use the existing WireGuard and DNS boundaries. Repeat the handoff’s duplicate-header spoofing checks with and without a genuine client certificate on the activated route. [Caddy client authentication](https://caddyserver.com/docs/caddyfile/directives/tls)
+3. Load these values through the protected preview configuration. Point `SECPAL_ANDROID_WORK_VERIFIER` at the installed verifier launcher. The Samsung profile pins the verified boot key `21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff`, locked `VERIFIED` boot and both hardware levels at `TRUSTED_ENVIRONMENT`. The app uses the server-selected key generation profile. The server independently checks the evidence. The boot key identifies the verified-boot signing authority. Identify the individual endpoint by its fresh attested public key and explicit organizational approval. Certificate expiry and a seven-day evidence limit bound the exercise.
+
+   | Protected setting | XCover7 qualification value |
+   | --- | --- |
+   | `SECPAL_ANDROID_WORK_ENABLED` | `1` |
+   | `SECPAL_ANDROID_WORK_PROFILE` | `samsung-xcover7-tee` |
+   | `SECPAL_ANDROID_WORK_SIGNER_SHA256` | `2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2` |
+   | `SECPAL_ANDROID_WORK_APP_VERSION` | `2026120702` (exact) |
+   | `SECPAL_ANDROID_WORK_MIN_OS_VERSION` | `170000` |
+   | `SECPAL_ANDROID_WORK_MIN_PATCH_MONTH` | `202611` |
+   | `SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH` | `20261105` |
+   | `SECPAL_ANDROID_WORK_MIN_BOOT_PATCH` | `20261105` |
+
+4. Provision the preview's separate OAuth signer PFX, password file and raw 32-byte encryption key using `SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE`, `SECPAL_ANDROID_WORK_OAUTH_SIGNING_PASSWORD_FILE` and `SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE`. Keep these and the installation credentials outside the artifact. Apply migrations through 019 using the existing migration role and verify readiness. The runtime requires outbound HTTPS to the official attestation status endpoint.
+5. Set up a synthetic personal identity and a current membership with `ReadSites` scoped to one active site. Set up a routine endpoint operator with an explicitly awarded tenant-wide `ManageMemberships` role and the existing qualified tenant authenticator pair. Record the participant and operator membership references. The installation administrator uses the existing qualified administrator authenticators for the first endpoint approval. Use the existing identity and tenant provisioning workflows and the isolated fixture in `tests/seed-android-work-preview.sql` for site data.
+
+## Verify the logging correction on 840G11
+
+The Android qualification server sets `Microsoft.AspNetCore.Http.Result.RedirectResult` to Warning. ASP.NET Core otherwise logs the complete redirect destination at Information. The qualification server keeps the existing hosting diagnostics and OpenIddict restrictions. Ordinary application Information diagnostics remain available. [ASP.NET Core redirect implementation](https://github.com/dotnet/aspnetcore/blob/v11.0.0/src/Http/Http.Results/src/RedirectHttpResult.cs)
+
+1. Verify the corrected server's reviewed source and archive digest and publish it to the existing protected Android preview using the broker. Keep the existing verifier, signed APK, database, users, authenticators, endpoint approval and revocation records, and installation credentials. Remove the temporary `RedirectResult` administrative override as part of activating the corrected server. Confirm the override is absent from the effective slot configuration and readiness returns HTTP 204. Keep any rollback to the earlier server paired with its administrative protection.
+2. Keep proxy access logging disabled for the four OAuth paths `/work/oauth/authorize`, `/work/sign-in`, `/work/android/callback` and `/work/oauth/token`. If access logging is enabled on the host, use path-specific exclusion such as Caddy's `log_skip`. Keep OAuth query strings, request bodies, authorization and cookie headers, and redirect destinations out of proxy logs, including diagnostic capture. Keep the existing Android-only TLS forwarding and network boundaries. [Caddy access log exclusion](https://caddyserver.com/docs/caddyfile/directives/log_skip)
+3. Use an unauthenticated authorization request for the enrolled synthetic endpoint with the registered redirect URI, a syntactically valid S256 challenge, and a fresh dummy state. Confirm HTTP 302 to `/work/sign-in` and presence of the dummy state in its Location header. Probe the sign-in GET and callback GET with distinct harmless sentinels. The callback probe uses dummy code and state and the configured issuer. Probe the token POST with distinct dummy query and form markers and no TLS client key. Confirm the sign-in and callback respond and the token request is rejected.
+4. Search the application and proxy log windows for all sentinels without printing matching lines. Record only the source and artifact identity, absence of the override, response statuses and match counts. The expected count is zero in both places. Keep existing application operational diagnostics visible. The logging check uses no real OAuth parameters, native token export, reinstall, device reset or repeat of the physical exercise.
+
+## Sign and install
+
+For a new native candidate, after independent security review accepts the exact revision and both CI workflows pass, use the isolated qualification signing key on 840G11. Verify the unsigned artifact's source SHA and digest against the exact checked build before signing. Keep the signer separate from the official WORK signing authority. Use the Android SDK `apksigner` to create the installable APK and verify its signing certificate. Record the full source SHA, unsigned and signed SHA-256 digests, signed certificate SHA-256, application ID and version code. The preview's verified App Link and attestation policy use the test certificate identity.
+
+```sh
+apksigner sign --ks "$WORK_QUALIFICATION_KEYSTORE" --out secpal-work-qualification.apk app-release-unsigned.apk
+apksigner verify --verbose --print-certs secpal-work-qualification.apk
+sha256sum secpal-work-qualification.apk
+adb install secpal-work-qualification.apk
+adb shell pm get-app-links io.secpal
+```

@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package io.secpal.work
+
+import android.net.Uri
+import org.json.JSONObject
+import java.io.IOException
+import java.net.Socket
+import java.net.URL
+import java.security.KeyStore
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.X509ExtendedKeyManager
+
+internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
+    private val tls = entry?.let {
+        SSLContext.getInstance("TLS").apply {
+            init(arrayOf(EndpointKeyManager(it)), null, null)
+        }.socketFactory
+    }
+
+    fun connection(uri: Uri): HttpsURLConnection {
+        require(uri.scheme == "https" && uri.encodedAuthority == HOST && uri.userInfo == null && uri.fragment == null)
+        require(uri.path?.let { it == "/work/oauth/token" || it.startsWith("/api/work/android/") } == true)
+        return (URL(uri.toString()).openConnection() as HttpsURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            useCaches = false
+            tls?.let { sslSocketFactory = it }
+        }
+    }
+
+    fun request(path: String, method: String = "GET", body: JSONObject? = null, token: String? = null): JSONObject {
+        val request = connection(Uri.parse(ORIGIN + path))
+        try {
+            request.requestMethod = method
+            if (token != null) request.setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                request.setRequestProperty("Content-Type", "application/json")
+                request.doOutput = true
+                request.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val status = request.responseCode
+            if (status !in 200..299) throw WorkRequestException(status)
+            if (status == 204) return JSONObject()
+            val data = request.inputStream.use { it.readNBytes(262_145) }
+            if (data.size > 262_144) throw IOException("Work response exceeds the supported size")
+            return JSONObject(data.toString(Charsets.UTF_8))
+        } finally {
+            request.disconnect()
+        }
+    }
+
+    companion object {
+        const val HOST = "android.product.preview.secpal.dev"
+        const val ORIGIN = "https://$HOST"
+        const val API = "/api/work/android"
+    }
+}
+
+internal class WorkRequestException(val status: Int) : IOException("Work request failed")
+
+private class EndpointKeyManager(private val key: KeyStore.PrivateKeyEntry) : X509ExtendedKeyManager() {
+    override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?) =
+        if (keyType == "EC") arrayOf(ALIAS) else null
+
+    override fun chooseClientAlias(keyType: Array<out String>, issuers: Array<out Principal>?, socket: Socket?) =
+        ALIAS.takeIf { "EC" in keyType }
+
+    override fun chooseEngineClientAlias(keyType: Array<out String>, issuers: Array<out Principal>?, engine: SSLEngine?) =
+        ALIAS.takeIf { "EC" in keyType }
+
+    override fun getCertificateChain(alias: String?): Array<X509Certificate>? = key.x509Chain().takeIf { alias == ALIAS }
+    override fun getPrivateKey(alias: String?): PrivateKey? = key.privateKey.takeIf { alias == ALIAS }
+    override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+    override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+
+    private companion object {
+        const val ALIAS = "work-endpoint"
+    }
+}

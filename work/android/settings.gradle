@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+pluginManagement {
+    repositories {
+        mavenCentral()
+        google()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'SecPalWork'
+include ':app', ':capacitor-android'
+project(':capacitor-android').projectDir = file('../../web/node_modules/@capacitor/android/capacitor')

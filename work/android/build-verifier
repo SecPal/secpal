@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+revision=621149c4ebaeeea844d6f43098687c73c4d370a3
+output=$(realpath -m "${1:?Supply a scratch output directory}")
+source="$output/keyattestation-$revision"
+mkdir -p "$output"
+if [[ ! -d "$source/.git" ]]; then
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --depth=1 https://github.com/android/keyattestation.git "$revision"
+  git -C "$source" checkout --quiet --detach FETCH_HEAD
+fi
+[[ $(git -C "$source" rev-parse HEAD) == "$revision" ]]
+[[ -z $(git -C "$source" status --porcelain --untracked-files=normal) ]]
+# Build with the wrapper version qualified by the upstream library.
+"$source/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
+  --no-daemon --console=plain test installDist

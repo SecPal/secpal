@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 17 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 19 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -248,6 +248,15 @@ export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
+pg < tests/work-endpoint-authority.sql
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+if pg -c 'SET ROLE secpal_runtime; SELECT * FROM secpal.work_endpoint_approval'; then
+  echo 'Runtime role unexpectedly read unrestricted endpoint approvals' >&2
+  exit 1
+fi
+echo 'Endpoint approval, suspension, revocation, session binding, tenant consistency and least privilege passed.'
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
@@ -285,6 +294,15 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.tenant_continuity),
   (SELECT count(*) FROM secpal.tenant_selection),
   (SELECT count(*) FROM secpal.tenant_hardware_proof)") == "2|$source_revocations|0|0|0" ]]
+
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT
+  (SELECT count(*) FROM secpal.work_endpoint),
+  (SELECT count(*) FROM secpal.work_endpoint_approval WHERE state = 'revoked'),
+  (SELECT count(*) FROM secpal.work_endpoint WHERE revoked_at IS NOT NULL),
+  (SELECT count(*) FROM secpal.work_endpoint_live),
+  (SELECT count(*) FROM secpal.work_oauth_code_use),
+  (SELECT count(*) FROM secpal.work_session)") == '3|1|1|0|0|0' ]]
+echo 'Logical restore retained endpoint history and excluded live enrollment and code/session state.'
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]

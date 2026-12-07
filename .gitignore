@@ -5,6 +5,7 @@
 **/obj/
 node_modules/
 dist/
+dist-work/
 playwright-report/
 test-results/
 artifacts/

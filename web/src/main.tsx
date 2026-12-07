@@ -7,7 +7,6 @@ import {
   AppShell,
   Button,
   Container,
-  createTheme,
   Group,
   MantineProvider,
   NativeSelect,
@@ -46,42 +45,9 @@ import {
 } from "./user-identity";
 import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
+import { theme } from "./theme";
+import { WorkBrowserApproval, WorkBrowserSignIn } from "./work-browser";
 
-const theme = createTheme({
-  primaryColor: "secpal",
-  primaryShade: 7,
-  autoContrast: true,
-  colors: {
-    secpal: [
-      "#eff8ff",
-      "#d8eeff",
-      "#b9e2f9",
-      "#86c8ee",
-      "#6bb6e8",
-      "#4c9ee0",
-      "#398ed9",
-      "#1d6fa5",
-      "#175785",
-      "#123f63",
-    ],
-    dark: [
-      "#fafafa",
-      "#d4d4d8",
-      "#a1a1aa",
-      "#71717a",
-      "#52525b",
-      "#3f3f46",
-      "#18181b",
-      "#09090b",
-      "#060608",
-      "#000000",
-    ],
-  },
-  defaultRadius: "md",
-  focusRing: "auto",
-  fontFamily: "system-ui, sans-serif",
-  headings: { fontFamily: "system-ui, sans-serif" },
-});
 const api = createClient<paths>();
 const queryClient = new QueryClient();
 
@@ -253,6 +219,16 @@ function App() {
               path="/account/tenants/security"
               element={<TenantHardware />}
             />
+            {window.location.hostname ===
+              "android.product.preview.secpal.dev" && (
+              <>
+                <Route path="/work/sign-in" element={<WorkBrowserSignIn />} />
+                <Route
+                  path="/work/endpoint-approval"
+                  element={<WorkBrowserApproval />}
+                />
+              </>
+            )}
             <Route path="/work/:membershipId" element={<TenantWorkArea />} />
             <Route
               path="/administration/users"

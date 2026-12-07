@@ -3,11 +3,19 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  X509Certificate,
+} from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { createServer, request as httpsRequest } from "node:https";
 import { join } from "node:path";
+import { TLSSocket } from "node:tls";
 import {
+  chromium,
   expect,
   test,
   type APIRequestContext,
@@ -1702,8 +1710,11 @@ async function fixtureTenantKey(
   name: string,
   kind: "passkey" | "hardware",
 ) {
-  const model = sql("SELECT known_models[1] FROM secpal.fido_metadata");
-  expect(model).toMatch(/^[a-f0-9-]{36}$/);
+  const model =
+    kind === "hardware"
+      ? sql("SELECT known_models[1] FROM secpal.fido_metadata")
+      : null;
+  if (kind === "hardware") expect(model).toMatch(/^[a-f0-9-]{36}$/);
   const fixtureOptions = run("dotnet", [
     fixture,
     "tenant-key-options",
@@ -4490,6 +4501,14 @@ test("production WORK rejects caller qualification even with an authorized membe
     expect(work.status()).toBe(403);
     expect(await work.json()).toEqual({ reason: "work_endpoint" });
   }
+  const android = await page.request.get("/api/work/android/status", {
+    headers: {
+      Authorization: "Bearer copied-token",
+      "SecPal-Work-Client-Cert": "caller-supplied-certificate",
+    },
+  });
+  expect(android.status()).toBe(404);
+  expect((await page.request.get("/api/identity/account")).status()).toBe(200);
   const withdrawal = await page.request.post(
     `/api/work/tenants/${membershipId}/sites/${membershipId}/establishment/access/withdraw`,
     {
@@ -4781,4 +4800,339 @@ test("tenant authority recovers one initialized tenant after logical restore", a
     await (await page.request.get(`${work}/profile`)).json(),
   ).toMatchObject({ tradingName: "Elbe restored" });
   await context.close();
+});
+
+test("Android OAuth continuation and certificate-bound code redemption", async ({}, info) => {
+  const socketPath = process.env.SECPAL_TEST_ANDROID_OAUTH_SOCKET;
+  test.skip(
+    info.project.name !== "desktop" || !socketPath,
+    "Uses the isolated Android qualification fixture",
+  );
+  test.setTimeout(180_000);
+
+  const scratch = process.env.SECPAL_TEST_FIXTURE!;
+  const host = new URL(origin).hostname;
+  const certificate = (name: string) => ({
+    cert: readFileSync(join(scratch, `${name}.crt`)),
+    key: readFileSync(join(scratch, `${name}.key`)),
+  });
+  const sha256 = (data: Buffer | string) => createHash("sha256").update(data);
+  const endpointCert = certificate("endpoint");
+  const parsed = new X509Certificate(endpointCert.cert);
+  const certHash = sha256(parsed.raw).digest("hex");
+  const endpointKeyHash = sha256(
+    parsed.publicKey.export({ type: "spki", format: "der" }),
+  ).digest("hex");
+  const account = randomUUID();
+  const administrator = randomUUID();
+  const participant = "Android OAuth fixture";
+
+  sql(`UPDATE secpal.installation SET identity_setup_required = false;
+    INSERT INTO secpal.installation_identity_continuity
+      SELECT id, '${origin}', (SELECT oid FROM pg_database WHERE datname = current_database()) FROM secpal.installation;
+    INSERT INTO secpal.identity_account (id, kind, activated_at)
+      VALUES ('${account}', 'user', now()), ('${administrator}', 'administrator', now());
+    INSERT INTO secpal.installation_identity_authority (installation_id, account_id)
+      SELECT id, '${administrator}' FROM secpal.installation;
+    INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT '${account}', id, '${participant}', 'active' FROM secpal.installation;`);
+  const serials = Array.from(
+    { length: 3 },
+    () => `'${randomBytes(16).toString("hex")}'`,
+  ).join(", ");
+  const endpoint =
+    sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120702,
+      decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
+      170000, 202611, 20261105, 20261105, ARRAY[${serials}],
+      now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
+    FROM secpal.live_installation_identity;`);
+  expect(endpoint).toMatch(/^[a-f0-9-]{36}$/);
+
+  // The fixture uses a real TLS handshake and an isolated Unix listener. Only
+  // the peer certificate from that handshake is forwarded over the socket.
+  const proxy = createServer(
+    {
+      ...certificate("identity"),
+      requestCert: true,
+      rejectUnauthorized: false,
+    },
+    (incoming, outgoing) => {
+      const headers = { ...incoming.headers };
+      delete headers["secpal-work-client-cert"];
+      const peer = (incoming.socket as TLSSocket).getPeerCertificate().raw;
+      if (peer) headers["secpal-work-client-cert"] = peer.toString("base64");
+      const upstream = httpRequest(
+        { socketPath, path: incoming.url, method: incoming.method, headers },
+        (response) => {
+          outgoing.writeHead(response.statusCode!, response.headers);
+          response.pipe(outgoing);
+        },
+      );
+      upstream.on("error", () => outgoing.writeHead(502).end());
+      incoming.pipe(upstream);
+    },
+  );
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const address = proxy.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing test proxy address");
+  const { port } = address;
+
+  const browser = await chromium.launch({
+    args: [
+      `--host-resolver-rules=MAP ${host} 127.0.0.1:${port}`,
+      "--no-proxy-server",
+    ],
+  });
+  try {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    const callback = `${origin}/work/android/callback`;
+    const newRequest = () => {
+      const verifier = randomBytes(32).toString("base64url");
+      const state = randomBytes(16).toString("base64url");
+      const hint = `oauth-log-probe-${randomUUID()}`;
+      const challenge = sha256(verifier).digest("base64url");
+      const query = new URLSearchParams({
+        client_id: "secpal-android",
+        redirect_uri: callback,
+        response_type: "code",
+        scope: "work.android",
+        state,
+        endpoint,
+        code_challenge_method: "S256",
+        code_challenge: challenge,
+        login_hint: hint,
+      });
+      return {
+        verifier,
+        state,
+        hint,
+        challenge,
+        url: `${origin}/work/oauth/authorize?${query}`,
+      };
+    };
+    const authorizeResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().isNavigationRequest() &&
+          new URL(response.url()).pathname === "/work/oauth/authorize",
+      );
+    const first = newRequest();
+    const signInRedirect = authorizeResponse();
+    await page.goto(first.url);
+    const signInResponse = await signInRedirect;
+    expect(signInResponse.status()).toBe(302);
+    const signIn = new URL(
+      (await signInResponse.headerValue("location"))!,
+      origin,
+    );
+    expect(signIn.pathname).toBe("/work/sign-in");
+    const forwarded = new URLSearchParams(signIn.searchParams.get("request")!);
+    expect(
+      forwarded.get("state") === first.state &&
+        forwarded.get("login_hint") === first.hint &&
+        forwarded.get("code_challenge") === first.challenge,
+    ).toBe(true);
+    await addVirtualKey(page);
+    await fixtureTenantKey(page, account, participant, "passkey");
+    await page
+      .getByRole("button", { name: "Sign in with a passkey", exact: true })
+      .click();
+    const continuation = page.getByRole("link", {
+      name: "Continue to SecPal WORK",
+    });
+    await expect(continuation).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("0");
+    const callbackRedirect = authorizeResponse();
+    await continuation.click();
+
+    const responseCode = async (
+      redirect: Awaited<ReturnType<typeof authorizeResponse>>,
+      state: string,
+    ) => {
+      expect(redirect.status()).toBe(302);
+      const location = new URL(
+        (await redirect.headerValue("location"))!,
+        origin,
+      );
+      expect(`${location.origin}${location.pathname}`).toBe(callback);
+      const landed = new URL(page.url());
+      expect(`${landed.origin}${landed.pathname}`).toBe(callback);
+      const code = landed.searchParams.get("code");
+      expect(
+        Boolean(code) &&
+          location.searchParams.get("code") === code &&
+          location.searchParams.get("state") === state &&
+          landed.searchParams.get("state") === state,
+      ).toBe(true);
+      return code!;
+    };
+    const code = await responseCode(await callbackRedirect, first.state);
+    const openApp = page.getByRole("link", { name: "Return to SecPal WORK" });
+    const intent = await openApp.getAttribute("href");
+    const expected = new URL(page.url());
+    const encoded = intent?.replace(/^intent:/, "https:").split("#Intent;")[0];
+    const actual = new URL(encoded!);
+    expect(actual.origin).toBe(expected.origin);
+    expect(actual.pathname).toBe(expected.pathname);
+    expect(
+      actual.searchParams.get("code") === code &&
+        actual.searchParams.get("state") === first.state,
+    ).toBe(true);
+    expect(
+      intent?.endsWith(
+        "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end",
+      ),
+    ).toBe(true);
+
+    // Desktop Chromium exercises the trusted gesture. Android dispatch is
+    // tested separately and still needs the two physical browsers.
+    await openApp.evaluate((element) => {
+      element.addEventListener(
+        "click",
+        (event) => {
+          event.preventDefault();
+          element.setAttribute("data-test-gesture", String(event.isTrusted));
+        },
+        { once: true },
+      );
+    });
+    await openApp.click();
+    await expect(openApp).toHaveAttribute("data-test-gesture", "true");
+
+    const waiting = newRequest();
+    const expiringRedirect = authorizeResponse();
+    await page.goto(waiting.url);
+    const expiredCode = await responseCode(
+      await expiringRedirect,
+      waiting.state,
+    );
+    const expires = performance.now() + 121_000;
+
+    const send = (
+      path: string,
+      key?: ReturnType<typeof certificate>,
+      form?: URLSearchParams,
+      token?: string,
+    ) =>
+      new Promise<{ status: number; accessToken?: string }>(
+        (resolve, reject) => {
+          const headers: Record<string, string> = { Host: host };
+          if (form)
+            headers["Content-Type"] = "application/x-www-form-urlencoded";
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const request = httpsRequest(
+            {
+              host: "127.0.0.1",
+              servername: host,
+              port,
+              path,
+              method: form ? "POST" : "GET",
+              headers,
+              rejectUnauthorized: false,
+              ...key,
+              agent: false,
+            },
+            (response) => {
+              const status = response.statusCode!;
+              let body = "";
+              response.setEncoding("utf8").on("data", (chunk: string) => {
+                body += chunk;
+              });
+              response.on("end", () =>
+                resolve({
+                  status,
+                  accessToken:
+                    status === 200 && form
+                      ? JSON.parse(body).access_token
+                      : undefined,
+                }),
+              );
+            },
+          );
+          request.on("error", reject);
+          request.end(form?.toString());
+        },
+      );
+    const form = (value: string, verifier: string, redirect = callback) =>
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: "secpal-android",
+        redirect_uri: redirect,
+        code: value,
+        code_verifier: verifier,
+      });
+    const exchange = (
+      key?: ReturnType<typeof certificate>,
+      body = form(code, first.verifier),
+    ) => send("/work/oauth/token", key, body);
+
+    expect((await exchange()).status).toBe(400);
+    expect((await exchange(certificate("wrong-endpoint"))).status).toBe(400);
+    expect(
+      (await exchange(endpointCert, form(code, waiting.verifier))).status,
+    ).toBe(400);
+    expect(
+      (
+        await exchange(
+          endpointCert,
+          form(code, first.verifier, "https://invalid.example/callback"),
+        )
+      ).status,
+    ).toBe(400);
+    const redeemed = await exchange(endpointCert);
+    expect(redeemed.status).toBe(200);
+    expect(Boolean(redeemed.accessToken)).toBe(true);
+    expect((await exchange(endpointCert)).status).toBe(400);
+    const nativeStatus = (key?: ReturnType<typeof certificate>) =>
+      send("/api/work/android/status", key, undefined, redeemed.accessToken);
+    expect((await nativeStatus(endpointCert)).status).toBe(200);
+    expect((await nativeStatus()).status).toBe(401);
+    expect((await nativeStatus(certificate("wrong-endpoint"))).status).toBe(
+      401,
+    );
+    expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("1");
+
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.max(0, expires - performance.now())),
+    );
+    expect(
+      (await exchange(endpointCert, form(expiredCode, waiting.verifier)))
+        .status,
+    ).toBe(400);
+    expect(sql("SELECT count(*) FROM secpal.work_oauth_code_use")).toBe("1");
+    // Wait for the console logger to drain the earlier token request entries.
+    const applicationLog = () =>
+      readFileSync(join(scratch, "server.log"), "utf8");
+    expect((await send("/health/ready")).status).toBe(204);
+    await expect
+      .poll(() =>
+        applicationLog().includes(
+          "Executed endpoint 'HTTP: GET /health/ready'",
+        ),
+      )
+      .toBe(true);
+    const log = applicationLog();
+    expect(
+      [
+        first.state,
+        first.hint,
+        first.challenge,
+        waiting.state,
+        waiting.hint,
+        waiting.challenge,
+        code,
+        expiredCode,
+        first.verifier,
+        waiting.verifier,
+        redeemed.accessToken!,
+      ].some((value) => log.includes(value)),
+      "OAuth redirect parameters, codes, PKCE verifiers and tokens must stay out of application logs",
+    ).toBe(false);
+  } finally {
+    await browser.close();
+    proxy.close();
+  }
 });
