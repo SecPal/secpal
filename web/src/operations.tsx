@@ -144,7 +144,7 @@ function PageControls({
 function Status({ active }: { active: boolean }) {
   const { t } = useTranslation();
   return (
-    <Badge variant="light" color={active ? "green" : "gray"}>
+    <Badge variant="default">
       {t(active ? "operationsActive" : "operationsInactive")}
     </Badge>
   );
@@ -786,7 +786,7 @@ function History({
               : t("personnelOpenEnded")}
           </Text>
           {entry.startsOn > today && (
-            <Badge variant="light">{t("personnelState_planned")}</Badge>
+            <Badge variant="default">{t("personnelState_planned")}</Badge>
           )}
         </Group>
       ))}
