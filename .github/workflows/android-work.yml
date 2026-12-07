@@ -26,23 +26,22 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - name: Restore Android qualification dependencies
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build qualification server and web assets
         run: |
-          if [[ -f src/SecPal/packages.work-qualification.lock.json ]]; then
-            dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
-          else
-            dotnet restore src/SecPal -p:SecPalAndroidWork=Qualification
-            piece=0
-            while IFS= read -r line; do
-              printf '::notice title=Qualification lockfile %04d::%s\n' "$((++piece))" "$line"
-            done < <(base64 -w 2048 src/SecPal/packages.work-qualification.lock.json)
-          fi
+          npm --prefix web ci --no-fund
+          npm --prefix web run build
+          dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
+          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -o artifacts/android-work-server
+          git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: android-work-nuget-lock
-          path: src/SecPal/packages.work-qualification.lock.json
-      - name: Build qualification server
-        run: dotnet build src/SecPal --no-restore -p:SecPalAndroidWork=Qualification
+          name: android-work-server
+          path: artifacts/android-work-server/
+          if-no-files-found: error
 
   work-android:
     runs-on: ubuntu-24.04
@@ -68,16 +67,29 @@ jobs:
           packages: ''
       - name: Install Android SDK platform
         run: |
-          if ! sdkmanager 'platforms;android-37' 'build-tools;37.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
+          if ! sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
             printf '::error title=Android SDK diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-sdk.log" | base64 -w0)"
             exit 1
           fi
       - name: Build unsigned application and instrumentation APK
-        run: work/android/gradlew -p work/android --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
+        run: |
+          if ! work/android/gradlew -p work/android --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
+            printf '::error title=Android build diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-app.log" | base64 -w0)"
+            exit 1
+          fi
+      - name: Record unsigned APK identity
+        run: |
+          cd work/android/app/build/outputs/apk/release
+          git rev-parse HEAD > source-revision.txt
+          sha256sum app-release-unsigned.apk > SHA256SUMS
+          printf '::notice title=Unsigned qualification APK SHA-256::%s\n' "$(cat SHA256SUMS)"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-work-unsigned
-          path: work/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: |
+            work/android/app/build/outputs/apk/release/app-release-unsigned.apk
+            work/android/app/build/outputs/apk/release/source-revision.txt
+            work/android/app/build/outputs/apk/release/SHA256SUMS
           if-no-files-found: error
 
   work-attestation-verifier:

@@ -3,15 +3,16 @@
 
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
 }
 
 android {
     namespace = 'io.secpal.work'
-    compileSdk = 37
+    compileSdk = 36
     defaultConfig {
         applicationId = 'io.secpal'
         minSdk = 35
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 2026120701
         versionName = 'Android WORK qualification'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
@@ -28,6 +29,8 @@ android {
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets'))
 }
+
+kotlin { jvmToolchain(21) }
 
 def copyWorkUi = tasks.register('copyWorkUi', Sync) {
     def webOutput = rootProject.file('../../web/dist-work')

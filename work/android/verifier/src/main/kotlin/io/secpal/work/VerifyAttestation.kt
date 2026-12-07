@@ -3,7 +3,7 @@
 
 package io.secpal.work
 
-import com.android.keyattestation.verifier.ChallengeMatcher
+import com.android.keyattestation.verifier.challengecheckers.ChallengeMatcher
 import com.android.keyattestation.verifier.GoogleTrustAnchors
 import com.android.keyattestation.verifier.KeyDescription
 import com.android.keyattestation.verifier.LogHook
