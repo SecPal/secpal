@@ -111,8 +111,8 @@ export const tenantTranslations = {
     tenantAssign: "Assign access",
     tenantScope: "Scope",
     tenantWide: "Entire tenant",
-    tenantStart: "Starts (optional, local time)",
-    tenantEnd: "Expires (optional, local time)",
+    tenantStart: "Starts (optional, UTC)",
+    tenantEnd: "Expires (optional, UTC)",
     tenantIntervalHelp:
       "Leave the start blank to start now. Leave the end blank for an assignment without a scheduled expiry.",
     tenantRevokeAssignment: "Revoke assignment",
@@ -263,8 +263,8 @@ export const tenantTranslations = {
     tenantAssign: "Zugriff zuweisen",
     tenantScope: "Geltungsbereich",
     tenantWide: "Gesamter Mandant",
-    tenantStart: "Gültig ab (optional, Ortszeit)",
-    tenantEnd: "Gültig bis (optional, Ortszeit)",
+    tenantStart: "Gültig ab (optional, UTC)",
+    tenantEnd: "Gültig bis (optional, UTC)",
     tenantIntervalHelp:
       "Ohne Startdatum gilt die Zuweisung sofort. Ohne Enddatum läuft sie nicht planmäßig ab.",
     tenantRevokeAssignment: "Zuweisung entziehen",

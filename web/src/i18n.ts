@@ -3,6 +3,7 @@
 
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { personnelTranslations } from "./personnel-translations";
 import { tenantTranslations } from "./tenant-translations";
 import { userIdentityTranslations } from "./user-identity-translations";
 
@@ -45,6 +46,7 @@ export const translations = i18n.init({
       translation: {
         ...userIdentityTranslations.en,
         ...tenantTranslations.en,
+        ...personnelTranslations.en,
         language: "Language",
         theme: "Appearance",
         system: "System",
@@ -164,6 +166,7 @@ export const translations = i18n.init({
       translation: {
         ...userIdentityTranslations.de,
         ...tenantTranslations.de,
+        ...personnelTranslations.de,
         language: "Sprache",
         theme: "Darstellung",
         system: "System",

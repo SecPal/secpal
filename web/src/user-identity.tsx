@@ -394,6 +394,9 @@ export function PersonalAccount() {
               {t("userIdentityReference", { id: account.data.accountId })}
             </Text>
           </Stack>
+          <Anchor component={Link} to="/account/employment">
+            {t("personnelMyEmployment")}
+          </Anchor>
           <Anchor component={Link} to="/account/tenants">
             {t("tenantPersonal")}
           </Anchor>
