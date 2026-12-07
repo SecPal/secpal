@@ -134,10 +134,17 @@ jobs:
           java-version: 21
       - name: Build upstream-backed verifier
         run: |
-          if ! work/android/build-verifier "$RUNNER_TEMP/work-attestation" > "$RUNNER_TEMP/work-verifier.log" 2>&1; then
-            printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-verifier.log" | base64 -w0)"
-            exit 1
-          fi
+          for attempt in 1 2; do
+            if work/android/build-verifier "$RUNNER_TEMP/work-attestation" > "$RUNNER_TEMP/work-verifier.log" 2>&1; then
+              exit 0
+            fi
+            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$RUNNER_TEMP/work-verifier.log"; then
+              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-verifier.log" | base64 -w0)"
+              exit 1
+            fi
+            echo 'The dependency repository rate-limited the download. Retrying once.'
+            sleep 30
+          done
       - name: Record verifier source revision
         run: git rev-parse HEAD > work/android/verifier/build/install/secpal-verify-android-attestation/source-revision.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
