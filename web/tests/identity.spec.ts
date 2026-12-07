@@ -5405,7 +5405,10 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     content: {
       title: "Gate stuck",
       notes: null,
-      answers: category === technical ? { affected: "Gate 2" } : {},
+      answers:
+        category.categoryId === technical.categoryId
+          ? { affected: "Gate 2" }
+          : {},
     },
     confidential: false,
     route: null,
@@ -5836,6 +5839,75 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     entryId: mobile.id,
     change: update("held", mobile.version).change,
   });
+  const briefing = current.templates.find(
+    (item) => item.form.label.original === "Gate briefing",
+  )!;
+  await post(
+    a.page,
+    aWork,
+    "retention",
+    { categoryId: briefing.categoryId, days: 1000 },
+    204,
+  );
+  await Promise.all(
+    Array.from({ length: 25 }, (_, index) =>
+      post<Schema["GuardReceipt"]>(
+        staff.page,
+        staffWork,
+        "entries",
+        {
+          ...record(briefing),
+          content: {
+            title: `Cursor fixture ${index}`,
+            notes: null,
+            answers: {},
+          },
+        },
+        201,
+      ),
+    ),
+  );
+  const pageOne = await post<Schema["GuardPage"]>(
+    staff.page,
+    staffWork,
+    "query",
+    {},
+  );
+  expect(pageOne.entries).toHaveLength(25);
+  expect(pageOne.next).toBeTruthy();
+  const pageTwo = await post<Schema["GuardPage"]>(
+    staff.page,
+    staffWork,
+    "query",
+    { cursor: pageOne.next },
+  );
+  const allVisible = [...pageOne.entries, ...pageTwo.entries].map(
+    (item) => item.id,
+  );
+  expect(new Set(allVisible).size).toBe(28);
+  expect(allVisible).not.toContain(secret.entryId);
+  expect(pageTwo.next).toBeNull();
+
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${staffMember}' ORDER BY s.expires_at DESC LIMIT 1`).split(
+      "|",
+    );
+  const checked = sql(`BEGIN; SET LOCAL ROLE secpal_runtime;
+    SET LOCAL secpal.session TO '${session}';
+    SET LOCAL secpal.process TO '${processId}';
+    SET LOCAL secpal.origin TO '${origin}';
+    SET LOCAL secpal.tenant TO '${tenant}';
+    SELECT count(*) FROM secpal.guard_entry;
+    SET LOCAL secpal.tenant TO '${randomUUID()}';
+    SELECT count(*) FROM secpal.guard_entry;
+    ROLLBACK;`);
+  expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
+    "28",
+    "0",
+  ]);
+
   const assignments = (await readOperations(a.page, `${aWork}/assignments`))
     .assignments as { id: string; membershipId: string; roleId: string }[];
   const receiver = assignments.find(

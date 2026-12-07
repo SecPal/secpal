@@ -51,7 +51,7 @@ export function GuardFeedback({
             ? "guardUnavailable"
             : writing
               ? "guardFailure"
-              : "workFailed";
+              : "guardLoadFailed";
     return (
       <Alert color="red" role="alert">
         {t(message)}
@@ -149,8 +149,7 @@ function TemplateEditor({
   }
   return (
     <Stack
-      component="form"
-      autoComplete="off"
+      renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
         onSave({
@@ -369,8 +368,7 @@ function BookManagement({
         {books.map((book) => (
           <Group
             key={`${book.id}:${book.name}`}
-            component="form"
-            autoComplete="off"
+            renderRoot={(props) => <form {...props} autoComplete="off" />}
             align="end"
             onSubmit={(event) => {
               event.preventDefault();
@@ -415,8 +413,7 @@ function BookManagement({
           </Group>
         ))}
         <Group
-          component="form"
-          autoComplete="off"
+          renderRoot={(props) => <form {...props} autoComplete="off" />}
           align="end"
           onSubmit={(event) => {
             event.preventDefault();
@@ -541,8 +538,7 @@ export function GuardSettings({
           {!company && guardCan(access, 38) && routes.data && (
             <Paper p="md" withBorder>
               <Stack
-                component="form"
-                autoComplete="off"
+                renderRoot={(props) => <form {...props} autoComplete="off" />}
                 key={routes.dataUpdatedAt}
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -585,8 +581,7 @@ export function GuardSettings({
           {guardCan(access, 37) && (
             <Paper withBorder p="md">
               <Stack
-                component="form"
-                autoComplete="off"
+                renderRoot={(props) => <form {...props} autoComplete="off" />}
                 onSubmit={(event) => {
                   event.preventDefault();
                   send(prefix + "retention", {

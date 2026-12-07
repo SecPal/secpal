@@ -69,6 +69,8 @@ export const guardTranslations = {
     guardRetry: "Retry the same submission",
     guardFailure:
       "Saving has not been confirmed. Check your connection and retry the same submission.",
+    guardLoadFailed:
+      "The logbook could not be loaded. Check your connection and try again.",
     guardConflict:
       "The details or access changed, or the request conflicts with an earlier submission. Review the current entry and try again.",
     guardInvalid: "Check the required fields, selections and time format.",
@@ -199,6 +201,8 @@ export const guardTranslations = {
     guardRetry: "Denselben Vorgang erneut senden",
     guardFailure:
       "Die Speicherung ist unbestätigt. Prüfe die Verbindung und sende denselben Vorgang erneut.",
+    guardLoadFailed:
+      "Das Wachbuch konnte nicht geladen werden. Prüfe die Verbindung und versuche es erneut.",
     guardConflict:
       "Angaben oder Rechte haben sich geändert oder der Vorgang steht im Konflikt mit einer früheren Übermittlung. Prüfe den aktuellen Eintrag.",
     guardInvalid: "Prüfe Pflichtfelder, Auswahlwerte und Zeitangaben.",

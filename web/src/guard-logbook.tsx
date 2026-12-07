@@ -365,8 +365,7 @@ function RecordEntry({
   if (!books.length) return <Alert>{t("guardNoSetup")}</Alert>;
   return (
     <Stack
-      component="form"
-      autoComplete="off"
+      renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
         const time = guardTime(occurred);
@@ -579,8 +578,7 @@ function EditEntry({
   const retry = retryable(write.error);
   return (
     <Stack
-      component="form"
-      autoComplete="off"
+      renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
         write.mutate({
@@ -827,8 +825,7 @@ function Chronology({
   return (
     <Stack>
       <Stack
-        component="form"
-        autoComplete="off"
+        renderRoot={(props) => <form {...props} autoComplete="off" />}
         onSubmit={(event) => {
           event.preventDefault();
           const fields = new FormData(
