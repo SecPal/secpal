@@ -82,10 +82,17 @@ jobs:
           fi
       - name: Build instrumentation and verify the merged release App Link
         run: |
-          if ! work/android/gradlew -p work/android --no-daemon :app:processReleaseMainManifest :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
-            printf '::error title=Android build diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-app.log" | base64 -w0)"
-            exit 1
-          fi
+          for attempt in 1 2; do
+            if work/android/gradlew -p work/android --no-daemon :app:processReleaseMainManifest :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
+              break
+            fi
+            if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$RUNNER_TEMP/work-app.log"; then
+              printf '::error title=Android build diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-app.log" | base64 -w0)"
+              exit 1
+            fi
+            echo 'The Android dependency lookup failed. Retrying once.'
+            sleep 30
+          done
           manifest=work/android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml
           python3 - "$manifest" <<'PYTHON'
           import sys
