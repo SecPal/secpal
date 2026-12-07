@@ -17,7 +17,14 @@ internal sealed record WorkApproval(Guid EndpointId, Guid MembershipId, string F
         && (installation ? ActorMembershipId == Guid.Empty && Action == "approved"
             : ActorMembershipId != Guid.Empty && Action is "approved" or "suspended" or "revoked");
 
-    internal static string Purpose(bool installation) => installation ? "bootstrap-work-endpoint" : "manage-work-endpoint";
+    internal bool IsInstallationRevocation => Action == "revoke-installation" && EndpointId != Guid.Empty
+        && ActorMembershipId == Guid.Empty && MembershipId == Guid.Empty
+        && Fingerprint is { Length: 64 } && Fingerprint.All(Uri.IsHexDigit);
+
+    internal string Purpose(bool installation) => IsInstallationRevocation ? "revoke-work-endpoint"
+        : installation ? "bootstrap-work-endpoint" : "manage-work-endpoint";
+
+    internal bool Allows(bool installation) => IsValid(installation) || (installation && IsInstallationRevocation);
 }
 internal sealed record WorkApprovalAssertion(WorkApproval Request, JsonElement Assertion);
 
@@ -49,7 +56,7 @@ internal static class WorkApprovalWeb
         group.MapPost("/options", async (HttpContext http, WorkApproval request, TenantHardware hardware,
             WorkEndpointStore endpoints, CancellationToken token) =>
         {
-            if (!request.IsValid(bootstrap) || ReadManagedSession(http) is not { } session)
+            if (!request.Allows(bootstrap) || ReadManagedSession(http) is not { } session)
             {
                 return TenantStore.Denied("work_endpoint");
             }
@@ -59,12 +66,12 @@ internal static class WorkApprovalWeb
                 return TenantStore.Denied("work_endpoint");
             }
 
-            return await hardware.BeginAuthorityAsync(session, WorkApproval.Purpose(bootstrap), request, bootstrap, token) is { } options
+            return await hardware.BeginAuthorityAsync(session, request.Purpose(bootstrap), request, bootstrap, token) is { } options
                 ? JsonOptions(options) : TenantStore.Denied("work_endpoint");
         }).Produces<JsonElement>().ExcludeFromDescription();
         group.MapPost("/verify", async (HttpContext http, WorkApprovalAssertion proof, TenantHardware hardware,
             TenantStore tenants, WorkEndpointStore endpoints, CancellationToken token) =>
-            proof.Request?.IsValid(bootstrap) == true && ReadManagedSession(http) is { } session
+            proof.Request?.Allows(bootstrap) == true && ReadManagedSession(http) is { } session
             && (proof.Request.Action != "approved" || await endpoints.FindAsync(proof.Request.EndpointId, token) is not null)
             && await hardware.ChangeEndpointApprovalAsync(session, proof.Request, bootstrap,
                 ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion), tenants, token)

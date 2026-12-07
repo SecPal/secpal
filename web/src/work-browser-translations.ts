@@ -13,6 +13,9 @@ export const workBrowserTranslations = {
     workActor: "Your selected membership reference",
     workFirst: "First endpoint in an organization",
     workRoutine: "Manage an endpoint for your organization",
+    workLost: "Revoke a lost endpoint across this installation",
+    workConfirmLost:
+      "I independently verified the endpoint and fingerprint. Revoke this key for every organization in this installation.",
     workMode: "Approval authority",
     workAction: "Change",
     workApprove: "Approve",
@@ -35,6 +38,9 @@ export const workBrowserTranslations = {
     workActor: "Deine ausgewählte Mitgliedschaftsreferenz",
     workFirst: "Erstes Gerät eines Unternehmens",
     workRoutine: "Gerät für dein Unternehmen verwalten",
+    workLost: "Verlorenes Gerät installationsweit widerrufen",
+    workConfirmLost:
+      "Ich habe das Gerät und seinen Fingerabdruck unabhängig geprüft. Diesen Schlüssel für alle Unternehmen dieser Installation widerrufen.",
     workMode: "Freigabeberechtigung",
     workAction: "Änderung",
     workApprove: "Freigeben",

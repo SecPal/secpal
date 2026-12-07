@@ -39,6 +39,9 @@ BEGIN
         endpoint, native_candidate.member, first_key, 'approved', true)
     THEN RAISE EXCEPTION 'Ordinary membership could bootstrap endpoint approval'; END IF;
 
+    IF secpal.revoke_work_endpoint(native_candidate.hash, native_candidate.process_id, native_candidate.origin, endpoint, first_key)
+    THEN RAISE EXCEPTION 'Ordinary membership could revoke an installation endpoint'; END IF;
+
     SELECT id INTO STRICT other_tenant FROM secpal.tenant WHERE id <> native_candidate.tenant_id;
     BEGIN
         INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
@@ -66,6 +69,11 @@ BEGIN
     IF secpal.work_endpoint_approved(native_candidate.hash, native_candidate.process_id, native_candidate.origin, endpoint, native_candidate.member)
         OR NOT secpal.work_endpoint_approved(native_candidate.hash, native_candidate.process_id, native_candidate.origin, second_endpoint, native_candidate.member)
     THEN RAISE EXCEPTION 'Revocation failed or affected an unrelated endpoint'; END IF;
+
+    UPDATE secpal.work_endpoint SET revoked_at = statement_timestamp(), revoked_by = native_candidate.account_id WHERE id = endpoint;
+    IF EXISTS (SELECT 1 FROM secpal.work_endpoint_by_id(native_candidate.origin, endpoint))
+        OR NOT EXISTS (SELECT 1 FROM secpal.work_endpoint_by_id(native_candidate.origin, second_endpoint))
+    THEN RAISE EXCEPTION 'Endpoint withdrawal failed or affected an unrelated key'; END IF;
 
     UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = native_candidate.member;
     IF secpal.work_endpoint_approved(native_candidate.hash, native_candidate.process_id, native_candidate.origin, second_endpoint, native_candidate.member)

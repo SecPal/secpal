@@ -12,8 +12,15 @@ internal sealed partial class TenantHardware
 {
     internal async Task<bool> ChangeEndpointApprovalAsync(ManagedSession session, WorkApproval request, bool installation,
         AuthenticatorAssertionRawResponse? assertion, TenantStore tenants, CancellationToken cancellationToken) =>
-        await CompleteAuthorityAsync(session, WorkApproval.Purpose(installation), request, installation, assertion, async connection =>
+        await CompleteAuthorityAsync(session, request.Purpose(installation), request, installation, assertion, async connection =>
         {
+            if (installation && request.IsInstallationRevocation)
+            {
+                await using var revoke = connection.Command("SELECT secpal.revoke_work_endpoint($1, $2, $3, $4, $5)",
+                    session.Hash, process.Id, settings.Origin, request.EndpointId, Convert.FromHexString(request.Fingerprint));
+                return await revoke.ExecuteScalarAsync(cancellationToken) is true ? request : null;
+            }
+
             if (!installation && !await tenants.CanManageWorkEndpointsAsync(connection, session, request.ActorMembershipId,
                     cancellationToken))
             {

@@ -77,7 +77,7 @@ internal static class WorkEndpointFixture
         Check(await store.ConsumeChallengeAsync(expired, CancellationToken.None) is null, "Expired enrollment challenge was accepted");
 
         // The SQL fixture creates historical endpoint records for the backup test.
-        await using var endpointCommand = connection.Command("SELECT id FROM secpal.work_endpoint ORDER BY id LIMIT 1");
+        await using var endpointCommand = connection.Command("SELECT id FROM secpal.work_endpoint WHERE revoked_at IS NULL ORDER BY id LIMIT 1");
         var endpoint = (Guid)(await endpointCommand.ExecuteScalarAsync())!;
         var sourceHash = RandomNumberGenerator.GetBytes(32);
         await using var sourceCommand = connection.Command("""

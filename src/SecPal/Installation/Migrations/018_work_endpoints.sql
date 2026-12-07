@@ -16,6 +16,9 @@ CREATE TABLE secpal.work_endpoint (
     attestation_serials text[] NOT NULL CHECK (cardinality(attestation_serials) BETWEEN 2 AND 8),
     attested_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     evidence_expires_at timestamptz NOT NULL CHECK (isfinite(evidence_expires_at) AND evidence_expires_at > attested_at),
+    revoked_at timestamptz,
+    revoked_by uuid REFERENCES secpal.identity_account (id),
+    CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
     UNIQUE (installation_id, id),
     UNIQUE (installation_id, public_key_hash),
     UNIQUE (installation_id, certificate_hash)
@@ -105,7 +108,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT e.* FROM secpal.work_endpoint e
     JOIN secpal.work_endpoint_live live ON live.endpoint_id = e.id
     JOIN secpal.live_installation_identity i ON i.id = e.installation_id
-    WHERE i.origin = site AND e.certificate_hash = cert_hash AND e.evidence_expires_at > statement_timestamp();
+    WHERE i.origin = site AND e.certificate_hash = cert_hash AND e.revoked_at IS NULL AND e.evidence_expires_at > statement_timestamp();
 $$;
 
 CREATE FUNCTION secpal.work_endpoint_tenants(session_key bytea, process uuid, site text, endpoint uuid)
@@ -119,7 +122,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (m.tenant_id, m.tenant_epoch)
     JOIN secpal.tenant_continuity continuity ON continuity.tenant_id = t.id
     LEFT JOIN secpal.work_endpoint_approval a ON (a.tenant_id, a.membership_id, a.endpoint_id) = (t.id, m.id, e.id)
-    WHERE i.origin = site AND e.id = endpoint AND e.evidence_expires_at > statement_timestamp()
+    WHERE i.origin = site AND e.id = endpoint AND e.revoked_at IS NULL AND e.evidence_expires_at > statement_timestamp()
         AND m.account_id = secpal.active_tenant_session(session_key, process, site) AND m.state = 'active'
     ORDER BY t.legal_name, m.id;
 $$;
@@ -151,7 +154,7 @@ BEGIN
     IF new_state = 'approved' AND (target.state <> 'active' OR NOT EXISTS (
         SELECT 1 FROM secpal.work_endpoint_live l JOIN secpal.work_endpoint e ON e.id = l.endpoint_id
         JOIN secpal.live_user_identity u ON u.account_id = target.account_id AND u.installation_id = e.installation_id
-        WHERE l.endpoint_id = endpoint AND e.evidence_expires_at > statement_timestamp() AND u.state = 'active'))
+        WHERE l.endpoint_id = endpoint AND e.revoked_at IS NULL AND e.evidence_expires_at > statement_timestamp() AND u.state = 'active'))
     THEN RETURN false; END IF;
 
     -- The caller holds the tenant transaction lock before evaluating scope or changing approval.
@@ -232,7 +235,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT e.* FROM secpal.work_endpoint e
     JOIN secpal.work_endpoint_live live ON live.endpoint_id = e.id
     JOIN secpal.live_installation_identity i ON i.id = e.installation_id
-    WHERE i.origin = site AND e.id = endpoint AND e.evidence_expires_at > statement_timestamp();
+    WHERE i.origin = site AND e.id = endpoint AND e.revoked_at IS NULL AND e.evidence_expires_at > statement_timestamp();
 $$;
 
 REVOKE ALL ON FUNCTION secpal.work_endpoint_by_id(text, uuid) FROM PUBLIC;
@@ -241,4 +244,22 @@ GRANT EXECUTE ON FUNCTION secpal.work_endpoint_by_id(text, uuid) TO secpal_runti
 ALTER TABLE secpal.tenant_hardware_challenge DROP CONSTRAINT tenant_hardware_challenge_purpose_check,
     ADD CHECK (purpose IN ('enroll-proof', 'register', 'prove', 'establish', 'approve-set', 'approve-replacement',
         'verify-replacement-survivor', 'request-tenant-recovery', 'approve-tenant-recovery',
-        'bootstrap-work-endpoint', 'manage-work-endpoint'));
+        'bootstrap-work-endpoint', 'manage-work-endpoint', 'revoke-work-endpoint'));
+
+-- Installation security authority can permanently withdraw the exact lost key
+-- across all tenants. This operation grants no tenant or business permissions.
+CREATE FUNCTION secpal.revoke_work_endpoint(session_key bytea, process uuid, site text, endpoint uuid, key_hash bytea)
+RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    WITH changed AS (
+        UPDATE secpal.work_endpoint e SET revoked_at = statement_timestamp(), revoked_by = a.account_id
+        FROM secpal.live_installation_identity i JOIN secpal.installation_identity_authority a ON a.installation_id = i.id
+        WHERE i.id = e.installation_id AND i.origin = site AND e.id = endpoint AND e.public_key_hash = key_hash
+            AND e.revoked_at IS NULL AND a.account_id = secpal.active_tenant_session(session_key, process, site)
+            AND secpal.has_tenant_hardware_proof(session_key, a.account_id, true)
+        RETURNING e.id
+    )
+    SELECT EXISTS (SELECT 1 FROM changed);
+$$;
+REVOKE ALL ON FUNCTION secpal.revoke_work_endpoint(bytea, uuid, text, uuid, bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION secpal.revoke_work_endpoint(bytea, uuid, text, uuid, bytea) TO secpal_runtime;

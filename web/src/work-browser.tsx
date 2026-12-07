@@ -55,14 +55,17 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function WorkBrowserApproval() {
   const { t } = useTranslation();
-  const [bootstrap, setBootstrap] = useState(true);
+  const [mode, setMode] = useState("first");
+  const bootstrap = mode === "first";
+  const lost = mode === "lost";
+  const installation = bootstrap || lost;
   const [endpointId, setEndpoint] = useState("");
   const [membershipId, setMembership] = useState("");
   const [actorMembershipId, setActor] = useState("");
   const [action, setAction] = useState("approved");
   const [confirmed, setConfirmed] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
-  const base = bootstrap
+  const base = installation
     ? "tenant-establishment/work-endpoints"
     : "tenants/work-endpoints";
   const exact = {
@@ -71,10 +74,10 @@ export function WorkBrowserApproval() {
   };
   const approval = {
     endpointId: exact.id,
-    membershipId: membershipId.trim(),
+    membershipId: lost ? emptyId : membershipId.trim(),
     fingerprint: exact.fingerprint,
-    actorMembershipId: bootstrap ? emptyId : actorMembershipId.trim(),
-    action: bootstrap ? "approved" : action,
+    actorMembershipId: installation ? emptyId : actorMembershipId.trim(),
+    action: installation ? (lost ? "revoke-installation" : "approved") : action,
   };
   const inspect = useMutation({
     mutationFn: async () => (await write(`${base}/evidence`, exact)).json(),
@@ -91,8 +94,10 @@ export function WorkBrowserApproval() {
   const fields = [
     { label: "workEnrollmentId", value: endpointId, set: setEndpoint },
     { label: "workFingerprint", value: fingerprint, set: setFingerprint },
-    { label: "workMember", value: membershipId, set: setMembership },
-    ...(bootstrap
+    ...(lost
+      ? []
+      : [{ label: "workMember", value: membershipId, set: setMembership }]),
+    ...(installation
       ? []
       : [{ label: "workActor", value: actorMembershipId, set: setActor }]),
   ];
@@ -102,13 +107,14 @@ export function WorkBrowserApproval() {
       <Title order={1}>{t("workApprovalTitle")}</Title>
       <NativeSelect
         label={t("workMode")}
-        value={bootstrap ? "first" : "routine"}
+        value={mode}
         data={[
           { value: "first", label: t("workFirst") },
           { value: "routine", label: t("workRoutine") },
+          { value: "lost", label: t("workLost") },
         ]}
         onChange={(event) => {
-          setBootstrap(event.currentTarget.value === "first");
+          setMode(event.currentTarget.value);
           setConfirmed(false);
           inspect.reset();
           change.reset();
@@ -128,7 +134,7 @@ export function WorkBrowserApproval() {
           }}
         />
       ))}
-      {!bootstrap && (
+      {!installation && (
         <NativeSelect
           label={t("workAction")}
           value={action}
@@ -158,7 +164,7 @@ export function WorkBrowserApproval() {
         <Code block>{JSON.stringify(inspect.data, null, 2)}</Code>
       )}
       <Checkbox
-        label={t("workConfirm")}
+        label={t(lost ? "workConfirmLost" : "workConfirm")}
         checked={confirmed}
         onChange={(event) => setConfirmed(event.currentTarget.checked)}
       />
