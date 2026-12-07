@@ -92,7 +92,32 @@ The existing Android endpoint policy pins an exact build number and signer. Exis
 3. Verify that only the designated Samsung Galaxy XCover7 is connected. Update the app with the locally signed APK. Clear only `io.secpal` test application state on that handset if its previous endpoint prevents reenrollment. Use the existing enrollment and named tenant approval with the existing security keys. Verify the fresh endpoint ID, certificate, build and signer against the accepted server evidence. Retain the prior approval and revocation evidence according to policy.
 4. Qualify new enrollment, denial before approval, the authorized site and workflow after approval, and fail-closed behavior after suspension or revocation. A factory reset requires a concrete device blocker. The personally owned handset is outside the test pool.
 
-Provision the optional `secpal_guard_retention` login through the database administrator before migration on a fresh instance, or grant it schema usage and execute on the specific purge function through the migration authority after provisioning an existing installation. Use a separate credential. Apply migration 020 through the established migration service. Explicitly approve the initial logbook role and named member through the protected operator path, then use ordinary scoped delegation for subsequent assignments. The chosen company delegate needs the standing role and assignment authorities together with exactly the logbook privileges that they may delegate. A recipient grant is a separate direct site assignment. Existing memberships retain their permissions. Run the initial admission or a reconciled recovery admission as `secpal_migration` under the same tenant advisory lock used by WORK. Use the agreed tenant UUID via a bound psql variable.
+Provision the optional `secpal_guard_retention` login through the database administrator before migration on a fresh instance, or grant it schema usage and execute on the specific purge function through the migration authority after provisioning an existing installation. Use a separate credential. Apply migration 020 through the established migration service. Explicitly approve the initial logbook role and named member through the protected operator path, then use ordinary scoped delegation for subsequent assignments. The chosen company delegate needs the standing role and assignment authorities together with exactly the logbook privileges that they may delegate. A recipient grant is a separate direct site assignment. Existing memberships retain their permissions. To introduce the first delegable guard role into the isolated synthetic tenant, the approved migration operator binds `tenant`, `member`, `role_name` and the explicitly approved `permission_mask` in psql. The mask includes the existing **Manage roles** and **Manage assignments** bits plus the exact rights the named member may delegate. Include **Read sites** for site-scoped delegation. A tenant-wide confidentiality bit alone cannot read addressed reports. Subsequent assignments use the existing WORK role and assignment endpoints.
+
+```sql
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended('secpal.tenant:' || encode(uuid_send(:'tenant'::uuid), 'hex'), 0));
+WITH approved_member AS (
+    SELECT t.id AS tenant_id, m.id AS membership_id, t.authority_epoch AS tenant_epoch, u.authority_epoch AS user_epoch
+    FROM secpal.tenant t
+    JOIN secpal.tenant_continuity live ON live.tenant_id = t.id
+    JOIN secpal.tenant_membership m ON m.tenant_id = t.id AND m.tenant_epoch = t.authority_epoch
+    JOIN secpal.live_user_identity u ON u.account_id = m.account_id
+    WHERE t.id = :'tenant'::uuid AND m.id = :'member'::uuid AND m.state = 'active' AND u.state = 'active'
+        AND secpal.has_standing_tenant_authority(t.id, m.id, t.authority_epoch, u.authority_epoch, 24)
+), role AS (
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+    SELECT tenant_id, :'role_name', :'permission_mask'::bigint FROM approved_member
+    RETURNING tenant_id, id
+)
+INSERT INTO secpal.tenant_assignment
+    (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+SELECT m.tenant_id, m.membership_id, r.id, m.tenant_id, m.user_epoch, m.tenant_epoch, statement_timestamp()
+FROM approved_member m JOIN role r USING (tenant_id);
+COMMIT;
+```
+
+Confirm exactly one assignment was inserted for the independently approved target before continuing. Run the initial admission or a reconciled recovery admission as `secpal_migration` under the same tenant advisory lock used by WORK. Use the agreed tenant UUID via a bound psql variable.
 
 ```sql
 BEGIN;
