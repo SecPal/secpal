@@ -1,0 +1,100 @@
+<!--
+SPDX-FileCopyrightText: NOASSERTION
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+
+# Guard logbook
+
+The online workflow belongs to WORK. The Android qualification build uses the existing certificate-bound transport and checks the live endpoint, membership, grants and site on each request. The ordinary reference artifact keeps WORK closed. The separate loopback integration build exercises the same logbook handlers through the existing synthetic browser authority.
+
+## Authority and visibility
+
+The guard permissions extend the existing tenant role mask at bits 24–38. Existing roles retain their exact permissions. Site access requires the existing **Read sites** permission. Writing an event has its own permission and requires an active site and book. Correcting or supplementing an entry checks current access, then uses the distinct own-entry or other-entry permission. Changes reference the last confirmed version. Competing changes based on that version produce a conflict. An error report adds evidence to the same entry. It leaves the operative content intact.
+
+Use the general book to initialize a site. Other books belong to the same site and have independent entries. The combined view filters the existing entries. Archiving a book closes it to new entries while preserving history and authorized changes. The current view uses the latest full content version. History identifies the authenticated author of each change, its reason and server receipt. The event timestamp includes the original numeric offset, so a repeated hour at the end of daylight saving time remains unambiguous. The site chronology orders by event instant and uses the entry UUID to break ties. Backdated events retain the position at which the server received them within their entry’s evidence stream.
+
+A confidential submission addresses exactly one named tenant membership. Each site can configure distinct primary and alternate memberships. A recipient must hold a live direct site grant that includes **Read sites** and **Read addressed confidential guard reports**. The submitter sees the eligible route and recipient and submits the recipient identity along with that choice. A changed or unavailable route leaves the operation unconfirmed. Assignment changes affect current eligibility. Changing the route affects future reports. The regular chronology always excludes confidential entries. The confidential inbox requires a direct eligible grant and matches the immutable recipient. This applies to history, search, keyset paging and proof export. Any linked matter uses the identical recipient boundary. A route manager gains access only if they independently meet that same recipient condition.
+
+## Independent evidence
+
+An entry has its own ordered evidence stream. This scope keeps sequence positions, sibling paths and checkpoint sizes local to one authorized entry. Each successful append records an event and creates an immutable new checkpoint in the same PostgreSQL transaction as the current projection and the request receipt. The existing per-tenant WORK lock serializes authorization and writes. The first event has position 1. Every subsequent event increments that entry’s position. A late submission creates a new position and leaves all earlier checkpoints intact.
+
+A client creates a fresh UUIDv7 for a submission and reuses it when retrying the same payload. The UUID time is admitted from 12 hours before to five minutes after the server’s intake time. This is a replay window for a request identifier. An event’s occurrence may be recorded retrospectively under a fresh request identifier. The server salts and hashes the effective request. A membership’s duplicate request with the same payload returns its original receipt and a different payload yields a conflict. The shortest retention policy is 24 hours from the latest receipt, so an expired and purged identifier cannot be replayed as a new event.
+
+### v1 bytes
+
+The format field is `secpal-guard-evidence-v1` and the algorithm field is `sha256-rfc9162`. Hashes, nonces and siblings in JSON exports use lowercase hexadecimal. All format strings here are literal ASCII. A terminating zero byte is written as `NUL`.
+
+The document is a fixed-length JSON array. Indices count from zero.
+
+| Indices | Values in order |
+| --- | --- |
+| 0–7 | Format, tenant UUID, site UUID, book UUID, entry UUID, event UUID, position as decimal string, event kind |
+| 8–14 | Authenticated account UUID, membership UUID, endpoint UUID or null, source marker, event time with offset, device-reported capture time or null, server receipt in UTC |
+| 15–19 | Category UUID, template version UUID, recipient membership UUID or null, matter root entry UUID or null, matter state or null |
+| 20–23 | Reason or null, structured content or null, capture form snapshot, client request UUID |
+
+UUID strings use lowercase hyphenated representation. The source markers are `android-work` and `synthetic-browser-work`. Time strings include six fractional digits. Occurrence and reported capture time use signed offsets. UTC server receipts end in `Z`. Decimal answers are strings with preserved precision. Unanswered fields are absent from the answers object. The three recorded ternary values are `yes`, `no` and `unknown`.
+
+The binary encoding uses one tag byte per value. Lengths and counts use unsigned 32-bit big-endian integers. Strings use strict UTF-8 without a BOM or Unicode normalization. Object keys sort by unsigned UTF-16 code units and are unique. Objects encode the tagged key then its value, in order. Array elements retain their order.
+
+| Tag | Encoding |
+| --- | --- |
+| `00` | null |
+| `01` | false |
+| `02` | true |
+| `03` | UTF-8 byte length, then UTF-8 bytes |
+| `04` | Element count, then the encoded elements |
+| `05` | Member count, then the encoded pairs |
+
+RFC 8785 represents JSON numbers using binary64 serialization. This format instead carries exact decimal answers, positions and timestamps as strings. SecPal uses the RFC 9162 §2.1 binary tree, with a 32-byte cryptographic nonce in each leaf input and separate domains. [RFC 8785](https://datatracker.ietf.org/doc/html/rfc8785#section-3.2.2.3) · [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162.html#section-2.1)
+
+- Leaf is SHA-256 over `00`, `SecPal guard evidence v1`, NUL, the 32-byte nonce, then the encoded document.
+- Internal node is SHA-256 over `01`, the left 32-byte child and the right 32-byte child. A subtree splits at the largest power of two strictly smaller than its size. An empty tree hashes empty bytes.
+- Checkpoint digest is SHA-256 over `SecPal guard checkpoint v1`, NUL, the 16-byte entry UUID in network order, the 64-bit big-endian leaf count, the 32-byte root and the 32-byte previous checkpoint digest. The first checkpoint’s predecessor is 32 zero bytes.
+- Inclusion siblings run from the leaf toward the selected checkpoint root. Their direction derives from the one-based document position and the checkpoint size. The package uses the current checkpoint and can open any selected retained version.
+
+Verify a package on another machine with Python 3 and the repository’s independent verifier. The expected digest must come from a trusted copy that predates the suspected modification.
+
+```sh
+scripts/verify-guard-evidence proof secpal-guard-evidence.json "$trusted_digest"
+```
+
+A matching proof establishes an opening under the supplied checkpoint. Independent operational assurance depends on retaining checkpoint references under separate custody. Until a reference is captured, an administrator with access to the primary database can recompute and fork a stream. An older valid digest only attests the earlier prefix. A verifier that wants rollback detection uses the latest independently known digest for the comparison scope. Neither authorship metadata nor hashes establish factual truth.
+
+An operator can capture the ordered evidence with the protected backup role and [snapshot query](../deploy/guard-evidence-snapshot.sql). Store only the independently verified manifest of opaque current checkpoint digests in the separate protected custody area. The full opening file has the same sensitivity as a backup and must be cleared or retained under that schedule. Capture from a trusted revision and database state. Preserve the latest authorized manifest and approved deletions with backup administration separate from the primary database. The reference checks exact presence of all captured entry heads, including confidential ones. It is an operations artifact for the authorized backup scope. Exports accessible to individual users contain only the authorized entry proof.
+
+```sh
+scripts/verify-guard-evidence capture guard-snapshot.json > guard-heads.json
+scripts/verify-guard-evidence snapshot restored-snapshot.json guard-heads.json
+```
+
+Future OpenTimestamps integration can asynchronously commit privacy-reviewed randomized aggregates of these roots. A local checkpoint is a local integrity result. External anchoring, calendar services and qualified electronic timestamps are outside this version.
+
+## Retention and recovery
+
+Set the default in the tenant or configure an explicit site or category rule. A combined site and category rule has priority. Otherwise distinct site and category durations require an explicit resolution. Without an effective rule, recording and deletion for the combination stay blocked. Evaluate current rules at deletion time. Whole entry streams expire at the latest server receipt plus the applicable duration in 24-hour days. A matter and its linked entries form a deletion cohort. Every member must be eligible. A reasoned hold stops expiry deletion for that cohort until an authorized release. Set and release actions create immutable history.
+
+The normal runtime can append evidence and update restricted projections. The backup role reads. The dedicated retention login can execute `secpal.guard_purge(tenant_id, maximum_cohorts)` and has no table access. Purge computes the hold and last receipt from immutable evidence, then deletes the target requests, projections, evidence and opening data in a single transaction. The batch limit is 1–1,000 cohorts. Exit on errors and capture returned checkpoint digests under separate custody for reconciliation. The protected job should write a durable receipt and reconcile the independent retained manifest before the next backup can become a restore candidate. If the receipt or manifest update is interrupted, keep the affected restore path closed until the deletion can be reconciled. Acknowledged deletion removes the digest from the active manifest. Keep the opaque deletion receipt only until all backups that could contain that evidence have expired or been remediated. Purge leaves other entry proofs and their trees untouched.
+
+There is no default legal duration. § 21 BewachV specifies particular records and supporting documents. Set durations and access policies for the actual processing under the controller’s documented basis and obligations. GDPR storage limitation, erasure and applicable restrictions inform the retention and backup schedule. [§ 21 BewachV](https://www.gesetze-im-internet.de/bewachv_2019/__21.html) · [GDPR Articles 5 and 17](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/)
+
+The existing logical backup excludes unlogged authority. The additional `guard_logbook_admission` gate also disappears on logical restore and crash recovery. The administrative workstation reconciles the isolated restore with the independently kept checkpoint manifest and deletion receipts. Compare the latest active set, confirm pending holds and purges, and use the [projection check](../deploy/guard-logbook-projection.sql) to detect discrepancies. Reconcile current user, tenant, employment, scope and endpoint authorities through their existing recovery procedures. Keep admission disabled when any necessary independent reference, current authority or deletion evidence is missing. Qualification in this slice covers logical PostgreSQL restore. Other recovery methods must establish the same authority loss and reconciliation properties before use.
+
+## Synthetic activation and Android handoff
+
+The assigned operator on 840G11 can continue with the existing Android preview once the current owner has verified the checkouts, active revision, backup and access to the JDK verifier. Keep the previously qualified build 2026120702 and current state available for fallback. Build 2026120703 from the exact reviewed commit with the checked-in Gradle wrapper, JDK 21, the pinned Android platform and the WORK web build. Verify the unsigned APK hash and source, sign locally with the isolated test key, then verify the signed APK and certificate fingerprint. Retain the package ID `io.secpal`. Keep the private key in local custody.
+
+The existing Android Endpoint policy pins an exact build number and signer. Existing attestations for 2026120702 retain their historical evidence. They cannot qualify 2026120703. Use the existing synthetic identities and authenticators. Before changing the active policy, establish the supported fresh enrollment and approval for the new build on the XCover7, preserving the old endpoint history. Verify client certificate transport, signer and build compatibility, status and scoped operative access. Keep the personally owned handset out of this qualification.
+
+Provision the optional `secpal_guard_retention` login through the database administrator before migration on a fresh instance, or grant it schema usage and execute on the specific purge function through the migration authority after provisioning an existing installation. Use a separate credential. Apply migration 020 through the established migration service. Explicitly approve the initial logbook role and named member through the protected operator path, then use ordinary scoped delegation for subsequent assignments. The chosen company delegate needs the standing role and assignment authorities together with exactly the logbook privileges that they may delegate. A recipient grant is a separate direct site assignment. Existing memberships retain their permissions. Run the initial admission or a reconciled recovery admission as `secpal_migration` under the same tenant advisory lock used by WORK. Use the agreed tenant UUID via a bound psql variable.
+
+```sql
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended('secpal.tenant:' || encode(uuid_send(:'tenant'::uuid), 'hex'), 0));
+INSERT INTO secpal.guard_logbook_admission (tenant_id)
+SELECT tenant_id FROM secpal.tenant_continuity WHERE tenant_id = :'tenant'::uuid;
+COMMIT;
+```
+
+Exercise the mobile sequence with synthetic data, including an alternate report hidden from its primary recipient, body and proof checks, interruption with a retry, and current endpoint revocation. Record the signed APK digest, server revision, route, actual actor and site outcomes, and each denied case. Use the existing reference release workflow after independent review and protected integration. Leave productive WORK closed.

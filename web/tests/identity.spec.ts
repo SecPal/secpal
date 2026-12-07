@@ -24,6 +24,9 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { requestId } from "../src/guard-client";
+import type { components } from "../src/api.schema";
+
 const origin = process.env.SECPAL_TEST_URL!;
 const app = process.env.SECPAL_TEST_APP!;
 const fixture = process.env.SECPAL_TEST_FIXTURE_DLL!;
@@ -1770,13 +1773,16 @@ async function tenantPost(
   request: APIRequestContext,
   path: string,
   data?: unknown,
-  status = 204,
+  status: number | number[] = 204,
 ) {
   const response = await request.post(path, {
     headers: { Origin: origin, "X-CSRF-Token": await csrf(request) },
     data,
   });
-  expect(response.status(), `${path}: ${await response.text()}`).toBe(status);
+  expect(
+    Array.isArray(status) ? status : [status],
+    `${path}: ${await response.text()}`,
+  ).toContain(response.status());
   return response;
 }
 
@@ -4452,7 +4458,18 @@ test("assignment administration and immediate establishment access withdrawal re
     sql(businessDate);
   }
 
-  for (const entry of [a, b, staff]) await entry.context.close();
+  for (const [file, { device, context }] of [
+    ["tenant-operations-A-keys", a],
+    ["tenant-operations-B-keys", b],
+    ["tenant-Tenant A only-key", staff],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential(file, credentials);
+    await context.close();
+  }
 });
 
 test("production WORK rejects caller qualification even with an authorized membership", async ({
@@ -4842,7 +4859,7 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
   ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
-      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120702,
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120703,
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
       170000, 202611, 20261105, 20261105, ARRAY[${serials}],
       now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
@@ -5014,14 +5031,18 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     const send = (
       path: string,
       key?: ReturnType<typeof certificate>,
-      form?: URLSearchParams,
+      form?: URLSearchParams | Record<string, unknown>,
       token?: string,
+      method = form ? "POST" : "GET",
     ) =>
-      new Promise<{ status: number; accessToken?: string }>(
+      new Promise<{ status: number; accessToken?: string; body: string }>(
         (resolve, reject) => {
           const headers: Record<string, string> = { Host: host };
           if (form)
-            headers["Content-Type"] = "application/x-www-form-urlencoded";
+            headers["Content-Type"] =
+              form instanceof URLSearchParams
+                ? "application/x-www-form-urlencoded"
+                : "application/json";
           if (token) headers.Authorization = `Bearer ${token}`;
           const request = httpsRequest(
             {
@@ -5029,7 +5050,7 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
               servername: host,
               port,
               path,
-              method: form ? "POST" : "GET",
+              method,
               headers,
               rejectUnauthorized: false,
               ...key,
@@ -5044,8 +5065,9 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
               response.on("end", () =>
                 resolve({
                   status,
+                  body,
                   accessToken:
-                    status === 200 && form
+                    status === 200 && form instanceof URLSearchParams
                       ? JSON.parse(body).access_token
                       : undefined,
                 }),
@@ -5053,7 +5075,13 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
             },
           );
           request.on("error", reject);
-          request.end(form?.toString());
+          request.end(
+            form instanceof URLSearchParams
+              ? form.toString()
+              : form
+                ? JSON.stringify(form)
+                : undefined,
+          );
         },
       );
     const form = (value: string, verifier: string, redirect = callback) =>
@@ -5095,6 +5123,88 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     );
     expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("1");
 
+    const tenant = randomUUID();
+    const member = randomUUID();
+    const customer = randomUUID();
+    const site = randomUUID();
+    const role = randomUUID();
+    sql(`INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
+      SELECT '${tenant}', id, 'Synthetic Android', 'GmbH', 'Test 1', '12345', 'Berlin', 'DE' FROM secpal.installation;
+      INSERT INTO secpal.tenant_continuity VALUES ('${tenant}');
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_membership (installation_id, tenant_id, id, account_id, tenant_epoch)
+      SELECT installation_id, id, '${member}', '${account}', authority_epoch FROM secpal.tenant WHERE id = '${tenant}';
+      INSERT INTO secpal.customer (tenant_id, id, reference, legal_name, street, postal_code, city, country)
+      VALUES ('${tenant}', '${customer}', 'C', 'Synthetic client', 'Test 1', '12345', 'Berlin', 'DE');
+      INSERT INTO secpal.customer_site (tenant_id, id, customer_id, reference, name, street, postal_code, city, country)
+      VALUES ('${tenant}', '${site}', '${customer}', 'S', 'Synthetic gate', 'Test 1', '12345', 'Berlin', 'DE');
+      INSERT INTO secpal.tenant_role (tenant_id, id, name, permissions) VALUES ('${tenant}', '${role}', 'Synthetic logbook', 549755813887);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+      SELECT t.id, '${member}', '${role}', t.id, u.authority_epoch, t.authority_epoch, now()
+      FROM secpal.tenant t CROSS JOIN secpal.user_identity u WHERE t.id = '${tenant}' AND u.account_id = '${account}';
+      INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+      SELECT installation_id, id, '${member}', '${endpoint}', 'approved', '${administrator}' FROM secpal.tenant WHERE id = '${tenant}';`);
+    const scope = `/api/work/android/tenants/${member}`;
+    const guard = `${scope}/sites/${site}/guard-log`;
+    const work = (
+      path: string,
+      value?: Record<string, unknown>,
+      method?: string,
+    ) => send(path, endpointCert, value, redeemed.accessToken, method);
+    expect(
+      (await send(`${guard}/setup`, undefined, undefined, redeemed.accessToken))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await send(
+          `${guard}/setup`,
+          certificate("wrong-endpoint"),
+          undefined,
+          redeemed.accessToken,
+        )
+      ).status,
+    ).toBe(401);
+    expect((await work(`${scope}/select`, undefined, "POST")).status).toBe(204);
+    expect((await work(`${guard}/books`, { name: null })).status).toBe(204);
+    expect(
+      (
+        await work(`${scope}/guard-log/retention`, {
+          categoryId: null,
+          days: 30,
+        })
+      ).status,
+    ).toBe(204);
+    const setup = JSON.parse(
+      (await work(`${guard}/setup`)).body,
+    ) as components["schemas"]["GuardSetup"];
+    const category = setup.templates.find(
+      (item) => item.form.label.en === "Information",
+    )!;
+    const event = {
+      requestId: requestId(),
+      bookId: setup.books[0]?.id,
+      categoryId: category.categoryId,
+      templateVersion: category.version,
+      occurredAt: "2026-12-01T04:05:06.123456Z",
+      content: { title: "Android synthetic operation", answers: {} },
+      confidential: false,
+    };
+    const accepted = await work(`${guard}/entries`, event);
+    expect(accepted.status).toBe(201);
+    const entryId = JSON.parse(accepted.body).entryId;
+    expect(
+      sql(
+        `SELECT (document->>10) || '|' || (document->>11) FROM secpal.guard_evidence WHERE entry_id = '${entryId}'`,
+      ),
+    ).toBe(`${endpoint}|android-work`);
+    sql(
+      `UPDATE secpal.work_endpoint_approval SET state = 'revoked' WHERE membership_id = '${member}'`,
+    );
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(403);
+    expect((await work(`${guard}/entries`, event)).status).toBe(403);
+
     await new Promise<void>((resolve) =>
       setTimeout(resolve, Math.max(0, expires - performance.now())),
     );
@@ -5135,4 +5245,616 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     await browser.close();
     proxy.close();
   }
+});
+
+test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  type Schema = components["schemas"];
+  const company = "Elbe Security GmbH";
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const alternate = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const primary = await signedInOperationsFixture(browser, "tenant-Dual-key");
+  const staff = await signedInOperationsFixture(
+    browser,
+    "tenant-Tenant A only-key",
+    true,
+  );
+  const aWork = await selectOperationsTenant(a.page, company);
+  const primaryWork = await selectOperationsTenant(primary.page, company);
+  const alternateWork = await selectOperationsTenant(alternate.page, company);
+  const staffWork = await selectOperationsTenant(staff.page, company);
+  const aMember = aWork.split("/").at(-1)!;
+  const primaryMember = primaryWork.split("/").at(-1)!;
+  const alternateMember = alternateWork.split("/").at(-1)!;
+  const staffMember = staffWork.split("/").at(-1)!;
+  const sites = (await readOperations(a.page, `${aWork}/sites`)).sites as {
+    id: string;
+    name: string;
+  }[];
+  const site = sites.find((item) => item.name === "Same-day access review")!.id;
+  const other = sites.find(
+    (item) => item.name !== "Same-day access review",
+  )!.id;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const root = (work: string, selected = site) =>
+    `${work}/sites/${selected}/guard-log`;
+  const post = <T>(
+    page: Page,
+    work: string,
+    path: string,
+    body: unknown,
+    status = 200,
+  ) =>
+    tenantPost(page.request, `${root(work)}/${path}`, body, status).then(
+      async (response) =>
+        status === 200 || status === 201
+          ? ((await response.json()) as T)
+          : (undefined as T),
+    );
+
+  expect((await a.page.request.get(`${root(aWork)}/setup`)).status()).toBe(404);
+  sql(`SET ROLE secpal_migration;
+    INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES ('${tenant}', 'Synthetic logbook administrator', 549755813887)
+      RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    SELECT t.id, m.id, role.id, t.id, u.authority_epoch, t.authority_epoch, statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id = m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id = m.account_id CROSS JOIN role WHERE m.id = '${aMember}'`);
+  await proveOperationsHardware(a.page);
+  const siteRead = 262144;
+  const ordinary =
+    siteRead +
+    2 ** 24 +
+    2 ** 25 +
+    2 ** 26 +
+    2 ** 29 +
+    2 ** 30 +
+    2 ** 31 +
+    2 ** 35;
+  const recipient = siteRead + 2 ** 24 + 2 ** 32 + 2 ** 35 + 2 ** 36;
+  for (const [name, permissions] of [
+    ["Guard worker", ordinary],
+    ["Confidential guard recipient", recipient],
+  ]) {
+    await tenantPost(a.page.request, `${aWork}/roles`, { name, permissions });
+  }
+  const roles = (await readOperations(a.page, `${aWork}/roles`)) as {
+    id: string;
+    name: string;
+  }[];
+  const workerRole = roles.find((item) => item.name === "Guard worker")!.id;
+  const receiverRole = roles.find(
+    (item) => item.name === "Confidential guard recipient",
+  )!.id;
+  for (const [membershipId, roleId] of [
+    [staffMember, workerRole],
+    [primaryMember, receiverRole],
+    [alternateMember, receiverRole],
+  ]) {
+    await tenantPost(a.page.request, `${aWork}/assignments`, {
+      membershipId,
+      roleId,
+      siteId: site,
+    });
+  }
+  expect(
+    (await staff.page.request.get(`${root(staffWork, other)}/setup`)).status(),
+  ).toBe(404);
+  await post(a.page, aWork, "books", { name: null }, 204);
+  await post(a.page, aWork, "books", { name: "Gate control" }, 204);
+  await post(
+    a.page,
+    aWork,
+    "routes",
+    { primary: primaryMember, alternate: alternateMember },
+    204,
+  );
+  await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
+    categoryId: null,
+    days: 30,
+  });
+  const setup = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/setup`,
+  )) as Schema["GuardSetup"];
+  const first = setup.books.find((item) => item.general)!.id;
+  const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  const technical = setup.templates.find(
+    (item) => item.form.label.en === "Technical fault",
+  )!;
+  const infoCategory = setup.templates.find(
+    (item) => item.form.label.en === "Information",
+  )!;
+  const labels = (original: string, de?: string) => ({ original, de });
+  const additional = {
+    key: "fault_kind",
+    kind: "single",
+    required: false,
+    label: labels("Fault type", "Störungsart"),
+    choices: [{ key: "sensor", label: labels("Sensor") }],
+  };
+
+  const record = (
+    category = technical,
+    bookId = first,
+  ): Schema["GuardRecord"] => ({
+    requestId: requestId(),
+    bookId,
+    categoryId: category.categoryId,
+    templateVersion: category.version,
+    occurredAt: "2026-10-25T02:25:00+02:00",
+    capturedAt: "2026-12-01T04:05:06.123456Z",
+    content: {
+      title: "Gate stuck",
+      notes: null,
+      answers: category === technical ? { affected: "Gate 2" } : {},
+    },
+    confidential: false,
+    route: null,
+    expectedRecipient: null,
+    openMatter: false,
+    matterId: null,
+  });
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...record(), content: { title: "Missing field", answers: {} } },
+    400,
+  );
+  const input = { ...record(), openMatter: true };
+  const races = await Promise.all([
+    tenantPost(
+      staff.page.request,
+      `${root(staffWork)}/entries`,
+      input,
+      [200, 201],
+    ),
+    tenantPost(
+      staff.page.request,
+      `${root(staffWork)}/entries`,
+      input,
+      [200, 201],
+    ),
+  ]);
+  const receipts = await Promise.all(races.map((item) => item.json()));
+  expect(receipts[0]).toEqual(receipts[1]);
+  const receipt = receipts[0] as Schema["GuardReceipt"];
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...input, occurredAt: "2026-10-25T02:25:00+01:00" },
+    409,
+  );
+
+  await post(
+    a.page,
+    aWork,
+    "templates",
+    {
+      categoryId: technical.categoryId,
+      previousVersion: technical.version,
+      enabled: true,
+      confidentialDefault: false,
+      form: {
+        ...technical.form,
+        fields: [...technical.form.fields, additional],
+      },
+    },
+    201,
+  );
+  await post(staff.page, staffWork, "entries", record(), 409);
+  await post(
+    a.page,
+    aWork,
+    "templates",
+    {
+      categoryId: null,
+      previousVersion: null,
+      enabled: true,
+      confidentialDefault: false,
+      form: { label: labels("Gate briefing"), fields: [] },
+    },
+    201,
+  );
+  const current = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/setup`,
+  )) as Schema["GuardSetup"];
+  expect(
+    current.templates.some(
+      (item) =>
+        item.siteId === site && item.form.label.original === "Gate briefing",
+    ),
+  ).toBe(true);
+  const revised = current.templates.find(
+    (item) => item.categoryId === technical.categoryId,
+  )!;
+  expect(revised.version).not.toBe(technical.version);
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    {
+      ...record(revised),
+      content: {
+        title: "Invalid selection",
+        answers: { affected: "Gate 2", fault_kind: "invalid" },
+      },
+    },
+    400,
+  );
+
+  const update = (
+    kind: string,
+    expectedVersion: string,
+    extra?: Partial<Schema["GuardChange"]>,
+  ): Schema["GuardChangeTarget"] => ({
+    entryId: receipt.entryId,
+    change: {
+      requestId: requestId(),
+      expectedVersion,
+      kind,
+      reason: "Synthetic evidence",
+      occurredAt: null,
+      content: null,
+      ...extra,
+    },
+  });
+  const correction = update("corrected", receipt.version, {
+    content: {
+      title: "Gate jammed",
+      notes: null,
+      answers: { affected: "Gate 2" },
+    },
+  });
+  await post(primary.page, primaryWork, "change", correction, 404);
+  const corrected = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "change",
+    correction,
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    update("supplemented", receipt.version, { content: input.content }),
+    409,
+  );
+  const supplemented = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "change",
+    update("supplemented", corrected.version, {
+      content: {
+        title: "Gate jammed",
+        notes: "Follow-up detail",
+        answers: { persists: "unknown" },
+      },
+    }),
+  );
+  const followup = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "entries",
+    {
+      ...record(infoCategory, second),
+      occurredAt: "2026-10-25T02:25:00+01:00",
+      matterId: receipt.entryId,
+      content: {
+        title: "Alternate entrance checked",
+        notes: "Use gate 1",
+        answers: {},
+      },
+    },
+    201,
+  );
+  const closed = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "change",
+    update("closed", supplemented.version),
+  );
+  expect(
+    (
+      await post<Schema["GuardPage"]>(staff.page, staffWork, "query", {
+        openMatters: true,
+      })
+    ).entries,
+  ).toEqual([]);
+  const reopened = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "change",
+    update("reopened", closed.version),
+  );
+  expect(
+    (
+      await post<Schema["GuardPage"]>(staff.page, staffWork, "query", {
+        matterId: receipt.entryId,
+      })
+    ).entries.map((item) => item.id),
+  ).toEqual([followup.entryId, receipt.entryId]);
+  await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "change",
+    {
+      entryId: followup.entryId,
+      change: { ...update("flagged", followup.version).change },
+    },
+    404,
+  );
+  const flagged = await post<Schema["GuardReceipt"]>(
+    a.page,
+    aWork,
+    "change",
+    update("flagged", reopened.version),
+  );
+  const held = await post<Schema["GuardReceipt"]>(
+    a.page,
+    aWork,
+    "change",
+    update("held", flagged.version),
+  );
+
+  const routeDirectory = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/routes`,
+  )) as Schema["GuardRouteDirectory"];
+  expect(routeDirectory.routes.map((item) => item.membershipId)).toEqual([
+    primaryMember,
+    alternateMember,
+  ]);
+  const confidential = {
+    ...record(infoCategory),
+    confidential: true,
+    route: "alternate",
+    expectedRecipient: alternateMember,
+    content: { title: "Synthetic protected report", notes: null, answers: {} },
+  };
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...confidential, expectedRecipient: primaryMember },
+    409,
+  );
+  const secret = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "entries",
+    confidential,
+    201,
+  );
+  await post(
+    primary.page,
+    primaryWork,
+    "history",
+    { entryId: secret.entryId },
+    404,
+  );
+  await post(a.page, aWork, "history", { entryId: secret.entryId }, 404);
+  await post(
+    primary.page,
+    primaryWork,
+    "proof",
+    { entryId: secret.entryId },
+    404,
+  );
+  const primaryInbox = await post<Schema["GuardPage"]>(
+    primary.page,
+    primaryWork,
+    "query",
+    { confidential: true },
+  );
+  expect(primaryInbox).toEqual({ entries: [], next: null });
+  const privateHistory = await post<Schema["GuardHistoryPage"]>(
+    alternate.page,
+    alternateWork,
+    "history",
+    { entryId: secret.entryId },
+  );
+  expect(privateHistory.changes[0]?.content?.title).toBe(
+    "Synthetic protected report",
+  );
+  const general = await post<Schema["GuardPage"]>(
+    alternate.page,
+    alternateWork,
+    "query",
+    {},
+  );
+  expect(general.entries.map((item) => item.id)).toEqual([
+    followup.entryId,
+    receipt.entryId,
+  ]);
+  expect(
+    (
+      await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+        search: "protected",
+      })
+    ).entries,
+  ).toEqual([]);
+  expect(
+    (
+      await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+        bookId: second,
+      })
+    ).entries.map((item) => item.id),
+  ).toEqual([followup.entryId]);
+
+  const historical = await post<Schema["GuardHistoryPage"]>(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: receipt.entryId },
+  );
+  expect(historical.changes[0]?.content?.answers).toEqual({
+    affected: "Gate 2",
+  });
+  expect(historical.changes[1]?.content?.answers).toEqual({
+    affected: "Gate 2",
+  });
+  expect(historical.changes[2]?.content?.answers).toEqual({
+    affected: "Gate 2",
+    persists: "unknown",
+  });
+  expect(historical.changes.map((item) => item.kind)).toEqual([
+    "recorded",
+    "corrected",
+    "supplemented",
+    "closed",
+    "reopened",
+    "flagged",
+    "held",
+  ]);
+  const proof = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  expect(proof.checkpoint.position).toBe("7");
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-proof.json"),
+    JSON.stringify(proof),
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-proof-head"),
+    proof.checkpoint.digest + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-tenant"),
+    tenant + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-held"),
+    receipt.entryId + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge"),
+    secret.entryId + "\n",
+  );
+  await post<Schema["GuardReceipt"]>(a.page, aWork, "change", {
+    entryId: followup.entryId,
+    change: update("cancelled", followup.version).change,
+  });
+  expect(
+    (
+      await post<Schema["GuardPage"]>(a.page, aWork, "query", { changed: true })
+    ).entries.map((item) => item.change),
+  ).toEqual(["cancelled", "held"]);
+
+  await staff.page.goto(`/work/${staffMember}`);
+  await staff.page.getByRole("tab", { name: "Wachbuch", exact: true }).click();
+  await staff.page.getByLabel("Objekt", { exact: true }).selectOption(site);
+  await staff.page.getByRole("tab", { name: "Ereignis erfassen" }).click();
+  await staff.page
+    .getByLabel("Ereigniskategorie")
+    .selectOption(technical.categoryId);
+  await staff.page
+    .getByRole("button", { name: "Aktuelle Zeit übernehmen" })
+    .click();
+  await staff.page.getByLabel("Kurzbeschreibung").fill("Mobile Teststörung");
+  await staff.page
+    .getByLabel("Betroffene Anlage oder Bereich")
+    .fill("Anlage 7");
+  await staff.page.getByLabel("Besteht die Störung fort?").selectOption("no");
+  await staff.page
+    .getByText("Für das Objektwachbuch berechtigte Kollegen", { exact: true })
+    .click();
+  const endpoint = `**${root(staffWork)}/entries`;
+  await staff.page.route(endpoint, (route) => route.abort());
+  await staff.page
+    .getByRole("button", { name: "Speichern", exact: true })
+    .click();
+  await expect(
+    staff.page.getByText(/Speicherung ist unbestätigt/),
+  ).toBeVisible();
+  await expect(
+    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
+  ).toHaveCount(0);
+  await staff.page.unroute(endpoint);
+  await staff.page
+    .getByRole("button", { name: "Denselben Vorgang erneut senden" })
+    .click();
+  await expect(
+    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
+  ).toBeVisible();
+  await staff.page.getByRole("tab", { name: "Chronologie" }).click();
+  await expect(
+    staff.page.getByRole("heading", { name: "Mobile Teststörung" }),
+  ).toBeVisible();
+  await expect(
+    staff.page.getByText(/Besteht die Störung fort\?.*Nein/),
+  ).toBeVisible();
+
+  await post(a.page, aWork, "retention", { categoryId: null, days: 20 }, 204);
+  await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
+    categoryId: technical.categoryId,
+    days: 40,
+  });
+  await post(staff.page, staffWork, "entries", record(revised), 409);
+  await post(
+    a.page,
+    aWork,
+    "retention",
+    { categoryId: technical.categoryId, days: 25 },
+    204,
+  );
+  const released = await post<Schema["GuardReceipt"]>(
+    a.page,
+    aWork,
+    "change",
+    update("released", held.version),
+  );
+  await post(a.page, aWork, "change", update("held", released.version));
+  const mobile = (
+    await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+      search: "Mobile Teststörung",
+    })
+  ).entries[0]!;
+  await post(a.page, aWork, "change", {
+    entryId: mobile.id,
+    change: update("held", mobile.version).change,
+  });
+  const assignments = (await readOperations(a.page, `${aWork}/assignments`))
+    .assignments as { id: string; membershipId: string; roleId: string }[];
+  const receiver = assignments.find(
+    (item) =>
+      item.membershipId === alternateMember && item.roleId === receiverRole,
+  )!;
+  await tenantPost(
+    a.page.request,
+    `${aWork}/assignments/${receiver.id}/revoke`,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "history",
+    { entryId: secret.entryId },
+    404,
+  );
+  await expect(a.context.close()).resolves.toBeUndefined();
+  await alternate.context.close();
+  await primary.context.close();
+  await staff.context.close();
 });

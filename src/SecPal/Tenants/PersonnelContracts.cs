@@ -12,7 +12,7 @@ internal sealed record EstablishmentInput(string Name, string? Location)
         && PersonnelInput.Optional(Location, 120, out var location) ? new EstablishmentInput(name, location) : null;
 }
 
-internal sealed record PersonnelScope(Guid Id, string Name, int Permissions);
+internal sealed record PersonnelScope(Guid Id, string Name, long Permissions);
 internal sealed record EmployeeInput(string Reference, string GivenName, string FamilyName, string? Email, string? Phone)
 {
     internal EmployeeInput? Normalize() => TenantProfile.Label(Reference, 40) is { } reference
@@ -29,7 +29,7 @@ internal sealed record EmployeeSummary(Guid Id, string Reference, string GivenNa
     Guid EstablishmentId, string EstablishmentName, string? EmploymentState);
 internal sealed record PersonnelDirectory(EmployeeSummary[] Employees, EstablishmentSummary[] Establishments,
     bool HasMore, int Offset, DateOnly BusinessDate);
-internal sealed record EmployeeDetails(EmployeeSummary Summary, EmployeeInput Employee, int Permissions,
+internal sealed record EmployeeDetails(EmployeeSummary Summary, EmployeeInput Employee, long Permissions,
     PlacementSummary[]? Placements, EmploymentSummary[]? Employment, QualificationSummary[]? Qualifications,
     Guid? LinkedMembershipId, EstablishmentSummary[] TransferTargets, DateOnly BusinessDate);
 internal sealed record TransferEmployee(Guid EstablishmentId, DateOnly StartsOn);

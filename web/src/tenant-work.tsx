@@ -35,6 +35,15 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import { apiRequest, apiWrite } from "./identity-client";
+import { GuardLogbook, saveBrowserProof } from "./guard-logbook";
+import { GuardSettings } from "./guard-admin";
+import {
+  guardCan,
+  guardHasAny,
+  guardMask,
+  type GuardRequest,
+} from "./guard-client";
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
@@ -46,7 +55,7 @@ function PermissionList({ mask }: { mask: number }) {
   return (
     <List>
       {permissions
-        .filter(([value]) => Boolean(value & mask))
+        .filter(([value]) => Boolean(BigInt(value) & BigInt(mask)))
         .map(([value, name]) => (
           <List.Item key={value}>{t(name)}</List.Item>
         ))}
@@ -269,7 +278,7 @@ function Roles({ path }: { path: string }) {
     const values = new FormData(form);
     const mask = values
       .getAll("permission")
-      .reduce((result, value) => result | Number(value), 0);
+      .reduce((result, value) => result + Number(value), 0);
     change.mutate(
       { path, value: { name: values.get("name"), permissions: mask } },
       { onSuccess: () => form.reset() },
@@ -383,16 +392,21 @@ function Assignments({
     directory.data?.roles.find((option) => option.id === role)?.permissions ??
       0,
   );
-  const sitePermissions = 262144 | 524288 | 8388608;
+  const sitePermissions = BigInt(262144 | 524288 | 8388608) | guardMask;
   const scopedPermissions =
-    32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768 | sitePermissions;
-  const scopeOptions = Boolean(roleMask && !(roleMask & ~scopedPermissions));
-  const siteOptions = Boolean(roleMask && !(roleMask & ~sitePermissions));
+    BigInt(32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768) |
+    sitePermissions;
+  const scopeOptions = Boolean(
+    roleMask && !(BigInt(roleMask) & ~scopedPermissions),
+  );
+  const siteOptions = Boolean(
+    roleMask && !(BigInt(roleMask) & ~sitePermissions),
+  );
   const periodOptions = Boolean(
     canBindEmployment &&
     target &&
     roleMask &&
-    !(roleMask & ~(scopedPermissions | 1)),
+    !(BigInt(roleMask) & ~(scopedPermissions | 1n)),
   );
   const employment = useTenantQuery<Schema["AssignmentEmploymentOption"][]>(
     `${path}/employment/${encodeURIComponent(target)}`,
@@ -592,6 +606,86 @@ function Assignments({
   );
 }
 
+function TenantGuardLog({ path, mask }: { path: string; mask: number }) {
+  const { t } = useTranslation();
+  const [site, setSite] = useState("");
+  const [offset, setOffset] = useState(0);
+  const sites = useTenantQuery<Schema["SiteDirectory"]>(
+    `${path}/sites?state=active&offset=${offset}`,
+    true,
+    15000,
+  );
+  const request: GuardRequest = async (operation, value) => {
+    const company = operation.startsWith("company-");
+    const route = company ? operation.slice(8) : operation;
+    const target = company
+      ? `${path}/guard-log/${route}`
+      : `${path}/sites/${site}/guard-log/${route}`;
+    const response =
+      value === undefined
+        ? await apiRequest(target)
+        : await apiWrite(target, value);
+    return response.status === 204 ? undefined : response.json();
+  };
+  return (
+    <Stack>
+      <NativeSelect
+        label={t("operationsSite")}
+        value={site}
+        onChange={(event) => setSite(event.currentTarget.value)}
+        data={[
+          { value: "", label: t("guardChoose") },
+          ...(sites.data?.sites.map((entry) => ({
+            value: entry.id,
+            label: entry.name,
+          })) ?? []),
+        ]}
+      />
+      <Group>
+        {offset > 0 && (
+          <Button
+            variant="light"
+            onClick={() => {
+              setSite("");
+              setOffset(offset - 50);
+            }}
+          >
+            {t("guardPrevious")}
+          </Button>
+        )}
+        {sites.data?.hasMore && (
+          <Button
+            variant="light"
+            onClick={() => {
+              setSite("");
+              setOffset(offset + 50);
+            }}
+          >
+            {t("guardNext")}
+          </Button>
+        )}
+      </Group>
+      {site ? (
+        <GuardLogbook
+          key={site}
+          scope={`${path}/${site}`}
+          request={request}
+          exportProof={saveBrowserProof}
+        />
+      ) : (
+        (guardCan(mask, 34) || guardCan(mask, 37)) && (
+          <GuardSettings
+            company
+            companyMask={mask}
+            scope={path}
+            request={request}
+          />
+        )
+      )}
+    </Stack>
+  );
+}
+
 export function TenantWorkArea() {
   const { t, i18n } = useTranslation();
   const { membershipId } = useParams();
@@ -705,6 +799,16 @@ export function TenantWorkArea() {
       label: "operationsSites",
       content: <Sites path={path} access={personnelAccess} />,
     });
+  if (
+    guardHasAny(mask) ||
+    [...scopes, ...siteScopes].some((scope) => guardHasAny(scope.permissions))
+  ) {
+    panels.push({
+      key: "guard",
+      label: "guardLog",
+      content: <TenantGuardLog path={path} mask={mask} />,
+    });
+  }
   if (mask & 1048576)
     panels.push({
       key: "activities",

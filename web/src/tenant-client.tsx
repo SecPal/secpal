@@ -3,6 +3,7 @@
 
 import { Alert, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { guardPermissions } from "./guard-client";
 import { useTranslation } from "react-i18next";
 import {
   apiRequest,
@@ -113,6 +114,7 @@ export const permissions = [
   [2097152, "operationsManageActivities"],
   [4194304, "operationsManageAssignments"],
   [8388608, "operationsManageSiteActivities"],
+  ...guardPermissions,
 ] as const;
 
 export const states = {

@@ -27,6 +27,12 @@ import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 import { i18n, translations } from "./i18n";
+import { GuardLogbook } from "./guard-logbook";
+import {
+  guardHasAny,
+  type GuardRequest,
+  type GuardSchema,
+} from "./guard-client";
 import { theme } from "./theme";
 
 const messages = {
@@ -100,6 +106,15 @@ const native = registerPlugin<{
     membershipId: string;
     offset: number;
   }): Promise<components["schemas"]["SiteDirectory"]>;
+  guard<T>(input: {
+    membershipId: string;
+    siteId: string;
+    operation: string;
+    body?: unknown;
+  }): Promise<T>;
+  exportGuardEvidence(input: {
+    proof: GuardSchema["GuardProof"];
+  }): Promise<void>;
   site(input: {
     membershipId: string;
     siteId: string;
@@ -142,6 +157,8 @@ function MobileWork() {
     queryFn: () => native.site({ membershipId, siteId }),
     enabled: selected && !!siteId,
   });
+  const guardRequest: GuardRequest = (operation, body) =>
+    native.guard({ membershipId, siteId, operation, body });
   const clearSites = () => {
     setMembership("");
     setSite("");
@@ -311,6 +328,14 @@ function MobileWork() {
               </Text>
               {site.data.site.location && (
                 <Text>{site.data.site.location}</Text>
+              )}
+              {guardHasAny(site.data.permissions) && (
+                <GuardLogbook
+                  key={`${membershipId}/${siteId}`}
+                  scope={`${membershipId}/${siteId}`}
+                  request={guardRequest}
+                  exportProof={(proof) => native.exportGuardEvidence({ proof })}
+                />
               )}
             </>
           )}

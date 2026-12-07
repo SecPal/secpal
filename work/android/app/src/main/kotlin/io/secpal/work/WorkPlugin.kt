@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -138,6 +139,75 @@ class WorkPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun guard(call: PluginCall) = execute(call) {
+        val operation = checkNotNull(call.getString("operation"))
+        val body = call.getObject("body")
+        val company = operation.startsWith("company-")
+        val name = operation.removePrefix("company-")
+        val site = if (company) "" else "/sites/${UUID.fromString(call.getString("siteId"))}"
+        val valid = when {
+            company -> name in setOf("templates", "retention")
+            body == null -> name in setOf("setup", "routes", "retention")
+            name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
+            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof")
+        }
+        require(valid)
+        authorized(tenantPath(call) + site + "/guard-log/" + name, if (body == null) "GET" else "POST", body)
+    }
+
+    private var pendingExport: PluginCall? = null
+    private val guardDocument = lazy {
+        activity.activityResultRegistry.register(
+            "secpal-guard-${UUID.randomUUID()}", ActivityResultContracts.CreateDocument("application/json"),
+            ::finishGuardExport,
+        )
+    }
+
+    @PluginMethod
+    fun exportGuardEvidence(call: PluginCall) {
+        activity.runOnUiThread {
+            if (pendingExport != null || accessToken == null || call.getObject("proof")?.optString("format") != "secpal-guard-evidence-v1") {
+                call.reject("Evidence package unavailable", "work_unavailable")
+                return@runOnUiThread
+            }
+
+            try {
+                pendingExport = call
+                guardDocument.value.launch("secpal-guard-evidence.json")
+            } catch (_: Exception) {
+                pendingExport = null
+                call.reject("Could not export guard evidence", "work_unavailable")
+            }
+        }
+    }
+
+    // Use the Activity Result API directly so Capacitor cannot serialize the
+    // proof into saved application state while the document picker is open.
+    private fun finishGuardExport(destination: Uri?) {
+        val call = pendingExport ?: return
+        pendingExport = null
+        if (destination == null) {
+            call.resolve()
+            return
+        }
+
+        execute(call) {
+            check(accessToken != null && destination.scheme == "content")
+            val evidence = checkNotNull(call.getObject("proof")).toString()
+            checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use {
+                it.write(evidence.toByteArray(Charsets.UTF_8))
+            }
+            JSONObject()
+        }
+    }
+
+    override fun handleOnDestroy() {
+        pendingExport = null
+        if (guardDocument.isInitialized()) guardDocument.value.unregister()
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
     fun signOut(call: PluginCall) = execute(call) {
         try {
             if (accessToken != null) authorized("${WorkTransport.API}/logout", "POST")
@@ -149,8 +219,8 @@ class WorkPlugin : Plugin() {
 
     private fun tenantPath(call: PluginCall) = "${WorkTransport.API}/tenants/${UUID.fromString(call.getString("membershipId"))}"
 
-    private fun authorized(path: String, method: String = "GET"): JSONObject =
-        transport().request(path, method, token = accessToken ?: throw WorkRequestException(401))
+    private fun authorized(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
+        transport().request(path, method, body, token = accessToken ?: throw WorkRequestException(401))
 
     private fun savedEndpoint(): UUID? = try {
         if (endpointKey()?.entry() == null) null else UUID.fromString(state.getString("id", null))

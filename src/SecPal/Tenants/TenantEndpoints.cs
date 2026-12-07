@@ -67,6 +67,8 @@ internal static partial class TenantEndpoints
         var writes = ProtectWrites(work.MapGroup(""), settings);
         MapPersonnel(work, writes);
         MapOperations(work, writes);
+        MapGuardLog(work, writes, (http, store, membership, action) =>
+            Run(http, store, membership, null, false, action), describe: true);
         work.MapGet("/effective", (HttpContext http, [FromServices] TenantStore store, Guid membershipId) =>
             Run(http, store, membershipId, null, false, scope => scope.EffectiveAsync()))
             .Produces<EffectiveTenantPermission>();
@@ -95,7 +97,7 @@ internal static partial class TenantEndpoints
             Run(http, store, membershipId, TenantPermission.ManageRoles, true, scope => scope.ListRolesAsync()))
             .Produces<TenantRole[]>();
         writes.MapPost("/roles", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, DefineTenantRole request) =>
-            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (int)TenantPermission.Catalog
+            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (long)TenantPermission.Catalog
                 ? Run(http, store, membershipId, TenantPermission.ManageRoles, true,
                     scope => scope.DefineRoleAsync(name, request.Permissions))
                 : Task.FromResult(Results.BadRequest())).Produces(StatusCodes.Status204NoContent);

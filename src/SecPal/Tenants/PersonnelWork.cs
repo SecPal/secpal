@@ -8,11 +8,11 @@ namespace SecPal.Tenants;
 
 internal sealed partial class TenantWork
 {
-    private bool Has(TenantPermission permission) => (Permissions & (int)permission) == (int)permission;
+    private bool Has(TenantPermission permission) => (Permissions & (long)permission) == (long)permission;
 
     private Guid[]? Scopes(TenantPermission permission) => Has(permission) ? null : grants
         .Where(grant => grant.EstablishmentId.HasValue && grant.IsActive(now)
-            && (grant.Permissions & (int)permission) == (int)permission)
+            && (grant.Permissions & (long)permission) == (long)permission)
         .Select(grant => grant.EstablishmentId!.Value).Distinct().ToArray();
 
     private bool InScope(TenantPermission permission, Guid establishment) =>

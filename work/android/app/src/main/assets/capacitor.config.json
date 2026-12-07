@@ -2,6 +2,7 @@
   "appId": "io.secpal",
   "appName": "SecPal WORK",
   "webDir": "public",
+  "loggingBehavior": "none",
   "android": {
     "allowMixedContent": false,
     "webContentsDebuggingEnabled": false

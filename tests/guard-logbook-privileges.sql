@@ -1,0 +1,63 @@
+-- SPDX-FileCopyrightText: NOASSERTION
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 9
+    THEN RAISE EXCEPTION 'A guard table is missing forced row security'; END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention')
+        AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+        OR EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+            WHERE r.rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention'))
+        OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner
+            WHERE c.oid = 'secpal.guard_evidence'::regclass
+                AND r.rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention'))
+    THEN RAISE EXCEPTION 'A normal guard authority bypasses the intended roles'; END IF;
+
+    IF has_table_privilege('secpal_runtime', 'secpal.guard_evidence', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        OR has_any_column_privilege('secpal_runtime', 'secpal.guard_evidence', 'UPDATE')
+        OR has_table_privilege('secpal_runtime', 'secpal.guard_entry', 'DELETE,TRUNCATE,TRIGGER')
+        OR has_table_privilege('secpal_guard_retention', 'secpal.guard_evidence', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+        OR has_function_privilege('secpal_runtime', 'secpal.guard_purge(uuid,integer)', 'EXECUTE')
+        OR has_function_privilege('secpal_backup', 'secpal.guard_purge(uuid,integer)', 'EXECUTE')
+        OR NOT has_function_privilege('secpal_guard_retention', 'secpal.guard_purge(uuid,integer)', 'EXECUTE')
+        OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_evidence_recipient()', 'EXECUTE')
+        OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_matter_boundary()', 'EXECUTE')
+        OR EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND confrelid IN
+            ('secpal.guard_evidence'::regclass, 'secpal.guard_entry'::regclass) AND confdeltype <> 'a')
+    THEN RAISE EXCEPTION 'A normal guard authority can mutate evidence indirectly'; END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+        WHERE p.pronamespace = 'secpal'::regnamespace AND p.proname LIKE 'guard_%' AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
+    THEN RAISE EXCEPTION 'A guard helper can be executed by PUBLIC'; END IF;
+END
+$$;
+
+SET ROLE secpal_runtime;
+DO $$
+BEGIN
+    BEGIN
+        UPDATE secpal.guard_evidence SET document = '[]';
+        RAISE EXCEPTION 'Runtime updated guard evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM secpal.guard_evidence;
+        RAISE EXCEPTION 'Runtime deleted guard evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        TRUNCATE secpal.guard_evidence CASCADE;
+        RAISE EXCEPTION 'Runtime truncated guard evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    PERFORM set_config('secpal.tenant', 'invalid', true);
+    PERFORM set_config('secpal.session', 'invalid', true);
+    IF secpal.guard_tenant() IS NOT NULL OR EXISTS (SELECT FROM secpal.guard_evidence)
+        OR EXISTS (SELECT FROM secpal.guard_entry)
+    THEN RAISE EXCEPTION 'Invalid guard tenant context granted access'; END IF;
+END
+$$;
+RESET ROLE;

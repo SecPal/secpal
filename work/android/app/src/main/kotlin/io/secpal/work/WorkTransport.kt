@@ -49,8 +49,9 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             val status = request.responseCode
             if (status !in 200..299) throw WorkRequestException(status)
             if (status == 204) return JSONObject()
-            val data = request.inputStream.use { it.readNBytes(262_145) }
-            if (data.size > 262_144) throw IOException("Work response exceeds the supported size")
+            val limit = if ("/guard-log/" in path) 2_097_152 else 262_144
+            val data = request.inputStream.use { it.readNBytes(limit + 1) }
+            if (data.size > limit) throw IOException("Work response exceeds the supported size")
             return JSONObject(data.toString(Charsets.UTF_8))
         } finally {
             request.disconnect()
