@@ -105,6 +105,14 @@ export const permissions = [
   [8192, "personnelLinkPermission"],
   [16384, "personnelPersonalPermission"],
   [32768, "personnelVerifyQualifications"],
+  [65536, "operationsReadCustomers"],
+  [131072, "operationsManageCustomers"],
+  [262144, "operationsReadSites"],
+  [524288, "operationsManageSites"],
+  [1048576, "operationsReadActivities"],
+  [2097152, "operationsManageActivities"],
+  [4194304, "operationsManageAssignments"],
+  [8388608, "operationsManageSiteActivities"],
 ] as const;
 
 export const states = {

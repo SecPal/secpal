@@ -16,7 +16,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await using var command = connection.Command("SELECT * FROM secpal.personal_tenants($1, $2, $3)",
             session.Hash, process.Id, settings.Origin);
         return await ReadAsync(command, row => new PersonalTenant(row.GetGuid(0), row.GetString(1), row.GetString(2),
-            row.GetBoolean(3), row.GetBoolean(4), row.GetBoolean(5)), cancellationToken);
+            row.GetBoolean(3), row.GetBoolean(4), row.GetBoolean(5), row.GetBoolean(6)), cancellationToken);
     }
 
     internal async Task<bool> SelectAsync(ManagedSession session, Guid membershipId, CancellationToken cancellationToken)
@@ -162,16 +162,18 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
 
         await using var authority = connection.Command("""
             SELECT r.permissions, a.valid_from, a.valid_until, a.establishment_id, a.employment_period_id,
-                secpal.employment_assignment_active(a, $5)
+                secpal.employment_assignment_active(a, $5), a.site_id
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.live_user_identity u ON u.account_id = $3 AND u.authority_epoch = a.identity_epoch AND u.state = 'active'
             JOIN secpal.tenant t ON (t.id, t.authority_epoch) = (a.tenant_id, a.tenant_epoch)
             WHERE a.tenant_id = $1 AND a.membership_id = $2 AND a.scope_tenant_id = $1 AND a.revoked_at IS NULL
                 AND (a.valid_until IS NULL OR a.valid_until > $4)
+                AND (a.site_id IS NULL OR EXISTS (SELECT 1 FROM secpal.customer_site s
+                    WHERE (s.tenant_id, s.id) = (a.tenant_id, a.site_id) AND s.deactivated_at IS NULL))
             """, tenant, membership, session.AccountId, now, today);
         var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
             row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
-            row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5)), cancellationToken);
+            row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5), row.IsDBNull(6) ? null : row.GetGuid(6)), cancellationToken);
         return new TenantWork(connection, tenant, membership, session.AccountId, now, today, hardware, grants, cancellationToken);
     }
 

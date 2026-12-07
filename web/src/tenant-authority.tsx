@@ -270,14 +270,16 @@ export function TenantHardwareSet({
 export function TenantRecoveryAction({
   membershipId,
   enablePersonnel = false,
+  enableOperations = false,
 }: {
   membershipId: string;
   enablePersonnel?: boolean;
+  enableOperations?: boolean;
 }) {
   const { t } = useTranslation();
   const request = useMutation({
     mutationFn: async () => {
-      const target = { membershipId, enablePersonnel };
+      const target = { membershipId, enablePersonnel, enableOperations };
       const assertion = await assertWithKey("tenants/recovery/options", target);
       return (await (
         await write("tenants/recovery/request", { request: target, assertion })
@@ -292,9 +294,11 @@ export function TenantRecoveryAction({
         loading={request.isPending}
       >
         {t(
-          enablePersonnel
-            ? "personnelAuthorityRequest"
-            : "tenantRequestRecovery",
+          enableOperations
+            ? "operationsAuthorityRequest"
+            : enablePersonnel
+              ? "personnelAuthorityRequest"
+              : "tenantRequestRecovery",
         )}
       </Button>
       <TenantFeedback error={request.error} />
@@ -302,9 +306,11 @@ export function TenantRecoveryAction({
         <>
           <Text>
             {t(
-              enablePersonnel
-                ? "personnelAuthorityRequestHelp"
-                : "tenantRequestRecoveryHelp",
+              enableOperations
+                ? "operationsAuthorityHelp"
+                : enablePersonnel
+                  ? "personnelAuthorityRequestHelp"
+                  : "tenantRequestRecoveryHelp",
             )}
           </Text>
           <Evidence result={request.data} />

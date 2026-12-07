@@ -36,6 +36,7 @@ import {
   useTenantWrite,
 } from "./tenant-client";
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
+import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
 
 type Schema = components["schemas"];
@@ -382,9 +383,11 @@ function Assignments({
     directory.data?.roles.find((option) => option.id === role)?.permissions ??
       0,
   );
+  const sitePermissions = 262144 | 524288 | 8388608;
   const scopedPermissions =
-    32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768;
+    32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768 | sitePermissions;
   const scopeOptions = Boolean(roleMask && !(roleMask & ~scopedPermissions));
+  const siteOptions = Boolean(roleMask && !(roleMask & ~sitePermissions));
   const periodOptions = Boolean(
     canBindEmployment &&
     target &&
@@ -403,6 +406,7 @@ function Assignments({
       const value = fields.get(key);
       return value ? new Date(`${String(value)}Z`).toISOString() : null;
     };
+    const [scopeType, scopeId] = String(fields.get("scope") ?? "").split(":");
     change.mutate(
       {
         path,
@@ -411,7 +415,8 @@ function Assignments({
           roleId: fields.get("roleId"),
           validFrom: date("validFrom"),
           validUntil: date("validUntil"),
-          establishmentId: fields.get("establishmentId") || null,
+          establishmentId: scopeType === "establishment" ? scopeId : null,
+          siteId: scopeType === "site" ? scopeId : null,
           employmentPeriodId: fields.get("employmentPeriodId") || null,
         },
       },
@@ -483,14 +488,23 @@ function Assignments({
               <Text size="sm">{t("tenantIntervalHelp")}</Text>
               {scopeOptions && (
                 <NativeSelect
-                  name="establishmentId"
+                  key={role}
+                  name="scope"
                   label={t("tenantScope")}
                   data={[
                     { value: "", label: t("tenantWide") },
                     ...directory.data.establishments.map((unit) => ({
-                      value: unit.id,
-                      label: unit.name,
+                      value: `establishment:${unit.id}`,
+                      label: `${t("personnelUnit")} · ${unit.name}`,
                     })),
+                    ...(siteOptions
+                      ? directory.data.sites
+                          .filter((site) => site.active)
+                          .map((site) => ({
+                            value: `site:${site.id}`,
+                            label: `${t("operationsSite")} · ${site.reference} · ${site.name}`,
+                          }))
+                      : []),
                   ]}
                 />
               )}
@@ -527,11 +541,15 @@ function Assignments({
                 </Title>
                 <Text>
                   {grant.roleName} ·{" "}
-                  {grant.establishmentId
-                    ? directory.data.establishments.find(
-                        (unit) => unit.id === grant.establishmentId,
+                  {grant.siteId
+                    ? directory.data.sites.find(
+                        (site) => site.id === grant.siteId,
                       )?.name
-                    : t("tenantWide")}{" "}
+                    : grant.establishmentId
+                      ? directory.data.establishments.find(
+                          (unit) => unit.id === grant.establishmentId,
+                        )?.name
+                      : t("tenantWide")}{" "}
                   · {t(states[grant.status as keyof typeof states])}
                   {grant.employmentPeriodId &&
                     ` · ${t("personnelAssignmentEmployment")}`}
@@ -593,7 +611,8 @@ export function TenantWorkArea() {
   const effective = access.isSuccess ? access.data : undefined;
   const mask = Number(effective?.permissions ?? 0);
   const scopes = effective?.establishments ?? [];
-  const combined = scopes.reduce(
+  const siteScopes = effective?.sites ?? [];
+  const combined = [...scopes, ...siteScopes].reduce(
     (value, scope) => value | Number(scope.permissions),
     mask,
   );
@@ -623,7 +642,7 @@ export function TenantWorkArea() {
                   <PermissionList mask={mask} />
                 </>
               )}
-              {scopes.map((scope) => (
+              {[...scopes, ...siteScopes].map((scope) => (
                 <Stack key={scope.id} gap="xs">
                   <Title order={3} size="h4">
                     {scope.name}
@@ -674,6 +693,24 @@ export function TenantWorkArea() {
       label: "personnelDirectory",
       content: <PersonnelDirectory path={path} access={personnelAccess} />,
     });
+  if (mask & 65536)
+    panels.push({
+      key: "customers",
+      label: "operationsCustomers",
+      content: <Customers path={path} access={personnelAccess} />,
+    });
+  if (combined & 262144)
+    panels.push({
+      key: "sites",
+      label: "operationsSites",
+      content: <Sites path={path} access={personnelAccess} />,
+    });
+  if (mask & 1048576)
+    panels.push({
+      key: "activities",
+      label: "operationsActivities",
+      content: <Activities path={path} access={personnelAccess} />,
+    });
   if (effective?.hardwareVerified) {
     if (mask & 4)
       panels.push({
@@ -721,7 +758,20 @@ export function TenantWorkArea() {
       {effective && (
         <>
           {Boolean(
-            combined & (30 | 64 | 256 | 1024 | 4096 | 8192 | 16384 | 32768),
+            combined &
+            (30 |
+              64 |
+              256 |
+              1024 |
+              4096 |
+              8192 |
+              16384 |
+              32768 |
+              131072 |
+              524288 |
+              2097152 |
+              4194304 |
+              8388608),
           ) &&
             !effective.hardwareVerified && (
               <Paper withBorder p="md">

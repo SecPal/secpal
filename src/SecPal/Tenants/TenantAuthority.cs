@@ -107,8 +107,8 @@ internal sealed partial class TenantHardware
         AuthenticatorAssertionRawResponse? assertion, CancellationToken cancellationToken) =>
         CompleteAuthorityAsync(session, "request-tenant-recovery", request, installation: false, assertion, async connection =>
         {
-            await using var command = connection.Command("SELECT * FROM secpal.request_tenant_recovery($1, $2, $3, $4, $5)",
-                session.Hash, process.Id, settings.Origin, request.MembershipId, request.EnablePersonnel);
+            await using var command = connection.Command("SELECT * FROM secpal.request_tenant_recovery($1, $2, $3, $4, $5, $6)",
+                session.Hash, process.Id, settings.Origin, request.MembershipId, request.EnablePersonnel, request.EnableOperations);
             await using var row = await command.ExecuteReaderAsync(cancellationToken);
             return await row.ReadAsync(cancellationToken)
                 ? new TenantRecoveryRequest(row.GetGuid(0), row.GetString(1), row.GetGuid(2), row.GetString(3), row.GetGuid(4), row.GetInt32(5)) : null;
