@@ -51,7 +51,9 @@ internal sealed class AndroidAttestation(AndroidWorkPolicy policy, AndroidAttest
                 var error = verifier.StandardError.ReadToEndAsync(timeout.Token);
                 var input = JsonSerializer.Serialize(new
                 {
-                    Challenge = Convert.ToBase64String(challenge), Chain = chain, RestrictedSerials = restricted,
+                    Challenge = Convert.ToBase64String(challenge),
+                    Chain = chain,
+                    RestrictedSerials = restricted,
                 }, Json);
                 await verifier.StandardInput.WriteAsync(input.AsMemory(), timeout.Token);
                 verifier.StandardInput.Close();

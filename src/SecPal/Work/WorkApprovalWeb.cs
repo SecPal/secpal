@@ -77,10 +77,19 @@ internal static class WorkApprovalWeb
                 && string.Equals(reference.Fingerprint, endpoint.Evidence.PublicKeyHash, StringComparison.OrdinalIgnoreCase)
                     ? Results.Ok(new
                     {
-                        endpoint.Id, endpoint.Evidence.PublicKeyHash, SecurityLevel = "StrongBox", VerifiedBoot = "SelfSigned",
-                        BootloaderLocked = true, endpoint.Evidence.BootKey, endpoint.Evidence.ApplicationSigner,
-                        endpoint.Evidence.ApplicationVersion, endpoint.Evidence.OsVersion, endpoint.Evidence.OsPatch,
-                        endpoint.Evidence.VendorPatch, endpoint.Evidence.BootPatch, endpoint.Evidence.ExpiresAt,
+                        endpoint.Id,
+                        endpoint.Evidence.PublicKeyHash,
+                        SecurityLevel = "StrongBox",
+                        VerifiedBoot = "SelfSigned",
+                        BootloaderLocked = true,
+                        endpoint.Evidence.BootKey,
+                        endpoint.Evidence.ApplicationSigner,
+                        endpoint.Evidence.ApplicationVersion,
+                        endpoint.Evidence.OsVersion,
+                        endpoint.Evidence.OsPatch,
+                        endpoint.Evidence.VendorPatch,
+                        endpoint.Evidence.BootPatch,
+                        endpoint.Evidence.ExpiresAt,
                     }) : TenantStore.Denied("work_endpoint")).ExcludeFromDescription();
         }
     }

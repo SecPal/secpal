@@ -32,6 +32,7 @@ jobs:
             dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           else
             dotnet restore src/SecPal -p:SecPalAndroidWork=Qualification
+            printf '::notice title=Generated qualification lockfile::%s\n' "$(base64 -w0 src/SecPal/packages.work-qualification.lock.json)"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -59,6 +60,9 @@ jobs:
         run: |
           npm --prefix web ci --no-fund
           npm --prefix web run build:work
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ''
       - name: Install Android SDK platform
         run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
       - name: Build unsigned application and instrumentation APK
@@ -68,6 +72,18 @@ jobs:
           name: android-work-unsigned
           path: work/android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+
+  work-attestation-verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Build upstream-backed verifier
         run: work/android/build-verifier "$RUNNER_TEMP/work-attestation"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -4490,6 +4490,14 @@ test("production WORK rejects caller qualification even with an authorized membe
     expect(work.status()).toBe(403);
     expect(await work.json()).toEqual({ reason: "work_endpoint" });
   }
+  const android = await page.request.get("/api/work/android/status", {
+    headers: {
+      Authorization: "Bearer copied-token",
+      "SecPal-Work-Client-Cert": "caller-supplied-certificate",
+    },
+  });
+  expect(android.status()).toBe(404);
+  expect((await page.request.get("/api/identity/account")).status()).toBe(200);
   const withdrawal = await page.request.post(
     `/api/work/tenants/${membershipId}/sites/${membershipId}/establishment/access/withdraw`,
     {
