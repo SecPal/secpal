@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { defineConfig, mergeConfig } from "vite";
-import shared from "./vite.config";
+import shared from "./vite.config.ts";
 
 export default mergeConfig(
   shared,

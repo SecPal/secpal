@@ -165,6 +165,7 @@ BEGIN
         THEN RETURN false; END IF;
     ELSIF target.tenant_id IS DISTINCT FROM secpal.tenant_context()
         OR NOT secpal.has_tenant_hardware_proof(session_key, actor, false)
+        OR NOT EXISTS (SELECT 1 FROM secpal.work_endpoint_bootstrap b WHERE b.tenant_id = target.tenant_id)
     THEN RETURN false;
     END IF;
 

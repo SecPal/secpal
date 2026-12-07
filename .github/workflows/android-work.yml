@@ -32,7 +32,10 @@ jobs:
             dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           else
             dotnet restore src/SecPal -p:SecPalAndroidWork=Qualification
-            printf '::notice title=Generated qualification lockfile::%s\n' "$(base64 -w0 src/SecPal/packages.work-qualification.lock.json)"
+            piece=0
+            while IFS= read -r line; do
+              printf '::notice title=Qualification lockfile %04d::%s\n' "$((++piece))" "$line"
+            done < <(base64 -w 2048 src/SecPal/packages.work-qualification.lock.json)
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -64,7 +67,11 @@ jobs:
         with:
           packages: ''
       - name: Install Android SDK platform
-        run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+        run: |
+          if ! sdkmanager 'platforms;android-37' 'build-tools;37.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
+            printf '::error title=Android SDK diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-sdk.log" | base64 -w0)"
+            exit 1
+          fi
       - name: Build unsigned application and instrumentation APK
         run: work/android/gradlew -p work/android --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -85,7 +92,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Build upstream-backed verifier
-        run: work/android/build-verifier "$RUNNER_TEMP/work-attestation"
+        run: |
+          if ! work/android/build-verifier "$RUNNER_TEMP/work-attestation" > "$RUNNER_TEMP/work-verifier.log" 2>&1; then
+            printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-verifier.log" | base64 -w0)"
+            exit 1
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-work-verifier

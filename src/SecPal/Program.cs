@@ -109,6 +109,7 @@ if (androidWork is not null)
     {
         throw new InvalidOperationException("The Android qualification preview requires its authenticated TLS proxy socket.");
     }
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
     builder.Services.AddWorkEndpoints(androidWork);
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     builder.Services.AddWorkOAuth(androidWork, builder.Configuration);

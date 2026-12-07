@@ -123,6 +123,7 @@ function MobileWork() {
   const status = useQuery({
     queryKey: ["status"],
     queryFn: native.status,
+    refetchInterval: 15000,
     enabled: local.data?.signedIn === true,
   });
   const approved =
