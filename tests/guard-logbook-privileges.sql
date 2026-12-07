@@ -61,3 +61,12 @@ BEGIN
 END
 $$;
 RESET ROLE;
+
+SET ROLE secpal_backup;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.guard_logbook_admission)
+    THEN RAISE EXCEPTION 'The backup login could read live guard admission'; END IF;
+END
+$$;
+RESET ROLE;

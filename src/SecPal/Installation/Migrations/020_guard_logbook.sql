@@ -14,6 +14,9 @@ ALTER TABLE secpal.guard_logbook_admission ENABLE ROW LEVEL SECURITY;
 ALTER TABLE secpal.guard_logbook_admission FORCE ROW LEVEL SECURITY;
 CREATE POLICY guard_admission_migration ON secpal.guard_logbook_admission TO secpal_migration USING (true);
 REVOKE ALL ON secpal.guard_logbook_admission FROM PUBLIC, secpal_runtime, secpal_backup;
+-- pg_dump locks selected tables even with --no-unlogged-table-data. The
+-- backup role can lock this table but has no RLS policy that exposes rows.
+GRANT SELECT ON secpal.guard_logbook_admission TO secpal_backup;
 
 CREATE FUNCTION secpal.guard_tenant()
 RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
