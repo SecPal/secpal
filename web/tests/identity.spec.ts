@@ -11,6 +11,7 @@ import {
   expect,
   test,
   type APIRequestContext,
+  type Browser,
   type BrowserContext,
   type Page,
 } from "@playwright/test";
@@ -2991,8 +2992,11 @@ test("personnel WORK enforces scoped organization, employment and published pers
     await proof(page);
     expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
   }
-  const { page: a } = await signedIn("tenant-personnel-A-keys");
-  const { page: b } = await signedIn("tenant-personnel-B-keys", true);
+  const { page: a, device: aKey } = await signedIn("tenant-personnel-A-keys");
+  const { page: b, device: bKey } = await signedIn(
+    "tenant-personnel-B-keys",
+    true,
+  );
   const { page: dual, device: dualKey } = await signedIn("tenant-Dual-key");
   const workA = await select(a, "Elbe Security GmbH");
   const workB = await select(b, "Rhine Services GmbH");
@@ -3446,7 +3450,998 @@ test("personnel WORK enforces scoped organization, employment and published pers
     authenticatorId: dualKey.authenticatorId,
   });
   saveCredential("tenant-Dual-key", updatedDual.credentials[0]);
+  for (const [label, device] of [
+    ["A", aKey],
+    ["B", bKey],
+  ] as const) {
+    const keys = await device.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: device.authenticatorId,
+    });
+    saveCredential(`tenant-operations-${label}-keys`, keys.credentials);
+  }
   for (const context of contexts) await context.close();
+});
+
+function savedOperationsCredential(file: string) {
+  return JSON.parse(
+    readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, file), "utf8"),
+  );
+}
+async function signedInOperationsFixture(
+  browser: Browser,
+  file: string,
+  mobile = false,
+) {
+  const context = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+    locale: mobile ? "de-DE" : "en-US",
+    viewport: mobile
+      ? { width: 360, height: 800 }
+      : { width: 1280, height: 900 },
+    colorScheme: mobile ? "dark" : "light",
+  });
+  const page = await context.newPage();
+  const device = await addVirtualKey(page);
+  const credentials = savedOperationsCredential(file);
+  for (const credential of Array.isArray(credentials)
+    ? credentials
+    : [credentials]) {
+    await device.connection.send("WebAuthn.addCredential", {
+      authenticatorId: device.authenticatorId,
+      credential,
+    });
+  }
+  await page.goto("/");
+  const options = await (await write(page.request, "login/options")).json();
+  expect(
+    (
+      await write(
+        page.request,
+        "login/verify",
+        await fixtureAssertion(page, options),
+      )
+    ).status(),
+  ).toBe(204);
+  return { context, page, device };
+}
+async function readOperations(page: Page, path: string, expected = 200) {
+  const response = await page.request.get(path);
+  expect(response.status(), `${path}: ${await response.text()}`).toBe(expected);
+  return response.json();
+}
+async function selectOperationsTenant(page: Page, legalName: string) {
+  const member = (await readOperations(page, "/api/identity/tenants")).find(
+    (item: { legalName: string; state: string }) =>
+      item.legalName === legalName && item.state === "active",
+  );
+  expect(member).toBeTruthy();
+  await tenantPost(page.request, `/api/identity/tenants/select`, {
+    membershipId: member.membershipId,
+  });
+  return `/api/work/tenants/${member.membershipId}`;
+}
+async function proveOperationsHardware(page: Page) {
+  const options = await (
+    await tenantPost(
+      page.request,
+      `/api/identity/tenants/hardware/proof/options`,
+      undefined,
+      200,
+    )
+  ).json();
+  await tenantPost(
+    page.request,
+    `/api/identity/tenants/hardware/proof/verify`,
+    await fixtureAssertion(page, options),
+  );
+}
+
+test("customer operations isolate sites, scope changes and employment-dependent authority", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const approval = "/api/identity/tenant-establishment/approval/recovery";
+  const key = await addVirtualKey(operator);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: savedOperationsCredential("pre-restore-key"),
+  });
+  await signIn(operator, 204);
+  const contexts: BrowserContext[] = [];
+  const read = readOperations;
+  const select = selectOperationsTenant;
+  const prove = proveOperationsHardware;
+  async function signedIn(file: string, mobile = false) {
+    const session = await signedInOperationsFixture(browser, file, mobile);
+    contexts.push(session.context);
+    return session;
+  }
+  async function enable(page: Page, work: string) {
+    expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
+    await read(page, `${work}/customers`, 403);
+    const target = {
+      membershipId: work.split("/").at(-1),
+      enableOperations: true,
+    };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, target, 200)
+    ).json();
+    const request = await (
+      await post(
+        page.request,
+        `${personal}/recovery/request`,
+        {
+          request: target,
+          assertion: await fixtureAssertion(page, options),
+        },
+        200,
+      )
+    ).json();
+    expect(request.permissions).toBe(16777215);
+    await tenantApproval(operator, approval, request, 403, {
+      requestId: request.requestId,
+      fingerprint: "0".repeat(64),
+    });
+    await read(page, `${work}/customers`, 403);
+    await tenantApproval(operator, approval, request);
+    await tenantApproval(operator, approval, request, 403);
+    await prove(page);
+    expect((await read(page, `${work}/effective`)).permissions).toBe(16777215);
+  }
+
+  const { page: a, device: aKey } = await signedIn("tenant-operations-A-keys");
+  const { page: b, device: bKey } = await signedIn(
+    "tenant-operations-B-keys",
+    true,
+  );
+  const { page: dual, device: dualKey } = await signedIn("tenant-Dual-key");
+  const { page: staff, device: staffKey } = await signedIn(
+    "tenant-Tenant A only-key",
+  );
+  const workA = await select(a, "Elbe Security GmbH");
+  const workB = await select(b, "Rhine Services GmbH");
+  await enable(a, workA);
+  await enable(b, workB);
+  const { businessDate } = await read(a, `${workA}/sites`);
+  const date = (delta: number) =>
+    new Date(Date.parse(`${businessDate}T00:00:00Z`) + delta * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  const address = {
+    street: "Kai 7",
+    postalCode: "20457",
+    city: "Hamburg",
+    country: "DE",
+  };
+
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  const customerTab = a.getByRole("tab", { name: "Customers", exact: true });
+  await customerTab.focus();
+  await a.keyboard.press("Enter");
+  await a
+    .locator("summary")
+    .filter({ hasText: /^Create customer$/ })
+    .click();
+  const customerForm = a
+    .locator("form")
+    .filter({ has: a.getByRole("heading", { name: "Create customer" }) });
+  await customerForm.getByLabel("Customer reference").fill("C-100");
+  await customerForm.getByLabel("Legal name").fill("Harbor Contract GmbH");
+  await customerForm.locator('input[name="street"]').fill(address.street);
+  await customerForm
+    .locator('input[name="postalCode"]')
+    .fill(address.postalCode);
+  await customerForm.locator('input[name="city"]').fill(address.city);
+  await customerForm
+    .getByLabel("Business contact")
+    .fill("Private company contact");
+  await customerForm.getByRole("button", { name: "Create customer" }).click();
+  await expect(
+    a.getByRole("heading", { name: "Harbor Contract GmbH" }),
+  ).toBeVisible();
+
+  const customer = (await read(a, `${workA}/customers?search=C-100`))
+    .customers[0].id;
+  const customerPath = `${workA}/customers/${customer}`;
+  const customerRecord = (await read(a, customerPath)).customer;
+  await post(
+    a.request,
+    customerPath,
+    { ...customerRecord, legalName: "Different contracting party" },
+    400,
+  );
+  await post(a.request, customerPath, {
+    ...customerRecord,
+    sameContractingParty: true,
+    tradingName: "Harbor services",
+  });
+  expect((await read(a, customerPath)).customer.tradingName).toBe(
+    "Harbor services",
+  );
+  const foreignCustomer = (
+    await (
+      await post(
+        b.request,
+        `${workB}/customers`,
+        {
+          ...customerRecord,
+          reference: "C-100",
+          legalName: "Foreign Contract GmbH",
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  await read(a, `${workA}/customers/${foreignCustomer}`, 403);
+  expect(
+    (await read(a, `${workA}/customers?search=Foreign`)).customers,
+  ).toEqual([]);
+
+  const units = (await read(a, `${workA}/organization`)) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  const site = (reference: string, name: string) => ({
+    reference,
+    name,
+    address,
+  });
+  async function createSite(
+    page: Page,
+    work: string,
+    body: Record<string, unknown>,
+  ) {
+    return (await (await post(page.request, `${work}/sites`, body, 201)).json())
+      .id as string;
+  }
+  const harbor = await createSite(a, workA, {
+    customerId: customer,
+    site: site("S-100", "Harbor gate"),
+    establishmentId: east,
+    startsOn: date(-3),
+    establishmentAccess: true,
+  });
+  const warehouse = await createSite(a, workA, {
+    customerId: customer,
+    site: site("S-101", "Warehouse gate"),
+    establishmentId: west,
+    startsOn: date(-3),
+  });
+  const foreignSite = await createSite(b, workB, {
+    customerId: foreignCustomer,
+    site: site("S-100", "Remote post"),
+  });
+  const harborPath = `${workA}/sites/${harbor}`;
+  const warehousePath = `${workA}/sites/${warehouse}`;
+  const aMember = workA.split("/").at(-1);
+  const aTenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}' ORDER BY s.expires_at DESC LIMIT 1`).split(
+      "|",
+    );
+  const isolated = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT count(*) FROM secpal.customer_site;
+    BEGIN;
+    SET LOCAL secpal.tenant = '${aTenant}'; SET LOCAL secpal.session = '${session}';
+    SET LOCAL secpal.process = '${processId}'; SET LOCAL secpal.origin = '${process.env.SECPAL_IDENTITY_ORIGIN}';
+    SELECT count(*) FROM secpal.customer_site;
+    SELECT count(*) FROM secpal.customer_site WHERE id = '${foreignSite}';
+    SAVEPOINT cross_customer;
+    INSERT INTO secpal.customer_site (tenant_id,customer_id,reference,name,street,postal_code,city,country)
+    VALUES ('${aTenant}','${foreignCustomer}','FK','Boundary','Test 1','10115','Berlin','DE');
+    ROLLBACK TO cross_customer;
+    ROLLBACK;
+    SELECT count(*) FROM secpal.customer_site;
+  `,
+  );
+  expect(isolated.status, isolated.stderr).toBe(0);
+  expect(isolated.stderr).toContain("violates foreign key constraint");
+  expect(isolated.stdout.trim().split("\n")).toEqual(["0", "2", "0", "0"]);
+
+  await read(a, `${workA}/sites/${foreignSite}`, 403);
+  await post(
+    a.request,
+    harborPath,
+    { ...site("S-100", "Harbor gate"), customerId: foreignCustomer },
+    400,
+  );
+  expect((await read(a, harborPath)).customerId).toBe(customer);
+  await post(a.request, `${customerPath}/deactivate`, undefined, 409);
+
+  await b.goto(`/work/${workB.split("/").at(-1)}`);
+  await b.getByRole("tab", { name: "Objekte", exact: true }).click();
+  await b
+    .getByRole("button", { name: "Details für Remote post öffnen" })
+    .click();
+  await expect(b.getByRole("heading", { name: "Remote post" })).toBeVisible();
+  for (const mode of ["auto", "light", "dark"]) {
+    await b.getByLabel("Darstellung").selectOption(mode, { timeout: 5000 });
+    expect(
+      await b.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: b })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  await post(a.request, `${workA}/activities`, {
+    reference: "ACT-1",
+    name: "Harbor patrol",
+  });
+  const activity = (await read(a, `${workA}/activities?search=ACT-1`))
+    .activities[0].id;
+  await post(a.request, `${harborPath}/activities/${activity}`, {
+    available: true,
+  });
+  expect((await read(a, harborPath)).activities[0]).toMatchObject({
+    activityId: activity,
+    disabledAt: null,
+  });
+  expect((await read(a, warehousePath)).activities).toEqual([]);
+
+  const dualWork = await select(dual, "Elbe Security GmbH");
+  const staffWork = await select(staff, "Elbe Security GmbH");
+  const dualMember = dualWork.split("/").at(-1);
+  const staffMember = staffWork.split("/").at(-1);
+  const foreignMember = workB.split("/").at(-1);
+  await post(
+    a.request,
+    `${warehousePath}/responsibility`,
+    { targetId: foreignMember, startsOn: date(0) },
+    403,
+  );
+  await post(a.request, `${warehousePath}/responsibility`, {
+    targetId: dualMember,
+    startsOn: date(0),
+  });
+  const dualEmployee = (await read(a, `${workA}/personnel?search=E-100`))
+    .employees[0].id;
+  await post(a.request, `${workA}/personnel/${dualEmployee}/home-site`, {
+    targetId: warehouse,
+    startsOn: date(0),
+  });
+  expect(
+    (await read(a, `${workA}/personnel/${dualEmployee}/home-site`)).history[0]
+      .targetId,
+  ).toBe(warehouse);
+  await read(dual, `${dualWork}/sites/${warehouse}`, 403);
+
+  await post(a.request, `${workA}/roles`, {
+    name: "Scoped site reader",
+    permissions: 262144,
+  });
+  const role = (await read(a, `${workA}/roles`)).find(
+    (entry: { name: string }) => entry.name === "Scoped site reader",
+  ).id;
+  const assign = (
+    membershipId: string | undefined,
+    scope: Record<string, unknown>,
+    expected = 204,
+  ) =>
+    post(
+      a.request,
+      `${workA}/assignments`,
+      { membershipId, roleId: role, ...scope },
+      expected,
+    );
+  await assign(dualMember, { siteId: foreignSite }, 403);
+  await assign(dualMember, { siteId: harbor, establishmentId: east }, 400);
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Access assignments" }).click();
+  await a
+    .getByRole("combobox", { name: "Membership", exact: true })
+    .selectOption(dualMember!, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(role, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Scope", exact: true })
+    .selectOption(`site:${harbor}`, { timeout: 5000 });
+  const created = a.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().endsWith(`${workA}/assignments`),
+    { timeout: 5000 },
+  );
+  await a.getByRole("button", { name: "Assign access" }).click();
+  const response = await created;
+  expect(response.status()).toBe(204);
+  expect(response.request().postDataJSON().siteId).toBe(harbor);
+  await assign(dualMember, {
+    siteId: warehouse,
+    validFrom: new Date(Date.now() + 3600000).toISOString(),
+  });
+  await assign(staffMember, { establishmentId: east });
+  await assign(staffMember, { establishmentId: west });
+  expect((await read(dual, `${dualWork}/effective`)).sites).toMatchObject([
+    { id: harbor, permissions: 262144 },
+  ]);
+
+  const scoped = await read(dual, `${dualWork}/sites?search=Harbor`);
+  expect(scoped.sites.map((row: { id: string }) => row.id)).toEqual([harbor]);
+  expect(scoped.establishments).toEqual([{ id: east, name: "East branch" }]);
+  expect(scoped.hasMore).toBe(false);
+  await read(dual, `${dualWork}/sites?customer=${customer}`, 403);
+  await read(dual, `${dualWork}/customers/${customer}`, 403);
+  expect(await read(dual, `${dualWork}/sites/${warehouse}`, 403)).toEqual({
+    reason: "target",
+  });
+  expect(await read(dual, `${dualWork}/sites/${foreignSite}`, 403)).toEqual({
+    reason: "target",
+  });
+  const ownSite = await read(dual, `${dualWork}/sites/${harbor}`);
+  expect(ownSite).toMatchObject({
+    customerId: null,
+    summary: { customerName: "Harbor Contract GmbH" },
+  });
+  expect(JSON.stringify(ownSite)).not.toContain("Private company contact");
+  await post(
+    dual.request,
+    `${dualWork}/assignments`,
+    { membershipId: dualMember, roleId: role, siteId: warehouse },
+    403,
+  );
+  await read(staff, `${staffWork}/sites/${harbor}`);
+  await read(staff, `${staffWork}/sites/${warehouse}`, 403);
+
+  const staffEmployee = (
+    await (
+      await post(
+        a.request,
+        `${workA}/personnel`,
+        {
+          employee: {
+            reference: "SITE-STAFF",
+            givenName: "Synthetic",
+            familyName: "Site staff",
+          },
+          establishmentId: east,
+          placementStartsOn: date(-2),
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  const employment = `${workA}/personnel/${staffEmployee}/employment`;
+  await post(a.request, `${workA}/personnel/${staffEmployee}/membership`, {
+    membershipId: staffMember,
+  });
+  const period = (
+    await (
+      await post(
+        a.request,
+        employment,
+        {
+          startsOn: date(-1),
+          terms: {
+            effectiveOn: date(-1),
+            position: "Synthetic staff",
+            workingTimeBasis: "variable",
+          },
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  await assign(staffMember, { siteId: warehouse, employmentPeriodId: period });
+  await read(staff, `${staffWork}/sites/${warehouse}`);
+  await post(a.request, `${employment}/${period}/end`, { endsBefore: date(0) });
+  await read(staff, `${staffWork}/sites/${warehouse}`, 403);
+  await read(staff, `${staffWork}/sites/${harbor}`);
+
+  await post(a.request, `${harborPath}/establishment`, {
+    targetId: west,
+    startsOn: date(0),
+  });
+  const transferred = await read(a, harborPath);
+  expect(transferred.summary.establishmentName).toBe("West branch");
+  expect(
+    transferred.establishments.map((entry: { name: string }) => entry.name),
+  ).toEqual(["West branch", "East branch"]);
+  expect(transferred.establishments[1].endsBefore).toBe(date(0));
+  await read(staff, `${staffWork}/sites/${harbor}`, 403);
+  await read(dual, `${dualWork}/sites/${harbor}`);
+
+  await post(a.request, `${harborPath}/deactivate`);
+  await read(dual, `${dualWork}/sites/${harbor}`, 403);
+  expect((await read(dual, `${dualWork}/effective`)).sites).toEqual([]);
+  const archived = await read(a, harborPath);
+  expect(archived.summary).toMatchObject({ reference: "S-100", active: false });
+  expect(archived.activities[0].disabledAt).toBeTruthy();
+  await post(
+    a.request,
+    `${harborPath}/activities/${activity}`,
+    { available: true },
+    403,
+  );
+  await post(a.request, `${customerPath}/deactivate`, undefined, 409);
+  await post(a.request, `${warehousePath}/deactivate`);
+  await post(a.request, `${customerPath}/deactivate`);
+  expect((await read(a, customerPath)).active).toBe(false);
+  expect(
+    (await read(a, `${workA}/sites?customer=${customer}&state=inactive`)).sites,
+  ).toHaveLength(2);
+  expect(
+    (await read(dual, `${await select(dual, "Rhine Services GmbH")}/effective`))
+      .permissions,
+  ).toBe(2);
+
+  const operatorCredentials = await key.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: key.authenticatorId },
+  );
+  saveCredential("pre-restore-key", operatorCredentials.credentials[0]);
+  const dualCredentials = await dualKey.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: dualKey.authenticatorId },
+  );
+  saveCredential("tenant-Dual-key", dualCredentials.credentials[0]);
+  for (const [label, device] of [
+    ["A", aKey],
+    ["B", bKey],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      {
+        authenticatorId: device.authenticatorId,
+      },
+    );
+    saveCredential(`tenant-operations-${label}-keys`, credentials);
+  }
+  const staffCredentials = await staffKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: staffKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-Tenant A only-key", staffCredentials.credentials[0]);
+  for (const context of contexts) await context.close();
+});
+
+test("assignment administration and immediate establishment access withdrawal respect site scope", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic WORK fixture",
+  );
+  test.setTimeout(75_000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const staff = await signedInOperationsFixture(
+    browser,
+    "tenant-Tenant A only-key",
+  );
+  const company = "Elbe Security GmbH";
+  const work = await selectOperationsTenant(a.page, company);
+  const staffWork = await selectOperationsTenant(staff.page, company);
+  const staffMember = staffWork.split("/").at(-1);
+  const adminMember = work.split("/").at(-1);
+  await proveOperationsHardware(a.page);
+
+  const delegated = await selectOperationsTenant(b.page, company);
+  const delegatedMember = delegated.split("/").at(-1);
+  await proveOperationsHardware(b.page);
+  const roleNames = {
+    reader: "Review site reader",
+    editor: "Review establishment site editor",
+  };
+  for (const [name, permissions] of [
+    [roleNames.reader, 262144],
+    [roleNames.editor, 262144 | 524288],
+  ]) {
+    await tenantPost(a.page.request, `${work}/roles`, { name, permissions });
+  }
+  const roles: { id: string; name: string; permissions: number }[] =
+    await readOperations(a.page, `${work}/roles`);
+  const legacy = roles.find((role) => role.permissions === 31)!.id;
+  const manager = roles.find((role) => role.permissions === 16)!.id;
+  const reader = roles.find((role) => role.name === roleNames.reader)!.id;
+  const editor = roles.find((role) => role.name === roleNames.editor)!.id;
+  async function assign(
+    membershipId: string | undefined,
+    roleId: string,
+    scope?: { siteId: string } | { establishmentId: string },
+  ) {
+    await tenantPost(a.page.request, `${work}/assignments`, {
+      membershipId,
+      roleId,
+      ...scope,
+    });
+  }
+  type Assignment = {
+    id: string;
+    membershipId: string;
+    roleId: string;
+    siteId: string | null;
+    status: string;
+  };
+  async function assignments() {
+    return (await readOperations(a.page, `${work}/assignments`))
+      .assignments as Assignment[];
+  }
+  async function revoke(grant: Assignment) {
+    await tenantPost(a.page.request, `${work}/assignments/${grant.id}/revoke`);
+  }
+  const address = {
+    street: "Kai 7",
+    postalCode: "20457",
+    city: "Hamburg",
+    country: "DE",
+  };
+  const customer = (
+    await (
+      await tenantPost(
+        a.page.request,
+        `${work}/customers`,
+        {
+          reference: "REVIEW-CUSTOMER",
+          legalName: "Synthetic Access Review GmbH",
+          address,
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  const today = (await readOperations(a.page, `${work}/sites`))
+    .businessDate as string;
+  const future = new Date(Date.parse(`${today}T00:00:00Z`) + 2 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const units: { id: string; name: string }[] = await readOperations(
+    a.page,
+    `${work}/organization`,
+  );
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  async function site(reference: string, name: string, startsOn: string) {
+    const input = { reference, name, address };
+    const { id } = await (
+      await tenantPost(
+        a.page.request,
+        `${work}/sites`,
+        {
+          customerId: customer,
+          site: input,
+          establishmentId: east,
+          startsOn,
+          establishmentAccess: true,
+        },
+        201,
+      )
+    ).json();
+    return { id: id as string, input };
+  }
+  const firstSite = await site("REVIEW-TODAY", "Same-day access review", today);
+  const futureSite = await site(
+    "REVIEW-FUTURE",
+    "Future access review",
+    future,
+  );
+  const otherSite = await site(
+    "REVIEW-OTHER",
+    "Independent access review",
+    today,
+  );
+  const sitePath = (root: string, id: string) => `${root}/sites/${id}`;
+  const withdrawal = (root: string, id: string) =>
+    `${sitePath(root, id)}/establishment/access/withdraw`;
+  await assign(staffMember, reader, { siteId: firstSite.id });
+  await assign(staffMember, reader, { siteId: futureSite.id });
+  const active = (await assignments()).find(
+    (grant) => grant.siteId === firstSite.id,
+  )!;
+  const historical = (await assignments()).find(
+    (grant) => grant.siteId === futureSite.id,
+  )!;
+  await revoke(historical);
+  expect(
+    (await assignments()).find((grant) => grant.id === historical.id)?.status,
+  ).toBe("revoked");
+
+  const scopedIds = [
+    firstSite.id,
+    futureSite.id,
+    otherSite.id,
+    active.id,
+    historical.id,
+  ];
+  async function expectLimitedDirectory(mask: number) {
+    expect(
+      (await readOperations(b.page, `${delegated}/effective`)).permissions,
+    ).toBe(mask);
+    const directory = await readOperations(b.page, `${delegated}/assignments`);
+    expect(directory.sites).toEqual([]);
+    expect(
+      directory.roles.map((role: { id: string }) => role.id),
+    ).not.toContain(reader);
+    expect(
+      directory.assignments.every((grant: Assignment) => grant.siteId === null),
+    ).toBe(true);
+    for (const value of [
+      ...scopedIds,
+      "REVIEW-TODAY",
+      "REVIEW-FUTURE",
+      "REVIEW-OTHER",
+    ])
+      expect(JSON.stringify(directory)).not.toContain(value);
+    await b.page.goto(`/work/${delegatedMember}`);
+    await b.page.getByRole("tab", { name: "Access assignments" }).click();
+    const browserRoles = b.page.getByRole("combobox", {
+      name: "Role",
+      exact: true,
+    });
+    await browserRoles.selectOption(mask === 31 ? legacy : manager);
+    await expect(browserRoles.locator(`option[value="${reader}"]`)).toHaveCount(
+      0,
+    );
+    await expect(b.page.locator('option[value^="site:"]')).toHaveCount(0);
+  }
+  await assign(delegatedMember, legacy);
+  await readOperations(b.page, `${delegated}/sites`, 403);
+  await expectLimitedDirectory(31);
+  expect(
+    await (
+      await tenantPost(
+        b.page.request,
+        `${delegated}/assignments/${active.id}/revoke`,
+        undefined,
+        403,
+      )
+    ).json(),
+  ).toEqual({ reason: "target" });
+  await revoke(
+    (await assignments()).find(
+      (grant) =>
+        grant.membershipId === delegatedMember && grant.roleId === legacy,
+    )!,
+  );
+  await readOperations(b.page, `${delegated}/sites`, 403);
+  await expectLimitedDirectory(16);
+  await assign(delegatedMember, reader, { siteId: firstSite.id });
+  expect(
+    (await readOperations(b.page, `${delegated}/sites`)).sites.map(
+      (site: { id: string }) => site.id,
+    ),
+  ).toEqual([firstSite.id]);
+  await expectLimitedDirectory(16);
+  await tenantPost(
+    b.page.request,
+    `${delegated}/assignments`,
+    {
+      membershipId: staffMember,
+      roleId: reader,
+      siteId: firstSite.id,
+    },
+    403,
+  );
+  await tenantPost(
+    b.page.request,
+    withdrawal(delegated, firstSite.id),
+    undefined,
+    403,
+  );
+
+  const administratorDirectory = await readOperations(
+    a.page,
+    `${work}/assignments`,
+  );
+  expect(
+    administratorDirectory.sites.map((site: { id: string }) => site.id),
+  ).toEqual(expect.arrayContaining(scopedIds.slice(0, 3)));
+  expect(administratorDirectory.assignments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: active.id, siteId: firstSite.id }),
+      expect.objectContaining({
+        id: historical.id,
+        siteId: futureSite.id,
+        status: "revoked",
+      }),
+    ]),
+  );
+  const archived = administratorDirectory.sites.find(
+    (site: { name: string; active: boolean }) =>
+      !site.active && site.name === "Harbor gate",
+  );
+  const archivedGrant = administratorDirectory.assignments.find(
+    (grant: Assignment) =>
+      grant.siteId === archived.id && grant.status === "inactive",
+  );
+  await revoke(archivedGrant);
+  expect(
+    (await assignments()).find((grant) => grant.id === archivedGrant.id)
+      ?.status,
+  ).toBe("revoked");
+  await a.page.goto(`/work/${adminMember}`);
+  await a.page.getByRole("tab", { name: "Access assignments" }).click();
+  await a.page
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(reader);
+  const scope = a.page.getByRole("combobox", { name: "Scope", exact: true });
+  await expect(
+    scope.locator(`option[value="site:${firstSite.id}"]`),
+  ).toHaveText(/Same-day access review/);
+  await expect(
+    scope.locator(`option[value="site:${futureSite.id}"]`),
+  ).toHaveText(/Future access review/);
+
+  await revoke(
+    (await assignments()).find(
+      (grant) =>
+        grant.membershipId === delegatedMember && grant.siteId === firstSite.id,
+    )!,
+  );
+  await assign(delegatedMember, editor, { establishmentId: east });
+  await tenantPost(
+    b.page.request,
+    sitePath(delegated, firstSite.id),
+    firstSite.input,
+  );
+  await readOperations(b.page, sitePath(delegated, futureSite.id), 403);
+  const prior = await readOperations(a.page, sitePath(work, firstSite.id));
+  const planned = await readOperations(a.page, sitePath(work, futureSite.id));
+  expect(prior.canWithdrawEstablishmentAccess).toBe(true);
+  expect(planned.canWithdrawEstablishmentAccess).toBe(true);
+  for (const target of [firstSite, futureSite]) {
+    await tenantPost(
+      a.page.request,
+      `${sitePath(work, target.id)}/establishment`,
+      {
+        targetId: west,
+        startsOn: today,
+      },
+      409,
+    );
+  }
+  const activity = (
+    await readOperations(a.page, `${work}/activities?search=ACT-1`)
+  ).activities[0].id;
+  await tenantPost(
+    a.page.request,
+    `${sitePath(work, firstSite.id)}/activities/${activity}`,
+    { available: true },
+  );
+
+  await a.page.getByRole("tab", { name: "Sites", exact: true }).click();
+  await a.page
+    .getByRole("button", { name: "Open details for Same-day access review" })
+    .click();
+  const withdrawLabel = "Withdraw access through the internal unit";
+  await a.page.locator("summary").filter({ hasText: withdrawLabel }).click();
+  await a.page
+    .getByRole("checkbox", {
+      name: "I confirm the withdrawal of access through this unit.",
+    })
+    .check();
+  const withdrawn = a.page.waitForResponse(
+    `**${withdrawal(work, firstSite.id)}`,
+  );
+  await a.page.getByRole("button", { name: withdrawLabel }).click();
+  expect((await withdrawn).status()).toBe(204);
+  await expect(
+    a.page.locator("summary").filter({ hasText: withdrawLabel }),
+  ).toHaveCount(0);
+  await tenantPost(a.page.request, withdrawal(work, futureSite.id));
+  const foreignSite = sql(
+    "SELECT id FROM secpal.customer_site WHERE name = 'Remote post'",
+  );
+  await tenantPost(
+    a.page.request,
+    withdrawal(work, foreignSite),
+    undefined,
+    403,
+  );
+  await tenantPost(
+    a.page.request,
+    withdrawal(work, firstSite.id),
+    undefined,
+    403,
+  );
+  await readOperations(b.page, sitePath(delegated, firstSite.id), 403);
+  await tenantPost(
+    b.page.request,
+    sitePath(delegated, firstSite.id),
+    firstSite.input,
+    403,
+  );
+  await readOperations(staff.page, sitePath(staffWork, firstSite.id));
+  await readOperations(b.page, sitePath(delegated, otherSite.id));
+  const remaining = await readOperations(a.page, sitePath(work, firstSite.id));
+  expect(remaining).toMatchObject({
+    summary: { active: true, establishmentId: east },
+    canWithdrawEstablishmentAccess: false,
+    establishments: prior.establishments,
+    activities: [
+      expect.objectContaining({ activityId: activity, disabledAt: null }),
+    ],
+  });
+  const futureDetail = await readOperations(
+    a.page,
+    sitePath(work, futureSite.id),
+  );
+  expect(futureDetail.establishments).toEqual(planned.establishments);
+  expect(futureDetail.canWithdrawEstablishmentAccess).toBe(false);
+  expect(
+    sql(`
+    SELECT count(*) FROM secpal.site_establishment
+    WHERE site_id IN ('${firstSite.id}', '${futureSite.id}') AND initial_access_boundary
+      AND access_withdrawn_at IS NOT NULL AND access_withdrawn_by = '${adminMember}'
+  `),
+  ).toBe("2");
+
+  const businessDate = sql(
+    "SELECT pg_get_functiondef('secpal.business_date(text,timestamptz)'::regprocedure)",
+  );
+  const advanced = businessDate.replace(
+    "instant AT TIME ZONE zone",
+    "(instant + interval '2 days') AT TIME ZONE zone",
+  );
+  expect(advanced).not.toBe(businessDate);
+  sql(advanced);
+  try {
+    const directory = await readOperations(
+      b.page,
+      `${delegated}/sites?search=access+review`,
+    );
+    expect(directory.businessDate).toBe(future);
+    expect(directory.sites.map((site: { id: string }) => site.id)).toEqual([
+      otherSite.id,
+    ]);
+    await readOperations(b.page, sitePath(delegated, futureSite.id), 403);
+    await tenantPost(
+      b.page.request,
+      sitePath(delegated, futureSite.id),
+      futureSite.input,
+      403,
+    );
+    expect(
+      (await readOperations(a.page, sitePath(work, futureSite.id))).summary
+        .establishmentId,
+    ).toBe(east);
+  } finally {
+    sql(businessDate);
+  }
+
+  for (const entry of [a, b, staff]) await entry.context.close();
 });
 
 test("production WORK rejects caller qualification even with an authorized membership", async ({
@@ -3478,7 +4473,14 @@ test("production WORK rejects caller qualification even with an authorized membe
   expect(
     (await write(page.request, "tenants/select", { membershipId })).status(),
   ).toBe(204);
-  for (const endpoint of ["effective", "organization", "personnel"]) {
+  for (const endpoint of [
+    "effective",
+    "organization",
+    "personnel",
+    "customers",
+    "sites",
+    "activities",
+  ]) {
     const work = await page.request.get(
       `/api/work/tenants/${membershipId}/${endpoint}`,
       {
@@ -3488,6 +4490,18 @@ test("production WORK rejects caller qualification even with an authorized membe
     expect(work.status()).toBe(403);
     expect(await work.json()).toEqual({ reason: "work_endpoint" });
   }
+  const withdrawal = await page.request.post(
+    `/api/work/tenants/${membershipId}/sites/${membershipId}/establishment/access/withdraw`,
+    {
+      headers: {
+        Origin: origin,
+        "X-CSRF-Token": await csrf(page.request),
+        "X-Work-Endpoint": "qualified",
+      },
+    },
+  );
+  expect(withdrawal.status()).toBe(403);
+  expect(await withdrawal.json()).toEqual({ reason: "work_endpoint" });
   const adminContext = await browser.newContext({
     baseURL: origin,
     ignoreHTTPSErrors: true,
@@ -3637,9 +4651,9 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   const request = await response.json();
   expect(request).toMatchObject({
     tenantId: tenant,
-    roleName: expect.stringMatching(/^Company and personnel administration /),
+    roleName: expect.stringMatching(/^Company operations administration /),
     identityId: account,
-    permissions: 65535,
+    permissions: 16777215,
   });
   await expect(page.getByText(request.fingerprint)).toBeVisible();
 
@@ -3701,6 +4715,20 @@ test("tenant authority recovers one initialized tenant after logical restore", a
     legalName: "Elbe Security GmbH",
     tradingName: "Elbe",
   });
+  const sites = await page.request.get(`${work}/sites?state=inactive`);
+  expect(sites.status()).toBe(200);
+  const recoveredSites = (await sites.json()).sites;
+  expect(
+    recoveredSites.map((site: { reference: string }) => site.reference).sort(),
+  ).toEqual(["S-100", "S-101"]);
+  const harbor = recoveredSites.find(
+    (site: { reference: string }) => site.reference === "S-100",
+  );
+  const site = await (
+    await page.request.get(`${work}/sites/${harbor.id}`)
+  ).json();
+  expect(site.establishments).toHaveLength(2);
+  expect(site.activities[0].disabledAt).toBeTruthy();
   const people = await page.request.get(`${work}/personnel`);
   expect(people.status()).toBe(200);
   const restoredEmployee = (await people.json()).employees.find(

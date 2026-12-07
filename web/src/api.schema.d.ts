@@ -2842,6 +2842,695 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/customers": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: {
+          search?: string;
+          includeInactive?: boolean;
+          offset?: number | string;
+        };
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["CustomerDirectory"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["CustomerInput"];
+        };
+      };
+      responses: {
+        /** @description Created */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["TenantReference"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/customers/{customer}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          customer: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["CustomerDetails"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          customer: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["CustomerInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/customers/{customer}/deactivate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          customer: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: {
+          search?: string;
+          customer?: string;
+          establishment?: string;
+          state?: string;
+          offset?: number | string;
+        };
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["SiteDirectory"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["NewSite"];
+        };
+      };
+      responses: {
+        /** @description Created */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["TenantReference"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["SiteDetails"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["SiteInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/deactivate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/establishment": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["OperationalTarget"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/establishment/access/withdraw": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/responsibility": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["OperationalTarget"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/personnel/{employee}/home-site": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["EmployeeHomeSites"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          employee: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["OperationalTarget"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/activities": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: {
+          search?: string;
+          includeInactive?: boolean;
+          offset?: number | string;
+        };
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["ActivityDirectory"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["ActivityInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/activities/{activity}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          activity: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["ActivityInput"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/activities/{activity}/deactivate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          activity: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/activities/{activity}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+          activity: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["SetSiteActivity"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/profile": {
     parameters: {
       query?: never;
@@ -3236,6 +3925,81 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/setup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["SiteSetupOptions"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/responsibility-options": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["SiteResponsibilityOptions"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/effective": {
     parameters: {
       query?: never;
@@ -3293,6 +4057,21 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    ActivityDirectory: {
+      activities: components["schemas"]["ActivityRecord"][];
+      hasMore: boolean;
+    };
+    ActivityInput: {
+      reference: string;
+      name: string;
+      description: null | string;
+    };
+    ActivityRecord: {
+      /** Format: uuid */
+      id: string;
+      activity: components["schemas"]["ActivityInput"];
+      active: boolean;
+    };
     AddTenantMembership: {
       /** Format: uuid */
       accountId: string;
@@ -3357,9 +4136,39 @@ export interface components {
       establishmentId: null | string;
       /** Format: uuid */
       employmentPeriodId: null | string;
+      /** Format: uuid */
+      siteId: null | string;
     };
     CsrfToken: {
       token: string;
+    };
+    CustomerDetails: {
+      /** Format: uuid */
+      id: string;
+      customer: components["schemas"]["CustomerInput"];
+      active: boolean;
+    };
+    CustomerDirectory: {
+      customers: components["schemas"]["CustomerOption"][];
+      hasMore: boolean;
+    };
+    CustomerInput: {
+      reference: string;
+      legalName: string;
+      tradingName: null | string;
+      address: components["schemas"]["OperationsAddress"];
+      contactName: null | string;
+      email: null | string;
+      phone: null | string;
+      /** @default false */
+      sameContractingParty: boolean;
+    };
+    CustomerOption: {
+      /** Format: uuid */
+      id: string;
+      reference: string;
+      legalName: string;
+      active: boolean;
     };
     DefineTenantRole: {
       name: string;
@@ -3373,6 +4182,7 @@ export interface components {
       /** Format: date-time */
       nextChange: null | string;
       establishments: components["schemas"]["PersonnelScope"][];
+      sites: components["schemas"]["PersonnelScope"][];
     };
     EmployeeDetails: {
       summary: components["schemas"]["EmployeeSummary"];
@@ -3385,6 +4195,12 @@ export interface components {
       /** Format: uuid */
       linkedMembershipId: null | string;
       transferTargets: components["schemas"]["EstablishmentSummary"][];
+      /** Format: date */
+      businessDate: string;
+    };
+    EmployeeHomeSites: {
+      history: components["schemas"]["OperationalHistory"][];
+      sites: components["schemas"]["SiteOption"][];
       /** Format: date */
       businessDate: string;
     };
@@ -3484,6 +4300,42 @@ export interface components {
       /** Format: date */
       placementStartsOn: string;
     };
+    NewSite: {
+      /** Format: uuid */
+      customerId: string;
+      site: components["schemas"]["SiteInput"];
+      /** Format: uuid */
+      establishmentId: null | string;
+      /** Format: date */
+      startsOn: null | string;
+      establishmentAccess: boolean;
+    };
+    OperationalHistory: {
+      /** Format: uuid */
+      targetId: string;
+      name: string;
+      /** Format: date */
+      startsOn: string;
+      /** Format: date */
+      endsBefore: null | string;
+    };
+    OperationalTarget: {
+      /** Format: uuid */
+      targetId: null | string;
+      /** Format: date */
+      startsOn: string;
+    };
+    OperationsAddress: {
+      street: string;
+      postalCode: string;
+      city: string;
+      country: string;
+    };
+    OperationsEstablishmentOption: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
     PersonalAccount: {
       /** Format: uuid */
       accountId: string;
@@ -3526,6 +4378,7 @@ export interface components {
       selected: boolean;
       recoveryAvailable: boolean;
       personnelAuthorityAvailable: boolean;
+      operationsAuthorityAvailable: boolean;
     };
     PersonnelDirectory: {
       employees: components["schemas"]["EmployeeSummary"][];
@@ -3599,6 +4452,80 @@ export interface components {
     RenameTenantRole: {
       name: string;
     };
+    SetSiteActivity: {
+      available: boolean;
+    };
+    SiteActivity: {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      activityId: string;
+      reference: string;
+      name: string;
+      /** Format: date-time */
+      enabledAt: string;
+      /** Format: date-time */
+      disabledAt: null | string;
+    };
+    SiteDetails: {
+      summary: components["schemas"]["SiteSummary"];
+      /** Format: uuid */
+      customerId: null | string;
+      site: components["schemas"]["SiteInput"];
+      /** Format: int32 */
+      permissions: number | string;
+      activities: components["schemas"]["SiteActivity"][];
+      establishments: components["schemas"]["OperationalHistory"][];
+      responsibilities: components["schemas"]["OperationalHistory"][];
+      /** Format: date */
+      businessDate: string;
+      canWithdrawEstablishmentAccess: boolean;
+    };
+    SiteDirectory: {
+      sites: components["schemas"]["SiteSummary"][];
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
+      hasMore: boolean;
+      /** Format: date */
+      businessDate: string;
+    };
+    SiteInput: {
+      reference: string;
+      name: string;
+      location: null | string;
+      address: components["schemas"]["OperationsAddress"];
+    };
+    SiteOption: {
+      /** Format: uuid */
+      id: string;
+      reference: string;
+      name: string;
+      active: boolean;
+    };
+    SiteResponsibilityMember: {
+      /** Format: uuid */
+      id: string;
+      displayName: string;
+    };
+    SiteResponsibilityOptions: {
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
+      memberships: components["schemas"]["SiteResponsibilityMember"][];
+    };
+    SiteSetupOptions: {
+      customers: components["schemas"]["CustomerOption"][];
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
+    };
+    SiteSummary: {
+      /** Format: uuid */
+      id: string;
+      reference: string;
+      name: string;
+      city: string;
+      customerName: string;
+      active: boolean;
+      /** Format: uuid */
+      establishmentId: null | string;
+      establishmentName: null | string;
+    };
     TenantAssignment: {
       /** Format: uuid */
       id: string;
@@ -3617,12 +4544,15 @@ export interface components {
       establishmentId: null | string;
       /** Format: uuid */
       employmentPeriodId: null | string;
+      /** Format: uuid */
+      siteId: null | string;
     };
     TenantAssignmentDirectory: {
       memberships: components["schemas"]["TenantMembership"][];
       roles: components["schemas"]["TenantRole"][];
       assignments: components["schemas"]["TenantAssignment"][];
       establishments: components["schemas"]["EstablishmentSummary"][];
+      sites: components["schemas"]["SiteOption"][];
     };
     TenantAuthorityApproval: {
       /** Format: uuid */
@@ -3717,6 +4647,8 @@ export interface components {
       membershipId: string;
       /** @default false */
       enablePersonnel: boolean;
+      /** @default false */
+      enableOperations: boolean;
     };
     TenantReference: {
       /** Format: uuid */

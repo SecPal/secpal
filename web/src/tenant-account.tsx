@@ -237,6 +237,12 @@ export function PersonalTenants() {
                   enablePersonnel
                 />
               )}
+              {tenant.operationsAuthorityAvailable && (
+                <TenantRecoveryAction
+                  membershipId={tenant.membershipId}
+                  enableOperations
+                />
+              )}
               {tenant.recoveryAvailable && (
                 <TenantRecoveryAction membershipId={tenant.membershipId} />
               )}

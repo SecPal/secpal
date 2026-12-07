@@ -25,6 +25,7 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
 
 type Schema = components["schemas"];
@@ -583,6 +584,10 @@ function PersonnelDetail({
                 </SimpleGrid>
                 <Text size="sm">{t("personnelTransferHelp")}</Text>
               </PersonnelForm>
+            )}
+          {access.hardware &&
+            (access.tenant & (4194304 | 262144)) === (4194304 | 262144) && (
+              <HomeSite path={`${route}/home-site`} />
             )}
           {permitted(8192) && (
             <EmployeeLink

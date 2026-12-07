@@ -66,6 +66,7 @@ internal static partial class TenantEndpoints
             ? next(invocation) : ValueTask.FromResult<object?>(TenantStore.Denied("work_endpoint")));
         var writes = ProtectWrites(work.MapGroup(""), settings);
         MapPersonnel(work, writes);
+        MapOperations(work, writes);
         work.MapGet("/effective", (HttpContext http, [FromServices] TenantStore store, Guid membershipId) =>
             Run(http, store, membershipId, null, false, scope => scope.EffectiveAsync()))
             .Produces<EffectiveTenantPermission>();

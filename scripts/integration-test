@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 14 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 17 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -230,6 +230,20 @@ browser_test identity.spec.ts --project desktop --grep "personnel WORK enforces 
 [[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.employee') == $'SET
 3' ]]
 stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "customer operations isolate sites"
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.customer_site') == $'SET
+0' ]]
+[[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.customer_site') == $'SET
+3' ]]
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "assignment administration and immediate establishment access withdrawal"
+if pg -c 'UPDATE secpal.site_establishment SET access_withdrawn_at = NULL, access_withdrawn_by = NULL WHERE access_withdrawn_at IS NOT NULL'; then
+  echo 'PostgreSQL accepted rewriting a recorded site access withdrawal' >&2
+  exit 1
+fi
+stop_app
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
@@ -345,10 +359,19 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
   (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
-  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '3|3|4|1' ]]
+  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|4|5|1' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
 0' ]]
 echo 'Logical restore retained personnel and employment history and denied contextless access.'
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT (SELECT count(*) FROM secpal.customer),
+    (SELECT count(*) FROM secpal.customer_site WHERE deactivated_at IS NOT NULL),
+    (SELECT count(*) FROM secpal.site_activity WHERE disabled_at IS NOT NULL),
+    (SELECT count(*) FROM secpal.employee_home_site),
+    (SELECT count(*) FROM secpal.site_establishment WHERE access_withdrawn_at IS NOT NULL AND access_withdrawn_by IS NOT NULL)") == '3|2|1|1|2' ]]
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname IN ('customer','customer_site','operational_activity','site_activity','site_establishment',
+    'site_responsibility','employee_home_site') AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+
 
 # Recover one tenant on the isolated restore and verify usable scoped WORK.
 stop_app
