@@ -9,11 +9,17 @@ scratch=$(mktemp -d)
 pid=
 cleanup() {
   local result=$?
-  if [[ $result != 0 && -f $scratch/server.log ]]; then cat "$scratch/server.log" >&2; fi
+  if [[ $result != 0 && -f $scratch/server.log ]]; then
+    cat "$scratch/server.log" >&2
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      printf '::error title=OAuth smoke diagnostic::%s\n' "$(tail -c 2300 "$scratch/server.log" | base64 -w0)"
+    fi
+  fi
   if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$scratch"
 }
 trap cleanup EXIT
+trap 'printf "::error file=tests/android-work-oauth-smoke,line=%s::OAuth smoke assertion failed.\n" "$LINENO" >&2' ERR
 
 host=android.product.preview.secpal.dev
 export SECPAL_IDENTITY_ORIGIN="https://$host" SECPAL_IDENTITY_RP_ID="$host"
@@ -61,7 +67,10 @@ redirect=$(
     --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
     --data-urlencode endpoint=6deb47b3-781e-4936-86f3-fcca7aa55c32 "http://$host/work/oauth/authorize"
 )
-[[ $redirect == '400|' ]]
+if [[ $redirect != '400|' ]]; then
+  printf 'Unexpected response to an invalid OAuth redirect registration: %s\n' "$redirect" >&2
+  exit 1
+fi
 [[ $(request --output /dev/null --write-out '%{http_code}' -H 'Authorization: Bearer copied' "http://$host/api/work/android/status") == 401 ]]
 [[ $(request --output /dev/null --write-out '%{http_code}' -H 'SecPal-Work-Client-Cert: invalid' \
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token") == 400 ]]
