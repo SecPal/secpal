@@ -88,6 +88,13 @@ internal sealed partial class TenantWork
         s.id, s.reference, s.name, s.city, c.legal_name, s.deactivated_at IS NULL, unit.id, unit.name
         """;
 
+    private const string VisibleSiteRows = SiteRows + """
+
+            AND ($3 OR (s.deactivated_at IS NULL AND (s.id = ANY($4)
+                OR assignment.initial_access_boundary AND unit.id = ANY($5))))
+            AND ($6::uuid IS NULL OR s.customer_id = $6)
+        """;
+
     private Guid[] DirectSiteScopes(TenantPermission permission) => grants
         .Where(grant => grant.SiteId.HasValue && grant.IsActive(now) && (grant.Permissions & (int)permission) == (int)permission)
         .Select(grant => grant.SiteId!.Value).Distinct().ToArray();
@@ -133,20 +140,24 @@ internal sealed partial class TenantWork
             return TenantStore.Denied("permission");
         }
 
+        object[] visibility = [tenant, today, all, sites, units ?? [], PersonnelInput.Db(customer)];
         await using var query = connection.Command($"""
             SELECT {SiteSummaryColumns}
-            {SiteRows}
-                AND ($3 OR (s.deactivated_at IS NULL AND (s.id = ANY($4)
-                    OR assignment.initial_access_boundary AND unit.id = ANY($5))))
-                AND ($6::uuid IS NULL OR s.customer_id = $6)
+            {VisibleSiteRows}
                 AND ($7::uuid IS NULL OR unit.id = $7)
                 AND ($8::text IS NULL OR (s.deactivated_at IS NULL) = ($8 = 'active'))
                 AND strpos(lower(s.reference || ' ' || s.name || ' ' || s.city || ' ' || c.legal_name), lower($9)) > 0
             ORDER BY s.name, s.id LIMIT 51 OFFSET $10
-            """, tenant, today, all, sites, units ?? [], PersonnelInput.Db(customer), PersonnelInput.Db(establishment),
-            PersonnelInput.Db(state), search, offset);
+            """, [.. visibility, PersonnelInput.Db(establishment), PersonnelInput.Db(state), search, offset]);
         var rows = await TenantStore.ReadAsync(query, ReadSiteSummary, cancellationToken);
-        return Results.Ok(new SiteDirectory(rows.Take(50).ToArray(), await EstablishmentsAsync(units), rows.Length > 50, today));
+
+        await using var filters = connection.Command($"""
+            SELECT DISTINCT unit.id, unit.name
+            {VisibleSiteRows} AND unit.id IS NOT NULL ORDER BY unit.name, unit.id
+            """, visibility);
+        var establishments = await TenantStore.ReadAsync(filters, row => new OperationsEstablishmentOption(row.GetGuid(0),
+            row.GetString(1)), cancellationToken);
+        return Results.Ok(new SiteDirectory(rows.Take(50).ToArray(), establishments, rows.Length > 50, today));
     }
 
     private static SiteSummary ReadSiteSummary(NpgsqlDataReader row) => new(row.GetGuid(0), row.GetString(1),
@@ -198,8 +209,12 @@ internal sealed partial class TenantWork
             WHERE tenant_id = $1 AND deactivated_at IS NULL ORDER BY legal_name, id
             """, tenant);
         var customers = await TenantStore.ReadAsync(query, ReadCustomerOption, cancellationToken);
-        return Results.Ok(new SiteSetupOptions(customers, await EstablishmentsAsync(null)));
+        return Results.Ok(new SiteSetupOptions(customers,
+            Has(TenantPermission.ManageOperationalAssignments) ? await OperationalEstablishmentsAsync() : []));
     }
+
+    private async Task<OperationsEstablishmentOption[]> OperationalEstablishmentsAsync() => (await EstablishmentsAsync(null))
+        .Select(unit => new OperationsEstablishmentOption(unit.Id, unit.Name)).ToArray();
 
     private async Task<SiteOption[]> SiteOptionsAsync(Guid[]? ids, bool includeInactive = false)
     {

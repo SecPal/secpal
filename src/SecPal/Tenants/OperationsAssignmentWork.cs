@@ -16,7 +16,7 @@ internal sealed partial class TenantWork
         }
 
         var members = await MembershipsAsync(activeOnly: true);
-        return Results.Ok(new SiteResponsibilityOptions(await EstablishmentsAsync(null),
+        return Results.Ok(new SiteResponsibilityOptions(await OperationalEstablishmentsAsync(),
             members.Select(member => new SiteResponsibilityMember(member.Id, member.DisplayName)).ToArray()));
     }
 

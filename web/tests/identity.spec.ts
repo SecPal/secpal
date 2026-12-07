@@ -3845,13 +3845,20 @@ test("customer operations isolate sites, scope changes and employment-dependent 
   await assign(dualMember, { siteId: harbor, establishmentId: east }, 400);
   await a.goto(`/work/${workA.split("/").at(-1)}`);
   await a.getByRole("tab", { name: "Access assignments" }).click();
-  await a.getByLabel("Membership", { exact: true }).selectOption(dualMember!);
-  await a.getByLabel("Role", { exact: true }).selectOption(role);
-  await a.getByLabel("Scope", { exact: true }).selectOption(`site:${harbor}`);
+  await a
+    .getByRole("combobox", { name: "Membership", exact: true })
+    .selectOption(dualMember!, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(role, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Scope", exact: true })
+    .selectOption(`site:${harbor}`, { timeout: 5000 });
   const created = a.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
       response.url().endsWith(`${workA}/assignments`),
+    { timeout: 5000 },
   );
   await a.getByRole("button", { name: "Assign access" }).click();
   const response = await created;
@@ -3869,6 +3876,7 @@ test("customer operations isolate sites, scope changes and employment-dependent 
 
   const scoped = await read(dual, `${dualWork}/sites?search=Harbor`);
   expect(scoped.sites.map((row: { id: string }) => row.id)).toEqual([harbor]);
+  expect(scoped.establishments).toEqual([{ id: east, name: "East branch" }]);
   expect(scoped.hasMore).toBe(false);
   await read(dual, `${dualWork}/sites?customer=${customer}`, 403);
   await read(dual, `${dualWork}/customers/${customer}`, 403);

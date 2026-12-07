@@ -46,10 +46,11 @@ internal sealed record NewSite(Guid CustomerId, SiteInput Site, Guid? Establishm
 internal sealed record SiteOption(Guid Id, string Reference, string Name, bool Active);
 internal sealed record SiteSummary(Guid Id, string Reference, string Name, string City, string CustomerName, bool Active,
     Guid? EstablishmentId, string? EstablishmentName);
-internal sealed record SiteDirectory(SiteSummary[] Sites, EstablishmentSummary[] Establishments, bool HasMore, DateOnly BusinessDate);
+internal sealed record OperationsEstablishmentOption(Guid Id, string Name);
+internal sealed record SiteDirectory(SiteSummary[] Sites, OperationsEstablishmentOption[] Establishments, bool HasMore, DateOnly BusinessDate);
 internal sealed record SiteDetails(SiteSummary Summary, Guid? CustomerId, SiteInput Site, int Permissions,
     SiteActivity[] Activities, OperationalHistory[] Establishments, OperationalHistory[] Responsibilities, DateOnly BusinessDate);
-internal sealed record SiteSetupOptions(CustomerOption[] Customers, EstablishmentSummary[] Establishments);
+internal sealed record SiteSetupOptions(CustomerOption[] Customers, OperationsEstablishmentOption[] Establishments);
 
 internal sealed record ActivityInput(string Reference, string Name, string? Description)
 {
@@ -65,5 +66,5 @@ internal sealed record SetSiteActivity(bool Available);
 internal sealed record OperationalTarget(Guid? TargetId, DateOnly StartsOn);
 internal sealed record OperationalHistory(Guid TargetId, string Name, DateOnly StartsOn, DateOnly? EndsBefore);
 internal sealed record SiteResponsibilityMember(Guid Id, string DisplayName);
-internal sealed record SiteResponsibilityOptions(EstablishmentSummary[] Establishments, SiteResponsibilityMember[] Memberships);
+internal sealed record SiteResponsibilityOptions(OperationsEstablishmentOption[] Establishments, SiteResponsibilityMember[] Memberships);
 internal sealed record EmployeeHomeSites(OperationalHistory[] History, SiteOption[] Sites, DateOnly BusinessDate);

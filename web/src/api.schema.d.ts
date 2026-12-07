@@ -4295,6 +4295,11 @@ export interface components {
       city: string;
       country: string;
     };
+    OperationsEstablishmentOption: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
     PersonalAccount: {
       /** Format: uuid */
       accountId: string;
@@ -4441,7 +4446,7 @@ export interface components {
     };
     SiteDirectory: {
       sites: components["schemas"]["SiteSummary"][];
-      establishments: components["schemas"]["EstablishmentSummary"][];
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
       hasMore: boolean;
       /** Format: date */
       businessDate: string;
@@ -4465,12 +4470,12 @@ export interface components {
       displayName: string;
     };
     SiteResponsibilityOptions: {
-      establishments: components["schemas"]["EstablishmentSummary"][];
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
       memberships: components["schemas"]["SiteResponsibilityMember"][];
     };
     SiteSetupOptions: {
       customers: components["schemas"]["CustomerOption"][];
-      establishments: components["schemas"]["EstablishmentSummary"][];
+      establishments: components["schemas"]["OperationsEstablishmentOption"][];
     };
     SiteSummary: {
       /** Format: uuid */
