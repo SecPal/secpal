@@ -6,7 +6,8 @@ package io.secpal.work
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -76,26 +77,20 @@ class AuthorizationHandoffTest {
             instrumentation.targetContext, request, external,
         )
         return ActivityScenario.launchActivityForResult<AuthorizationManagementActivity>(launch).use {
+            val automation = instrumentation.uiAutomation
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            var clicked = false
+            while (!clicked && SystemClock.elapsedRealtime() < deadline) {
+                val button = automation.rootInActiveWindow
+                    ?.findAccessibilityNodeInfosByText(AuthorizationTestBrowser.ACTION_LABEL)?.singleOrNull()
+                clicked = button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                if (!clicked) SystemClock.sleep(50)
+            }
+            assertTrue("The test browser action was available", clicked)
             val result = it.result
             InstrumentationResult(result.resultCode, result.resultData)
         }
     }
 
     private data class InstrumentationResult(val resultCode: Int, val resultData: Intent?)
-}
-
-// The external activity is installed only with androidTest. This tests AppAuth's
-// Android lifecycle and intent resolution. Browser external-navigation rules are
-// exercised separately on the qualification handset.
-class AuthorizationTestBrowser : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val state = intent.getStringExtra("state")
-        if (state != null) {
-            val uri = "intent://${callback.removePrefix("https://")}?code=$testCode&state=$state" +
-                "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end"
-            startActivity(Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).addCategory(Intent.CATEGORY_BROWSABLE))
-        }
-        finish()
-    }
 }
