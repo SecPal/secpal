@@ -71,7 +71,7 @@ class AuthorizationHandoffTest {
 
     private fun complete(request: AuthorizationRequest, state: String?): InstrumentationResult {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val external = Intent().setClassName(instrumentation.context.packageName, AuthorizationTestBrowser::class.java.name)
+        val external = Intent(instrumentation.targetContext, AuthorizationTestBrowser::class.java)
             .putExtra("state", state)
         val launch = AuthorizationManagementActivity.createStartForResultIntent(
             instrumentation.targetContext, request, external,

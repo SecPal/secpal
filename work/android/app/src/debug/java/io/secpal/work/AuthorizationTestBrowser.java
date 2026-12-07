@@ -9,8 +9,8 @@ import android.os.Bundle;
 import android.widget.Button;
 import java.net.URISyntaxException;
 
-// This activity lives in the instrumentation APK's process. Keep it independent
-// of the target APK's libraries. Chrome and Samsung Internet still need a device retest.
+// This non-exported debug activity keeps the simulated browser screen in the
+// test task. Chrome and Samsung Internet still need a device retest.
 public final class AuthorizationTestBrowser extends Activity {
     static final String ACTION_LABEL = "Finish test browser request";
     private static final String CALLBACK = "android.product.preview.secpal.dev/work/android/callback";

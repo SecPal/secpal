@@ -114,7 +114,12 @@ jobs:
           target: default
           arch: x86_64
           emulator-boot-timeout: 180
-          script: work/android/gradlew -p work/android --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            if ! work/android/gradlew -p work/android --no-daemon :app:connectedDebugAndroidTest; then
+              adb logcat -d -s ActivityTaskManager AppAuth |
+                sed -nE 's/.*cmp=(.*Authorization(TestBrowser|ManagementActivity)|.*RedirectUriReceiverActivity)[ }].*/Android launched \1/p; /No stored state - unable to handle response/p' | tail -24
+              exit 1
+            fi
 
   work-attestation-verifier:
     runs-on: ubuntu-24.04
