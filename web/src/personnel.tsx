@@ -39,7 +39,6 @@ export type PersonnelAccess = {
   hardware: boolean;
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
 const field = (form: FormData, key: string) =>
   String(form.get(key) ?? "").trim();
 const optional = (form: FormData, key: string) => field(form, key) || null;
@@ -59,12 +58,14 @@ function PersonnelForm({
   action,
   values,
   children,
+  reviewVersion,
 }: {
   path: string;
   title: string;
   action: string;
   values: (form: FormData) => unknown;
   children: ReactNode;
+  reviewVersion?: string;
 }) {
   const { t } = useTranslation();
   const write = useTenantWrite();
@@ -74,13 +75,21 @@ function PersonnelForm({
   }
   return (
     <Paper withBorder p={{ base: "sm", sm: "md" }}>
-      <form onSubmit={submit} className={styles.personnelForm}>
+      <form
+        key={reviewVersion}
+        onSubmit={submit}
+        className={styles.personnelForm}
+      >
         <Stack>
           <Title order={3} size="h4">
             {title}
           </Title>
           {children}
-          <TenantFeedback error={write.error} saved={write.isSuccess} />
+          <TenantFeedback
+            error={write.error}
+            saved={write.isSuccess}
+            reviewEvidence={Boolean(reviewVersion)}
+          />
           <Button type="submit" w="fit-content" loading={write.isPending}>
             {t(action)}
           </Button>
@@ -465,7 +474,7 @@ export function PersonnelDirectory({
                     name="startsOn"
                     type="date"
                     label={t("personnelPlacementStarts")}
-                    defaultValue={today()}
+                    defaultValue={directory.data.businessDate}
                     required
                   />
                 </SimpleGrid>
@@ -568,7 +577,7 @@ function PersonnelDetail({
                     type="date"
                     name="startsOn"
                     label={t("personnelEffectiveOn")}
-                    min={today()}
+                    min={data.businessDate}
                     required
                   />
                 </SimpleGrid>
@@ -585,6 +594,7 @@ function PersonnelDetail({
             <EmploymentHistory
               route={`${route}/employment`}
               periods={data.employment ?? []}
+              businessDate={data.businessDate}
               canEdit={permitted(1024)}
               canPublish={Boolean(data.linkedMembershipId) && permitted(16384)}
             />
@@ -642,7 +652,13 @@ function EmployeeLink({
   );
 }
 
-function TermsFields({ start }: { start?: boolean }) {
+function TermsFields({
+  start,
+  businessDate,
+}: {
+  start?: boolean;
+  businessDate: string;
+}) {
   const { t } = useTranslation();
   const [basis, setBasis] = useState("fixed_weekly");
   return (
@@ -651,7 +667,7 @@ function TermsFields({ start }: { start?: boolean }) {
         name="effectiveOn"
         type="date"
         label={t(start ? "personnelEmploymentStarts" : "personnelEffectiveOn")}
-        min={start ? undefined : today()}
+        min={start ? undefined : businessDate}
         required
       />
       <TextInput
@@ -699,8 +715,10 @@ function TermsHistory({
   terms,
   endsBefore,
   applicableOn,
+  businessDate,
 }: {
   terms: Terms[];
+  businessDate: string;
   endsBefore?: string | null;
   applicableOn?: string | null;
 }) {
@@ -722,11 +740,11 @@ function TermsHistory({
               ? t("personnelTermsOutsidePeriod")
               : applicableOn === term.effectiveOn
                 ? t(
-                    endsBefore && endsBefore <= today()
+                    endsBefore && endsBefore <= businessDate
                       ? "personnelLastTerms"
                       : "personnelCurrentTerms",
                   )
-                : term.effectiveOn > today()
+                : term.effectiveOn > businessDate
                   ? t("personnelScheduledTerms")
                   : t("personnelPastTerms")}
             {" · "}
@@ -745,9 +763,11 @@ function EmploymentHistory({
   periods,
   canEdit,
   canPublish,
+  businessDate,
 }: {
   route: string;
   periods: Employment[];
+  businessDate: string;
   canEdit: boolean;
   canPublish: boolean;
 }) {
@@ -777,6 +797,7 @@ function EmploymentHistory({
               terms={period.terms}
               endsBefore={period.endsBefore}
               applicableOn={period.applicableTermsOn}
+              businessDate={businessDate}
             />
             {canEdit && period.state !== "completed" && (
               <>
@@ -788,7 +809,7 @@ function EmploymentHistory({
                     action="personnelRecordTerms"
                     values={termsValues}
                   >
-                    <TermsFields />
+                    <TermsFields businessDate={businessDate} />
                     <Checkbox
                       label={t("personnelTermsConfirmation")}
                       required
@@ -809,7 +830,7 @@ function EmploymentHistory({
                       name="endsBefore"
                       type="date"
                       label={t("personnelEndsBefore")}
-                      min={today()}
+                      min={businessDate}
                       required
                     />
                     <Checkbox label={t("personnelEndConfirmation")} required />
@@ -862,7 +883,7 @@ function EmploymentHistory({
             terms: termsValues(form),
           })}
         >
-          <TermsFields start />
+          <TermsFields start businessDate={businessDate} />
           <TextInput
             name="endsBefore"
             type="date"
@@ -973,8 +994,13 @@ function QualificationHistory({
                   path={`${route}/${record.id}/verify`}
                   title={t("personnelVerify")}
                   action="personnelVerify"
-                  values={() => undefined}
+                  reviewVersion={record.evidenceVersion}
+                  values={() => ({ evidenceVersion: record.evidenceVersion })}
                 >
+                  <Text className={styles.item}>
+                    {t("personnelEvidence")} ·{" "}
+                    {record.qualification.evidenceReference}
+                  </Text>
                   <Checkbox label={t("personnelVerifyConfirmation")} required />
                 </PersonnelForm>
               </details>

@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 13 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 14 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -150,6 +150,7 @@ for sql in \
   'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.tenant_selection' \
+  'SET ROLE secpal_runtime; UPDATE secpal.tenant SET business_time_zone = $$Etc/UTC$$' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.tenant_continuity VALUES (gen_random_uuid())' \
   'SET ROLE secpal_fido_updater; SELECT * FROM secpal.tenant' \
   'SET ROLE secpal_backup; UPDATE secpal.tenant_role SET permissions = 31' \
@@ -173,6 +174,8 @@ done
   (SELECT count(*) FROM secpal.employment_period) + (SELECT count(*) FROM secpal.employee_qualification)') == $'SET
 0' ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
+pg < tests/personnel-civil-dates.sql
+echo 'German winter and summer midnight boundaries passed for employment, transfers, personal access and qualification validity.'
 
 # Keep the published port stable across container engines while PostgreSQL
 # closes existing sessions and rejects all connections to the application DB.

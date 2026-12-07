@@ -106,6 +106,8 @@ export const personnelTranslations = {
     personnelAddQualification: "Record qualification claim",
     personnelRecordEvidence: "Record evidence reference",
     personnelVerify: "Verify qualification",
+    personnelReviewEvidenceAgain:
+      "This approval no longer applies. Review the current evidence and validity before confirming again.",
     personnelVerifyConfirmation:
       "I independently checked the referenced evidence and its validity.",
     personnelInvalidate: "Invalidate evidence",
@@ -245,6 +247,8 @@ export const personnelTranslations = {
     personnelAddQualification: "Qualifikationsangabe erfassen",
     personnelRecordEvidence: "Nachweisreferenz erfassen",
     personnelVerify: "Qualifikation prüfen",
+    personnelReviewEvidenceAgain:
+      "Diese Freigabe ist nicht mehr anwendbar. Prüfen Sie den aktuellen Nachweis und seine Gültigkeit erneut.",
     personnelVerifyConfirmation:
       "Ich habe den referenzierten Nachweis und seine Gültigkeit unabhängig geprüft.",
     personnelInvalidate: "Nachweis für ungültig erklären",

@@ -8,8 +8,6 @@ namespace SecPal.Tenants;
 
 internal sealed partial class TenantWork
 {
-    private DateOnly Today => DateOnly.FromDateTime(now);
-
     private bool Has(TenantPermission permission) => (Permissions & (int)permission) == (int)permission;
 
     private Guid[]? Scopes(TenantPermission permission) => Has(permission) ? null : grants
@@ -72,7 +70,7 @@ internal sealed partial class TenantWork
                     ELSE 'none' END
             ELSE NULL END AS employment_state, e.email, e.phone
         FROM secpal.employee e
-        JOIN secpal.employee_home home ON (home.tenant_id, home.employee_id) = (e.tenant_id, e.id)
+        JOIN secpal.employee_home($1, $4) home ON (home.tenant_id, home.employee_id) = (e.tenant_id, e.id)
         JOIN secpal.establishment unit ON (unit.tenant_id, unit.id) = (home.tenant_id, home.establishment_id)
         WHERE e.tenant_id = $1 AND ($2::uuid[] IS NULL OR unit.id = ANY($2))
         """;
@@ -92,12 +90,12 @@ internal sealed partial class TenantWork
             WHERE $7::text IS NULL OR employment_state = $7
             ORDER BY family_name, given_name, employee_id LIMIT 51 OFFSET $8
             """, tenant, PersonnelInput.Db(allowed), PersonnelInput.Db(Scopes(TenantPermission.ReadEmployment)),
-            Today, PersonnelInput.Db(unit), search, PersonnelInput.Db(state), offset);
+            today, PersonnelInput.Db(unit), search, PersonnelInput.Db(state), offset);
         var employees = await TenantStore.ReadAsync(query, ReadEmployeeSummary, cancellationToken);
         var creation = Scopes(TenantPermission.ManagePersonnel);
         var units = allowed is null || creation is null ? null : allowed.Union(creation).ToArray();
         return Results.Ok(new PersonnelDirectory(employees.Take(50).ToArray(), await EstablishmentsAsync(units),
-            employees.Length > 50, offset));
+            employees.Length > 50, offset, today));
     }
 
     internal async Task<IResult> EmployeeAsync(Guid id)
@@ -105,7 +103,7 @@ internal sealed partial class TenantWork
         var allowed = Scopes(TenantPermission.ReadPersonnel);
         await using var query = connection.Command($"""
             {DirectorySql} AND e.id = $5
-            """, tenant, PersonnelInput.Db(allowed), PersonnelInput.Db(Scopes(TenantPermission.ReadEmployment)), Today, id);
+            """, tenant, PersonnelInput.Db(allowed), PersonnelInput.Db(Scopes(TenantPermission.ReadEmployment)), today, id);
         EmployeeSummary summary;
         EmployeeInput employee;
         await using (var row = await query.ExecuteReaderAsync(cancellationToken))
@@ -126,7 +124,7 @@ internal sealed partial class TenantWork
             InScope(TenantPermission.ReadEmployment, summary.EstablishmentId) ? await EmploymentAsync(id) : null,
             InScope(TenantPermission.ReadQualifications, summary.EstablishmentId) ? await QualificationsAsync(id) : null,
             hardware && Has(TenantPermission.LinkPersonnel) ? await EmployeeLinkAsync(id) : null,
-            await EstablishmentsAsync(Scopes(TenantPermission.ManagePersonnel))));
+            await EstablishmentsAsync(Scopes(TenantPermission.ManagePersonnel)), today));
     }
 
     internal async Task<IResult> CreateEmployeeAsync(NewEmployee request, EmployeeInput employee)
@@ -168,7 +166,7 @@ internal sealed partial class TenantWork
 
     internal async Task<IResult> TransferAsync(Guid id, TransferEmployee request)
     {
-        if (request.StartsOn < Today)
+        if (request.StartsOn < today)
         {
             return Results.BadRequest();
         }
@@ -233,9 +231,9 @@ internal sealed partial class TenantWork
         }
 
         await using var query = connection.Command("""
-            SELECT establishment_id FROM secpal.employee_home WHERE tenant_id = $1 AND employee_id = $2
-                AND ($3::uuid[] IS NULL OR establishment_id = ANY($3))
-            """, tenant, employeeId, PersonnelInput.Db(allowed));
+            SELECT establishment_id FROM secpal.employee_home($1, $2, $3)
+            WHERE $4::uuid[] IS NULL OR establishment_id = ANY($4)
+            """, tenant, today, employeeId, PersonnelInput.Db(allowed));
         return await query.ExecuteScalarAsync(cancellationToken) is Guid id ? id : null;
     }
 

@@ -6,7 +6,7 @@ using SecPal.Identity;
 
 namespace SecPal.Tenants;
 
-internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenant, Guid membershipId, Guid actor, DateTime now, bool hardware,
+internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenant, Guid membershipId, Guid actor, DateTime now, DateOnly today, bool hardware,
     TenantGrant[] grants, CancellationToken cancellationToken)
 {
     internal int Permissions { get; } = grants.Where(grant => grant.EstablishmentId is null && grant.IsActive(now))
@@ -189,22 +189,14 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                     WHEN a.identity_epoch <> u.authority_epoch OR a.tenant_epoch <> t.authority_epoch
                         OR m.tenant_epoch <> t.authority_epoch OR m.state <> 'active' OR u.state <> 'active' THEN 'inactive'
                     WHEN a.valid_from > $2 THEN 'future'
-                    WHEN a.employment_period_id IS NOT NULL AND NOT coalesce(link.unlinked_at IS NULL
-                        AND p.starts_on <= $3 AND (p.ends_before IS NULL OR $3 < p.ends_before)
-                        AND (a.establishment_id IS NULL OR EXISTS (SELECT 1 FROM secpal.employee_placement placement
-                            WHERE placement.tenant_id = a.tenant_id AND placement.employee_id = p.employee_id
-                                AND placement.establishment_id = a.establishment_id AND placement.starts_on <= $3
-                                AND (placement.ends_before IS NULL OR $3 < placement.ends_before))), false)
-                        THEN 'employment'
+                    WHEN NOT secpal.employment_assignment_active(a, $3) THEN 'employment'
                     ELSE 'active' END, a.establishment_id, a.employment_period_id
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
             JOIN secpal.user_identity u ON u.account_id = m.account_id
             JOIN secpal.tenant t ON t.id = a.tenant_id
-            LEFT JOIN secpal.employee_membership link ON (link.tenant_id, link.id) = (a.tenant_id, a.employment_link_id)
-            LEFT JOIN secpal.employment_period p ON (p.tenant_id, p.id) = (a.tenant_id, a.employment_period_id)
             WHERE a.tenant_id = $1 ORDER BY a.valid_from DESC, a.id
-            """, tenant, now, DateOnly.FromDateTime(now));
+            """, tenant, now, today);
         var assignments = await TenantStore.ReadAsync(command, row => new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
             row.GetGuid(2), row.GetString(3), row.GetString(4), row.GetDateTime(5),
             row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7), row.IsDBNull(8) ? null : row.GetGuid(8),
@@ -256,8 +248,8 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                 return TenantStore.Denied("delegation");
             }
 
-            employment = await FindAssignmentEmploymentAsync(assignment.MembershipId, period);
-            if (employment is null || employment.EndsBefore is { } end && DateOnly.FromDateTime(from) >= end)
+            employment = await FindAssignmentEmploymentAsync(assignment.MembershipId, period, from);
+            if (employment is null)
             {
                 return TargetUnavailable();
             }
@@ -275,19 +267,20 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         return await insert.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
-    private async Task<AssignmentEmployment?> FindAssignmentEmploymentAsync(Guid targetMembership, Guid period)
+    private async Task<AssignmentEmployment?> FindAssignmentEmploymentAsync(Guid targetMembership, Guid period, DateTime from)
     {
         await using var command = connection.Command("""
-            SELECT p.employee_id, link.id, p.ends_before FROM secpal.employee_membership link
+            SELECT p.employee_id, link.id FROM secpal.employee_membership link
             JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id) = (link.tenant_id, link.employee_id)
+            JOIN secpal.tenant t ON t.id = link.tenant_id
             WHERE link.tenant_id = $1 AND link.membership_id = $2 AND p.id = $3 AND link.unlinked_at IS NULL
-            """, tenant, targetMembership, period);
+                AND (p.ends_before IS NULL OR secpal.business_date(t.business_time_zone, $4) < p.ends_before)
+            """, tenant, targetMembership, period, from);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
-        return await row.ReadAsync(cancellationToken) ? new AssignmentEmployment(row.GetGuid(0), row.GetGuid(1),
-            row.IsDBNull(2) ? null : row.GetFieldValue<DateOnly>(2)) : null;
+        return await row.ReadAsync(cancellationToken) ? new AssignmentEmployment(row.GetGuid(0), row.GetGuid(1)) : null;
     }
 
-    private sealed record AssignmentEmployment(Guid EmployeeId, Guid LinkId, DateOnly? EndsBefore);
+    private sealed record AssignmentEmployment(Guid EmployeeId, Guid LinkId);
 
     internal async Task<IResult> RevokeAssignmentAsync(Guid id)
     {

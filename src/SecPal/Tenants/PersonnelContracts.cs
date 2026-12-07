@@ -28,10 +28,10 @@ internal sealed record NewEmployee(EmployeeInput Employee, Guid EstablishmentId,
 internal sealed record EmployeeSummary(Guid Id, string Reference, string GivenName, string FamilyName,
     Guid EstablishmentId, string EstablishmentName, string? EmploymentState);
 internal sealed record PersonnelDirectory(EmployeeSummary[] Employees, EstablishmentSummary[] Establishments,
-    bool HasMore, int Offset);
+    bool HasMore, int Offset, DateOnly BusinessDate);
 internal sealed record EmployeeDetails(EmployeeSummary Summary, EmployeeInput Employee, int Permissions,
     PlacementSummary[]? Placements, EmploymentSummary[]? Employment, QualificationSummary[]? Qualifications,
-    Guid? LinkedMembershipId, EstablishmentSummary[] TransferTargets);
+    Guid? LinkedMembershipId, EstablishmentSummary[] TransferTargets, DateOnly BusinessDate);
 internal sealed record TransferEmployee(Guid EstablishmentId, DateOnly StartsOn);
 internal sealed record PlacementSummary(Guid Id, Guid EstablishmentId, string EstablishmentName, DateOnly StartsOn,
     DateOnly? EndsBefore);
@@ -69,7 +69,8 @@ internal sealed record QualificationInput(string Title, string? Issuer, string? 
 }
 
 internal sealed record QualificationEvidence(string EvidenceReference);
-internal sealed record QualificationSummary(Guid Id, QualificationInput Qualification, string State,
+internal sealed record QualificationVerification(Guid EvidenceVersion);
+internal sealed record QualificationSummary(Guid Id, QualificationInput Qualification, string State, Guid EvidenceVersion,
     DateTime? VerifiedAt, string? VerifiedBy, DateTime? InvalidatedAt, string? InvalidatedBy);
 
 internal static class PersonnelInput

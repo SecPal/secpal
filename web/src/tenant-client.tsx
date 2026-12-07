@@ -42,9 +42,11 @@ export function useTenantWrite(success?: () => void) {
 export function TenantFeedback({
   error,
   saved,
+  reviewEvidence = false,
 }: {
   error: Error | null;
   saved?: boolean;
+  reviewEvidence?: boolean;
 }) {
   const { t } = useTranslation();
   const reasons = {
@@ -70,7 +72,13 @@ export function TenantFeedback({
   if (error instanceof IdentityError && [400, 409].includes(error.status)) {
     return (
       <Alert role="alert" color="orange">
-        {t(error.status === 409 ? "personnelConflict" : "tenantInvalid")}
+        {t(
+          error.status === 409
+            ? reviewEvidence
+              ? "personnelReviewEvidenceAgain"
+              : "personnelConflict"
+            : "tenantInvalid",
+        )}
       </Alert>
     );
   }
@@ -111,9 +119,11 @@ export const states = {
   inactive: "tenantInactive",
 } as const;
 
-export function tenantDate(value: string, language: string) {
-  return new Intl.DateTimeFormat(language, {
+export function tenantDate(value: string, language: string, timeZone?: "UTC") {
+  const formatted = new Intl.DateTimeFormat(language, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone,
   }).format(new Date(value));
+  return timeZone ? `${formatted} ${timeZone}` : formatted;
 }

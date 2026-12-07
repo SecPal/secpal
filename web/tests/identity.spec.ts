@@ -2897,6 +2897,7 @@ test("personnel WORK enforces scoped organization, employment and published pers
         ? { width: 360, height: 800 }
         : { width: 1280, height: 900 },
       colorScheme: mobile ? "dark" : "light",
+      timezoneId: "Pacific/Honolulu",
     });
     contexts.push(context);
     const page = await context.newPage();
@@ -2997,8 +2998,11 @@ test("personnel WORK enforces scoped organization, employment and published pers
   const workB = await select(b, "Rhine Services GmbH");
   await enable(a, workA);
   await enable(b, workB);
+  const { businessDate } = await read(a, `${workA}/personnel`);
   const date = (delta: number) =>
-    new Date(Date.now() + delta * 86400000).toISOString().slice(0, 10);
+    new Date(Date.parse(`${businessDate}T00:00:00Z`) + delta * 86400000)
+      .toISOString()
+      .slice(0, 10);
 
   await a.goto(`/work/${workA.split("/").at(-1)}`);
   await a.getByRole("tab", { name: "Company organization" }).focus();
@@ -3058,6 +3062,7 @@ test("personnel WORK enforces scoped organization, employment and published pers
 
   await b.goto(`/work/${workB.split("/").at(-1)}`);
   await b.getByRole("tab", { name: "Personalverzeichnis" }).click();
+  await expect(b.locator('input[name="startsOn"]')).toHaveValue(businessDate);
   await expect(
     b.getByRole("heading", { name: "Hidden Tenant Synthetic" }),
   ).toBeVisible();
@@ -3309,21 +3314,109 @@ test("personnel WORK enforces scoped organization, employment and published pers
   let qualification = (await read(a, alicePath)).qualifications[0];
   expect(qualification.state).toBe("claimed");
   const record = `${alicePath}/qualifications/${qualification.id}`;
-  await post(a.request, `${record}/verify`, undefined, 409);
-  await post(a.request, `${record}/evidence`, {
-    evidenceReference: "EVIDENCE-7",
+  await post(a.request, `${record}/verify`, {}, 400);
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: qualification.evidenceVersion },
+    409,
+  );
+
+  const editorWork = await select(b, "Elbe Security GmbH");
+  await post(a.request, `${workA}/roles`, {
+    name: "West qualification evidence editor",
+    permissions: 128 | 2048 | 4096,
   });
-  expect((await read(a, alicePath)).qualifications[0].state).toBe("evidence");
-  await post(a.request, `${record}/verify`);
+  const evidenceRole = (await read(a, `${workA}/roles`)).find(
+    (entry: { name: string }) =>
+      entry.name === "West qualification evidence editor",
+  ).id;
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: editorWork.split("/").at(-1),
+    roleId: evidenceRole,
+    establishmentId: west,
+  });
+  await proof(b);
+  const editorRecord = `${editorWork}/personnel/${alice}/qualifications/${qualification.id}`;
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-A",
+  });
+  const reviewed = (await read(a, alicePath)).qualifications[0];
+  expect(reviewed).toMatchObject({
+    state: "evidence",
+    qualification: { evidenceReference: "EVIDENCE-A" },
+  });
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-B",
+  });
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: reviewed.evidenceVersion },
+    409,
+  );
+  const replaced = (await read(a, alicePath)).qualifications[0];
+  expect(replaced).toMatchObject({
+    state: "evidence",
+    qualification: { evidenceReference: "EVIDENCE-B" },
+    verifiedAt: null,
+  });
+
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-A",
+  });
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: reviewed.evidenceVersion },
+    409,
+  );
+  const rereviewed = (await read(a, alicePath)).qualifications[0];
+  expect(rereviewed.evidenceVersion).not.toBe(reviewed.evidenceVersion);
+  await post(
+    b.request,
+    `${editorRecord}/verify`,
+    { evidenceVersion: rereviewed.evidenceVersion },
+    403,
+  );
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Personnel directory" }).click();
+  await a
+    .getByRole("button", { name: "Open record for Alice Transfer Synthetic" })
+    .click();
+  await a
+    .locator("summary")
+    .filter({ hasText: /^Verify qualification$/ })
+    .click();
+  const verification = a.locator("form").filter({
+    has: a.getByRole("heading", { name: "Verify qualification" }),
+  });
+  await expect(verification.getByText(/EVIDENCE-A/)).toBeVisible();
+  await verification.getByRole("checkbox").check();
+  const submitted = a.waitForResponse(`**${record}/verify`);
+  await verification
+    .getByRole("button", { name: "Verify qualification" })
+    .click();
+  const approvalResponse = await submitted;
+  expect(approvalResponse.status()).toBe(204);
+  expect(approvalResponse.request().postDataJSON()).toEqual({
+    evidenceVersion: rereviewed.evidenceVersion,
+  });
   qualification = (await read(a, alicePath)).qualifications[0];
   expect(qualification).toMatchObject({
     state: "verified",
     verifiedBy: "Tenant A lead",
+    qualification: { evidenceReference: "EVIDENCE-A" },
   });
   expect(qualification.verifiedAt).toBeTruthy();
   await post(a.request, `${record}/invalidate`);
   expect((await read(a, alicePath)).qualifications[0].state).toBe("invalid");
-  await post(a.request, `${record}/verify`, undefined, 409);
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: rereviewed.evidenceVersion },
+    409,
+  );
 
   await dual.goto("/account/employment");
   await expect(

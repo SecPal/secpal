@@ -2777,10 +2777,21 @@ export interface paths {
         };
         cookie?: never;
       };
-      requestBody?: never;
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["QualificationVerification"];
+        };
+      };
       responses: {
         /** @description No Content */
         204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+        /** @description Conflict */
+        409: {
           headers: {
             [name: string]: unknown;
           };
@@ -3374,6 +3385,8 @@ export interface components {
       /** Format: uuid */
       linkedMembershipId: null | string;
       transferTargets: components["schemas"]["EstablishmentSummary"][];
+      /** Format: date */
+      businessDate: string;
     };
     EmployeeInput: {
       reference: string;
@@ -3520,6 +3533,8 @@ export interface components {
       hasMore: boolean;
       /** Format: int32 */
       offset: number | string;
+      /** Format: date */
+      businessDate: string;
     };
     PersonnelScope: {
       /** Format: uuid */
@@ -3556,12 +3571,18 @@ export interface components {
       id: string;
       qualification: components["schemas"]["QualificationInput"];
       state: string;
+      /** Format: uuid */
+      evidenceVersion: string;
       /** Format: date-time */
       verifiedAt: null | string;
       verifiedBy: null | string;
       /** Format: date-time */
       invalidatedAt: null | string;
       invalidatedBy: null | string;
+    };
+    QualificationVerification: {
+      /** Format: uuid */
+      evidenceVersion: string;
     };
     RecoveryProgress: {
       /** Format: uuid */

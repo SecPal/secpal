@@ -401,7 +401,7 @@ function Assignments({
     const fields = new FormData(form);
     const date = (key: string) => {
       const value = fields.get(key);
-      return value ? new Date(String(value)).toISOString() : null;
+      return value ? new Date(`${String(value)}Z`).toISOString() : null;
     };
     change.mutate(
       {
@@ -538,13 +538,17 @@ function Assignments({
                 </Text>
                 <Text size="sm">
                   {t("tenantStartLabel", {
-                    time: tenantDate(grant.validFrom, i18n.language),
+                    time: tenantDate(grant.validFrom, i18n.language, "UTC"),
                   })}
                 </Text>
                 <Text size="sm">
                   {grant.validUntil
                     ? t("tenantEndLabel", {
-                        time: tenantDate(grant.validUntil, i18n.language),
+                        time: tenantDate(
+                          grant.validUntil,
+                          i18n.language,
+                          "UTC",
+                        ),
                       })
                     : t("tenantNoExpiry")}
                 </Text>
@@ -632,7 +636,7 @@ export function TenantWorkArea() {
           {effective?.nextChange && (
             <Text>
               {t("tenantNextChange", {
-                time: tenantDate(effective.nextChange, i18n.language),
+                time: tenantDate(effective.nextChange, i18n.language, "UTC"),
               })}
             </Text>
           )}

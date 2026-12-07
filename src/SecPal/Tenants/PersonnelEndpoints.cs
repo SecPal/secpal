@@ -104,11 +104,13 @@ internal static partial class TenantEndpoints
                 ? Run(http, store, membershipId, null, true, scope => scope.AddQualificationEvidenceAsync(employee, qualification, reference))
                 : BadInput()).Produces(204);
         writes.MapPost("/personnel/{employee:guid}/qualifications/{qualification:guid}/verify", (HttpContext http,
-            [FromServices] TenantStore store, Guid membershipId, Guid employee, Guid qualification) =>
-            Run(http, store, membershipId, null, true, scope => scope.ReviewQualificationAsync(employee, qualification, true))).Produces(204);
+            [FromServices] TenantStore store, Guid membershipId, Guid employee, Guid qualification, QualificationVerification request) =>
+            request.EvidenceVersion != Guid.Empty
+                ? Run(http, store, membershipId, null, true, scope => scope.ReviewQualificationAsync(employee, qualification, request.EvidenceVersion))
+                : BadInput()).Produces(204).Produces(409);
         writes.MapPost("/personnel/{employee:guid}/qualifications/{qualification:guid}/invalidate", (HttpContext http,
             [FromServices] TenantStore store, Guid membershipId, Guid employee, Guid qualification) =>
-            Run(http, store, membershipId, null, true, scope => scope.ReviewQualificationAsync(employee, qualification, false))).Produces(204);
+            Run(http, store, membershipId, null, true, scope => scope.ReviewQualificationAsync(employee, qualification, null))).Produces(204);
     }
 
     private static Task<IResult> BadInput() => Task.FromResult(Results.BadRequest());
