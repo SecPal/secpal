@@ -62,6 +62,9 @@ internal static partial class TenantEndpoints
             Guid site, OperationalTarget input) => PersonnelInput.IsDate(input.StartsOn)
                 ? Run(http, store, membershipId, TenantPermission.ManageOperationalAssignments, true,
                     scope => scope.ChangeSiteEstablishmentAsync(site, input)) : BadInput()).Produces(204);
+        writes.MapPost("/sites/{site:guid}/establishment/access/withdraw", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid site) => Run(http, store, membershipId, TenantPermission.ManageAssignments, true,
+                scope => scope.WithdrawSiteEstablishmentAccessAsync(site))).Produces(204);
         writes.MapPost("/sites/{site:guid}/responsibility", (HttpContext http, [FromServices] TenantStore store, Guid membershipId,
             Guid site, OperationalTarget input) => PersonnelInput.IsDate(input.StartsOn)
                 ? Run(http, store, membershipId, TenantPermission.ManageOperationalAssignments, true,

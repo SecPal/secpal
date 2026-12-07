@@ -88,11 +88,12 @@ internal sealed partial class TenantWork
         s.id, s.reference, s.name, s.city, c.legal_name, s.deactivated_at IS NULL, unit.id, unit.name
         """;
 
-    private const string VisibleSiteRows = SiteRows + """
+    private const string SiteAccessBoundary = "assignment.initial_access_boundary AND assignment.access_withdrawn_at IS NULL";
+
+    private const string VisibleSiteRows = SiteRows + $"""
 
             AND ($3 OR (s.deactivated_at IS NULL AND (s.id = ANY($4)
-                OR assignment.initial_access_boundary AND unit.id = ANY($5))))
-            AND ($6::uuid IS NULL OR s.customer_id = $6)
+                OR {SiteAccessBoundary} AND unit.id = ANY($5))))
         """;
 
     private Guid[] DirectSiteScopes(TenantPermission permission) => grants
@@ -109,7 +110,7 @@ internal sealed partial class TenantWork
     private async Task<(int Permissions, bool Active)?> SiteAuthorityAsync(Guid id)
     {
         await using var query = connection.Command($"""
-            SELECT s.deactivated_at IS NULL, CASE WHEN assignment.initial_access_boundary THEN unit.id END
+            SELECT s.deactivated_at IS NULL, CASE WHEN {SiteAccessBoundary} THEN unit.id END
             {SiteRows} AND s.id = $3
             """, tenant, today, id);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
@@ -125,6 +126,12 @@ internal sealed partial class TenantWork
     private async Task<bool> CanChangeSiteAsync(Guid id, TenantPermission permission) =>
         await SiteAuthorityAsync(id) is { Active: true } access && (access.Permissions & (int)permission) == (int)permission;
 
+    private bool MaySetSiteEstablishmentAccess() =>
+        MayDelegate(TenantPermission.ManageAssignments, (int)TenantPermission.SiteScoped, now, null);
+
+    private (bool All, Guid[] Sites, Guid[] Establishments) SiteVisibility() => (Has(TenantPermission.ReadSites),
+        DirectSiteScopes(TenantPermission.ReadSites), Scopes(TenantPermission.ReadSites) ?? []);
+
     internal async Task<IResult> SitesAsync(string search, Guid? customer, Guid? establishment, string? state, int offset)
     {
         if (customer.HasValue && !Has(TenantPermission.ReadCustomers))
@@ -132,18 +139,17 @@ internal sealed partial class TenantWork
             return TenantStore.Denied("permission");
         }
 
-        var all = Has(TenantPermission.ReadSites);
-        var units = Scopes(TenantPermission.ReadSites);
-        var sites = DirectSiteScopes(TenantPermission.ReadSites);
-        if (!all && units is { Length: 0 } && sites.Length == 0)
+        var (all, sites, units) = SiteVisibility();
+        if (!all && units.Length == 0 && sites.Length == 0)
         {
             return TenantStore.Denied("permission");
         }
 
-        object[] visibility = [tenant, today, all, sites, units ?? [], PersonnelInput.Db(customer)];
+        object[] visibility = [tenant, today, all, sites, units, PersonnelInput.Db(customer)];
+        const string customerFilter = "AND ($6::uuid IS NULL OR s.customer_id = $6)";
         await using var query = connection.Command($"""
             SELECT {SiteSummaryColumns}
-            {VisibleSiteRows}
+            {VisibleSiteRows} {customerFilter}
                 AND ($7::uuid IS NULL OR unit.id = $7)
                 AND ($8::text IS NULL OR (s.deactivated_at IS NULL) = ($8 = 'active'))
                 AND strpos(lower(s.reference || ' ' || s.name || ' ' || s.city || ' ' || c.legal_name), lower($9)) > 0
@@ -153,7 +159,7 @@ internal sealed partial class TenantWork
 
         await using var filters = connection.Command($"""
             SELECT DISTINCT unit.id, unit.name
-            {VisibleSiteRows} AND unit.id IS NOT NULL ORDER BY unit.name, unit.id
+            {VisibleSiteRows} {customerFilter} AND unit.id IS NOT NULL ORDER BY unit.name, unit.id
             """, visibility);
         var establishments = await TenantStore.ReadAsync(filters, row => new OperationsEstablishmentOption(row.GetGuid(0),
             row.GetString(1)), cancellationToken);
@@ -168,7 +174,7 @@ internal sealed partial class TenantWork
     {
         await using var query = connection.Command($"""
             SELECT {SiteSummaryColumns}, s.customer_id, s.location, s.street, s.postal_code, s.city, s.country,
-                CASE WHEN assignment.initial_access_boundary THEN unit.id END
+                CASE WHEN {SiteAccessBoundary} THEN unit.id END
             {SiteRows} AND s.id = $3
             """, tenant, today, id);
         SiteSummary summary;
@@ -194,7 +200,8 @@ internal sealed partial class TenantWork
         }
 
         return Results.Ok(new SiteDetails(summary, customer, site, permissions,
-            await SiteActivitiesAsync(id), await SiteEstablishmentHistoryAsync(id), await SiteResponsibilityHistoryAsync(id), today));
+            await SiteActivitiesAsync(id), await SiteEstablishmentHistoryAsync(id), await SiteResponsibilityHistoryAsync(id), today,
+            summary.Active && MaySetSiteEstablishmentAccess() && await HasWithdrawableSiteEstablishmentAccessAsync(id)));
     }
 
     internal async Task<IResult> SiteSetupOptionsAsync()
@@ -216,16 +223,28 @@ internal sealed partial class TenantWork
     private async Task<OperationsEstablishmentOption[]> OperationalEstablishmentsAsync() => (await EstablishmentsAsync(null))
         .Select(unit => new OperationsEstablishmentOption(unit.Id, unit.Name)).ToArray();
 
-    private async Task<SiteOption[]> SiteOptionsAsync(Guid[]? ids, bool includeInactive = false)
+    private async Task<SiteOption[]> SiteOptionsAsync(Guid[]? ids)
     {
         await using var query = connection.Command("""
             SELECT id, reference, name, deactivated_at IS NULL FROM secpal.customer_site
-            WHERE tenant_id = $1 AND ($2::uuid[] IS NULL OR id = ANY($2)) AND ($3 OR deactivated_at IS NULL)
+            WHERE tenant_id = $1 AND ($2::uuid[] IS NULL OR id = ANY($2)) AND deactivated_at IS NULL
             ORDER BY name, id
-            """, tenant, PersonnelInput.Db(ids), includeInactive);
-        return await TenantStore.ReadAsync(query, row => new SiteOption(row.GetGuid(0), row.GetString(1),
-            row.GetString(2), row.GetBoolean(3)), cancellationToken);
+            """, tenant, PersonnelInput.Db(ids));
+        return await TenantStore.ReadAsync(query, ReadSiteOption, cancellationToken);
     }
+
+    private async Task<SiteOption[]> ReadableSiteOptionsAsync()
+    {
+        var (all, sites, units) = SiteVisibility();
+        await using var query = connection.Command($"""
+            SELECT s.id, s.reference, s.name, s.deactivated_at IS NULL
+            {VisibleSiteRows} ORDER BY s.name, s.id
+            """, tenant, today, all, sites, units);
+        return await TenantStore.ReadAsync(query, ReadSiteOption, cancellationToken);
+    }
+
+    private static SiteOption ReadSiteOption(NpgsqlDataReader row) =>
+        new(row.GetGuid(0), row.GetString(1), row.GetString(2), row.GetBoolean(3));
 
     internal async Task<IResult> CreateSiteAsync(NewSite request, SiteInput site)
     {
@@ -235,7 +254,7 @@ internal sealed partial class TenantWork
             return TargetUnavailable();
         }
 
-        if (request.EstablishmentAccess && !MayDelegate(TenantPermission.ManageAssignments, (int)TenantPermission.SiteScoped, now, null))
+        if (request.EstablishmentAccess && !MaySetSiteEstablishmentAccess())
         {
             return TenantStore.Denied("delegation");
         }

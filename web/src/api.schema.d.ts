@@ -3212,6 +3212,42 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/{site}/establishment/access/withdraw": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/sites/{site}/responsibility": {
     parameters: {
       query?: never;
@@ -4443,6 +4479,7 @@ export interface components {
       responsibilities: components["schemas"]["OperationalHistory"][];
       /** Format: date */
       businessDate: string;
+      canWithdrawEstablishmentAccess: boolean;
     };
     SiteDirectory: {
       sites: components["schemas"]["SiteSummary"][];

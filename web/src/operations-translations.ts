@@ -61,6 +61,12 @@ export const operationsTranslations = {
     operationsChangeEstablishment: "Set responsible internal unit",
     operationsTransferNotice:
       "A change ends access through the original establishment on the effective date. Assign site access explicitly where needed.",
+    operationsWithdrawEstablishmentAccess:
+      "Withdraw access through the internal unit",
+    operationsWithdrawEstablishmentAccessHelp:
+      "End this access immediately, including any scheduled start. The site, its responsible unit and direct site assignments remain in place.",
+    operationsConfirmAccessWithdrawal:
+      "I confirm the withdrawal of access through this unit.",
     operationsMemberHistory: "Member responsibility history",
     operationsChangeMember: "Set responsible member",
     operationsEffectiveDate: "Effective date",
@@ -142,6 +148,12 @@ export const operationsTranslations = {
     operationsChangeEstablishment: "Zuständige interne Einheit festlegen",
     operationsTransferNotice:
       "Ein Wechsel beendet den Zugriff über die ursprüngliche Einheit am Wirksamkeitsdatum. Vergeben Sie erforderlichen Objektzugriff ausdrücklich.",
+    operationsWithdrawEstablishmentAccess:
+      "Zugriff über die interne Einheit entziehen",
+    operationsWithdrawEstablishmentAccessHelp:
+      "Beenden Sie diesen Zugriff sofort, auch wenn er erst später beginnen sollte. Das Objekt, die zuständige Einheit und direkte Objektzuweisungen bleiben bestehen.",
+    operationsConfirmAccessWithdrawal:
+      "Ich bestätige den Entzug des Zugriffs über diese Einheit.",
     operationsMemberHistory: "Verlauf der persönlichen Zuständigkeit",
     operationsChangeMember: "Zuständiges Mitglied festlegen",
     operationsEffectiveDate: "Wirksamkeitsdatum",

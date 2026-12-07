@@ -187,6 +187,10 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
 
     internal async Task<IResult> ListAssignmentsAsync()
     {
+        var roles = (await RolesAsync()).Where(role => MayDelegate(TenantPermission.ManageAssignments, role.Permissions, now, now))
+            .ToArray();
+        var sites = roles.Any(role => (role.Permissions & ~(int)TenantPermission.SiteScoped) == 0)
+            ? await ReadableSiteOptionsAsync() : [];
         await using var command = connection.Command("""
             SELECT a.id, a.membership_id, a.role_id, u.display_name, r.name, a.valid_from, a.valid_until,
                 CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked'
@@ -196,21 +200,30 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                     WHEN a.site_id IS NOT NULL AND site.deactivated_at IS NOT NULL THEN 'inactive'
                     WHEN a.valid_from > $2 THEN 'future'
                     WHEN NOT secpal.employment_assignment_active(a, $3) THEN 'employment'
-                    ELSE 'active' END, a.establishment_id, a.employment_period_id, a.site_id
+                    ELSE 'active' END, a.establishment_id, a.employment_period_id, a.site_id, r.permissions
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
             JOIN secpal.user_identity u ON u.account_id = m.account_id
             JOIN secpal.tenant t ON t.id = a.tenant_id
             LEFT JOIN secpal.customer_site site ON (site.tenant_id, site.id) = (a.tenant_id, a.site_id)
-            WHERE a.tenant_id = $1 ORDER BY a.valid_from DESC, a.id
-            """, tenant, now, today);
-        var assignments = await TenantStore.ReadAsync(command, row => new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
+            WHERE a.tenant_id = $1 AND (a.site_id IS NULL OR a.site_id = ANY($4)) ORDER BY a.valid_from DESC, a.id
+            """, tenant, now, today, sites.Select(site => site.Id).ToArray());
+        var rows = await TenantStore.ReadAsync(command, row => (Grant: new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
             row.GetGuid(2), row.GetString(3), row.GetString(4), row.GetDateTime(5),
             row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7), row.IsDBNull(8) ? null : row.GetGuid(8),
-            row.IsDBNull(9) ? null : row.GetGuid(9), row.IsDBNull(10) ? null : row.GetGuid(10)), cancellationToken);
-        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), await RolesAsync(),
-            assignments, await EstablishmentsAsync(null), await SiteOptionsAsync(null, includeInactive: true)));
+            row.IsDBNull(9) ? null : row.GetGuid(9), row.IsDBNull(10) ? null : row.GetGuid(10)), Mask: row.GetInt32(11)), cancellationToken);
+        var assignments = rows.Where(row => row.Grant.SiteId is null || MayReviewSiteAssignment(row.Grant, row.Mask))
+            .Select(row => row.Grant).ToArray();
+        var historicalSites = assignments.Where(grant => grant.SiteId.HasValue).Select(grant => grant.SiteId!.Value).ToHashSet();
+        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), roles,
+            assignments, await EstablishmentsAsync(null), sites.Where(site => site.Active || historicalSites.Contains(site.Id)).ToArray()));
     }
+
+    private bool MayReviewSiteAssignment(TenantAssignment grant, int permissions) =>
+        grant.Status is "revoked" or "expired"
+            ? MayDelegate(TenantPermission.ManageAssignments, permissions, now, now)
+            : MayDelegate(TenantPermission.ManageAssignments, permissions,
+                grant.ValidFrom < now ? now : grant.ValidFrom, grant.ValidUntil);
 
     internal async Task<IResult> AssignAsync(CreateTenantAssignment assignment)
     {
@@ -248,7 +261,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         }
 
         if (assignment.SiteId is { } site
-            && ((permissions & ~(int)TenantPermission.SiteScoped) != 0 || (await SiteOptionsAsync([site])).Length != 1))
+            && ((permissions & ~(int)TenantPermission.SiteScoped) != 0 || !await CanChangeSiteAsync(site, TenantPermission.ReadSites)))
         {
             return TargetUnavailable();
         }
@@ -299,11 +312,13 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
     internal async Task<IResult> RevokeAssignmentAsync(Guid id)
     {
         await using var lookup = connection.Command("""
-            SELECT m.account_id, r.permissions, greatest(a.valid_from, $3), a.valid_until
+            SELECT m.account_id, r.permissions, greatest(a.valid_from, $3), a.valid_until, a.site_id
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (a.tenant_id, a.membership_id)
             WHERE a.tenant_id = $1 AND a.id = $2 AND a.revoked_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > $3)
             """, tenant, id, now);
+        Guid? siteId;
+        bool canDelegate;
         await using (var row = await lookup.ExecuteReaderAsync(cancellationToken))
         {
             if (!await row.ReadAsync(cancellationToken) || row.GetGuid(0) == actor)
@@ -311,11 +326,20 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                 return TargetUnavailable();
             }
 
-            if (!MayDelegate(TenantPermission.ManageAssignments, row.GetInt32(1), row.GetDateTime(2),
-                row.IsDBNull(3) ? null : row.GetDateTime(3)))
-            {
-                return TenantStore.Denied("delegation");
-            }
+            canDelegate = MayDelegate(TenantPermission.ManageAssignments, row.GetInt32(1), row.GetDateTime(2),
+                row.IsDBNull(3) ? null : row.GetDateTime(3));
+            siteId = row.IsDBNull(4) ? null : row.GetGuid(4);
+        }
+
+        if (siteId is Guid site && (!canDelegate || await SiteAuthorityAsync(site) is not { } access ||
+            (access.Permissions & (int)TenantPermission.ReadSites) == 0))
+        {
+            return TargetUnavailable();
+        }
+
+        if (!canDelegate)
+        {
+            return TenantStore.Denied("delegation");
         }
 
         await using var revoke = connection.Command("""

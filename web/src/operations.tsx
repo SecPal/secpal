@@ -241,14 +241,16 @@ function AddressView({ address }: { address: Address }) {
   );
 }
 
-function Deactivate({
+function ConfirmOperation({
   path,
   title,
   help,
+  confirmation = "operationsConfirmDeactivate",
 }: {
   path: string;
   title: string;
   help: string;
+  confirmation?: string;
 }) {
   const { t } = useTranslation();
   return (
@@ -261,7 +263,7 @@ function Deactivate({
         values={() => undefined}
       >
         <Text size="sm">{t(help)}</Text>
-        <Checkbox label={t("operationsConfirmDeactivate")} required />
+        <Checkbox label={t(confirmation)} required />
       </OperationForm>
     </details>
   );
@@ -488,7 +490,7 @@ function CustomerRecord({
           {writable && data.data.active && (
             <>
               <CustomerForm path={`${path}/customers`} detail={data.data} />
-              <Deactivate
+              <ConfirmOperation
                 path={`${path}/customers/${id}/deactivate`}
                 title="operationsDeactivateCustomer"
                 help="operationsCustomerDeactivateHelp"
@@ -900,7 +902,7 @@ function SiteRecord({
             <SiteForm route={`${path}/sites`} detail={data} access={access} />
           )}
           {canWrite && Boolean(access.tenant & 524288) && (
-            <Deactivate
+            <ConfirmOperation
               path={`${route}/deactivate`}
               title="operationsDeactivateSite"
               help="operationsSiteDeactivateHelp"
@@ -911,6 +913,14 @@ function SiteRecord({
             entries={data.establishments}
             today={data.businessDate}
           />
+          {canWrite && data.canWithdrawEstablishmentAccess && (
+            <ConfirmOperation
+              path={`${route}/establishment/access/withdraw`}
+              title="operationsWithdrawEstablishmentAccess"
+              help="operationsWithdrawEstablishmentAccessHelp"
+              confirmation="operationsConfirmAccessWithdrawal"
+            />
+          )}
           {ops.isSuccess && (
             <DatedAssignment
               path={`${route}/establishment`}
@@ -1175,7 +1185,7 @@ export function Activities({ path, access }: { path: string; access: Access }) {
                 {writable && record.active && (
                   <>
                     <ActivityForm path={route} record={record} />
-                    <Deactivate
+                    <ConfirmOperation
                       path={`${route}/${record.id}/deactivate`}
                       title="operationsDeactivateActivity"
                       help="operationsActivityDeactivateHelp"

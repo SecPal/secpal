@@ -68,6 +68,34 @@ internal sealed partial class TenantWork
         return Results.NoContent();
     }
 
+    private const string WithdrawableSiteEstablishmentAccess = """
+        assignment.tenant_id = $1 AND assignment.site_id = $2
+        AND (assignment.ends_before IS NULL OR assignment.ends_before > $3)
+        """;
+
+    private async Task<bool> HasWithdrawableSiteEstablishmentAccessAsync(Guid id)
+    {
+        await using var query = connection.Command($"""
+            SELECT EXISTS (SELECT 1 FROM secpal.site_establishment assignment
+                WHERE {WithdrawableSiteEstablishmentAccess} AND {SiteAccessBoundary})
+            """, tenant, id, today);
+        return await query.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    internal async Task<IResult> WithdrawSiteEstablishmentAccessAsync(Guid id)
+    {
+        if (!MaySetSiteEstablishmentAccess() || !await CanChangeSiteAsync(id, TenantPermission.ReadSites))
+        {
+            return TargetUnavailable();
+        }
+
+        await using var update = connection.Command($"""
+            UPDATE secpal.site_establishment assignment SET access_withdrawn_at = $4, access_withdrawn_by = $5
+            WHERE {WithdrawableSiteEstablishmentAccess} AND {SiteAccessBoundary}
+            """, tenant, id, today, now, membershipId);
+        return await update.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
+    }
+
     private async Task AddSiteEstablishmentAsync(Guid id, Guid unit, DateOnly startsOn, bool initialAccessBoundary)
     {
         await using var insert = connection.Command("""
