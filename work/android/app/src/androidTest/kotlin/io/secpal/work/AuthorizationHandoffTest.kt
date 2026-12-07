@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,6 +18,8 @@ import net.openid.appauth.AuthorizationManagementActivity
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationServiceConfiguration
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,7 +35,7 @@ class AuthorizationHandoffTest {
         val request = request()
         val result = complete(request, request.state)
         assertEquals(Activity.RESULT_OK, result.resultCode)
-        val response = checkNotNull(AuthorizationResponse.fromIntent(checkNotNull(result.resultData)))
+        val response = checkNotNull(AuthorizationResponse.fromIntent(checkNotNull(result.data)))
         assertEquals(testCode, response.authorizationCode)
         assertEquals(request.state, response.state)
         val exchange = response.createTokenExchangeRequest()
@@ -44,7 +48,7 @@ class AuthorizationHandoffTest {
     fun staleResponseFailsStateValidationInASecondTransaction() {
         val stale = request()
         val current = request()
-        val data = checkNotNull(complete(current, stale.state).resultData)
+        val data = checkNotNull(complete(current, stale.state).data)
         assertNull(AuthorizationResponse.fromIntent(data))
         assertEquals(
             AuthorizationException.AuthorizationRequestErrors.STATE_MISMATCH.code,
@@ -56,7 +60,7 @@ class AuthorizationHandoffTest {
     fun closingExternalActivityCancelsTheAuthorization() {
         val result = complete(request(), null)
         assertEquals(Activity.RESULT_CANCELED, result.resultCode)
-        val data = checkNotNull(result.resultData)
+        val data = checkNotNull(result.data)
         assertNull(AuthorizationResponse.fromIntent(data))
         assertEquals(
             AuthorizationException.GeneralErrors.USER_CANCELED_AUTH_FLOW.code,
@@ -69,14 +73,23 @@ class AuthorizationHandoffTest {
         "secpal-android", "code", Uri.parse(callback),
     ).setScope("work.android").build()
 
-    private fun complete(request: AuthorizationRequest, state: String?): InstrumentationResult {
+    private fun complete(request: AuthorizationRequest, state: String?): ActivityResult {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val external = Intent(instrumentation.targetContext, AuthorizationTestBrowser::class.java)
             .putExtra("state", state)
         val launch = AuthorizationManagementActivity.createStartForResultIntent(
             instrumentation.targetContext, request, external,
         )
-        return ActivityScenario.launchActivityForResult<AuthorizationManagementActivity>(launch).use {
+        val responses = LinkedBlockingQueue<ActivityResult>()
+        // Use the real app task and result registry. Starting the single-task
+        // AppAuth manager as the scenario root drops its state on a redirect.
+        return ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val launcher = activity.activityResultRegistry.register(
+                    "test-work-authorization", ActivityResultContracts.StartActivityForResult(),
+                ) { responses.add(it) }
+                launcher.launch(launch)
+            }
             val automation = instrumentation.uiAutomation
             val deadline = SystemClock.elapsedRealtime() + 10_000
             var clicked = false
@@ -87,10 +100,7 @@ class AuthorizationHandoffTest {
                 if (!clicked) SystemClock.sleep(50)
             }
             assertTrue("The test browser action was available", clicked)
-            val result = it.result
-            InstrumentationResult(result.resultCode, result.resultData)
+            checkNotNull(responses.poll(15, TimeUnit.SECONDS)) { "The app did not receive an AppAuth result" }
         }
     }
-
-    private data class InstrumentationResult(val resultCode: Int, val resultData: Intent?)
 }
