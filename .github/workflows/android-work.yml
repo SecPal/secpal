@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
+name: Android WORK qualification build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-work.yml'
+      - 'work/android/**'
+      - 'src/SecPal/**'
+      - 'web/**'
+
+permissions:
+  contents: read
+
+jobs:
+  work-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore Android qualification dependencies
+        run: |
+          if [[ -f src/SecPal/packages.work-qualification.lock.json ]]; then
+            dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
+          else
+            dotnet restore src/SecPal -p:SecPalAndroidWork=Qualification
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-work-nuget-lock
+          path: src/SecPal/packages.work-qualification.lock.json
+      - name: Build qualification server
+        run: dotnet build src/SecPal --no-restore -p:SecPalAndroidWork=Qualification
+
+  work-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build UI
+        run: |
+          npm --prefix web ci --no-fund
+          npm --prefix web run build:work
+      - name: Install Android SDK platform
+        run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+      - name: Build unsigned application and instrumentation APK
+        run: work/android/gradlew -p work/android --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-work-unsigned
+          path: work/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+      - name: Build upstream-backed verifier
+        run: work/android/build-verifier "$RUNNER_TEMP/work-attestation"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-work-verifier
+          path: work/android/verifier/build/install/secpal-verify-android-attestation/
+          if-no-files-found: error

@@ -20,9 +20,17 @@ SPDX-License-Identifier: AGPL-3.0-only
   <PropertyGroup Condition="'$(SecPalSyntheticWork)' == 'Integration'">
     <DefineConstants>$(DefineConstants);SECPAL_SYNTHETIC_WORK_INTEGRATION</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalAndroidWork)' == 'Qualification'">
+    <DefineConstants>$(DefineConstants);SECPAL_ANDROID_WORK_QUALIFICATION</DefineConstants>
+    <NuGetLockFilePath>packages.work-qualification.lock.json</NuGetLockFilePath>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
-    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.2.0]" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.2.0]" Condition="'$(SecPalAndroidWork)' != 'Qualification'" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.23.0]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="OpenIddict.Server.AspNetCore" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="OpenIddict.Validation.ServerIntegration" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="OpenIddict.Validation.AspNetCore" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
     <PackageReference Include="Fido2" Version="[4.3.3]" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.0]" />
     <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.0]" PrivateAssets="all" />

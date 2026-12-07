@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Code,
+  NativeSelect,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  assertWithKey,
+  IdentityFeedback,
+  request,
+  write,
+} from "./identity-client";
+
+export function WorkBrowserSignIn() {
+  const { t } = useTranslation();
+  const returnQuery = new URLSearchParams(location.search).get("request");
+  const signIn = useMutation({
+    mutationFn: async () => {
+      await write("login/verify", await assertWithKey("login/options"));
+      await request("account");
+    },
+    onSuccess: () => {
+      if (returnQuery?.startsWith("?") && returnQuery.length <= 2048)
+        location.assign(`/work/oauth/authorize${returnQuery}`);
+    },
+  });
+  if (!returnQuery?.startsWith("?") || returnQuery.length > 2048)
+    return <Alert>{t("notFound")}</Alert>;
+
+  return (
+    <Stack align="start">
+      <Title order={1}>{t("workSignInTitle")}</Title>
+      <Text>{t("workSignInBrowser")}</Text>
+      <Button loading={signIn.isPending} onClick={() => signIn.mutate()}>
+        {t("signIn")}
+      </Button>
+      <IdentityFeedback error={signIn.error} />
+    </Stack>
+  );
+}
+
+const emptyId = "00000000-0000-0000-0000-000000000000";
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export function WorkBrowserApproval() {
+  const { t } = useTranslation();
+  const [bootstrap, setBootstrap] = useState(true);
+  const [endpointId, setEndpoint] = useState("");
+  const [membershipId, setMembership] = useState("");
+  const [actorMembershipId, setActor] = useState("");
+  const [action, setAction] = useState("approved");
+  const [confirmed, setConfirmed] = useState(false);
+  const [fingerprint, setFingerprint] = useState("");
+  const base = bootstrap
+    ? "tenant-establishment/work-endpoints"
+    : "tenants/work-endpoints";
+  const exact = {
+    id: endpointId.trim(),
+    fingerprint: fingerprint.trim().toLowerCase(),
+  };
+  const approval = {
+    endpointId: exact.id,
+    membershipId: membershipId.trim(),
+    fingerprint: exact.fingerprint,
+    actorMembershipId: bootstrap ? emptyId : actorMembershipId.trim(),
+    action: bootstrap ? "approved" : action,
+  };
+  const inspect = useMutation({
+    mutationFn: async () => (await write(`${base}/evidence`, exact)).json(),
+  });
+  const change = useMutation({
+    mutationFn: async () =>
+      write(`${base}/verify`, {
+        request: approval,
+        assertion: await assertWithKey(`${base}/options`, approval),
+      }),
+  });
+  const validEndpoint =
+    uuid.test(exact.id) && /^[0-9a-f]{64}$/.test(exact.fingerprint);
+  const fields = [
+    { label: "workEnrollmentId", value: endpointId, set: setEndpoint },
+    { label: "workFingerprint", value: fingerprint, set: setFingerprint },
+    { label: "workMember", value: membershipId, set: setMembership },
+    ...(bootstrap
+      ? []
+      : [{ label: "workActor", value: actorMembershipId, set: setActor }]),
+  ];
+
+  return (
+    <Stack>
+      <Title order={1}>{t("workApprovalTitle")}</Title>
+      <NativeSelect
+        label={t("workMode")}
+        value={bootstrap ? "first" : "routine"}
+        data={[
+          { value: "first", label: t("workFirst") },
+          { value: "routine", label: t("workRoutine") },
+        ]}
+        onChange={(event) => {
+          setBootstrap(event.currentTarget.value === "first");
+          setConfirmed(false);
+          inspect.reset();
+          change.reset();
+        }}
+      />
+      {fields.map((field) => (
+        <TextInput
+          key={field.label}
+          label={t(field.label)}
+          value={field.value}
+          autoComplete="off"
+          onChange={(event) => {
+            field.set(event.currentTarget.value);
+            setConfirmed(false);
+            inspect.reset();
+            change.reset();
+          }}
+        />
+      ))}
+      {!bootstrap && (
+        <NativeSelect
+          label={t("workAction")}
+          value={action}
+          data={[
+            { value: "approved", label: t("workApprove") },
+            { value: "suspended", label: t("workSuspend") },
+            { value: "revoked", label: t("workRevoke") },
+          ]}
+          onChange={(event) => {
+            setAction(event.currentTarget.value);
+            setConfirmed(false);
+            change.reset();
+          }}
+        />
+      )}
+      {bootstrap && (
+        <Button
+          variant="light"
+          loading={inspect.isPending}
+          disabled={!validEndpoint}
+          onClick={() => inspect.mutate()}
+        >
+          {t("workInspect")}
+        </Button>
+      )}
+      {inspect.isSuccess && (
+        <Code block>{JSON.stringify(inspect.data, null, 2)}</Code>
+      )}
+      <Checkbox
+        label={t("workConfirm")}
+        checked={confirmed}
+        onChange={(event) => setConfirmed(event.currentTarget.checked)}
+      />
+      <Button
+        loading={change.isPending}
+        disabled={
+          !validEndpoint ||
+          !uuid.test(approval.membershipId) ||
+          !uuid.test(approval.actorMembershipId) ||
+          !confirmed ||
+          (bootstrap && !inspect.isSuccess)
+        }
+        onClick={() => change.mutate()}
+      >
+        {t("workSave")}
+      </Button>
+      {change.isSuccess && <Text role="status">{t("workSaved")}</Text>}
+      <IdentityFeedback error={change.error ?? inspect.error} />
+    </Stack>
+  );
+}

@@ -1,0 +1,9 @@
+{
+  "appId": "io.secpal",
+  "appName": "SecPal WORK",
+  "webDir": "public",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

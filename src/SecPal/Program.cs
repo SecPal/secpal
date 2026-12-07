@@ -10,6 +10,7 @@ using Npgsql;
 using SecPal.Identity;
 using SecPal.Installation;
 using SecPal.Tenants;
+using SecPal.Work;
 
 if (args is ["--migrate"])
 {
@@ -101,6 +102,19 @@ if (identitySettings is not null)
     builder.Services.AddSingleton<TenantHardware>();
 }
 
+var androidWork = AndroidWorkPolicy.Read(builder.Configuration, identitySettings?.Origin);
+if (androidWork is not null)
+{
+    if (identitySettings?.ProxyTerminatesHttps != true || string.IsNullOrEmpty(unixSocket))
+    {
+        throw new InvalidOperationException("The Android qualification preview requires its authenticated TLS proxy socket.");
+    }
+    builder.Services.AddWorkEndpoints(androidWork);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    builder.Services.AddWorkOAuth(androidWork, builder.Configuration);
+#endif
+}
+
 var app = builder.Build();
 
 app.Use(async (context, next) =>
@@ -160,6 +174,10 @@ if (identitySettings is not null)
         });
     }
 
+    if (androidWork is not null)
+    {
+        app.UseWorkClientCertificate(unixSocket!);
+    }
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseRateLimiter();
@@ -181,6 +199,14 @@ else
 
 app.MapIdentityEndpoints(identitySettings);
 app.MapTenantEndpoints(identitySettings);
+if (androidWork is not null)
+{
+    app.MapWorkEndpointEnrollment();
+    app.MapWorkEndpointApproval(identitySettings!);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    app.MapWorkOAuth(androidWork);
+#endif
+}
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/health/ready", async (HttpContext context) =>
 {

@@ -4,6 +4,7 @@
 using Fido2NetLib;
 using Npgsql;
 using SecPal.Identity;
+using SecPal.Work;
 
 namespace SecPal.Tenants;
 
@@ -73,7 +74,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
     }
 
     internal async Task<IResult> WorkAsync(ManagedSession session, Guid intendedMembership, TenantPermission? permission,
-        bool requireHardware, Func<TenantWork, Task<IResult>> operation, CancellationToken cancellationToken)
+        bool requireHardware, Func<TenantWork, Task<IResult>> operation, CancellationToken cancellationToken, Guid? endpoint = null)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -91,6 +92,20 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         if (!await SetContextAsync(connection, session, tenant.Value, cancellationToken))
         {
             return Denied("membership");
+        }
+
+        if (endpoint is Guid workEndpoint)
+        {
+            if (!await WorkEndpointStore.IsActiveAsync(connection, session, workEndpoint, process.Id, settings.Origin, cancellationToken))
+            {
+                return Results.Unauthorized();
+            }
+            await using var approval = connection.Command("SELECT secpal.work_endpoint_approved($1, $2, $3, $4, $5)",
+                session.Hash, process.Id, settings.Origin, workEndpoint, intendedMembership);
+            if (await approval.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return Denied("work_endpoint");
+            }
         }
 
         var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken);

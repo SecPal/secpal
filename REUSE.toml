@@ -6,6 +6,7 @@ path = [
   ".node-version",
   "global.json",
   "src/SecPal/packages.lock.json",
+  "src/SecPal/packages.work-qualification.lock.json",
   "web/package.json",
   "web/package-lock.json",
   "web/src/api.schema.d.ts",
@@ -25,3 +26,13 @@ SPDX-License-Identifier = "LicenseRef-GlobalSign-Certificate-Redistribution"
 path = ["web/public/brand/*.png", "web/public/brand/*.ico"]
 SPDX-FileCopyrightText = "2025-2026 SecPal Contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = "work/android/app/src/main/assets/capacitor.config.json"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = ["work/android/gradlew", "work/android/gradle/wrapper/gradle-wrapper.jar"]
+SPDX-FileCopyrightText = "Gradle, Inc."
+SPDX-License-Identifier = "Apache-2.0"

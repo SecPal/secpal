@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = "secpal-verify-android-attestation"
+
+val upstream = providers.gradleProperty("keyAttestationSource").orNull
+    ?: error("Supply the pinned Android Key Attestation Verifier checkout with -PkeyAttestationSource")
+includeBuild(upstream) {
+    dependencySubstitution {
+        substitute(module("com.android.keyattestation:keyattestation")).using(project(":"))
+    }
+}

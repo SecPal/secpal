@@ -9,6 +9,7 @@
   "scripts": {
     "contract": "openapi-typescript ../src/SecPal/obj/SecPal.json -o src/api.schema.d.ts && prettier --write src/api.schema.d.ts",
     "build": "vite build",
+    "build:work": "vite build --config vite.work.config.ts",
     "typecheck": "tsc --noEmit",
     "format": "prettier --check .",
     "test": "playwright test"
@@ -27,6 +28,8 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
+    "@capacitor/android": "9.1.0",
+    "@capacitor/core": "9.1.0",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",

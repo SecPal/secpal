@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Mvc;
+using Npgsql;
+using SecPal.Identity;
+using SecPal.Tenants;
+
+namespace SecPal.Work;
+
+internal sealed record EnrollmentChallenge(string Challenge);
+internal sealed record AndroidEnrollment(string Challenge, string[] Chain);
+internal sealed record EndpointReference(Guid Id, string Fingerprint);
+internal sealed record AndroidEndpointStatus(Guid Id, string Fingerprint, WorkTenant[] Tenants);
+
+internal static class WorkEndpointWeb
+{
+    private const string ClientCertificateHeader = "SecPal-Work-Client-Cert";
+
+    internal static void AddWorkEndpoints(this IServiceCollection services, AndroidWorkPolicy policy)
+    {
+        services.AddSingleton(policy);
+        services.AddSingleton<AndroidAttestation>();
+        services.AddSingleton<WorkEndpointStore>();
+        services.AddSingleton(new AndroidAttestationStatus(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(5),
+            MaxResponseContentBufferSize = 2 * 1024 * 1024,
+        }));
+    }
+
+    internal static void UseWorkClientCertificate(this WebApplication app, string unixSocket)
+    {
+        app.Use(async (http, next) =>
+        {
+            var forwarded = http.Request.Headers[ClientCertificateHeader];
+            http.Request.Headers.Remove(ClientCertificateHeader);
+            if (forwarded is not [string der] || der.Length is 0 or > 10924
+                || http.Features.Get<IConnectionSocketFeature>()?.Socket.LocalEndPoint is not UnixDomainSocketEndPoint local
+                || !string.Equals(local.ToString(), unixSocket, StringComparison.Ordinal))
+            {
+                await next();
+                return;
+            }
+
+            X509Certificate2 certificate;
+            try
+            {
+                var encoded = Convert.FromBase64String(der);
+                certificate = X509CertificateLoader.LoadCertificate(encoded);
+                if (!encoded.AsSpan().SequenceEqual(certificate.RawData))
+                {
+                    certificate.Dispose();
+                    http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+            }
+            catch (Exception exception) when (exception is FormatException or CryptographicException)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+            using (certificate)
+            {
+                http.Connection.ClientCertificate = certificate;
+                await next();
+            }
+        });
+    }
+
+    internal static void MapWorkEndpointEnrollment(this WebApplication app)
+    {
+        var endpoints = app.MapGroup("/api/work/android/enrollment").RequireRateLimiting("identity-user-enrollment");
+        endpoints.AllowAnonymous();
+        endpoints.AddEndpointFilter(async (invocation, next) =>
+        {
+            try
+            {
+                return await next(invocation);
+            }
+            catch (NpgsqlException)
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        });
+        endpoints.MapPost("/challenge", async (WorkEndpointStore store, CancellationToken token) =>
+            await store.StartEnrollmentAsync(token) is { } challenge
+                ? Results.Ok(new EnrollmentChallenge(Convert.ToBase64String(challenge)))
+                : Results.StatusCode(StatusCodes.Status503ServiceUnavailable))
+            .Produces<EnrollmentChallenge>().ExcludeFromDescription();
+        endpoints.MapPost("", async (HttpContext http, AndroidEnrollment request, WorkEndpointStore store,
+            AndroidAttestation attestation, CancellationToken token) =>
+        {
+            if (http.Connection.ClientCertificate is not { } certificate || DecodeChallenge(request.Challenge) is not { } challenge
+                || await store.ConsumeChallengeAsync(challenge, token) is not Guid installation)
+            {
+                return TenantStore.Denied("work_endpoint");
+            }
+
+            if (await attestation.VerifyAsync(challenge, request.Chain, token) is not { } evidence
+                || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(evidence.CertificateHash),
+                    certificate.GetCertHash(HashAlgorithmName.SHA256))
+                || await store.RegisterAsync(installation, evidence, token) is not Guid endpoint)
+            {
+                return TenantStore.Denied("work_endpoint");
+            }
+
+            return Results.Ok(new EndpointReference(endpoint, evidence.PublicKeyHash));
+        }).WithMetadata(new RequestSizeLimitAttribute(100_000)).Produces<EndpointReference>().ExcludeFromDescription();
+    }
+
+    private static byte[]? DecodeChallenge(string? input)
+    {
+        if (input is not { Length: 44 })
+        {
+            return null;
+        }
+        Span<byte> decoded = stackalloc byte[32];
+        return Convert.TryFromBase64String(input, decoded, out var length) && length == 32 ? decoded.ToArray() : null;
+    }
+}
