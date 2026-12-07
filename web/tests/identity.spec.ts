@@ -4891,6 +4891,8 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     const newRequest = () => {
       const verifier = randomBytes(32).toString("base64url");
       const state = randomBytes(16).toString("base64url");
+      const hint = `oauth-log-probe-${randomUUID()}`;
+      const challenge = sha256(verifier).digest("base64url");
       const query = new URLSearchParams({
         client_id: "secpal-android",
         redirect_uri: callback,
@@ -4899,16 +4901,39 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
         state,
         endpoint,
         code_challenge_method: "S256",
-        code_challenge: sha256(verifier).digest("base64url"),
+        code_challenge: challenge,
+        login_hint: hint,
       });
       return {
         verifier,
         state,
+        hint,
+        challenge,
         url: `${origin}/work/oauth/authorize?${query}`,
       };
     };
+    const authorizeResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().isNavigationRequest() &&
+          new URL(response.url()).pathname === "/work/oauth/authorize",
+      );
     const first = newRequest();
+    const signInRedirect = authorizeResponse();
     await page.goto(first.url);
+    const signInResponse = await signInRedirect;
+    expect(signInResponse.status()).toBe(302);
+    const signIn = new URL(
+      (await signInResponse.headerValue("location"))!,
+      origin,
+    );
+    expect(signIn.pathname).toBe("/work/sign-in");
+    const forwarded = new URLSearchParams(signIn.searchParams.get("request")!);
+    expect(
+      forwarded.get("state") === first.state &&
+        forwarded.get("login_hint") === first.hint &&
+        forwarded.get("code_challenge") === first.challenge,
+    ).toBe(true);
     await addVirtualKey(page);
     await fixtureTenantKey(page, account, participant, "passkey");
     await page
@@ -4920,19 +4945,31 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     await expect(continuation).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/work/sign-in");
     expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("0");
+    const callbackRedirect = authorizeResponse();
     await continuation.click();
 
-    const responseCode = () => {
+    const responseCode = async (
+      redirect: Awaited<ReturnType<typeof authorizeResponse>>,
+      state: string,
+    ) => {
+      expect(redirect.status()).toBe(302);
+      const location = new URL(
+        (await redirect.headerValue("location"))!,
+        origin,
+      );
+      expect(`${location.origin}${location.pathname}`).toBe(callback);
       const landed = new URL(page.url());
       expect(`${landed.origin}${landed.pathname}`).toBe(callback);
       const code = landed.searchParams.get("code");
-      expect(Boolean(code)).toBe(true);
+      expect(
+        Boolean(code) &&
+          location.searchParams.get("code") === code &&
+          location.searchParams.get("state") === state &&
+          landed.searchParams.get("state") === state,
+      ).toBe(true);
       return code!;
     };
-    const code = responseCode();
-    expect(new URL(page.url()).searchParams.get("state") === first.state).toBe(
-      true,
-    );
+    const code = await responseCode(await callbackRedirect, first.state);
     const openApp = page.getByRole("link", { name: "Return to SecPal WORK" });
     const intent = await openApp.getAttribute("href");
     const expected = new URL(page.url());
@@ -4966,8 +5003,12 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     await expect(openApp).toHaveAttribute("data-test-gesture", "true");
 
     const waiting = newRequest();
+    const expiringRedirect = authorizeResponse();
     await page.goto(waiting.url);
-    const expiredCode = responseCode();
+    const expiredCode = await responseCode(
+      await expiringRedirect,
+      waiting.state,
+    );
     const expires = performance.now() + 121_000;
 
     const send = (
@@ -5062,15 +5103,33 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
         .status,
     ).toBe(400);
     expect(sql("SELECT count(*) FROM secpal.work_oauth_code_use")).toBe("1");
-    const log = readFileSync(join(scratch, "server.log"), "utf8");
+    // Wait for the console logger to drain the earlier token request entries.
+    const applicationLog = () =>
+      readFileSync(join(scratch, "server.log"), "utf8");
+    expect((await send("/health/ready")).status).toBe(204);
+    await expect
+      .poll(() =>
+        applicationLog().includes(
+          "Executed endpoint 'HTTP: GET /health/ready'",
+        ),
+      )
+      .toBe(true);
+    const log = applicationLog();
     expect(
       [
+        first.state,
+        first.hint,
+        first.challenge,
+        waiting.state,
+        waiting.hint,
+        waiting.challenge,
         code,
         expiredCode,
         first.verifier,
         waiting.verifier,
         redeemed.accessToken!,
       ].some((value) => log.includes(value)),
+      "OAuth redirect parameters, codes, PKCE verifiers and tokens must stay out of application logs",
     ).toBe(false);
   } finally {
     await browser.close();

@@ -9,15 +9,18 @@ scratch=$(mktemp -d)
 pid=
 db="secpal-android-oauth-${scratch##*/}"
 engine=${CONTAINER_ENGINE:-docker}
-cleanup() {
-  local result=$?
-  if [[ $result != 0 && -f $scratch/server.log ]]; then
-    cat "$scratch/server.log" >&2
-    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-      printf '::error title=OAuth smoke diagnostic::%s\n' "$(tail -c 2300 "$scratch/server.log" | base64 -w0)"
-    fi
+stop_server() {
+  if [[ -n $pid ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=
+    rm -f -- "$SECPAL_HTTP_SOCKET"
   fi
-  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+}
+cleanup() {
+  # Raw fixture logs can contain credential-shaped values, especially in the
+  # sensitivity control. Keep them out of CI diagnostics.
+  stop_server
   "$engine" rm -fv "$db" > /dev/null 2>&1 || true
   rm -rf "$scratch"
 }
@@ -75,14 +78,26 @@ for role in runtime migration; do
 done
 dotnet "$app/SecPal.dll" --migrate
 
-(cd "$app" && exec dotnet SecPal.dll) > "$scratch/server.log" 2>&1 &
-pid=$!
-
 request() { curl --silent --show-error --unix-socket "$SECPAL_HTTP_SOCKET" "$@"; }
-for attempt in {1..20}; do
-  if request --fail "http://$host/health/live" > /dev/null 2>&1; then break; fi
-  sleep 1
-done
+redirect_category=Microsoft.AspNetCore.Http.Result.RedirectResult
+start_server() {
+  local log=$1
+  shift
+  (cd "$app" && exec env \
+    -u "Logging__LogLevel__$redirect_category" \
+    -u "Logging__Console__LogLevel__$redirect_category" \
+    -u "Logging:LogLevel:$redirect_category" \
+    -u "Logging:Console:LogLevel:$redirect_category" \
+    "$@" dotnet SecPal.dll) > "$log" 2>&1 &
+  pid=$!
+  for attempt in {1..20}; do
+    if request --fail "http://$host/health/live" > /dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  echo 'The Android qualification server did not start.' >&2
+  return 1
+}
+start_server "$scratch/server.log"
 request --fail "http://$host/.well-known/openid-configuration" | jq -e --arg origin "$SECPAL_IDENTITY_ORIGIN" '
   .issuer == ($origin + "/") and .authorization_endpoint == ($origin + "/work/oauth/authorize")
   and .token_endpoint == ($origin + "/work/oauth/token")
@@ -110,7 +125,9 @@ echo 'The qualification runtime advertises its fixed issuer and native redirect 
 
 callback="http://$host/work/android/callback"
 issuer="iss=https%3A%2F%2F$host%2F"
-valid="code=synthetic.code&state=test_state&$issuer"
+callback_code=$(openssl rand -hex 16)
+callback_state=$(openssl rand -hex 16)
+valid="code=$callback_code&state=$callback_state&$issuer"
 [[ $(request --output "$scratch/callback.html" --dump-header "$scratch/callback.headers" --write-out '%{http_code}' \
   "$callback?$valid") == 200 ]]
 grep -qi '^cache-control: no-store' "$scratch/callback.headers"
@@ -126,8 +143,47 @@ for query in '' "code=x&$issuer" "code=x&state=y" "code=x&state=y&iss=https://an
   ! grep -Fq 'href=' "$scratch/rejected.html"
 done
 
+sign_in_probe=$(openssl rand -hex 16)
+token_query_probe=$(openssl rand -hex 16)
+token_form_probe=$(openssl rand -hex 24)
+[[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/work/sign-in?probe=$sign_in_probe") == 200 ]]
+[[ $(request --output /dev/null --write-out '%{http_code}' --data-urlencode "code_verifier=$token_form_probe" \
+  --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token?probe=$token_query_probe") == 400 ]]
+
 dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
 npm --prefix web test -- identity.spec.ts --project desktop --grep "Android OAuth continuation" --reporter=list
+
+# Exercise the exact same unauthenticated authorization redirect with the
+# normal product filter and with a provider override in the isolated control.
+endpoint=$(pg -Atc 'SELECT id FROM secpal.work_endpoint')
+redirect_state=$(openssl rand -hex 16)
+probe_redirect() {
+  [[ $(request --output /dev/null --dump-header "$scratch/redirect.headers" --write-out '%{http_code}' --get \
+    --data-urlencode client_id=secpal-android --data-urlencode response_type=code \
+    --data-urlencode "redirect_uri=$SECPAL_IDENTITY_ORIGIN/work/android/callback" --data-urlencode scope=work.android \
+    --data-urlencode "state=$redirect_state" --data-urlencode code_challenge_method=S256 \
+    --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+    --data-urlencode "endpoint=$endpoint" "http://$host/work/oauth/authorize") == 302 ]]
+  grep -i '^location: /work/sign-in?request=' "$scratch/redirect.headers" | grep -Fq -- "$redirect_state"
+}
+probe_redirect
+stop_server
+for value in "$redirect_state" "$callback_code" "$callback_state" "$sign_in_probe" "$token_query_probe" "$token_form_probe"; do
+  if grep -Fq -- "$value" "$scratch/server.log"; then
+    echo 'Unexpected OAuth probe value in the application log.' >&2
+    exit 1
+  fi
+done
+grep -Fq "Executing endpoint 'HTTP: GET /work/oauth/authorize" "$scratch/server.log"
+
+start_server "$scratch/redirect-control.log" "Logging__Console__LogLevel__$redirect_category=Information"
+probe_redirect
+stop_server
+if ! grep -F 'Executing RedirectResult, redirecting to ' "$scratch/redirect-control.log" | grep -Fq -- "$redirect_state"; then
+  echo 'The sensitivity control failed to detect the informational redirect leak.' >&2
+  exit 1
+fi
+echo 'OAuth probe values stayed out of product logs. The sensitivity control detected the prior RedirectResult behavior.'

@@ -110,6 +110,8 @@ if (androidWork is not null)
         throw new InvalidOperationException("The Android qualification preview requires its authenticated TLS proxy socket.");
     }
     builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+    // ASP.NET Core logs the complete Location value when executing a redirect.
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Http.Result.RedirectResult", LogLevel.Warning);
     // OpenIddict's request diagnostics can include the PKCE verifier.
     builder.Logging.AddFilter("OpenIddict", LogLevel.None);
     builder.Services.AddWorkEndpoints(androidWork);
