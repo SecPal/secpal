@@ -26,16 +26,20 @@ public final class AuthorizationTestBrowser extends Activity {
 
     private void finishRequest() {
         String state = getIntent().getStringExtra("state");
-        if (state != null) {
-            String uri = "intent://" + CALLBACK + "?code=synthetic-code&state=" + state
-                + "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end";
-            try {
-                startActivity(Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
-                    .addCategory(Intent.CATEGORY_BROWSABLE));
-            } catch (URISyntaxException exception) {
-                throw new IllegalStateException("Invalid fixture URI", exception);
-            }
+        if (state == null) {
+            finish();
+            return;
         }
-        finish();
+
+        String uri = "intent://" + CALLBACK + "?code=synthetic-code&state=" + state
+            + "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end";
+        try {
+            // AppAuth removes the browser from the stack after receiving a response.
+            // Closing it here can signal cancellation before that response arrives.
+            startActivity(Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                .addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (URISyntaxException exception) {
+            throw new IllegalStateException("Invalid fixture URI", exception);
+        }
     }
 }
