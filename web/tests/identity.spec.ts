@@ -4832,11 +4832,15 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     INSERT INTO secpal.identity_account (id, kind, activated_at) VALUES ('${account}', 'user', now());
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
       SELECT '${account}', id, '${participant}', 'active' FROM secpal.installation;`);
+  const serials = Array.from(
+    { length: 3 },
+    () => `'${randomBytes(16).toString("hex")}'`,
+  ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
       decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120702,
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
-      170000, 202611, 20261105, 20261105, ARRAY['${randomBytes(16).toString("hex")}', '2', '3'],
+      170000, 202611, 20261105, 20261105, ARRAY[${serials}],
       now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
     FROM secpal.live_installation_identity;`);
   expect(endpoint).toMatch(/^[a-f0-9-]{36}$/);
@@ -4903,7 +4907,9 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
     await page.goto(first.url);
     await addVirtualKey(page);
     await fixtureTenantKey(page, account, participant, "passkey");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Sign in with a passkey", exact: true })
+      .click();
     const continuation = page.getByRole("link", {
       name: "Continue to SecPal WORK",
     });
