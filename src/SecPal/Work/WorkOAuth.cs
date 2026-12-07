@@ -28,7 +28,6 @@ internal static class WorkOAuth
     private const string Audience = "urn:secpal:work:android";
     private const string AuthorizationPath = "/work/oauth/authorize";
     private const string TokenPath = "/work/oauth/token";
-    private const string CallbackPath = "/work/android/callback";
     private const string EndpointClaim = "secpal_work_endpoint";
     private const string SessionClaim = "secpal_work_session";
     private const string CodeClaim = "secpal_work_code_id";
@@ -68,7 +67,7 @@ internal static class WorkOAuth
             options.AddEventHandler<ValidateAuthorizationRequestContext>(handler => handler.UseInlineHandler(context =>
             {
                 var request = context.Request;
-                if (request.ClientId != ClientId || request.RedirectUri != policy.Origin + CallbackPath
+                if (request.ClientId != ClientId || request.RedirectUri != policy.Origin + WorkOAuthCallback.Path
                     || request.ResponseType != ResponseTypes.Code || request.Scope != Scope
                     || request.CodeChallengeMethod != CodeChallengeMethods.Sha256
                     || request.State is not { Length: > 0 and <= 256 }
@@ -81,7 +80,7 @@ internal static class WorkOAuth
             options.AddEventHandler<ValidateTokenRequestContext>(handler => handler.UseInlineHandler(context =>
             {
                 if (context.Request.ClientId != ClientId || context.Request.GrantType != GrantTypes.AuthorizationCode
-                    || context.Request.RedirectUri != policy.Origin + CallbackPath
+                    || context.Request.RedirectUri != policy.Origin + WorkOAuthCallback.Path
                     || context.Transaction.RemoteCertificate is null)
                 {
                     context.Reject(Errors.InvalidGrant);
@@ -105,7 +104,7 @@ internal static class WorkOAuth
     {
         app.MapGet(AuthorizationPath, AuthorizeAsync).AllowAnonymous().RequireRateLimiting("identity-login").ExcludeFromDescription();
         app.MapPost(TokenPath, ExchangeAsync).AllowAnonymous().RequireRateLimiting("identity-login").ExcludeFromDescription();
-        app.MapGet(CallbackPath, () => Results.Text("Open the SecPal WORK app to complete sign-in.", "text/plain"))
+        app.MapGet(WorkOAuthCallback.Path, (HttpContext http) => WorkOAuthCallback.Render(http, policy))
             .AllowAnonymous().ExcludeFromDescription();
         app.MapGet("/.well-known/assetlinks.json", () => Results.Json(new[]
         {

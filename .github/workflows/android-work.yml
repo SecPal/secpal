@@ -39,8 +39,12 @@ jobs:
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -o artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
-      - name: Check the qualification issuer and unbound requests
-        run: tests/android-work-oauth-smoke artifacts/android-work-server
+      - name: Check Android OAuth with Chromium and PostgreSQL
+        run: |
+          cd web
+          npx --no-install playwright install --with-deps chromium
+          cd ..
+          tests/android-work-oauth-smoke artifacts/android-work-server
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-work-server
@@ -76,26 +80,31 @@ jobs:
             printf '::error title=Android SDK diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-sdk.log" | base64 -w0)"
             exit 1
           fi
-      - name: Build unsigned application and instrumentation APK
+      - name: Build instrumentation and verify the merged release App Link
         run: |
-          if ! work/android/gradlew -p work/android --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
+          if ! work/android/gradlew -p work/android --no-daemon :app:processReleaseMainManifest :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
             printf '::error title=Android build diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-app.log" | base64 -w0)"
             exit 1
           fi
-      - name: Record unsigned APK identity
-        run: |
-          cd work/android/app/build/outputs/apk/release
-          git rev-parse HEAD > source-revision.txt
-          sha256sum app-release-unsigned.apk > SHA256SUMS
-          printf '::notice title=Unsigned qualification APK SHA-256::%s\n' "$(cat SHA256SUMS)"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: android-work-unsigned
-          path: |
-            work/android/app/build/outputs/apk/release/app-release-unsigned.apk
-            work/android/app/build/outputs/apk/release/source-revision.txt
-            work/android/app/build/outputs/apk/release/SHA256SUMS
-          if-no-files-found: error
+          manifest=work/android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml
+          python3 - "$manifest" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          android = "{http://schemas.android.com/apk/res/android}"
+          assert root.attrib["package"] == "io.secpal"
+          [receiver] = [activity for activity in root.findall("application/activity")
+                        if activity.get(android + "name") == "net.openid.appauth.RedirectUriReceiverActivity"]
+          [link] = receiver.findall("intent-filter")
+          assert receiver.get(android + "exported") == "true" and link.get(android + "autoVerify") == "true"
+          assert {action.get(android + "name") for action in link.findall("action")} == {"android.intent.action.VIEW"}
+          assert {category.get(android + "name") for category in link.findall("category")} == {
+              "android.intent.category.BROWSABLE", "android.intent.category.DEFAULT"}
+          [data] = link.findall("data")
+          assert data.attrib == {android + "scheme": "https", android + "host": "android.product.preview.secpal.dev",
+                                 android + "path": "/work/android/callback"}
+          PYTHON
 
       - name: Grant the hosted test runner access to its emulator device
         run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm

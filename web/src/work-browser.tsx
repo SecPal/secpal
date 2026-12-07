@@ -22,29 +22,50 @@ import {
   write,
 } from "./identity-client";
 
+const signInCopy = {
+  en: {
+    passkey: "Use your existing personal passkey.",
+    continue: "Continue to SecPal WORK",
+  },
+  de: {
+    passkey: "Verwende deinen persönlichen Passkey.",
+    continue: "Weiter zu SecPal WORK",
+  },
+};
+
 export function WorkBrowserSignIn() {
-  const { t } = useTranslation();
-  const returnQuery = new URLSearchParams(location.search).get("request");
+  const { t, i18n } = useTranslation();
+  const copy = i18n.resolvedLanguage === "de" ? signInCopy.de : signInCopy.en;
+  const [returnQuery, duplicate] = new URLSearchParams(location.search).getAll(
+    "request",
+  );
   const signIn = useMutation({
     mutationFn: async () => {
       await write("login/verify", await assertWithKey("login/options"));
       await request("account");
     },
-    onSuccess: () => {
-      if (returnQuery?.startsWith("?") && returnQuery.length <= 2048)
-        location.assign(`/work/oauth/authorize${returnQuery}`);
-    },
   });
-  if (!returnQuery?.startsWith("?") || returnQuery.length > 2048)
+  if (
+    duplicate !== undefined ||
+    !returnQuery?.startsWith("?") ||
+    returnQuery.length > 2048 ||
+    /[#\r\n]/.test(returnQuery)
+  )
     return <Alert>{t("notFound")}</Alert>;
 
   return (
     <Stack align="start">
       <Title order={1}>{t("workSignInTitle")}</Title>
-      <Text>{t("workSignInBrowser")}</Text>
-      <Button loading={signIn.isPending} onClick={() => signIn.mutate()}>
-        {t("signIn")}
-      </Button>
+      <Text>{copy.passkey}</Text>
+      {signIn.isSuccess ? (
+        <Button component="a" href={`/work/oauth/authorize${returnQuery}`}>
+          {copy.continue}
+        </Button>
+      ) : (
+        <Button loading={signIn.isPending} onClick={() => signIn.mutate()}>
+          {t("signIn")}
+        </Button>
+      )}
       <IdentityFeedback error={signIn.error} />
     </Stack>
   );
