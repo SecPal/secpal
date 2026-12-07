@@ -456,18 +456,24 @@ export function GuardSettings({
   const [days, setDays] = useState<number | string>("");
   const prefix = company ? "company-" : "";
   const catalog = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "company-templates"],
     enabled: company && guardCan(access, 34),
     queryFn: () => request<GuardSchema["GuardCatalog"]>("company-templates"),
     retry: false,
   });
   const routes = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "admin-routes"],
     enabled: !company && guardCan(access, 38),
     queryFn: () => request<GuardSchema["GuardRouteDirectory"]>("routes"),
     retry: false,
   });
   const retention = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, prefix + "retention"],
     enabled: guardCan(access, 37),
     queryFn: () =>
@@ -475,6 +481,8 @@ export function GuardSettings({
     retry: false,
   });
   const save = useMutation({
+    gcTime: 0,
+    networkMode: "always",
     mutationFn: ({ operation, value }: { operation: string; value: unknown }) =>
       request(operation, value),
     onSuccess: async (_, { operation }) => {

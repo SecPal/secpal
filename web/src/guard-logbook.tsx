@@ -345,12 +345,16 @@ function RecordEntry({
   const [route, setRoute] = useState("");
   const template = templates.find((item) => item.categoryId === category);
   const routes = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "routes"],
     enabled: visibility === "confidential" && !related,
     retry: false,
     queryFn: () => request<GuardSchema["GuardRouteDirectory"]>("routes"),
   });
   const write = useMutation({
+    gcTime: 0,
+    networkMode: "always",
     mutationFn: (value: GuardSchema["GuardRecord"]) =>
       request<GuardSchema["GuardReceipt"]>("entries", value),
     onSuccess: onRecorded,
@@ -570,6 +574,8 @@ function EditEntry({
   );
   const [reason, setReason] = useState("");
   const write = useMutation({
+    gcTime: 0,
+    networkMode: "always",
     mutationFn: (value: GuardSchema["GuardChangeTarget"]) =>
       request<GuardSchema["GuardReceipt"]>("change", value),
     onSuccess: onSaved,
@@ -683,6 +689,8 @@ function History({
   const { t } = useTranslation();
   const [cursor, setCursor] = useState<string | null>(null);
   const history = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "history", entry.id, entry.version, cursor],
     retry: false,
     refetchInterval: 15000,
@@ -693,6 +701,8 @@ function History({
       }),
   });
   const evidence = useMutation({
+    gcTime: 0,
+    networkMode: "always",
     mutationFn: async (version: string) => {
       const proof = await request<GuardSchema["GuardProof"]>("proof", {
         entryId: entry.id,
@@ -809,6 +819,8 @@ function Chronology({
     kind: keyof typeof actions | "history";
   } | null>(null);
   const page = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "entries", query, cursors.at(-1), refresh],
     queryFn: () =>
       request<GuardSchema["GuardPage"]>("query", {
@@ -1066,6 +1078,8 @@ export function GuardLogbook({
 }) {
   const { t } = useTranslation();
   const setup = useQuery({
+    gcTime: 0,
+    networkMode: "always",
     queryKey: ["guard", scope, "setup"],
     queryFn: () => request<Setup>("setup"),
     retry: false,

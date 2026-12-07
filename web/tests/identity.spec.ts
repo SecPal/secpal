@@ -4508,6 +4508,7 @@ test("production WORK rejects caller qualification even with an authorized membe
     "customers",
     "sites",
     "activities",
+    `sites/${membershipId}/guard-log/setup`,
   ]) {
     const work = await page.request.get(
       `/api/work/tenants/${membershipId}/${endpoint}`,
@@ -4525,6 +4526,13 @@ test("production WORK rejects caller qualification even with an authorized membe
     },
   });
   expect(android.status()).toBe(404);
+  expect(
+    (
+      await page.request.get(
+        `/api/work/android/tenants/${membershipId}/sites/${membershipId}/guard-log/setup`,
+      )
+    ).status(),
+  ).toBe(404);
   expect((await page.request.get("/api/identity/account")).status()).toBe(200);
   const withdrawal = await page.request.post(
     `/api/work/tenants/${membershipId}/sites/${membershipId}/establishment/access/withdraw`,
@@ -5784,8 +5792,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await staff.page
     .getByText("Für das Objektwachbuch berechtigte Kollegen", { exact: true })
     .click();
-  const endpoint = `**${root(staffWork)}/entries`;
-  await staff.page.route(endpoint, (route) => route.abort());
+  await staff.context.setOffline(true);
   await staff.page
     .getByRole("button", { name: "Speichern", exact: true })
     .click();
@@ -5795,7 +5802,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await expect(
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toHaveCount(0);
-  await staff.page.unroute(endpoint);
+  await staff.context.setOffline(false);
   await staff.page
     .getByRole("button", { name: "Denselben Vorgang erneut senden" })
     .click();
@@ -5925,7 +5932,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { entryId: secret.entryId },
     404,
   );
-  await expect(a.context.close()).resolves.toBeUndefined();
+  const { credentials } = await primary.device.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: primary.device.authenticatorId,
+    },
+  );
+  saveCredential("tenant-Dual-key", credentials[0]);
+  await a.context.close();
   await alternate.context.close();
   await primary.context.close();
   await staff.context.close();
