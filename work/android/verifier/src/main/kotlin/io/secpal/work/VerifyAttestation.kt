@@ -23,13 +23,13 @@ import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.Base64
 
-private data class VerificationRequest(
+internal data class VerificationRequest(
     val challenge: String,
     val chain: List<String>,
     val restrictedSerials: Set<String>,
 )
 
-private data class Evidence(
+internal data class Evidence(
     val publicKeyHash: String,
     val certificateHash: String,
     val applicationSigner: String,
@@ -55,7 +55,17 @@ private fun PatchLevel.number(requireDay: Boolean): Int {
     return yearMonthNumber * 100 + day
 }
 
-private fun verify(request: VerificationRequest): Evidence? {
+internal fun verify(request: VerificationRequest): Evidence? = try {
+    verifyChain(request)
+} catch (_: Exception) {
+    null
+}
+
+internal fun qualifiedHardware(result: VerificationResult.Success) =
+    result.securityLevel == SecurityLevel.STRONG_BOX && result.deviceLocked &&
+        result.verifiedBootState == VerifiedBootState.SELF_SIGNED
+
+private fun verifyChain(request: VerificationRequest): Evidence? {
     require(request.chain.size in 3..8)
     val decoder = Base64.getDecoder()
     val challenge = decoder.decode(request.challenge)
@@ -80,8 +90,7 @@ private fun verify(request: VerificationRequest): Evidence? {
             }
         }
     })
-    if (result !is VerificationResult.Success || result.securityLevel != SecurityLevel.STRONG_BOX ||
-        !result.deviceLocked || result.verifiedBootState != VerifiedBootState.SELF_SIGNED ||
+    if (result !is VerificationResult.Success || !qualifiedHardware(result) ||
         !result.publicKey.encoded.contentEquals(chain.first().publicKey.encoded)
     ) return null
 

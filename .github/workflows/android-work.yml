@@ -92,6 +92,16 @@ jobs:
             work/android/app/build/outputs/apk/release/SHA256SUMS
           if-no-files-found: error
 
+      - name: Grant the hosted test runner access to its emulator device
+        run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          emulator-boot-timeout: 180
+          script: work/android/gradlew -p work/android --no-daemon :app:connectedDebugAndroidTest
+
   work-attestation-verifier:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

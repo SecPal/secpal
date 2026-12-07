@@ -17,4 +17,4 @@ fi
 [[ -z $(git -C "$source" status --porcelain --untracked-files=normal) ]]
 # Build with the wrapper version qualified by the upstream library.
 "$source/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
-  --no-daemon --console=plain installDist
+  --no-daemon --console=plain test installDist

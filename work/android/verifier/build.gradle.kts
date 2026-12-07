@@ -14,6 +14,7 @@ repositories {
 dependencies {
     implementation("com.android.keyattestation:keyattestation:0.4")
     implementation("com.google.code.gson:gson:2.14.0")
+    testImplementation(kotlin("test-junit"))
 }
 
 kotlin { jvmToolchain(21) }

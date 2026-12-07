@@ -94,7 +94,7 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
 
     private static string Hex(NpgsqlDataReader row, string column) => Convert.ToHexStringLower(row.GetFieldValue<byte[]>(row.GetOrdinal(column)));
 
-    internal async Task<ManagedSession?> RedeemAsync(string code, ManagedSession source, Guid endpoint, CancellationToken cancellationToken)
+    internal async Task<ManagedSession?> RedeemAsync(Guid code, ManagedSession source, Guid endpoint, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -114,7 +114,7 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
                 RETURNING hash
             )
             INSERT INTO secpal.work_session (session_hash, source_hash, endpoint_id) SELECT hash, $3, $7 FROM copied
-            """, SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)), session.Hash, source.Hash, source.AccountId,
+            """, SHA256.HashData(code.ToByteArray(bigEndian: true)), session.Hash, source.Hash, source.AccountId,
             process.Id, policy.Origin, endpoint);
         var redeemed = await command.ExecuteNonQueryAsync(cancellationToken) == 1;
         await transaction.CommitAsync(cancellationToken);

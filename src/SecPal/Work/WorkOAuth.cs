@@ -5,7 +5,6 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text.Json;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.WebUtilities;
@@ -32,6 +31,7 @@ internal static class WorkOAuth
     private const string CallbackPath = "/work/android/callback";
     private const string EndpointClaim = "secpal_work_endpoint";
     private const string SessionClaim = "secpal_work_session";
+    private const string CodeClaim = "secpal_work_code_id";
     private const string Subject = Claims.Subject;
     private const string ServerScheme = OpenIddictServerAspNetCoreDefaults.AuthenticationScheme;
     private const string ApiScheme = OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme;
@@ -125,7 +125,7 @@ internal static class WorkOAuth
                 var token = http.RequestAborted;
                 if (!auth.Succeeded || auth.Principal is not { } principal || !principal.HasScope(Scope)
                     || http.Connection.ClientCertificate is not { } certificate
-                    || !MatchesConfirmation(principal, certificate)
+                    || !WorkEndpointWeb.MatchesConfirmation(principal.GetClaim(Claims.Confirmation), certificate)
                     || ReadSession(principal) is not { } session
                     || !Guid.TryParse(principal.GetClaim(EndpointClaim), out var id)
                     || await endpoints.FindAsync(certificate.GetCertHash(HashAlgorithmName.SHA256), token) is not { } endpoint
@@ -201,7 +201,8 @@ internal static class WorkOAuth
     {
         var request = http.GetOpenIddictServerRequest()!;
         var auth = await http.AuthenticateAsync(ServerScheme);
-        if (request.Code is not { } code || !auth.Succeeded || auth.Principal is not { } principal
+        if (request.Code is null || !auth.Succeeded || auth.Principal is not { } principal
+            || !Guid.TryParseExact(principal.GetClaim(CodeClaim), "D", out var code)
             || ReadSession(principal) is not { } source || !Guid.TryParse(principal.GetClaim(EndpointClaim), out var endpointId)
             || http.Connection.ClientCertificate is not { } certificate
             || await endpoints.FindAsync(certificate.GetCertHash(HashAlgorithmName.SHA256), token) is not { } endpoint
@@ -224,23 +225,16 @@ internal static class WorkOAuth
         {
             identity.SetDestinations(_ => [Destinations.AccessToken]);
         }
+        else
+        {
+            identity.AddClaim(new Claim(CodeClaim, Guid.NewGuid().ToString()));
+        }
         return new ClaimsPrincipal(identity).SetScopes(Scope).SetResources(Audience);
     }
 
     private static ManagedSession? ReadSession(ClaimsPrincipal principal) =>
         Guid.TryParse(principal.GetClaim(Subject), out var account) && principal.GetClaim(SessionClaim) is { Length: 64 } hash
         && hash.All(Uri.IsHexDigit) ? new ManagedSession(account, Convert.FromHexString(hash)) : null;
-
-    private static bool MatchesConfirmation(ClaimsPrincipal principal, X509Certificate2 certificate)
-    {
-        if (principal.GetClaim(Claims.Confirmation) is not { } confirmation)
-        {
-            return false;
-        }
-        using var claim = JsonDocument.Parse(confirmation);
-        return claim.RootElement.TryGetProperty("x5t#S256", out var thumbprint)
-            && thumbprint.GetString() == WebEncoders.Base64UrlEncode(certificate.GetCertHash(HashAlgorithmName.SHA256));
-    }
 
     private sealed record AndroidWorkSession(ManagedSession Session, WorkEndpoint Endpoint);
 }

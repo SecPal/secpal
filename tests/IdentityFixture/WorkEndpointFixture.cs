@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.WebUtilities;
 using System.Text.Json;
 using Npgsql;
 using SecPal.Identity;
@@ -38,6 +40,16 @@ internal static class WorkEndpointFixture
         Check(restricted is { Count: 2 } && restricted.Contains("1") && restricted.Contains("2"), "Incomplete Android certificate restrictions");
         using var malformed = JsonDocument.Parse("""{"entries":{"abc":{"status":"unknown"}}}""");
         Check(AndroidAttestationStatus.ReadRestrictions(malformed.RootElement) is null, "Unexpected status document was accepted");
+
+        using var first = Certificate("Approved synthetic TLS key", now);
+        using var second = Certificate("Different synthetic TLS key", now);
+        var confirmation = JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["x5t#S256"] = WebEncoders.Base64UrlEncode(first.GetCertHash(HashAlgorithmName.SHA256)),
+        });
+        Check(WorkEndpointWeb.MatchesConfirmation(confirmation, first), "Token certificate confirmation rejected the exact key");
+        Check(!WorkEndpointWeb.MatchesConfirmation(confirmation, second) && !WorkEndpointWeb.MatchesConfirmation(confirmation, null)
+            && !WorkEndpointWeb.MatchesConfirmation(null, first), "Token confirmation accepted a different or absent certificate");
 
         using var http = new HttpClient();
         var status = new AndroidAttestationStatus(http);
@@ -76,7 +88,7 @@ internal static class WorkEndpointFixture
             """, sourceHash, process.Id, policy.Origin);
         var account = (Guid)(await sourceCommand.ExecuteScalarAsync())!;
         var source = new ManagedSession(account, sourceHash);
-        var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var code = Guid.NewGuid();
         var exchanges = await Task.WhenAll(store.RedeemAsync(code, source, endpoint, CancellationToken.None),
             store.RedeemAsync(code, source, endpoint, CancellationToken.None));
         var session = exchanges.Single(result => result is not null)!;
@@ -87,6 +99,13 @@ internal static class WorkEndpointFixture
         await remove.ExecuteNonQueryAsync();
         Check(!await store.IsActiveAsync(session, endpoint, CancellationToken.None), "Native session outlived its originating user session");
         Console.WriteLine("Android policy, certificate restrictions, challenge expiry and replay, and atomic code/session binding passed.");
+    }
+
+    private static X509Certificate2 Certificate(string commonName, DateTimeOffset now)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new CertificateRequest($"CN={commonName}", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(now.AddMinutes(-1), now.AddMinutes(10));
     }
 
     private static void Check(bool allowed, string message)

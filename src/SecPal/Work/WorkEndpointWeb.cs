@@ -4,8 +4,10 @@
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
 using SecPal.Identity;
 using SecPal.Tenants;
@@ -111,6 +113,18 @@ internal static class WorkEndpointWeb
 
             return Results.Ok(new EndpointReference(endpoint, evidence.PublicKeyHash));
         }).WithMetadata(new RequestSizeLimitAttribute(100_000)).Produces<EndpointReference>().ExcludeFromDescription();
+    }
+
+    internal static bool MatchesConfirmation(string? confirmation, X509Certificate2? certificate)
+    {
+        if (confirmation is null || certificate is null)
+        {
+            return false;
+        }
+        using var claim = JsonDocument.Parse(confirmation);
+        return claim.RootElement.ValueKind == JsonValueKind.Object
+            && claim.RootElement.TryGetProperty("x5t#S256", out var thumbprint) && thumbprint.ValueKind == JsonValueKind.String
+            && thumbprint.GetString() == WebEncoders.Base64UrlEncode(certificate.GetCertHash(HashAlgorithmName.SHA256));
     }
 
     private static byte[]? DecodeChallenge(string? input)
