@@ -1,5 +1,5 @@
--- SPDX-FileCopyrightText: NOASSERTION
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-License-Identifier: AGPL-3.0-or-later
 
 ALTER TABLE secpal.tenant ADD COLUMN operations_authority_established boolean NOT NULL DEFAULT false;
 ALTER TABLE secpal.tenant_recovery_request DROP CONSTRAINT tenant_recovery_request_permissions_check,

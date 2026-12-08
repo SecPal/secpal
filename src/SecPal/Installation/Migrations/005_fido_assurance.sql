@@ -1,5 +1,5 @@
--- SPDX-FileCopyrightText: NOASSERTION
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-License-Identifier: AGPL-3.0-or-later
 
 GRANT USAGE ON SCHEMA secpal TO secpal_fido_updater;
 REVOKE ALL ON secpal.fido_metadata FROM secpal_runtime;

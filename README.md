@@ -1,6 +1,6 @@
 <!--
-SPDX-FileCopyrightText: NOASSERTION
-SPDX-License-Identifier: AGPL-3.0-only
+SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # SecPal
@@ -41,4 +41,6 @@ The application uses the original SecPal shield and browser icons from the archi
 
 ## License
 
-SecPal's first-party files are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The original brand assets retain [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt) and their original copyright notices. File-level licensing follows [REUSE](https://reuse.software/spec/). The bundled GlobalSign Root R46 certificate is distributed in full under [GlobalSign's certificate redistribution terms](LICENSES/LicenseRef-GlobalSign-Certificate-Redistribution.txt).
+SecPal's first-party material is licensed under the [GNU Affero General Public License version 3 or later](LICENSE) (`AGPL-3.0-or-later`). File-level licensing and copyright notices follow [REUSE](https://reuse.software/spec/). The original SecPal brand assets retain their established copyright notices.
+
+The Gradle wrapper script and JAR are distributed under the [Apache License 2.0](LICENSES/Apache-2.0.txt). The bundled GlobalSign Root R46 certificate is distributed in full under [GlobalSign's certificate redistribution terms](LICENSES/LicenseRef-GlobalSign-Certificate-Redistribution.txt).
