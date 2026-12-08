@@ -5055,6 +5055,11 @@ export interface components {
       form: components["schemas"]["GuardForm"];
       content: components["schemas"]["GuardContent"];
     };
+    GuardExternalAnchor: {
+      format: string;
+      nonce: string;
+      proof: string;
+    };
     GuardField: {
       key: string;
       label: components["schemas"]["GuardLabel"];
@@ -5112,6 +5117,7 @@ export interface components {
       nonce: string;
       siblings: string[];
       checkpoint: components["schemas"]["GuardCheckpoint"];
+      externalAnchor?: null | components["schemas"]["GuardExternalAnchor"];
     };
     GuardQuery: {
       /** Format: uuid */

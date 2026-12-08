@@ -28,6 +28,11 @@ jobs:
           persist-credentials: false
       - name: Test Dependabot integration policy
         run: python3 -B -m unittest discover -s scripts/tests -p test_dependabot_automerge.py
+      - name: Test guard OpenTimestamps with simulated calendar and Bitcoin observations
+        run: |
+          python3 -m venv "$RUNNER_TEMP/guard-ots"
+          "$RUNNER_TEMP/guard-ots/bin/pip" install --only-binary=:all: --require-hashes -r deploy/guard-opentimestamps-requirements.txt
+          "$RUNNER_TEMP/guard-ots/bin/python" -B tests/test_guard_opentimestamps.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version

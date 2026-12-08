@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 
 FORMAT = "secpal-guard-evidence-v1"
@@ -202,6 +203,14 @@ def validate_state(state, key):
         authority(state["authority"])
         if policies(state["policies"]) != state["policies"]:
             raise ValueError("Non-canonical retention policy binding")
+    if "anchors" in state:
+        anchors = state["anchors"]
+        if anchors["format"] != "secpal-guard-opentimestamps-v1" or not set(anchors["records"]) <= state["heads"].keys():
+            raise ValueError("Invalid OpenTimestamps custody state")
+        for records in anchors["records"].values():
+            for head, record in records.items():
+                digest(head)
+                digest(record["nonce"])
     for receipt in [*state["retired"], *([state["pending"]] if state["pending"] else [])]:
         payload = receipt["payload"]
         mac = authenticate(key, b"SecPal guard deletion v1\0", payload)
@@ -325,6 +334,12 @@ def transition(state, streams, *, transaction_status=None, live_authority=None):
     for handle, head in state["heads"].items():
         if handle not in removed and head not in streams.get(handle, ()):
             raise ValueError("Trusted checkpoint is missing from its stream")
+    if "anchors" in state:
+        anchors = state["anchors"]
+        records = {handle: records for handle, records in anchors["records"].items() if handle not in removed}
+        if any(not records[handle].keys() <= set(streams.get(handle, ())) for handle in records):
+            raise ValueError("Checkpoint opening belongs to a missing evidence prefix")
+        state = {**state, "anchors": {**anchors, "records": records}}
     return {
         **state,
         "heads": {handle: history[-1] for handle, history in streams.items()},
@@ -504,12 +519,104 @@ SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_
     print("Guard custody and retention completed.")
 
 
+def anchor_batch(directory, state, key, args):
+    import guard_opentimestamps as ots
+
+    calendar = ots.Calendar(args.calendar)
+    # This qualification accepts only evidence from the synthetic browser build.
+    # The approved authority and policy plus every stream prefix must agree.
+    snapshot, _ = checked_snapshot(state, key, args.backup_service)
+    if state["pending"]:
+        raise ValueError("Reconcile pending deletion before external anchoring")
+    if any(row["document"][11] != "synthetic-browser-work" for row in snapshot["evidence"]):
+        raise ValueError("OpenTimestamps is qualified only for synthetic browser evidence")
+    state = transition(state, identify_streams(snapshot, state, key))
+    anchors = state.setdefault("anchors", {"format": ots.FORMAT, "calendar": calendar.origin, "records": {}})
+    if anchors["calendar"] != calendar.origin:
+        raise ValueError("Calendar differs from the original custody binding")
+    now = int(time.time())
+    bitcoin = ots.Bitcoin(args.bitcoin_datadir) if args.bitcoin_datadir else None
+    ots.run_batch(anchors, state["heads"], calendar, bitcoin, lambda: save(directory, state), now)
+    if args.publisher_service:
+        publish_anchors(directory, state, snapshot, args.publisher_service)
+    report_anchors(state, now)
+
+
+def report_anchors(state, now, detailed=False):
+    if "anchors" not in state:
+        print("OpenTimestamps is not configured for this custody scope.")
+        return
+    if state["pending"]:
+        raise ValueError("Reconcile pending deletion before assessing OpenTimestamps status")
+    from guard_opentimestamps import status
+
+    totals = dict.fromkeys(("locally-protected", "pending", "available-unverified", "verified",
+                            "available-check-failed", "failed"), 0)
+    for records in state["anchors"]["records"].values():
+        for record in records.values():
+            totals[status(record, now)] += 1
+    failed = totals["failed"] or totals["available-check-failed"]
+    if detailed:
+        print("OpenTimestamps " + " ".join(f"{name}={count}" for name, count in totals.items()))
+    elif not failed:
+        print("OpenTimestamps custody check completed.")
+    if failed:
+        raise ValueError("OpenTimestamps needs attention in protected custody")
+
+
+def publish_anchors(directory, state, snapshot, publisher):
+    from guard_opentimestamps import WORK_PER_RUN
+
+    by_digest = {row["digest"]: row for row in snapshot["evidence"]}
+    commands = []
+    updates = []
+    for records in state["anchors"]["records"].values():
+        for head, record in records.items():
+            value = record["proof"]
+            identity = [state["authority"]["authority"], sha(value.encode("ascii")).hex() if value else None]
+            if record.get("published") == identity:
+                continue
+            if value is None and "published" not in record:
+                continue
+            row = by_digest[head]
+            commands.append([row["site"], row["entry"], row["event"], head, record["nonce"], value])
+            updates.append((record, identity))
+    commands = commands[:WORK_PER_RUN]
+    if not commands:
+        return
+    # Bind the protected fields through stdin without putting them in the SQL text.
+    query = f"""BEGIN;
+SET LOCAL statement_timeout = '30s';
+SELECT secpal.guard_publish_ots($1::uuid, convert_from(decode($2, 'hex'), 'UTF8')::jsonb,
+    convert_from(decode($3, 'hex'), 'UTF8')::jsonb)
+\\bind '{state["tenant"]}' '{json_bytes(state["authority"]).hex()}' '{json_bytes(commands).hex()}'
+\\g
+COMMIT;
+"""
+    result = subprocess.run(psql(publisher, state["tenant"]), input=query, capture_output=True,
+                            check=True, timeout=40, text=True)
+    if result.stdout.strip() != "t":
+        raise ValueError("OpenTimestamps publication did not confirm the admitted database and evidence")
+    for record, identity in updates[:WORK_PER_RUN]:
+        record["published"] = identity
+    save(directory, state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     proof = modes.add_parser("proof")
     proof.add_argument("package", type=Path)
     proof.add_argument("trusted_digest", help="Digest obtained independently of the supplied proof")
+    proof.add_argument("--bitcoin-datadir", type=Path, help="Require a verified external proof using local Bitcoin Core")
+    anchor = modes.add_parser("anchor-synthetic")
+    anchor.add_argument("custody", type=Path)
+    anchor.add_argument("backup_service")
+    anchor.add_argument("--calendar", required=True)
+    anchor.add_argument("--bitcoin-datadir", help="Optionally check consensus using independent Bitcoin Core")
+    anchor.add_argument("--publisher-service")
+    anchor_status = modes.add_parser("anchor-status")
+    anchor_status.add_argument("custody", type=Path)
     for name in ("initialize", "advance", "snapshot"):
         command = modes.add_parser(name)
         command.add_argument("evidence", type=Path)
@@ -533,7 +640,13 @@ def main():
     os.umask(0o077)
     try:
         if args.mode == "proof":
-            check_proof(read(args.package), args.trusted_digest)
+            package = read(args.package)
+            check_proof(package, args.trusted_digest)
+            if args.bitcoin_datadir is not None:
+                from guard_opentimestamps import Bitcoin, verify_extension
+
+                verify_extension(package["externalAnchor"], args.trusted_digest, Bitcoin(args.bitcoin_datadir))
+                print("OpenTimestamps verified against the active Bitcoin mainnet chain (six confirmations).")
             print("Inclusion verified against the supplied reference.")
             return
 
@@ -559,7 +672,11 @@ def main():
                 raise ValueError("Invalid custody key")
             state = read(reference)
             validate_state(state, key)
-            if args.mode == "maintain":
+            if args.mode == "anchor-synthetic":
+                anchor_batch(args.custody, state, key, args)
+            elif args.mode == "anchor-status":
+                report_anchors(state, int(time.time()), detailed=True)
+            elif args.mode == "maintain":
                 maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch)
             elif args.mode == "authorize-retention":
                 authorize_retention(args.custody, state, key, args.backup_service, args.recovery)
@@ -578,6 +695,8 @@ def main():
                     raise ValueError("Snapshot differs from the independently retained reference")
                 else:
                     print("Snapshot verified against the supplied reference.")
+    except ImportError:
+        parser.exit(1, "The optional OpenTimestamps dependencies are unavailable.\n")
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
         parser.exit(1, f"Verification failed: {error}\n")
     except subprocess.SubprocessError:

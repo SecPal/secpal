@@ -709,7 +709,10 @@ function TenantGuardLog({
               entryId,
               version,
             });
-            if (current()) await saveBrowserProof(pack);
+            if (current()) {
+              await saveBrowserProof(pack);
+              return pack.externalAnchor ? "external" : "local";
+            }
           }}
         />
       ) : (

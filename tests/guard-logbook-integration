@@ -189,6 +189,8 @@ SQL
   "$guard" maintain "$custody" guard-test-backup guard-test-retention
   "$guard" snapshot "$scratch/guard-deleted.json" "$custody"
   jq -e '(.pending == null) and (.retired | length == 1)' "$custody/reference.json"
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_ots_export WHERE entry_id IN ('$purge', '$second')") == 0 ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_ots_export WHERE entry_id = '$held'") == 1 ]]
 
   # Loss of tenant continuity on the original database cannot change custody.
   local after_retention
@@ -204,6 +206,7 @@ guard_check_restore() {
   "$guard" snapshot "$scratch/guard-restored.json" "$scratch/guard-custody"
   pg --dbname=secpal_recovery -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
   [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.guard_logbook_admission') == 0 ]]
+  [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.guard_ots_export') == $'SET\n0' ]]
   guard_reject pg --dbname=secpal_recovery -Atc "SET ROLE secpal_guard_retention; SELECT * FROM secpal.guard_purge('$guard_organization', 1)"
 
   export PATH="$scratch/client:$PATH" GUARD_TEST_SCRATCH="$scratch"

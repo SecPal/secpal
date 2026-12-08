@@ -537,9 +537,23 @@ internal sealed partial class TenantWork
         }
         var target = history[index];
         var checkpoint = history[^1];
+        await using var anchorCommand = connection.Command("""
+            SELECT nonce, proof FROM secpal.guard_ots_export
+            WHERE tenant_id = $1 AND site_id = $2 AND entry_id = $3 AND event_id = $4 AND checkpoint = $5
+            """, tenant, site, entry, checkpoint.Id, checkpoint.Checkpoint);
+        GuardExternalAnchor? anchor = null;
+        await using (var row = await anchorCommand.ExecuteReaderAsync(cancellationToken))
+        {
+            if (await row.ReadAsync(cancellationToken))
+            {
+                anchor = new("secpal-guard-opentimestamps-v1", Hex(row.GetFieldValue<byte[]>(0)),
+                    Convert.ToBase64String(row.GetFieldValue<byte[]>(1)));
+            }
+        }
+
         return Results.Ok(new GuardProof(GuardIntegrity.Format, GuardIntegrity.Algorithm, target.Document, Hex(target.Nonce),
             GuardIntegrity.Inclusion(history.Select(item => item.Leaf).ToArray(), index).Select(Hex).ToArray(),
-            new(checkpoint.Position.ToString(CultureInfo.InvariantCulture), Hex(checkpoint.Root), Hex(checkpoint.Prior), Hex(checkpoint.Checkpoint))));
+            new(checkpoint.Position.ToString(CultureInfo.InvariantCulture), Hex(checkpoint.Root), Hex(checkpoint.Prior), Hex(checkpoint.Checkpoint)), anchor));
     }
 
     private static string Hex(byte[] value) => Convert.ToHexStringLower(value);

@@ -58,6 +58,9 @@ export const guardTranslations = {
     guardChange: "Actions",
     guardHistory: "History",
     guardProof: "Export evidence",
+    guardExternalProof:
+      "The export includes OpenTimestamps material. Check Bitcoin confirmations independently.",
+    guardLocalProof: "The export contains the local checkpoint proof.",
     guardRecorded: "Recorded",
     guardCorrected: "Correction",
     guardSupplemented: "Supplement",
@@ -200,6 +203,9 @@ export const guardTranslations = {
     guardChange: "Aktionen",
     guardHistory: "Historie",
     guardProof: "Nachweis exportieren",
+    guardExternalProof:
+      "Der Export enthält OpenTimestamps-Daten. Prüfen Sie die Bitcoin-Bestätigungen unabhängig.",
+    guardLocalProof: "Der Export enthält den lokalen Prüfpunktnachweis.",
     guardRecorded: "Erfasst",
     guardCorrected: "Berichtigung",
     guardSupplemented: "Ergänzung",

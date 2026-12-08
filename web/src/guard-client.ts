@@ -12,7 +12,7 @@ export type GuardExport = (
   entryId: string,
   version: string,
   current: () => boolean,
-) => Promise<void>;
+) => Promise<"external" | "local" | void>;
 
 export function guardDenied(error: Error | null) {
   return !!error && [401, 403, 404].includes(guardStatus(error));
