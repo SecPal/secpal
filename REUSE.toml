@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 version = 1
 
 # These files use formats without portable comments or are overwritten on regeneration.
@@ -11,9 +14,11 @@ path = [
   "web/package-lock.json",
   "web/src/api.schema.d.ts",
   "web/tsconfig.json",
+  "work/android/app/src/main/assets/capacitor.config.json",
+  "work/android/gradle/wrapper/gradle-wrapper.properties",
 ]
-SPDX-FileCopyrightText = "NOASSERTION"
-SPDX-License-Identifier = "AGPL-3.0-only"
+SPDX-FileCopyrightText = "2026 SecPal Contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 # Public X.509 certificate issued by GlobalSign nv-sa. Keep the PEM intact.
 [[annotations]]
@@ -26,11 +31,6 @@ SPDX-License-Identifier = "LicenseRef-GlobalSign-Certificate-Redistribution"
 path = ["web/public/brand/*.png", "web/public/brand/*.ico"]
 SPDX-FileCopyrightText = "2025-2026 SecPal Contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
-
-[[annotations]]
-path = "work/android/app/src/main/assets/capacitor.config.json"
-SPDX-FileCopyrightText = "NOASSERTION"
-SPDX-License-Identifier = "AGPL-3.0-only"
 
 [[annotations]]
 path = ["work/android/gradlew", "work/android/gradle/wrapper/gradle-wrapper.jar"]

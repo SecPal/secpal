@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: NOASSERTION
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
 WORKDIR /src/web
@@ -24,7 +24,7 @@ WORKDIR /app
 ARG REVISION
 LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \
       org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 ENV ASPNETCORE_HTTP_PORTS=8080
 COPY --from=backend /out ./
 COPY LICENSE ./

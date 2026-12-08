@@ -1,6 +1,6 @@
 <!--
-SPDX-FileCopyrightText: NOASSERTION
-SPDX-License-Identifier: AGPL-3.0-only
+SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # SecPal development
@@ -8,6 +8,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 ## Source licensing
 
 - Keep every covered file compliant with the [REUSE specification](https://reuse.software/spec/). Use SPDX headers where supported, `REUSE.toml` for generated or uncommentable files, and preserve third-party terms and attribution. Run `reuse lint` with the version pinned in Product verification.
+- For a new first-party file in 2026, set `SPDX-FileCopyrightText` to `2026 SecPal Contributors` and `SPDX-License-Identifier` to `AGPL-3.0-or-later`. Use the file's comment syntax and the actual year of creation for new files in later years.
+- When substantively modifying first-party material in a later calendar year, preserve its original year and extend the range through the year of the change, for example `2026-2027 SecPal Contributors`. Keep existing years for formatting changes, moves and license-metadata edits. Update years as part of substantive changes to the affected files.
 
 ## Git signatures and integration
 

@@ -1,5 +1,5 @@
--- SPDX-FileCopyrightText: NOASSERTION
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-License-Identifier: AGPL-3.0-or-later
 
 ALTER TABLE secpal.tenant ADD COLUMN authority_epoch uuid NOT NULL DEFAULT gen_random_uuid();
 ALTER TABLE secpal.tenant_membership ADD COLUMN tenant_epoch uuid;

@@ -1,5 +1,5 @@
--- SPDX-FileCopyrightText: NOASSERTION
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-License-Identifier: AGPL-3.0-or-later
 
 ALTER TABLE secpal.tenant_recovery_request ADD COLUMN permissions integer NOT NULL DEFAULT 31
     CHECK (permissions IN (31, 65535));

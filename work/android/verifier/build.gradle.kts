@@ -1,5 +1,5 @@
-// SPDX-FileCopyrightText: NOASSERTION
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 plugins {
     kotlin("jvm") version "2.2.0"
