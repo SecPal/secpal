@@ -20,14 +20,25 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { GuardFeedback, GuardSettings } from "./guard-admin";
+import {
+  GuardFeedback,
+  GuardHardwareNotice,
+  GuardSettings,
+} from "./guard-admin";
 import {
   currentGuardTime,
   emptyTime,
   guardCan,
+  guardDenied,
   guardLabel,
   guardStatus,
   guardTime,
@@ -44,6 +55,7 @@ type Form = GuardSchema["GuardForm"];
 type Content = GuardSchema["GuardContent"];
 type Setup = GuardSchema["GuardSetup"];
 type Query = GuardSchema["GuardQuery"];
+type RelatedMatter = { id: string; confidential: boolean };
 
 const actions = {
   recorded: "guardRecorded",
@@ -317,17 +329,18 @@ function RecordEntry({
   onRecorded,
   onSending,
   related,
-  confidential,
+  unavailable,
 }: {
   setup: Setup;
   scope: string;
   request: GuardRequest;
   onRecorded: () => void;
   onSending: () => void;
-  related: Entry | null;
-  confidential: boolean;
+  related: RelatedMatter | null;
+  unavailable: boolean;
 }) {
   const { t, i18n } = useTranslation();
+  const confidential = related?.confidential === true;
   const books = setup.books.filter((book) => !book.archived);
   const templates = setup.templates.filter((template) => template.enabled);
   const [book, setBook] = useState(
@@ -348,7 +361,7 @@ function RecordEntry({
     gcTime: 0,
     networkMode: "always",
     queryKey: ["guard", scope, "routes"],
-    enabled: visibility === "confidential" && !related,
+    enabled: !unavailable && visibility === "confidential" && !related,
     retry: false,
     queryFn: () => request<GuardSchema["GuardRouteDirectory"]>("routes"),
   });
@@ -366,6 +379,7 @@ function RecordEntry({
       ? { route: "matter", membershipId: setup.membershipId }
       : !routes.isError &&
         routes.data?.routes.find((item) => item.route === route);
+  if (unavailable) return null;
   if (!books.length) return <Alert>{t("guardNoSetup")}</Alert>;
   return (
     <Stack
@@ -397,7 +411,6 @@ function RecordEntry({
       }}
     >
       <Title order={2}>{t(related ? "guardContribute" : "guardNew")}</Title>
-      {related && <Text>{related.content.title}</Text>}
       <GuardFeedback error={write.error ?? routes.error} writing />
       <fieldset
         disabled={write.isPending || retry}
@@ -687,6 +700,13 @@ function History({
   exportProof: GuardExport;
 }) {
   const { t } = useTranslation();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [cursor, setCursor] = useState<string | null>(null);
   const history = useQuery({
     gcTime: 0,
@@ -703,13 +723,8 @@ function History({
   const evidence = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: async (version: string) => {
-      const proof = await request<GuardSchema["GuardProof"]>("proof", {
-        entryId: entry.id,
-        version,
-      });
-      await exportProof(proof);
-    },
+    mutationFn: (version: string) =>
+      exportProof(entry.id, version, () => mounted.current && navigator.onLine),
   });
   const results = history.isSuccess ? history.data.changes : [];
   return (
@@ -788,7 +803,7 @@ function Chronology({
   scope,
   confidential,
   exportProof,
-  related,
+  hardwareControl,
   onFollowUp,
   refresh,
   saved,
@@ -799,7 +814,7 @@ function Chronology({
   scope: string;
   confidential: boolean;
   exportProof: GuardExport;
-  related: Entry | null;
+  hardwareControl?: ReactNode;
   onFollowUp: (entry: Entry) => void;
   refresh: number;
   saved: () => void;
@@ -809,7 +824,6 @@ function Chronology({
   const [query, setQuery] = useState<Query>({
     ...defaultQuery,
     confidential,
-    matterId: related?.id,
   });
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [from, setFrom] = useState(emptyTime);
@@ -913,13 +927,20 @@ function Chronology({
               guardCan(setup.permissions, 30) &&
               (entry.matterState === "open" ? "closed" : "reopened"),
             guardCan(setup.permissions, 37) &&
-              (entry.held ? "released" : "held"),
+              (entry.held
+                ? setup.criticalHardwareVerified && "released"
+                : "held"),
           ].filter(
             (kind): kind is keyof typeof actions => typeof kind === "string",
           );
           return (
             <Paper key={entry.id} withBorder p="md">
               <Stack>
+                {entry.held &&
+                  guardCan(setup.permissions, 37) &&
+                  !setup.criticalHardwareVerified && (
+                    <GuardHardwareNotice control={hardwareControl} />
+                  )}
                 <Group>
                   <Text size="sm">
                     {name(entry.bookId)} ·{" "}
@@ -1071,41 +1092,123 @@ export function GuardLogbook({
   request,
   exportProof,
   scope,
+  authorityAvailable = true,
+  hardwareControl,
 }: {
   request: GuardRequest;
   exportProof: GuardExport;
   scope: string;
+  authorityAvailable?: boolean;
+  hardwareControl?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [connection, setConnection] = useState({
+    online: navigator.onLine,
+    sequence: 0,
+  });
+  useEffect(() => {
+    const changed = () =>
+      setConnection((prior) => ({
+        online: navigator.onLine,
+        sequence: prior.sequence + 1,
+      }));
+    window.addEventListener("offline", changed);
+    window.addEventListener("online", changed);
+    return () => {
+      window.removeEventListener("offline", changed);
+      window.removeEventListener("online", changed);
+    };
+  }, []);
+  const availableOnline = connection.online && authorityAvailable;
   const setup = useQuery({
     gcTime: 0,
     networkMode: "always",
-    queryKey: ["guard", scope, "setup"],
+    queryKey: [
+      "guard",
+      scope,
+      "setup",
+      connection.sequence,
+      authorityAvailable,
+    ],
+    enabled: availableOnline,
+    placeholderData: keepPreviousData,
     queryFn: () => request<Setup>("setup"),
     retry: false,
     refetchInterval: 15000,
   });
+  const lastSetup = useRef<Setup>(null);
+  useEffect(() => {
+    if (guardDenied(setup.error)) lastSetup.current = null;
+    else if (setup.isSuccess && !setup.isPlaceholderData)
+      lastSetup.current = setup.data;
+  }, [setup.error, setup.isSuccess, setup.isPlaceholderData, setup.data]);
+  const presentation = setup.data ?? lastSetup.current;
   const [tab, setTab] = useState<string | null>(null);
-  const [related, setRelated] = useState<Entry | null>(null);
-  const [visibility, setVisibility] = useState(false);
+  const [related, setRelated] = useState<RelatedMatter | null>(null);
+  const [linkRevoked, setLinkRevoked] = useState(false);
   const [revision, setRevision] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
-  if (!setup.isSuccess)
-    return (
-      <>
-        {setup.isPending ? (
-          <Loader aria-label={t("loading")} />
-        ) : (
-          <GuardFeedback error={setup.error} />
-        )}
-      </>
+  const denied = guardDenied(setup.error);
+  const ready = availableOnline && setup.isSuccess && !setup.isPlaceholderData;
+  const mask = presentation?.permissions ?? 0;
+  const mayLink =
+    ready &&
+    related !== null &&
+    guardCan(mask, 25) &&
+    guardCan(mask, 30) &&
+    (related.confidential
+      ? setup.data?.canReadConfidential && guardCan(mask, 31)
+      : guardCan(mask, 24));
+  const link = useQuery({
+    gcTime: 0,
+    networkMode: "always",
+    queryKey: [
+      "guard",
+      scope,
+      "matter-access",
+      related?.id,
+      connection.sequence,
+      setup.dataUpdatedAt,
+    ],
+    enabled: Boolean(mayLink),
+    queryFn: async () => {
+      await request("matter-access", {
+        entryId: related!.id,
+        confidential: related!.confidential,
+      });
+      return true;
+    },
+    retry: false,
+  });
+  const accessLost = Boolean(
+    related && ready && (!mayLink || guardDenied(link.error)),
+  );
+  useEffect(() => {
+    if (accessLost) {
+      setLinkRevoked(true);
+      setRelated(null);
+    }
+  }, [accessLost]);
+  useEffect(() => {
+    if (denied) {
+      setRelated(null);
+      setLinkRevoked(false);
+      setConfirmed(false);
+    }
+  }, [denied]);
+  if (!presentation || denied)
+    return setup.isPending ? (
+      <Loader aria-label={t("loading")} />
+    ) : (
+      <GuardFeedback error={setup.error} />
     );
-  const mask = setup.data.permissions;
-  const companyMask = setup.data.companyPermissions;
+  const linkReady = !related || Boolean(mayLink && link.isSuccess);
+  const linkDenied = ready && (accessLost || linkRevoked);
+  const companyMask = presentation.companyPermissions;
   const available = [
     guardCan(mask, 24) && "journal",
     guardCan(mask, 25) && "new",
-    setup.data.canReadConfidential && "confidential",
+    presentation.canReadConfidential && "confidential",
     [33, 34, 37, 38].some((bit) => guardCan(mask, bit)) && "settings",
     [34, 37].some((bit) => guardCan(companyMask, bit)) && "company",
   ].filter((option): option is string => !!option);
@@ -1115,79 +1218,97 @@ export function GuardLogbook({
     setRevision((value) => value + 1);
   };
   function openRelated(entry: Entry, confidential: boolean) {
-    setRelated(entry);
-    setVisibility(confidential);
+    setRelated({ id: entry.id, confidential });
+    setLinkRevoked(false);
     setTab("new");
   }
   return (
     <Stack>
       <Title order={2}>{t("guardLog")}</Title>
-      {confirmed && <Text role="status">{t("guardSaved")}</Text>}
+      {ready && confirmed && <Text role="status">{t("guardSaved")}</Text>}
+      {!ready && <Alert role="status">{t("guardRevalidate")}</Alert>}
       <Tabs
         value={active ?? null}
         onChange={(next) => {
           setRelated(null);
-          setVisibility(false);
+          setLinkRevoked(false);
           setConfirmed(false);
           setTab(next);
         }}
         keepMounted={false}
       >
-        <Tabs.List>
-          {available.includes("journal") && (
-            <Tabs.Tab value="journal">{t("guardJournal")}</Tabs.Tab>
-          )}
-          {available.includes("new") && (
-            <Tabs.Tab value="new">{t("guardNew")}</Tabs.Tab>
-          )}
-          {available.includes("confidential") && (
-            <Tabs.Tab value="confidential">
-              {t("guardConfidentialInbox")}
-            </Tabs.Tab>
-          )}
-          {available.includes("settings") && (
-            <Tabs.Tab value="settings">{t("guardConfiguration")}</Tabs.Tab>
-          )}
-          {available.includes("company") && (
-            <Tabs.Tab value="company">{t("guardCompanySettings")}</Tabs.Tab>
-          )}
-        </Tabs.List>
+        {ready && (
+          <Tabs.List>
+            {available.includes("journal") && (
+              <Tabs.Tab value="journal">{t("guardJournal")}</Tabs.Tab>
+            )}
+            {available.includes("new") && (
+              <Tabs.Tab value="new">{t("guardNew")}</Tabs.Tab>
+            )}
+            {available.includes("confidential") && (
+              <Tabs.Tab value="confidential">
+                {t("guardConfidentialInbox")}
+              </Tabs.Tab>
+            )}
+            {available.includes("settings") && (
+              <Tabs.Tab value="settings">{t("guardConfiguration")}</Tabs.Tab>
+            )}
+            {available.includes("company") && (
+              <Tabs.Tab value="company">{t("guardCompanySettings")}</Tabs.Tab>
+            )}
+          </Tabs.List>
+        )}
         <Tabs.Panel value="journal" pt="md">
-          <Chronology
-            setup={setup.data}
-            scope={scope}
-            request={request}
-            confidential={false}
-            exportProof={exportProof}
-            related={null}
-            onFollowUp={(entry) => openRelated(entry, false)}
-            refresh={revision}
-            saved={saved}
-            onSending={() => setConfirmed(false)}
-          />
+          {ready && (
+            <Chronology
+              setup={presentation}
+              scope={scope}
+              request={request}
+              confidential={false}
+              exportProof={exportProof}
+              hardwareControl={hardwareControl}
+              onFollowUp={(entry) => openRelated(entry, false)}
+              refresh={revision}
+              saved={saved}
+              onSending={() => setConfirmed(false)}
+            />
+          )}
         </Tabs.Panel>
         <Tabs.Panel value="confidential" pt="md">
-          <Chronology
-            setup={setup.data}
-            scope={scope}
-            request={request}
-            confidential
-            exportProof={exportProof}
-            related={null}
-            onFollowUp={(entry) => openRelated(entry, true)}
-            refresh={revision}
-            saved={saved}
-            onSending={() => setConfirmed(false)}
-          />
+          {ready && (
+            <Chronology
+              setup={presentation}
+              scope={scope}
+              request={request}
+              confidential
+              exportProof={exportProof}
+              hardwareControl={hardwareControl}
+              onFollowUp={(entry) => openRelated(entry, true)}
+              refresh={revision}
+              saved={saved}
+              onSending={() => setConfirmed(false)}
+            />
+          )}
         </Tabs.Panel>
         <Tabs.Panel value="new" pt="md">
+          {linkDenied && (
+            <Alert role="alert">
+              {t("guardLinkUnavailable")}
+              <Button variant="light" onClick={() => setLinkRevoked(false)}>
+                {t("guardNew")}
+              </Button>
+            </Alert>
+          )}
+          {ready && related && !linkReady && !linkDenied && (
+            <GuardFeedback error={link.error} />
+          )}
           <RecordEntry
             key={`${related?.id ?? ""}:${revision}`}
-            setup={setup.data}
+            setup={presentation}
             scope={scope}
             request={request}
             related={related}
-            confidential={visibility}
+            unavailable={!ready || !linkReady || linkDenied}
             onSending={() => setConfirmed(false)}
             onRecorded={() => {
               setRelated(null);
@@ -1196,21 +1317,28 @@ export function GuardLogbook({
           />
         </Tabs.Panel>
         <Tabs.Panel value="settings" pt="md">
-          <GuardSettings
-            setup={setup.data}
-            scope={scope}
-            request={request}
-            onUpdate={setup.refetch}
-          />
+          {ready && (
+            <GuardSettings
+              setup={presentation}
+              hardwareControl={hardwareControl}
+              scope={scope}
+              request={request}
+              onUpdate={setup.refetch}
+            />
+          )}
         </Tabs.Panel>
         <Tabs.Panel value="company" pt="md">
-          <GuardSettings
-            company
-            companyMask={companyMask}
-            scope={scope}
-            request={request}
-            onUpdate={setup.refetch}
-          />
+          {ready && (
+            <GuardSettings
+              company
+              companyMask={companyMask}
+              companyHardware={presentation.criticalHardwareVerified}
+              hardwareControl={hardwareControl}
+              scope={scope}
+              request={request}
+              onUpdate={setup.refetch}
+            />
+          )}
         </Tabs.Panel>
       </Tabs>
     </Stack>

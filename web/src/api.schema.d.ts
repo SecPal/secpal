@@ -4269,6 +4269,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/matter-access": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardMatterAccess"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/sites/{site}/guard-log/history": {
     parameters: {
       query?: never;
@@ -4302,6 +4342,46 @@ export interface paths {
           content: {
             "application/json": components["schemas"]["GuardHistoryPage"];
           };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/proof-access": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardHistoryTarget"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
         };
       };
     };
@@ -5016,6 +5096,11 @@ export interface components {
       de?: null | string;
       en?: null | string;
     };
+    GuardMatterAccess: {
+      /** Format: uuid */
+      entryId: string;
+      confidential: boolean;
+    };
     GuardPage: {
       entries: components["schemas"]["GuardEntry"][];
       next: null | string;
@@ -5118,6 +5203,7 @@ export interface components {
       /** Format: uuid */
       membershipId: string;
       canReadConfidential: boolean;
+      criticalHardwareVerified: boolean;
       books: components["schemas"]["GuardBook"][];
       templates: components["schemas"]["GuardTemplate"][];
     };

@@ -39,8 +39,12 @@ internal static partial class TenantEndpoints
         write.MapPost("/change", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardChangeTarget input) =>
             run(http, store, membershipId, scope => input.Change is null ? Task.FromResult(Results.BadRequest())
                 : scope.ChangeGuardEntryAsync(site, input.EntryId, input.Change))).Produces<GuardReceipt>();
+        write.MapPost("/matter-access", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardMatterAccess input) =>
+            run(http, store, membershipId, scope => scope.CheckGuardMatterAsync(site, input.EntryId, input.Confidential))).Produces(204);
         write.MapPost("/history", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardHistoryTarget input) =>
             run(http, store, membershipId, scope => scope.GuardHistoryAsync(site, input.EntryId, input.Version, false))).Produces<GuardHistoryPage>();
+        write.MapPost("/proof-access", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardHistoryTarget input) =>
+            run(http, store, membershipId, scope => scope.GuardHistoryAsync(site, input.EntryId, input.Version, true, checkOnly: true))).Produces(204);
         write.MapPost("/proof", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardHistoryTarget input) =>
             run(http, store, membershipId, scope => scope.GuardHistoryAsync(site, input.EntryId, input.Version, true))).Produces<GuardProof>();
 
@@ -74,5 +78,6 @@ internal static partial class TenantEndpoints
     }
 
     private sealed record GuardChangeTarget(Guid EntryId, GuardChange Change);
+    private sealed record GuardMatterAccess(Guid EntryId, bool Confidential);
     private sealed record GuardHistoryTarget(Guid EntryId, Guid? Version = null);
 }

@@ -35,6 +35,12 @@ internal sealed partial class TenantWork
 
     private static IResult GuardLocked() => Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
+    // Personal tenant proof is currently qualified in the browser ceremony.
+    // The certificate-bound native session proves the endpoint, not the person.
+    private bool GuardCriticalHardwareVerified => WorkEndpoint is null && HardwareVerified;
+    private static IResult GuardHardwareRequired() => TenantStore.Denied("hardware");
+
+
     internal async Task<IResult> GuardSetupAsync(Guid site)
     {
         var access = await GuardPermissionsAsync(site);
@@ -55,7 +61,7 @@ internal sealed partial class TenantWork
         var books = await TenantStore.ReadAsync(query, row => new GuardBook(row.GetGuid(0), row.GetString(1), row.GetBoolean(2),
             row.GetBoolean(3)), cancellationToken);
         var templates = await GuardTemplatesAsync(site);
-        return Results.Ok(new GuardSetup(access, Permissions, membershipId, MayReadConfidential(site), books,
+        return Results.Ok(new GuardSetup(access, Permissions, membershipId, MayReadConfidential(site), GuardCriticalHardwareVerified, books,
             Allows(access, TenantPermission.ManageGuardTemplates) ? templates : templates.Where(template => template.Enabled).ToArray()));
     }
 
@@ -296,6 +302,11 @@ internal sealed partial class TenantWork
             return GuardLocked();
         }
 
+        if (!GuardCriticalHardwareVerified)
+        {
+            return GuardHardwareRequired();
+        }
+
         var candidates = await GuardRouteCandidatesAsync(site);
         if (input.Primary == input.Alternate || !candidates.Any(candidate => candidate.MembershipId == input.Primary)
             || !candidates.Any(candidate => candidate.MembershipId == input.Alternate))
@@ -334,6 +345,11 @@ internal sealed partial class TenantWork
                 """, tenant, PersonnelInput.Db(site));
             return Results.Ok(new GuardRetentionRules(await TenantStore.ReadAsync(query, row => new GuardRetentionRuleView(
                 row.IsDBNull(0) ? null : row.GetGuid(0), row.IsDBNull(1) ? null : row.GetGuid(1), row.GetInt32(2)), cancellationToken)));
+        }
+
+        if (!GuardCriticalHardwareVerified)
+        {
+            return GuardHardwareRequired();
         }
 
         if (input.Days is < 1 or > 36525)

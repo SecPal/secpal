@@ -28,11 +28,7 @@ import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { GuardLogbook } from "./guard-logbook";
-import {
-  guardHasAny,
-  type GuardRequest,
-  type GuardSchema,
-} from "./guard-client";
+import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
 import { theme } from "./theme";
 
 const messages = {
@@ -94,7 +90,10 @@ type Tenant = {
   approval: "pending" | "approved" | "suspended" | "revoked";
 };
 type Endpoint = { id: string; fingerprint: string };
-type LocalEndpoint = Partial<Endpoint> & { signedIn?: boolean };
+type LocalEndpoint = Partial<Endpoint> & {
+  signedIn?: boolean;
+  sessionId?: string;
+};
 const native = registerPlugin<{
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
@@ -113,7 +112,10 @@ const native = registerPlugin<{
     body?: unknown;
   }): Promise<T>;
   exportGuardEvidence(input: {
-    proof: GuardSchema["GuardProof"];
+    membershipId: string;
+    siteId: string;
+    entryId: string;
+    version: string;
   }): Promise<void>;
   site(input: {
     membershipId: string;
@@ -134,9 +136,10 @@ function MobileWork() {
   const local = useQuery({
     queryKey: ["endpoint"],
     queryFn: native.localStatus,
+    refetchInterval: 5000,
   });
   const status = useQuery({
-    queryKey: ["status"],
+    queryKey: ["status", local.data?.sessionId],
     queryFn: native.status,
     refetchInterval: 15000,
     enabled: local.data?.signedIn === true,
@@ -148,13 +151,14 @@ function MobileWork() {
     (tenant) => tenant.membershipId === membershipId,
   );
   const sites = useQuery({
-    queryKey: ["sites", membershipId, offset],
+    queryKey: ["sites", local.data?.sessionId, membershipId, offset],
     queryFn: () => native.sites({ membershipId, offset }),
     enabled: selected,
   });
   const site = useQuery({
-    queryKey: ["site", membershipId, siteId],
+    queryKey: ["site", local.data?.sessionId, membershipId, siteId],
     queryFn: () => native.site({ membershipId, siteId }),
+    refetchInterval: 15000,
     enabled: selected && !!siteId,
   });
   const guardRequest: GuardRequest = (operation, body) =>
@@ -165,6 +169,7 @@ function MobileWork() {
     setOffset(0);
     query.removeQueries({ queryKey: ["sites"] });
     query.removeQueries({ queryKey: ["site"] });
+    query.removeQueries({ queryKey: ["guard"] });
   };
   const action = useMutation({
     mutationFn: async (run: () => Promise<unknown>) => run(),
@@ -329,16 +334,28 @@ function MobileWork() {
               {site.data.site.location && (
                 <Text>{site.data.site.location}</Text>
               )}
-              {guardHasAny(site.data.permissions) && (
-                <GuardLogbook
-                  key={`${membershipId}/${siteId}`}
-                  scope={`${membershipId}/${siteId}`}
-                  request={guardRequest}
-                  exportProof={(proof) => native.exportGuardEvidence({ proof })}
-                />
-              )}
             </>
           )}
+          {local.data?.signedIn &&
+            site.data &&
+            guardHasAny(site.data.permissions) &&
+            !guardDenied(status.error) &&
+            !guardDenied(site.error) && (
+              <GuardLogbook
+                key={`${local.data.sessionId}/${membershipId}/${siteId}`}
+                scope={`${local.data.sessionId}/${membershipId}/${siteId}`}
+                authorityAvailable={serverAvailable}
+                request={guardRequest}
+                exportProof={(entryId, version) =>
+                  native.exportGuardEvidence({
+                    membershipId,
+                    siteId,
+                    entryId,
+                    version,
+                  })
+                }
+              />
+            )}
         </>
       )}
     </Stack>

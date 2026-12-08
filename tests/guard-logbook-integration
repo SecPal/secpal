@@ -2,64 +2,142 @@
 # SPDX-FileCopyrightText: NOASSERTION
 # SPDX-License-Identifier: AGPL-3.0-only
 
-# Sourced by the product integration test after the authenticated fixture.
-# scratch is private and is removed by the enclosing test.
+# Sourced by the product integration test after the authenticated Playwright fixture.
 guard_snapshot() {
   local database=$1
   { printf 'SET ROLE secpal_backup;\n'; cat deploy/guard-evidence-snapshot.sql; } |
-    pg --dbname="$database" -Atq
+    pg --dbname="$database" -v guard_tenant="$guard_organization" -Atq
+}
+
+guard_reject() {
+  if "$@"; then
+    echo 'Unexpectedly accepted guard custody operation' >&2
+    return 1
+  fi
 }
 
 guard_check_after_work() {
-  local organization held purge reference
-  organization=$(<"$scratch/guard-tenant")
+  local held purge second reference custody live proof fixture
+  guard_organization=$(<"$scratch/guard-tenant")
   held=$(<"$scratch/guard-held")
   purge=$(<"$scratch/guard-purge")
+  second=$(<"$scratch/guard-purge-second")
   reference=$(<"$scratch/guard-proof-head")
+  custody="$scratch/guard-custody"
+  live="$scratch/guard-original.json"
+  proof="$scratch/guard-proof.json"
+  fixture=tests/guard-custody-fixture.py
+  guard=scripts/verify-guard-evidence
 
   pg < tests/guard-logbook-privileges.sql
   [[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.guard_evidence') == $'SET\n0' ]]
-  guard_snapshot secpal > "$scratch/guard-original.json"
-  scripts/verify-guard-evidence capture "$scratch/guard-original.json" > "$scratch/guard-reference.json"
-  scripts/verify-guard-evidence snapshot "$scratch/guard-original.json" "$scratch/guard-reference.json"
-  scripts/verify-guard-evidence proof "$scratch/guard-proof.json" "$reference"
+  mkdir -m 700 "$custody" "$scratch/guard-untrusted"
+  "$guard" initialize "$scratch/guard-initial.json" "$custody" "$guard_organization"
+  local first_head
+  first_head=$(jq -er '.heads[]' "$custody/reference.json")
+  guard_snapshot secpal > "$live"
+  "$guard" advance "$live" "$custody"
+  "$guard" snapshot "$live" "$custody"
+  "$guard" proof "$proof" "$reference"
+  "$guard" proof "$scratch/guard-first-proof.json" "$first_head"
+  python3 -B "$fixture" before-replace "$custody"
 
-  # Alter the actual stored evidence, extract with the backup role, then roll
-  # back the owner transaction. The known-good reference is outside PostgreSQL.
-  for mutation in       "UPDATE secpal.guard_evidence SET document = jsonb_set(document, '{21,title}', to_jsonb('changed'::text)) WHERE entry_id = '$held' AND position = 1"       "UPDATE secpal.guard_evidence SET document = jsonb_set(document, '{12}', to_jsonb('2026-10-25T02:25:00.000000+01:00'::text)) WHERE entry_id = '$held' AND position = 1"       "DELETE FROM secpal.guard_evidence WHERE entry_id = '$held' AND position = 2"       "UPDATE secpal.guard_evidence SET position = 100 WHERE entry_id = '$held' AND position = 1"       "DELETE FROM secpal.guard_evidence WHERE entry_id = '$held' AND position > 1"       "DELETE FROM secpal.guard_evidence WHERE entry_id = '$purge'"; do
-    { printf 'BEGIN; SET LOCAL session_replication_role = replica; %s; SET ROLE secpal_backup;\n' "$mutation";
-      cat deploy/guard-evidence-snapshot.sql; printf 'ROLLBACK;\n'; } | pg -Atq > "$scratch/guard-tampered.json"
-    if scripts/verify-guard-evidence snapshot "$scratch/guard-tampered.json" "$scratch/guard-reference.json"; then
-      echo 'Tampered guard evidence was accepted' >&2
-      return 1
-    fi
+  # Both primary rewrites have a valid completely recomputed Merkle chain.
+  # The mutation is made against actual PostgreSQL rows and is rolled back.
+  local change
+  for change in rewrite fork; do
+    { printf 'BEGIN;\n'; python3 -B "$fixture" "$change" "$live" "$held";
+      printf 'SET LOCAL ROLE secpal_backup;\n';
+      sed '/^BEGIN;$/d; /^COMMIT;$/d' deploy/guard-evidence-snapshot.sql; printf 'ROLLBACK;\n';
+    } | pg -Atq -v guard_tenant="$guard_organization" > "$scratch/guard-tampered.json"
+    mkdir -m 700 "$scratch/guard-untrusted/$change"
+    "$guard" initialize "$scratch/guard-tampered.json" "$scratch/guard-untrusted/$change" "$guard_organization"
+    guard_reject "$guard" advance "$scratch/guard-tampered.json" "$custody"
   done
 
-  [[ $(pg -Atc "SET ROLE secpal_guard_retention; SELECT count(*) FROM secpal.guard_purge('$organization', 10)") == $'SET\n0' ]]
-  # The installed function is exercised with a synthetic future clock, then
-  # its original definition is restored inside the deletion transaction.
-  pg -Atq -v guard_tenant="$organization" -v guard_held="$held" -v guard_purge_id="$purge" \
-    < tests/guard-retention-clock.sql > "$scratch/guard-deletion-receipt"
-  jq -e --arg digest "$(<"$scratch/guard-deletion-receipt")" 'index($digest) != null' "$scratch/guard-reference.json"
-  jq --arg digest "$(<"$scratch/guard-deletion-receipt")" 'map(select(. != $digest))' \
-    "$scratch/guard-reference.json" > "$scratch/guard-current-reference.json"
-  guard_snapshot secpal > "$scratch/guard-after-deletion.json"
-  scripts/verify-guard-evidence snapshot "$scratch/guard-after-deletion.json" "$scratch/guard-current-reference.json"
-  scripts/verify-guard-evidence proof "$scratch/guard-proof.json" "$reference"
-  if scripts/verify-guard-evidence snapshot "$scratch/guard-original.json" "$scratch/guard-current-reference.json"; then
-    echo 'A snapshot containing previously deleted evidence passed reconciliation' >&2
-    return 1
-  fi
+  local mutation
+  for mutation in \
+      "UPDATE secpal.guard_evidence SET document = jsonb_set(document, '{21,title}', to_jsonb('changed'::text)) WHERE entry_id = '$held' AND position = 1" \
+      "DELETE FROM secpal.guard_evidence WHERE entry_id = '$held' AND position = 2" \
+      "UPDATE secpal.guard_evidence SET position = 100 WHERE entry_id = '$held' AND position = 1" \
+      "DELETE FROM secpal.guard_evidence WHERE entry_id = '$held' AND position > 1" \
+      "DELETE FROM secpal.guard_evidence WHERE entry_id = '$purge'"; do
+    { printf 'BEGIN; SET LOCAL session_replication_role = replica; %s; SET LOCAL ROLE secpal_backup;\n' "$mutation";
+      sed '/^BEGIN;$/d; /^COMMIT;$/d' deploy/guard-evidence-snapshot.sql; printf 'ROLLBACK;\n';
+    } | pg -Atq -v guard_tenant="$guard_organization" > "$scratch/guard-tampered.json"
+    guard_reject "$guard" advance "$scratch/guard-tampered.json" "$custody"
+  done
+  "$guard" snapshot "$live" "$custody"
+
+  [[ $(pg -Atc "SET ROLE secpal_guard_retention; SELECT count(*) FROM secpal.guard_purge('$guard_organization', 10)") == $'SET\n0' ]]
+
+  # Use actual backup and retention logins via the suite's container client.
+  # The test-only clock shift leaves the evidence bytes intact.
+  guard_custody_exercise "$custody" "$fixture"
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id IN ('$purge', '$second')") == 0 ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id IN ('$purge', '$second')") == 0 ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_request WHERE entry_id IN ('$purge', '$second')") == 0 ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE (id = '$held' OR matter_id = '$held')") == 2 ]]
+  "$guard" proof "$proof" "$reference"
+  "$guard" proof "$scratch/guard-first-proof.json" "$first_head"
+  guard_reject "$guard" snapshot "$live" "$custody"
   pg -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
 }
 
+guard_custody_exercise() (
+  set -e
+  local custody=$1 fixture=$2 mode
+  mkdir "$scratch/client"
+  cat > "$scratch/client/psql" <<'CLIENT'
+#!/usr/bin/env bash
+set -euo pipefail
+arguments=()
+while (($#)); do
+  if [[ $1 == -d ]]; then
+    case "$2" in
+      service=guard-test-backup) role=backup ;;
+      service=guard-test-retention) role=guard_retention ;;
+      *) exit 2 ;;
+    esac
+    shift 2
+  else
+    arguments+=("$1")
+    shift
+  fi
+done
+export PGPASSWORD
+PGPASSWORD=$(<"$GUARD_TEST_SCRATCH/$role-password")
+exec "$SECPAL_TEST_ENGINE" exec -i -e PGPASSWORD "$SECPAL_TEST_DB" psql \
+  -h 127.0.0.1 -d secpal -U "secpal_$role" "${arguments[@]}"
+CLIENT
+  chmod +x "$scratch/client/psql"
+  export PATH="$scratch/client:$PATH" GUARD_TEST_SCRATCH="$scratch"
+
+  pg -Atq -c "SELECT pg_get_functiondef('secpal.guard_purge(uuid,integer)'::regprocedure)" > "$scratch/guard-purge-native.sql"
+  { printf 'SET ROLE secpal_migration;\n'; sed "s/statement_timestamp()/(statement_timestamp() + interval '400 days')/g" "$scratch/guard-purge-native.sql"; printf ';\n'; } | pg -Atq
+  python3 -B "$fixture" before-commit "$custody"
+  guard_snapshot secpal > "$scratch/guard-rollback.json"
+  guard_reject "$guard" snapshot "$scratch/guard-rollback.json" "$custody"
+  # The job observes the previous PostgreSQL transaction abort and then
+  # demonstrates both completed deletion and interruption before reconciliation.
+  python3 -B "$fixture" after-commit "$custody"
+  guard_snapshot secpal > "$scratch/guard-deleted.json"
+  guard_reject "$guard" advance "$scratch/guard-deleted.json" "$custody"
+  for mode in fake incomplete missing; do
+    cp -a "$custody" "$scratch/guard-untrusted/$mode"
+    python3 -B "$fixture" "$mode" "$scratch/guard-untrusted/$mode"
+    guard_reject "$guard" maintain "$scratch/guard-untrusted/$mode" guard-test-backup guard-test-retention
+  done
+  "$guard" maintain "$custody" guard-test-backup guard-test-retention
+  "$guard" snapshot "$scratch/guard-deleted.json" "$custody"
+  jq -e '(.pending == null) and (.retired | length == 1)' "$custody/reference.json"
+  { printf 'SET ROLE secpal_migration;\n'; cat "$scratch/guard-purge-native.sql"; printf ';\n'; } | pg -Atq
+)
+
 guard_check_restore() {
   guard_snapshot secpal_recovery > "$scratch/guard-restored.json"
-  scripts/verify-guard-evidence snapshot "$scratch/guard-restored.json" "$scratch/guard-current-reference.json"
+  "$guard" snapshot "$scratch/guard-restored.json" "$scratch/guard-custody"
   pg --dbname=secpal_recovery -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
   [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.guard_logbook_admission') == 0 ]]
-  if pg --dbname=secpal_recovery -Atc "SET ROLE secpal_guard_retention; SELECT * FROM secpal.guard_purge('$(<"$scratch/guard-tenant")', 1)"; then
-    echo 'Restore unexpectedly accepted a retention operation without reconciliation' >&2
-    return 1
-  fi
+  guard_reject pg --dbname=secpal_recovery -Atc "SET ROLE secpal_guard_retention; SELECT * FROM secpal.guard_purge('$guard_organization', 1)"
 }

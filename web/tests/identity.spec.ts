@@ -4867,7 +4867,7 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
   ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
-      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120703,
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120801,
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
       170000, 202611, 20261105, 20261105, ARRAY[${serials}],
       now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
@@ -5183,7 +5183,14 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
           days: 30,
         })
       ).status,
-    ).toBe(204);
+    ).toBe(403);
+    expect(
+      (await work(`${guard}/routes`, { primary: member, alternate: member }))
+        .status,
+    ).toBe(403);
+    sql(
+      `INSERT INTO secpal.guard_retention_policy (tenant_id, days) VALUES ('${tenant}', 30)`,
+    );
     const setup = JSON.parse(
       (await work(`${guard}/setup`)).body,
     ) as components["schemas"]["GuardSetup"];
@@ -5207,10 +5214,46 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
         `SELECT (document->>10) || '|' || (document->>11) FROM secpal.guard_evidence WHERE entry_id = '${entryId}'`,
       ),
     ).toBe(`${endpoint}|android-work`);
+    const version = JSON.parse(accepted.body).version as string;
+    const held = await work(`${guard}/change`, {
+      entryId,
+      change: {
+        requestId: requestId(),
+        expectedVersion: version,
+        kind: "held",
+        reason: "Synthetic evidence preservation",
+      },
+    });
+    expect(held.status).toBe(200);
+    expect(
+      (
+        await work(`${guard}/change`, {
+          entryId,
+          change: {
+            requestId: requestId(),
+            expectedVersion: JSON.parse(held.body).version,
+            kind: "released",
+            reason: "Synthetic release",
+          },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(204);
+    expect((await work(`${guard}/proof`, { entryId, version })).status).toBe(
+      200,
+    );
     sql(
       `UPDATE secpal.work_endpoint_approval SET state = 'revoked' WHERE membership_id = '${member}'`,
     );
     expect((await work(`${guard}/history`, { entryId })).status).toBe(403);
+    expect((await work(`${guard}/proof`, { entryId, version })).status).toBe(
+      403,
+    );
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(403);
     expect((await work(`${guard}/entries`, event)).status).toBe(403);
 
     await new Promise<void>((resolve) =>
@@ -5326,6 +5369,29 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     SELECT t.id, m.id, role.id, t.id, u.authority_epoch, t.authority_epoch, statement_timestamp()
     FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id = m.tenant_id
     JOIN secpal.user_identity u ON u.account_id = m.account_id CROSS JOIN role WHERE m.id = '${aMember}'`);
+  const critical = (path: string, value: unknown) =>
+    tenantPost(a.page.request, path, value, 403);
+  const routesInput = { primary: primaryMember, alternate: alternateMember };
+  await critical(`${root(aWork)}/routes`, routesInput);
+  const claimedProof = await a.page.request.post(`${root(aWork)}/routes`, {
+    headers: {
+      Origin: origin,
+      "X-CSRF-Token": await csrf(a.page.request),
+      "X-Hardware-Verified": "true",
+      "X-Work-Endpoint": "qualified",
+    },
+    data: routesInput,
+  });
+  expect(claimedProof.status()).toBe(403);
+  expect(await claimedProof.json()).toEqual({ reason: "hardware" });
+  await critical(`${aWork}/guard-log/retention`, {
+    categoryId: null,
+    days: 30,
+  });
+  const aSession =
+    sql(`SELECT encode(s.hash, 'hex') FROM secpal.identity_session s
+    JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}' ORDER BY s.expires_at DESC LIMIT 1`);
   await proveOperationsHardware(a.page);
   const siteRead = 262144;
   const ordinary =
@@ -5356,6 +5422,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     [staffMember, workerRole],
     [primaryMember, receiverRole],
     [alternateMember, receiverRole],
+    [alternateMember, workerRole],
   ]) {
     await tenantPost(a.page.request, `${aWork}/assignments`, {
       membershipId,
@@ -5449,6 +5516,25 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const receipts = await Promise.all(races.map((item) => item.json()));
   expect(receipts[0]).toEqual(receipts[1]);
   const receipt = receipts[0] as Schema["GuardReceipt"];
+  const snapshotQuery = readFileSync(
+    "../deploy/guard-evidence-snapshot.sql",
+    "utf8",
+  )
+    .split("SELECT coalesce")[1]!
+    .split("COMMIT;")[0]!
+    .replace(":'guard_tenant'", `'${tenant}'`);
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-initial.json"),
+    sql(`SELECT coalesce${snapshotQuery}`),
+  );
+  const firstProof = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-first-proof.json"),
+    JSON.stringify(firstProof),
+  );
   await post(
     staff.page,
     staffWork,
@@ -5639,6 +5725,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   ]);
   const confidential = {
     ...record(infoCategory),
+    openMatter: true,
     confidential: true,
     route: "alternate",
     expectedRecipient: alternateMember,
@@ -5793,6 +5880,15 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     .getByText("Für das Objektwachbuch berechtigte Kollegen", { exact: true })
     .click();
   await staff.context.setOffline(true);
+  await expect(staff.page.getByLabel("Kurzbeschreibung")).toHaveCount(0);
+  await expect(staff.page.getByText(/Zugang erneut geprüft/)).toBeVisible();
+  await staff.context.setOffline(false);
+  await expect(staff.page.getByLabel("Kurzbeschreibung")).toHaveValue(
+    "Mobile Teststörung",
+  );
+
+  const entryRoute = `**${root(staffWork)}/entries`;
+  await staff.page.route(entryRoute, (route) => route.abort());
   await staff.page
     .getByRole("button", { name: "Speichern", exact: true })
     .click();
@@ -5802,7 +5898,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await expect(
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toHaveCount(0);
-  await staff.context.setOffline(false);
+  await staff.page.unroute(entryRoute);
   await staff.page
     .getByRole("button", { name: "Denselben Vorgang erneut senden" })
     .click();
@@ -5830,6 +5926,20 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { categoryId: technical.categoryId, days: 25 },
     204,
   );
+  sql(`UPDATE secpal.tenant_hardware_proof SET expires_at = now() - interval '1 minute'
+    WHERE session_hash = decode('${aSession}', 'hex')`);
+  await critical(`${root(aWork)}/change`, update("released", held.version));
+  await critical(`${root(aWork)}/retention`, { categoryId: null, days: 21 });
+  await proveOperationsHardware(a.page);
+  const setId = sql(
+    `SELECT set_id FROM secpal.tenant_hardware_proof WHERE session_hash = decode('${aSession}', 'hex')`,
+  );
+  sql(
+    `UPDATE secpal.tenant_hardware_set SET id = gen_random_uuid() WHERE id = '${setId}'`,
+  );
+  await critical(`${root(aWork)}/routes`, routesInput);
+  await critical(`${root(aWork)}/change`, update("released", held.version));
+  await proveOperationsHardware(a.page);
   const released = await post<Schema["GuardReceipt"]>(
     a.page,
     aWork,
@@ -5915,6 +6025,54 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     "0",
   ]);
 
+  const secondSecret = await post<Schema["GuardReceipt"]>(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...confidential, openMatter: false, requestId: requestId() },
+    201,
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge-second"),
+    secondSecret.entryId + "\n",
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "matter-access",
+    { entryId: secret.entryId, confidential: true },
+    204,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof-access",
+    { entryId: secret.entryId, version: secret.version },
+    204,
+  );
+  await alternate.page.goto(`/work/${alternateMember}`);
+  await alternate.page
+    .getByRole("tab", { name: "Guard logbook", exact: true })
+    .click();
+  await alternate.page.getByLabel("Site", { exact: true }).selectOption(site);
+  await alternate.page
+    .getByRole("tab", { name: "Confidential reports addressed to you" })
+    .click();
+  await expect(
+    alternate.page
+      .getByRole("heading", { name: "Synthetic protected report" })
+      .first(),
+  ).toBeVisible();
+  await alternate.page
+    .getByRole("button", { name: "Add a follow-up event", exact: true })
+    .click();
+  await expect(
+    alternate.page.getByRole("heading", { name: "Synthetic protected report" }),
+  ).toHaveCount(0);
+  await expect(alternate.page.getByLabel("Short description")).toBeVisible();
+  await alternate.context.setOffline(true);
+  await expect(alternate.page.getByLabel("Short description")).toHaveCount(0);
+
   const assignments = (await readOperations(a.page, `${aWork}/assignments`))
     .assignments as { id: string; membershipId: string; roleId: string }[];
   const receiver = assignments.find(
@@ -5930,6 +6088,27 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     alternateWork,
     "history",
     { entryId: secret.entryId },
+    404,
+  );
+  await alternate.context.setOffline(false);
+  await expect(
+    alternate.page.getByText(
+      "Access to the linked matter could not be confirmed.",
+    ),
+  ).toBeVisible();
+  await expect(alternate.page.getByLabel("Short description")).toHaveCount(0);
+  await post(
+    alternate.page,
+    alternateWork,
+    "matter-access",
+    { entryId: secret.entryId, confidential: true },
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof-access",
+    { entryId: secret.entryId, version: secret.version },
     404,
   );
   const { credentials } = await primary.device.connection.send(

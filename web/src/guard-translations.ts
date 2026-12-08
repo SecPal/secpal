@@ -3,6 +3,13 @@
 
 export const guardTranslations = {
   en: {
+    guardPersonalProof:
+      "Verify your personal hardware key to change these settings or release a retention hold.",
+    guardPersonalProofUnavailable:
+      "This action requires personal hardware verification in the authorized browser environment.",
+    guardRevalidate:
+      "The logbook is hidden until access can be checked again. Your unsent draft stays in this screen.",
+    guardLinkUnavailable: "Access to the linked matter could not be confirmed.",
     guardLog: "Guard logbook",
     guardJournal: "Chronology",
     guardConfidentialInbox: "Confidential reports addressed to you",
@@ -135,6 +142,14 @@ export const guardTranslations = {
     guardRoutesPermission: "Manage guard reporting routes",
   },
   de: {
+    guardPersonalProof:
+      "Bestätige deinen persönlichen Hardwareschlüssel, um diese Einstellungen zu ändern oder eine Löschsperre aufzuheben.",
+    guardPersonalProofUnavailable:
+      "Für diese Aktion ist der persönliche Hardwarenachweis in der autorisierten Browserumgebung erforderlich.",
+    guardRevalidate:
+      "Das Wachbuch bleibt ausgeblendet, bis dein Zugang erneut geprüft wurde. Dein ungesendeter Entwurf bleibt in dieser Ansicht.",
+    guardLinkUnavailable:
+      "Der Zugriff auf den verknüpften Sachverhalt konnte nicht bestätigt werden.",
     guardLog: "Wachbuch",
     guardJournal: "Chronologie",
     guardConfidentialInbox: "Vertrauliche Meldungen an dich",

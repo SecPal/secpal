@@ -24,6 +24,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
+
+internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
+    fun isCurrent(current: WorkAccess?, generation: Long) =
+        current === access && this.generation == generation
+}
 
 @CapacitorPlugin(name = "WorkEndpoint")
 class WorkPlugin : Plugin() {
@@ -31,14 +39,16 @@ class WorkPlugin : Plugin() {
     private val executor = Executors.newSingleThreadExecutor()
     private var service: AuthorizationService? = null
     private var flow: AuthorizationRequest? = null
-    @Volatile private var accessToken: String? = null
+    @Volatile private var access: WorkAccess? = null
+    private val sessionGeneration = AtomicLong()
+    private var flowGeneration: Long = 0
 
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
         val endpoint = savedEndpoint()
         if (endpoint == null) JSONObject() else JSONObject()
             .put("id", endpoint.toString()).put("fingerprint", state.getString("fingerprint", null))
-            .put("signedIn", accessToken != null)
+            .put("signedIn", access != null).put("sessionId", access?.id?.toString())
     }
 
     @PluginMethod
@@ -69,7 +79,8 @@ class WorkPlugin : Plugin() {
     fun signIn(call: PluginCall) {
         activity.runOnUiThread {
             try {
-                check(flow == null)
+                check(flow == null && access == null)
+                flowGeneration = sessionGeneration.incrementAndGet()
                 val endpoint = checkNotNull(savedEndpoint())
                 val transport = transport()
                 val configuration = AppAuthConfiguration.Builder().setConnectionBuilder { uri ->
@@ -105,14 +116,18 @@ class WorkPlugin : Plugin() {
             call?.reject("Sign-in cancelled or rejected", "authorization")
             return
         }
+        val generation = flowGeneration
         authorization.performTokenRequest(response.createTokenExchangeRequest()) { exchange, _ ->
             val token = exchange?.accessToken
             finishAuthorization()
             if (token == null || exchange?.tokenType?.equals("Bearer", ignoreCase = true) != true) {
                 call.reject("Sign-in was rejected", "authorization")
             } else {
-                accessToken = token
-                call.resolve()
+                execute(call) {
+                    check(sessionGeneration.get() == generation && access == null)
+                    access = WorkAccess(token)
+                    JSONObject()
+                }
             }
         }
     }
@@ -121,8 +136,16 @@ class WorkPlugin : Plugin() {
     fun status(call: PluginCall) = execute(call) { authorized("${WorkTransport.API}/status") }
 
     @PluginMethod
-    fun selectTenant(call: PluginCall) = execute(call) {
-        authorized(tenantPath(call) + "/select", "POST")
+    fun selectTenant(call: PluginCall) {
+        invalidateGuardExport()
+        execute(call) {
+            val current = access ?: throw WorkRequestException(401)
+            val membership = UUID.fromString(call.getString("membershipId"))
+            access = current.copy(membership = null)
+            val result = authorized(tenantPath(call) + "/select", "POST")
+            access = current.copy(membership = membership)
+            result
+        }
     }
 
     @PluginMethod
@@ -149,13 +172,17 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof")
+            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof", "matter-access")
         }
         require(valid)
         authorized(tenantPath(call) + site + "/guard-log/" + name, if (body == null) "GET" else "POST", body)
     }
 
-    private var pendingExport: PluginCall? = null
+    private data class PendingExport(val call: PluginCall, val authorization: GuardExportAuthorization,
+        val site: UUID, val entry: UUID, val version: UUID)
+
+    private var pendingExport: PendingExport? = null
+    private var pickerOpen = false
     private val guardDocument = lazy {
         activity.activityResultRegistry.register(
             "secpal-guard-${UUID.randomUUID()}", ActivityResultContracts.CreateDocument("application/json"),
@@ -166,61 +193,114 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun exportGuardEvidence(call: PluginCall) {
         activity.runOnUiThread {
-            if (pendingExport != null || accessToken == null || call.getObject("proof")?.optString("format") != "secpal-guard-evidence-v1") {
-                call.reject("Evidence package unavailable", "work_unavailable")
-                return@runOnUiThread
-            }
-
             try {
-                pendingExport = call
-                guardDocument.value.launch("secpal-guard-evidence.json")
+                check(pendingExport == null && !pickerOpen)
+                val original = checkNotNull(access)
+                val membership = UUID.fromString(call.getString("membershipId"))
+                check(original.membership == membership)
+                val request = PendingExport(call, GuardExportAuthorization(original, sessionGeneration.get()), UUID.fromString(call.getString("siteId")),
+                    UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")))
+                pendingExport = request
+                executor.execute {
+                    try {
+                        check(exportIsCurrent(request))
+                        readGuardProof(request, "proof-access")
+                        activity.runOnUiThread {
+                            if (pendingExport === request) {
+                                try {
+                                    check(exportIsCurrent(request))
+                                    pickerOpen = true
+                                    guardDocument.value.launch("secpal-guard-evidence.json")
+                                } catch (_: Exception) {
+                                    pickerOpen = false
+                                    pendingExport = null
+                                    call.reject("Evidence package unavailable", "work_unavailable")
+                                }
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        if (failure is WorkRequestException && failure.status == 401) access = null
+                        activity.runOnUiThread {
+                            if (pendingExport === request) {
+                                pendingExport = null
+                                call.reject("Evidence package unavailable", "work_unavailable")
+                            }
+                        }
+                    }
+                }
             } catch (_: Exception) {
-                pendingExport = null
-                call.reject("Could not export guard evidence", "work_unavailable")
+                if (pendingExport?.call === call) pendingExport = null
+                call.reject("Evidence package unavailable", "work_unavailable")
             }
         }
     }
 
-    // Use the Activity Result API directly so Capacitor cannot serialize the
-    // proof into saved application state while the document picker is open.
+    // Only an in-memory resource reference crosses the picker. Fetch the
+    // opening through the original certificate-bound session just before handoff.
     private fun finishGuardExport(destination: Uri?) {
-        val call = pendingExport ?: return
+        pickerOpen = false
+        val pending = pendingExport ?: return
         pendingExport = null
         if (destination == null) {
-            call.resolve()
+            pending.call.resolve()
             return
         }
 
-        execute(call) {
-            check(accessToken != null && destination.scheme == "content")
-            val evidence = checkNotNull(call.getObject("proof")).toString()
+        execute(pending.call) {
+            check(exportIsCurrent(pending) && destination.scheme == "content")
+            val proof = readGuardProof(pending, "proof")
+            check(proof.optString("format") == "secpal-guard-evidence-v1" && exportIsCurrent(pending))
             checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use {
-                it.write(evidence.toByteArray(Charsets.UTF_8))
+                check(exportIsCurrent(pending))
+                it.write(proof.toString().toByteArray(Charsets.UTF_8))
             }
             JSONObject()
         }
     }
 
+    private fun exportIsCurrent(pending: PendingExport) =
+        pending.authorization.isCurrent(access, sessionGeneration.get())
+
+    private fun readGuardProof(pending: PendingExport, operation: String): JSONObject {
+        val original = pending.authorization.access
+        val path = "${WorkTransport.API}/tenants/${original.membership}/sites/${pending.site}/guard-log/$operation"
+        val body = JSONObject().put("entryId", pending.entry.toString()).put("version", pending.version.toString())
+        return transport().request(path, "POST", body, original.token)
+    }
+
+    private fun invalidateGuardExport() {
+        sessionGeneration.incrementAndGet()
+        activity.runOnUiThread {
+            pendingExport?.call?.reject("Evidence package unavailable", "work_unavailable")
+            pendingExport = null
+        }
+    }
+
     override fun handleOnDestroy() {
+        sessionGeneration.incrementAndGet()
+        access = null
         pendingExport = null
         if (guardDocument.isInitialized()) guardDocument.value.unregister()
         super.handleOnDestroy()
     }
 
     @PluginMethod
-    fun signOut(call: PluginCall) = execute(call) {
-        try {
-            if (accessToken != null) authorized("${WorkTransport.API}/logout", "POST")
-        } finally {
-            accessToken = null
+    fun signOut(call: PluginCall) {
+        invalidateGuardExport()
+        execute(call) {
+            try {
+                if (access != null) authorized("${WorkTransport.API}/logout", "POST")
+            } finally {
+                access = null
+            }
+            JSONObject()
         }
-        JSONObject()
     }
 
     private fun tenantPath(call: PluginCall) = "${WorkTransport.API}/tenants/${UUID.fromString(call.getString("membershipId"))}"
 
     private fun authorized(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
-        transport().request(path, method, body, token = accessToken ?: throw WorkRequestException(401))
+        transport().request(path, method, body, token = access?.token ?: throw WorkRequestException(401))
 
     private fun savedEndpoint(): UUID? = try {
         if (endpointKey()?.entry() == null) null else UUID.fromString(state.getString("id", null))
@@ -243,7 +323,10 @@ class WorkPlugin : Plugin() {
             try {
                 call.resolve(JSObject.fromJSONObject(operation()))
             } catch (failure: WorkRequestException) {
-                if (failure.status == 401) accessToken = null
+                if (failure.status == 401) {
+                    access = null
+                    invalidateGuardExport()
+                }
                 call.reject("Work request was rejected", failure.status.toString())
             } catch (_: Exception) {
                 call.reject("Could not complete the Work request", "work_unavailable")

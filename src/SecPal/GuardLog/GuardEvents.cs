@@ -192,6 +192,11 @@ internal sealed partial class TenantWork
             return GuardUnavailable();
         }
 
+        if (input.Kind == "released" && !GuardCriticalHardwareVerified)
+        {
+            return GuardHardwareRequired();
+        }
+
         var contentChange = input.Kind is "corrected" or "supplemented";
         if (!GuardInput.FreshRequest(input.RequestId, now) || input.ExpectedVersion == Guid.Empty
             || !GuardInput.Text(input.Reason, 2000, input.Kind is "corrected" or "cancelled" or "flagged" or "held" or "released")
@@ -472,7 +477,24 @@ internal sealed partial class TenantWork
         }
     }
 
-    internal async Task<IResult> GuardHistoryAsync(Guid site, Guid entry, Guid? proofVersion, bool export)
+    internal async Task<IResult> CheckGuardMatterAsync(Guid site, Guid entry, bool confidential)
+    {
+        var access = await GuardPermissionsAsync(site);
+        if (!Allows(access, TenantPermission.CreateGuardEntry | TenantPermission.ManageGuardMatters)
+            || confidential && !Allows(access, TenantPermission.CreateConfidentialGuardEntry))
+        {
+            return GuardUnavailable();
+        }
+        if (!await GuardAdmittedAsync())
+        {
+            return GuardLocked();
+        }
+
+        return await ReadGuardStreamAsync(site, entry, access) is { MatterState: not null } current
+            && current.Recipient.HasValue == confidential ? Results.NoContent() : GuardUnavailable();
+    }
+
+    internal async Task<IResult> GuardHistoryAsync(Guid site, Guid entry, Guid? proofVersion, bool export, bool checkOnly = false)
     {
         var access = await GuardPermissionsAsync(site);
         var permissions = TenantPermission.ReadGuardHistory | (export ? TenantPermission.ExportGuardEvidence : 0);
@@ -508,6 +530,10 @@ internal sealed partial class TenantWork
         if (index < 0)
         {
             return GuardUnavailable();
+        }
+        if (checkOnly)
+        {
+            return Results.NoContent();
         }
         var target = history[index];
         var checkpoint = history[^1];

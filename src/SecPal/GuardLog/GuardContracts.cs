@@ -64,7 +64,7 @@ internal sealed record GuardRouteInput(Guid Primary, Guid Alternate);
 internal sealed record GuardRouteChoice(string Route, Guid MembershipId, string Name);
 internal sealed record GuardRouteDirectory(GuardRouteChoice[] Routes, GuardRoute[] Candidates);
 internal sealed record GuardCatalog(GuardTemplate[] Templates);
-internal sealed record GuardSetup(long Permissions, long CompanyPermissions, Guid MembershipId, bool CanReadConfidential, GuardBook[] Books, GuardTemplate[] Templates);
+internal sealed record GuardSetup(long Permissions, long CompanyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates);
 internal sealed record GuardRecord(Guid RequestId, Guid BookId, Guid CategoryId, Guid TemplateVersion,
     string OccurredAt, string? CapturedAt, GuardContent Content, bool? Confidential, string? Route, Guid? ExpectedRecipient,
     bool OpenMatter, Guid? MatterId);

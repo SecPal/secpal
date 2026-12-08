@@ -47,11 +47,11 @@ pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal 
 wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql
-for authority in migration runtime backup fido_updater; do
+for authority in migration runtime backup fido_updater guard_retention; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
-  if [[ $authority == backup ]]; then
-    printf '%s\n' "$password" > "$scratch/backup-password"
+  if [[ $authority == backup || $authority == guard_retention ]]; then
+    printf '%s\n' "$password" > "$scratch/$authority-password"
   fi
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$authority" "$password" > "$scratch/$authority"

@@ -16,7 +16,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   guardCan,
@@ -434,12 +434,28 @@ function BookManagement({
   );
 }
 
+export function GuardHardwareNotice({ control }: { control?: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <Alert role="status">
+      <Stack gap="xs">
+        <Text>
+          {t(control ? "guardPersonalProof" : "guardPersonalProofUnavailable")}
+        </Text>
+        {control}
+      </Stack>
+    </Alert>
+  );
+}
+
 export function GuardSettings({
   request,
   scope,
   setup,
   company = false,
   companyMask = 0,
+  companyHardware = false,
+  hardwareControl,
   onUpdate,
 }: {
   request: GuardRequest;
@@ -447,9 +463,12 @@ export function GuardSettings({
   setup?: GuardSchema["GuardSetup"];
   company?: boolean;
   companyMask?: number | string;
+  companyHardware?: boolean;
+  hardwareControl?: ReactNode;
   onUpdate?: () => Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
+  const verified = company ? companyHardware : setup?.criticalHardwareVerified;
   const access = company ? companyMask : (setup?.permissions ?? 0);
   const [selected, setSelected] = useState("");
   const [retentionCategory, setRetentionCategory] = useState("");
@@ -507,6 +526,9 @@ export function GuardSettings({
       <Title order={2}>
         {t(company ? "guardCompanySettings" : "guardSiteSettings")}
       </Title>
+      {!verified && (guardCan(access, 37) || guardCan(access, 38)) && (
+        <GuardHardwareNotice control={hardwareControl} />
+      )}
       <GuardFeedback
         error={save.error ?? routes.error ?? catalog.error ?? retention.error}
         saved={save.isSuccess}
@@ -550,6 +572,7 @@ export function GuardSettings({
                 key={routes.dataUpdatedAt}
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (!verified) return;
                   const input = new FormData(
                     event.currentTarget as unknown as HTMLFormElement,
                   );
@@ -582,7 +605,9 @@ export function GuardSettings({
                     ]}
                   />
                 ))}
-                <Button type="submit">{t("guardSave")}</Button>
+                <Button type="submit" disabled={!verified}>
+                  {t("guardSave")}
+                </Button>
               </Stack>
             </Paper>
           )}
@@ -592,6 +617,7 @@ export function GuardSettings({
                 renderRoot={(props) => <form {...props} autoComplete="off" />}
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (!verified) return;
                   send(prefix + "retention", {
                     categoryId: retentionCategory || null,
                     days: Number(days),
@@ -634,7 +660,9 @@ export function GuardSettings({
                   value={days}
                   onChange={setDays}
                 />
-                <Button type="submit">{t("guardSave")}</Button>
+                <Button type="submit" disabled={!verified}>
+                  {t("guardSave")}
+                </Button>
               </Stack>
             </Paper>
           )}

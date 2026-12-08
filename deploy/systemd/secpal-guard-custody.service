@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[Unit]
+Description=Reconcile SecPal guard evidence and process authorized retention
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/secpal/guard-custody.env
+ExecStart=/opt/secpal/scripts/verify-guard-evidence maintain ${SECPAL_GUARD_CUSTODY} ${SECPAL_GUARD_BACKUP_SERVICE} ${SECPAL_GUARD_RETENTION_SERVICE}
+NoNewPrivileges=true
+UMask=0077
+TimeoutStartSec=360

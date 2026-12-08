@@ -18,6 +18,7 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
@@ -40,6 +41,7 @@ import { GuardLogbook, saveBrowserProof } from "./guard-logbook";
 import { GuardSettings } from "./guard-admin";
 import {
   guardCan,
+  guardDenied,
   guardHasAny,
   guardMask,
   type GuardRequest,
@@ -606,8 +608,34 @@ function Assignments({
   );
 }
 
-function TenantGuardLog({ path, mask }: { path: string; mask: number }) {
+function TenantGuardLog({
+  path,
+  mask,
+  hardware,
+  available,
+}: {
+  path: string;
+  mask: number;
+  hardware: boolean;
+  available: boolean;
+}) {
   const { t } = useTranslation();
+  const query = useQueryClient();
+  const proof = useTenantProof(() => {
+    void query.invalidateQueries({ queryKey: ["guard"] });
+  });
+  const control = (
+    <Stack align="flex-start" gap="xs">
+      <Button
+        size="xs"
+        onClick={() => proof.mutate()}
+        loading={proof.isPending}
+      >
+        {t("tenantHardwareProve")}
+      </Button>
+      <TenantFeedback error={proof.error} />
+    </Stack>
+  );
   const [site, setSite] = useState("");
   const [offset, setOffset] = useState(0);
   const sites = useTenantQuery<Schema["SiteDirectory"]>(
@@ -629,54 +657,70 @@ function TenantGuardLog({ path, mask }: { path: string; mask: number }) {
   };
   return (
     <Stack>
-      <NativeSelect
-        label={t("operationsSite")}
-        value={site}
-        onChange={(event) => setSite(event.currentTarget.value)}
-        data={[
-          { value: "", label: t("guardChoose") },
-          ...(sites.data?.sites.map((entry) => ({
-            value: entry.id,
-            label: entry.name,
-          })) ?? []),
-        ]}
-      />
-      <Group>
-        {offset > 0 && (
-          <Button
-            variant="light"
-            onClick={() => {
-              setSite("");
-              setOffset(offset - 50);
-            }}
-          >
-            {t("guardPrevious")}
-          </Button>
-        )}
-        {sites.data?.hasMore && (
-          <Button
-            variant="light"
-            onClick={() => {
-              setSite("");
-              setOffset(offset + 50);
-            }}
-          >
-            {t("guardNext")}
-          </Button>
-        )}
-      </Group>
-      {site ? (
+      {available && !sites.isError && (
+        <NativeSelect
+          label={t("operationsSite")}
+          value={site}
+          onChange={(event) => setSite(event.currentTarget.value)}
+          data={[
+            { value: "", label: t("guardChoose") },
+            ...(sites.data?.sites.map((entry) => ({
+              value: entry.id,
+              label: entry.name,
+            })) ?? []),
+          ]}
+        />
+      )}
+      {available && !sites.isError && (
+        <Group>
+          {offset > 0 && (
+            <Button
+              variant="light"
+              onClick={() => {
+                setSite("");
+                setOffset(offset - 50);
+              }}
+            >
+              {t("guardPrevious")}
+            </Button>
+          )}
+          {sites.data?.hasMore && (
+            <Button
+              variant="light"
+              onClick={() => {
+                setSite("");
+                setOffset(offset + 50);
+              }}
+            >
+              {t("guardNext")}
+            </Button>
+          )}
+        </Group>
+      )}
+      {site && !guardDenied(sites.error) ? (
         <GuardLogbook
           key={site}
           scope={`${path}/${site}`}
           request={request}
-          exportProof={saveBrowserProof}
+          hardwareControl={control}
+          authorityAvailable={available && !sites.isError}
+          exportProof={async (entryId, version, current) => {
+            const pack = await request<Schema["GuardProof"]>("proof", {
+              entryId,
+              version,
+            });
+            if (current()) await saveBrowserProof(pack);
+          }}
         />
       ) : (
+        available &&
+        !sites.isError &&
         (guardCan(mask, 34) || guardCan(mask, 37)) && (
           <GuardSettings
             company
             companyMask={mask}
+            companyHardware={hardware}
+            hardwareControl={control}
             scope={path}
             request={request}
           />
@@ -799,14 +843,26 @@ export function TenantWorkArea() {
       label: "operationsSites",
       content: <Sites path={path} access={personnelAccess} />,
     });
+  const guardAccess = guardDenied(access.error) ? undefined : access.data;
   if (
-    guardHasAny(mask) ||
-    [...scopes, ...siteScopes].some((scope) => guardHasAny(scope.permissions))
+    guardAccess &&
+    (guardHasAny(guardAccess.permissions) ||
+      [...guardAccess.establishments, ...guardAccess.sites].some((scope) =>
+        guardHasAny(scope.permissions),
+      ))
   ) {
     panels.push({
       key: "guard",
       label: "guardLog",
-      content: <TenantGuardLog path={path} mask={mask} />,
+      content: (
+        <TenantGuardLog
+          key={id}
+          path={path}
+          mask={Number(guardAccess.permissions)}
+          hardware={guardAccess.hardwareVerified}
+          available={access.isSuccess}
+        />
+      ),
     });
   }
   if (mask & 1048576)
@@ -859,7 +915,7 @@ export function TenantWorkArea() {
       )}
       <TenantFeedback error={access.error ?? proof.error} />
       {access.isPending && <Text role="status">{t("loading")}</Text>}
-      {effective && (
+      {(effective || (tab === "guard" && guardAccess)) && (
         <>
           {Boolean(
             combined &
@@ -877,7 +933,7 @@ export function TenantWorkArea() {
               4194304 |
               8388608),
           ) &&
-            !effective.hardwareVerified && (
+            !effective?.hardwareVerified && (
               <Paper withBorder p="md">
                 <Stack align="flex-start">
                   <Text>{t("tenantHardwareRequired")}</Text>

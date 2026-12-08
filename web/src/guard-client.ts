@@ -8,7 +8,15 @@ export type GuardRequest = <T>(
   operation: string,
   value?: unknown,
 ) => Promise<T>;
-export type GuardExport = (pack: GuardSchema["GuardProof"]) => Promise<void>;
+export type GuardExport = (
+  entryId: string,
+  version: string,
+  current: () => boolean,
+) => Promise<void>;
+
+export function guardDenied(error: Error | null) {
+  return !!error && [401, 403, 404].includes(guardStatus(error));
+}
 export type Answers = Record<string, string | string[]>;
 
 export const guardPermissions = [
@@ -90,9 +98,11 @@ export function currentGuardTime(): GuardTimeValue {
 }
 
 export function guardStatus(error: Error) {
-  return "status" in error
-    ? Number(error.status)
-    : "code" in error
-      ? Number(error.code)
-      : 0;
+  const status =
+    "status" in error
+      ? Number(error.status)
+      : "code" in error
+        ? Number(error.code)
+        : 0;
+  return Number.isFinite(status) ? status : 0;
 }
