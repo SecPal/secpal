@@ -4,7 +4,7 @@
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
-        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 9
+        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 10
     THEN RAISE EXCEPTION 'A guard table is missing forced row security'; END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention')
@@ -26,8 +26,19 @@ BEGIN
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_evidence_recipient()', 'EXECUTE')
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_matter_boundary()', 'EXECUTE')
         OR EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND confrelid IN
-            ('secpal.guard_evidence'::regclass, 'secpal.guard_entry'::regclass) AND confdeltype <> 'a')
+            ('secpal.guard_evidence'::regclass, 'secpal.guard_entry'::regclass) AND confdeltype <> 'a'
+            AND NOT (conrelid = 'secpal.guard_ots_export'::regclass
+                AND confrelid = 'secpal.guard_evidence'::regclass AND confdeltype = 'c'))
     THEN RAISE EXCEPTION 'A normal guard authority can mutate evidence indirectly'; END IF;
+
+    IF has_table_privilege('secpal_guard_ots_publisher', 'secpal.guard_evidence', 'SELECT,INSERT,UPDATE,DELETE')
+        OR has_table_privilege('secpal_guard_ots_publisher', 'secpal.guard_ots_export', 'SELECT,INSERT,UPDATE,DELETE')
+        OR has_table_privilege('secpal_runtime', 'secpal.guard_ots_export', 'INSERT,UPDATE,DELETE')
+        OR has_function_privilege('secpal_runtime', 'secpal.guard_publish_ots(uuid,jsonb,jsonb)', 'EXECUTE')
+        OR has_function_privilege('secpal_backup', 'secpal.guard_publish_ots(uuid,jsonb,jsonb)', 'EXECUTE')
+        OR has_function_privilege('secpal_guard_retention', 'secpal.guard_publish_ots(uuid,jsonb,jsonb)', 'EXECUTE')
+        OR NOT has_function_privilege('secpal_guard_ots_publisher', 'secpal.guard_publish_ots(uuid,jsonb,jsonb)', 'EXECUTE')
+    THEN RAISE EXCEPTION 'The OpenTimestamps publisher has the wrong privileges'; END IF;
 
     IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
         WHERE p.pronamespace = 'secpal'::regnamespace AND p.proname LIKE 'guard_%' AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
@@ -56,7 +67,7 @@ BEGIN
     PERFORM set_config('secpal.tenant', 'invalid', true);
     PERFORM set_config('secpal.session', 'invalid', true);
     IF secpal.guard_tenant() IS NOT NULL OR EXISTS (SELECT FROM secpal.guard_evidence)
-        OR EXISTS (SELECT FROM secpal.guard_entry)
+        OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_ots_export)
     THEN RAISE EXCEPTION 'Invalid guard tenant context granted access'; END IF;
 END
 $$;

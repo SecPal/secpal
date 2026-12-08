@@ -5627,6 +5627,26 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
           : (undefined as T),
     );
 
+  // The byte fixture exercises transport and authorization. The independent
+  // OTS test exercises real proof serialization and the Bitcoin trust policy.
+  const anchorProof = Buffer.alloc(96, 42).toString("base64");
+  function publishProofFixture(entryId: string) {
+    const data = JSON.parse(
+      sql(`SELECT jsonb_build_array(
+      secpal.guard_custody_authority(tenant_id),
+      jsonb_build_array(jsonb_build_array(site_id, entry_id, id, encode(checkpoint, 'hex'),
+        repeat('ab', 32), '${anchorProof}')))
+      FROM secpal.guard_evidence WHERE tenant_id = '${tenant}' AND entry_id = '${entryId}'
+      ORDER BY position DESC LIMIT 1`),
+    ) as unknown[];
+    expect(
+      sql(`SET ROLE secpal_guard_ots_publisher;
+      SELECT secpal.guard_publish_ots('${tenant}', '${JSON.stringify(data[0])}', '${JSON.stringify(data[1])}');`)
+        .split("\n")
+        .at(-1),
+    ).toBe("t");
+  }
+
   expect((await a.page.request.get(`${root(aWork)}/setup`)).status()).toBe(404);
   sql(`SET ROLE secpal_migration;
     INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
@@ -6008,6 +6028,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     confidential,
     201,
   );
+  publishProofFixture(secret.entryId);
   await post(
     primary.page,
     primaryWork,
@@ -6094,6 +6115,27 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     version: receipt.version,
   });
   expect(proof.checkpoint.position).toBe("7");
+  expect(proof.externalAnchor).toBeUndefined();
+  publishProofFixture(receipt.entryId);
+  const anchored = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  expect(anchored).toEqual({
+    ...proof,
+    externalAnchor: {
+      format: "secpal-guard-opentimestamps-v1",
+      nonce: "ab".repeat(32),
+      proof: anchorProof,
+    },
+  });
+  const confidentialProof = await post<Schema["GuardProof"]>(
+    alternate.page,
+    alternateWork,
+    "proof",
+    { entryId: secret.entryId },
+  );
+  expect(confidentialProof.externalAnchor?.proof).toBe(anchorProof);
   writeFileSync(
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-proof.json"),
     JSON.stringify(proof),
@@ -6295,6 +6337,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...confidential, openMatter: false, requestId: requestId() },
     201,
   );
+  publishProofFixture(secondSecret.entryId);
   writeFileSync(
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge-second"),
     secondSecret.entryId + "\n",
@@ -6371,6 +6414,13 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     alternate.page,
     alternateWork,
     "proof-access",
+    { entryId: secret.entryId, version: secret.version },
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof",
     { entryId: secret.entryId, version: secret.version },
     404,
   );

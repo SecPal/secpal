@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SecPal.GuardLog;
@@ -87,7 +88,10 @@ internal sealed record GuardHistoryItem(Guid Version, string Kind, Guid Actor, s
     string OccurredAt, string? CapturedAt, string? Reason, GuardContent? Content);
 internal sealed record GuardHistoryPage(GuardHistoryItem[] Changes, Guid? Next);
 internal sealed record GuardCheckpoint(string Position, string Root, string Predecessor, string Digest);
-internal sealed record GuardProof(string Format, string Algorithm, JsonElement Document, string Nonce, string[] Siblings, GuardCheckpoint Checkpoint);
+internal sealed record GuardProof(string Format, string Algorithm, JsonElement Document, string Nonce, string[] Siblings,
+    GuardCheckpoint Checkpoint, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardExternalAnchor? ExternalAnchor = null);
+
+internal sealed record GuardExternalAnchor(string Format, string Nonce, string Proof);
 internal sealed record GuardRetentionRule(Guid? CategoryId, int Days);
 internal sealed record GuardRetentionRules(GuardRetentionRuleView[] Rules);
 internal sealed record GuardRetentionRuleView(Guid? SiteId, Guid? CategoryId, int Days);

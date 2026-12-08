@@ -730,6 +730,15 @@ function History({
   return (
     <Stack>
       <GuardFeedback error={history.error ?? evidence.error} />
+      {(evidence.data === "external" || evidence.data === "local") && (
+        <Text size="sm" role="status">
+          {t(
+            evidence.data === "external"
+              ? "guardExternalProof"
+              : "guardLocalProof",
+          )}
+        </Text>
+      )}
       {results.map((item, index) => {
         const previous = results
           .slice(0, index)

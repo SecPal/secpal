@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[Unit]
+Description=Anchor synthetic SecPal guard evidence with OpenTimestamps
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/secpal/guard-opentimestamps.env
+ExecStart=/opt/secpal/guard-ots-venv/bin/python -B /opt/secpal/scripts/verify-guard-evidence anchor-synthetic ${SECPAL_GUARD_CUSTODY} ${SECPAL_GUARD_BACKUP_SERVICE} --calendar=${SECPAL_GUARD_OTS_CALENDAR} --bitcoin-datadir=${SECPAL_GUARD_BITCOIN_DIRECTORY} --publisher-service=${SECPAL_GUARD_OTS_PUBLISHER_SERVICE}
+NoNewPrivileges=true
+UMask=0077
+TimeoutStartSec=240
