@@ -5406,12 +5406,9 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       .check();
     await adminPage.getByRole("button", { name: "Save", exact: true }).click();
     await expect(
-      adminPage
-        .getByRole("alert")
-        .filter({
-          hasText:
-            "No effective retention policy is configured for this entry.",
-        }),
+      adminPage.getByRole("alert").filter({
+        hasText: "No effective retention policy is configured for this entry.",
+      }),
     ).toBeVisible();
     await expect(draft).toHaveValue("Browser draft without retention");
     await expect(

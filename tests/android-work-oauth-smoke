@@ -154,7 +154,10 @@ dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
-npm --prefix web test -- identity.spec.ts --project desktop --grep "Android OAuth continuation and shared browser guard provisioning" --reporter=list
+reporter=list
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=list,github; fi
+npm --prefix web test -- identity.spec.ts --project desktop \
+  --grep "Android OAuth continuation and shared browser guard provisioning" --reporter="$reporter"
 
 # Exercise the exact same unauthenticated authorization redirect with the
 # normal product filter and with a provider override in the isolated control.
