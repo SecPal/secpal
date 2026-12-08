@@ -57,6 +57,8 @@ podman run --rm -i --network secpal-recovery --user 70:70 \
 
 Verify readiness and the installation state using the restored database before relying on that backup. Remove the temporary recovery credential after verification.
 
+For an admitted guard logbook tenant, run the [guard custody and retention procedure](../docs/guard-logbook.md#scheduled-retention-and-reference-custody) with the independent backup custodian. Check the tenant's restored evidence against its independent reference before guard-specific readmission.
+
 ## Enable installation identity
 
 Provision the following separately for each installation before enabling its identity endpoints.

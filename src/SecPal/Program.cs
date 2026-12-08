@@ -203,7 +203,7 @@ else
 }
 
 app.MapIdentityEndpoints(identitySettings);
-app.MapTenantEndpoints(identitySettings);
+app.MapTenantEndpoints(identitySettings, androidWork);
 if (androidWork is not null)
 {
     app.MapWorkEndpointEnrollment();

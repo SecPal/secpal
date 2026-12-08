@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: NOASSERTION
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[Unit]
+Description=Check SecPal guard custody and retention
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

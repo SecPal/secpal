@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: NOASSERTION
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace SecPal.GuardLog;
+
+internal sealed record GuardLabel(string Original, string? De = null, string? En = null)
+{
+    internal bool IsValid(int limit) => Valid(Original, limit)
+        && (De is null || Valid(De, limit)) && (En is null || Valid(En, limit));
+
+    private static bool Valid(string? label, int limit) =>
+        label is { Length: > 0 } && label.Length <= limit && !string.IsNullOrWhiteSpace(label) && !label.Any(char.IsControl);
+}
+
+internal sealed record GuardChoice(string Key, GuardLabel Label);
+internal sealed record GuardField(string Key, GuardLabel Label, string Kind, bool Required, GuardChoice[] Choices);
+internal sealed record GuardForm(GuardLabel Label, GuardField[] Fields)
+{
+    internal bool IsValid() => Label?.IsValid(100) == true && Fields is { Length: <= 30 }
+        && Fields.All(field => field is not null && GuardInput.Key(field.Key) && field.Label?.IsValid(120) == true
+            && field.Choices is { Length: <= 30 }
+            && (field.Kind switch
+            {
+                "single" or "multiple" => field.Choices.Length > 0,
+                "short" or "long" or "ternary" or "number" or "date" or "time" => field.Choices.Length == 0,
+                _ => false
+            })
+            && field.Choices.All(choice => choice is not null && GuardInput.Key(choice.Key) && choice.Label?.IsValid(120) == true)
+            && field.Choices.Select(choice => choice.Key).Distinct(StringComparer.Ordinal).Count() == field.Choices.Length)
+        && Fields.Select(field => field.Key).Distinct(StringComparer.Ordinal).Count() == Fields.Length
+        && JsonSerializer.SerializeToUtf8Bytes(this, GuardInput.Json).Length <= 24576;
+
+    internal bool Accepts(JsonElement answers)
+    {
+        if (answers.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var fields = Fields.ToDictionary(field => field.Key, StringComparer.Ordinal);
+        foreach (var answer in answers.EnumerateObject())
+        {
+            if (!fields.Remove(answer.Name, out var field) || !GuardInput.Answer(field, answer.Value))
+            {
+                return false;
+            }
+        }
+
+        return fields.Values.All(field => !field.Required);
+    }
+}
+
+internal sealed record GuardBook(Guid Id, string Name, bool General, bool Archived);
+internal sealed record GuardBookInput(string? Name, bool Archived = false);
+internal sealed record GuardTemplate(Guid CategoryId, Guid? SiteId, Guid Version, bool Enabled, bool ConfidentialDefault, GuardForm Form);
+internal sealed record GuardTemplateInput(Guid? CategoryId, Guid? PreviousVersion, bool Enabled, bool ConfidentialDefault, GuardForm Form);
+internal sealed record GuardRoute(Guid MembershipId, string Name);
+internal sealed record GuardRouteInput(Guid Primary, Guid Alternate);
+internal sealed record GuardRouteChoice(string Route, Guid MembershipId, string Name);
+internal sealed record GuardRouteDirectory(GuardRouteChoice[] Routes, GuardRoute[] Candidates);
+internal sealed record GuardCatalog(GuardTemplate[] Templates);
+internal sealed record GuardSetup(long Permissions, long CompanyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates);
+internal sealed record GuardRecord(Guid RequestId, Guid BookId, Guid CategoryId, Guid TemplateVersion,
+    string OccurredAt, string? CapturedAt, GuardContent Content, bool? Confidential, string? Route, Guid? ExpectedRecipient,
+    bool OpenMatter, Guid? MatterId);
+internal sealed record GuardContent(string Title, string? Notes, JsonElement Answers)
+{
+    internal bool IsValid() => GuardInput.Text(Title, 160, required: true) && GuardInput.Text(Notes, 8000)
+        && Answers.ValueKind == JsonValueKind.Object
+        && JsonSerializer.SerializeToUtf8Bytes(this, GuardInput.Json).Length <= 40960;
+}
+
+internal sealed record GuardChange(Guid RequestId, Guid ExpectedVersion, string Kind, string? Reason, GuardContent? Content, string? OccurredAt);
+internal sealed record GuardReceipt(Guid EntryId, Guid Version);
+internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
+    bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
+internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator,
+    string OccurredAt, DateTime ReceivedAt, Guid Version, string Change, string Edition, bool Cancelled, bool Held, Guid? MatterId,
+    string? MatterState, GuardForm Form, GuardContent Content);
+internal sealed record GuardPage(GuardEntry[] Entries, string? Next);
+internal sealed record GuardHistoryItem(Guid Version, string Kind, Guid Actor, string ActorName, DateTime ReceivedAt,
+    string OccurredAt, string? CapturedAt, string? Reason, GuardContent? Content);
+internal sealed record GuardHistoryPage(GuardHistoryItem[] Changes, Guid? Next);
+internal sealed record GuardCheckpoint(string Position, string Root, string Predecessor, string Digest);
+internal sealed record GuardProof(string Format, string Algorithm, JsonElement Document, string Nonce, string[] Siblings, GuardCheckpoint Checkpoint);
+internal sealed record GuardRetentionRule(Guid? CategoryId, int Days);
+internal sealed record GuardRetentionRules(GuardRetentionRuleView[] Rules);
+internal sealed record GuardRetentionRuleView(Guid? SiteId, Guid? CategoryId, int Days);
+
+internal static partial class GuardInput
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    [GeneratedRegex(@"\A[a-z][a-z0-9_-]{0,39}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex StableKey();
+
+    [GeneratedRegex(@"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ZonedTimestamp();
+
+    [GeneratedRegex(@"\A-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,8})?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ExactNumber();
+
+    internal static bool Key(string? value) => value is not null && StableKey().IsMatch(value);
+
+    internal static bool Text(string? value, int limit, bool required = false) => value is null ? !required
+        : value.Length <= limit && (!required || !string.IsNullOrWhiteSpace(value)) && !value.Contains('\0');
+
+    internal static bool Timestamp(string? value, out DateTimeOffset timestamp)
+    {
+        timestamp = default;
+        return value is not null && ZonedTimestamp().IsMatch(value)
+            && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out timestamp)
+            && timestamp.Year is >= 1900 and <= 9998;
+    }
+
+    internal static bool FreshRequest(Guid id, DateTime now)
+    {
+        if (id.Version != 7)
+        {
+            return false;
+        }
+        Span<byte> data = stackalloc byte[16];
+        id.TryWriteBytes(data, bigEndian: true, out _);
+        if ((data[8] & 0xC0) != 0x80)
+        {
+            return false;
+        }
+        var issued = (long)(BinaryPrimitives.ReadUInt64BigEndian(data) >> 16);
+        var current = new DateTimeOffset(now).ToUnixTimeMilliseconds();
+        return issued >= current - (long)TimeSpan.FromHours(12).TotalMilliseconds
+            && issued <= current + (long)TimeSpan.FromMinutes(5).TotalMilliseconds;
+    }
+
+    internal static string Instant(DateTime stamp) => stamp.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+
+    internal static string WithOffset(DateTimeOffset stamp) =>
+        stamp.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffffzzz", CultureInfo.InvariantCulture);
+
+    internal static bool Answer(GuardField field, JsonElement value)
+    {
+        if (field.Kind == "multiple")
+        {
+            if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is 0 or > 30)
+            {
+                return false;
+            }
+
+            var keys = field.Choices.Select(choice => choice.Key).ToHashSet(StringComparer.Ordinal);
+            return value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String && keys.Remove(item.GetString()!));
+        }
+
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } text)
+        {
+            return false;
+        }
+
+        return field.Kind switch
+        {
+            "short" => Text(text, 160, required: true),
+            "long" => Text(text, 4000, required: true),
+            "ternary" => text is "yes" or "no" or "unknown",
+            "single" => field.Choices.Any(choice => choice.Key == text),
+            "number" => ExactNumber().IsMatch(text),
+            "date" => DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            "time" => TimeOnly.TryParseExact(text, ["HH:mm", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            _ => false
+        };
+    }
+}

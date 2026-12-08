@@ -47,10 +47,25 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
                 request.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             val status = request.responseCode
-            if (status !in 200..299) throw WorkRequestException(status)
+            if (status !in 200..299) {
+                val reason = if (status == 409 && method == "POST" && path.endsWith("/guard-log/entries") &&
+                    request.contentType?.substringBefore(';') == "application/json") {
+                    runCatching {
+                        request.errorStream?.use { stream ->
+                            val bytes = stream.readNBytes(257)
+                            if (bytes.size <= 256 &&
+                                JSONObject(bytes.toString(Charsets.UTF_8)).optString("reason") == "guard_retention")
+                                "guard_retention"
+                            else null
+                        }
+                    }.getOrNull()
+                } else null
+                throw WorkRequestException(status, reason)
+            }
             if (status == 204) return JSONObject()
-            val data = request.inputStream.use { it.readNBytes(262_145) }
-            if (data.size > 262_144) throw IOException("Work response exceeds the supported size")
+            val limit = if ("/guard-log/" in path) 2_097_152 else 262_144
+            val data = request.inputStream.use { it.readNBytes(limit + 1) }
+            if (data.size > limit) throw IOException("Work response exceeds the supported size")
             return JSONObject(data.toString(Charsets.UTF_8))
         } finally {
             request.disconnect()
@@ -64,7 +79,7 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
     }
 }
 
-internal class WorkRequestException(val status: Int) : IOException("Work request failed")
+internal class WorkRequestException(val status: Int, val reason: String? = null) : IOException("Work request failed")
 
 private class EndpointKeyManager(private val key: KeyStore.PrivateKeyEntry) : X509ExtendedKeyManager() {
     override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?) =

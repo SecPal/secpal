@@ -37,14 +37,18 @@ jobs:
           npm --prefix web ci --no-fund
           npm --prefix web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
-          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -o artifacts/android-work-server
+          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
-      - name: Check Android OAuth with Chromium and PostgreSQL
+      - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           cd web
           npx --no-install playwright install --with-deps chromium
           cd ..
           tests/android-work-oauth-smoke artifacts/android-work-server
+      - name: Check packaged mobile session lifecycle
+        run: |
+          npm --prefix web run build:work
+          npm --prefix web test -- work-mobile.spec.ts --project desktop --reporter=list,github
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-work-server

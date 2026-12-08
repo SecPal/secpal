@@ -45,6 +45,6 @@ internal sealed partial class TenantStore
             return false;
         }
         var work = await ReadAuthorityAsync(connection, session, tenant.Value, membership, cancellationToken);
-        return work.HardwareVerified && (work.Permissions & (int)TenantPermission.ManageMemberships) != 0;
+        return work.HardwareVerified && (work.Permissions & (long)TenantPermission.ManageMemberships) != 0;
     }
 }

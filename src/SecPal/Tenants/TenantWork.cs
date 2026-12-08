@@ -9,10 +9,11 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenant, Guid membershipId, Guid actor, DateTime now, DateOnly today, bool hardware,
     TenantGrant[] grants, CancellationToken cancellationToken)
 {
-    internal int Permissions { get; } = grants.Where(grant => grant.EstablishmentId is null && grant.SiteId is null && grant.IsActive(now))
-        .Aggregate(0, (mask, grant) => mask | grant.Permissions);
+    internal long Permissions { get; } = grants.Where(grant => grant.EstablishmentId is null && grant.SiteId is null && grant.IsActive(now))
+        .Aggregate(0L, (mask, grant) => mask | grant.Permissions);
 
     internal bool HardwareVerified => hardware;
+    internal Guid? WorkEndpoint { get; set; }
 
     private static IResult Changed() => Results.Conflict();
     private static IResult TargetUnavailable() => TenantStore.Denied("target");
@@ -22,12 +23,12 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         var next = grants.Select(grant => grant.ValidFrom > now ? grant.ValidFrom : grant.ValidUntil).Min();
         var scopeMasks = grants.Where(grant => grant.EstablishmentId.HasValue && grant.IsActive(now))
             .GroupBy(grant => grant.EstablishmentId!.Value)
-            .ToDictionary(group => group.Key, group => group.Aggregate(0, (mask, grant) => mask | grant.Permissions));
+            .ToDictionary(group => group.Key, group => group.Aggregate(0L, (mask, grant) => mask | grant.Permissions));
         var scopes = scopeMasks.Count == 0 ? [] : (await EstablishmentsAsync(scopeMasks.Keys.ToArray()))
             .Select(unit => new PersonnelScope(unit.Id, unit.Name, scopeMasks[unit.Id])).ToArray();
         var siteMasks = grants.Where(grant => grant.SiteId.HasValue && grant.IsActive(now))
             .GroupBy(grant => grant.SiteId!.Value)
-            .ToDictionary(group => group.Key, group => group.Aggregate(0, (mask, grant) => mask | grant.Permissions));
+            .ToDictionary(group => group.Key, group => group.Aggregate(0L, (mask, grant) => mask | grant.Permissions));
         var siteScopes = siteMasks.Count == 0 ? [] : (await SiteOptionsAsync(siteMasks.Keys.ToArray()))
             .Select(site => new PersonnelScope(site.Id, site.Name, siteMasks[site.Id])).ToArray();
         return Results.Ok(new EffectiveTenantPermission(Permissions, hardware, next, scopes, siteScopes));
@@ -104,7 +105,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                 WHERE a.tenant_id = $1 AND a.membership_id = $2 AND a.revoked_at IS NULL
                     AND (a.valid_until IS NULL OR a.valid_until > $3)
                 """, tenant, target, now, membership.Account);
-            var held = await TenantStore.ReadAsync(assignments, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
+            var held = await TenantStore.ReadAsync(assignments, row => new TenantGrant(row.GetInt64(0), row.GetDateTime(1),
                 row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
                 row.IsDBNull(4) ? null : row.GetGuid(4), true, row.IsDBNull(5) ? null : row.GetGuid(5)), cancellationToken);
             if (held.Any(grant => !MayDelegate(TenantPermission.ManageMemberships, grant.Permissions,
@@ -144,13 +145,13 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         await using var command = connection.Command("""
             SELECT id, name, permissions FROM secpal.tenant_role WHERE tenant_id = $1 ORDER BY name, id
             """, tenant);
-        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), row.GetInt32(2)),
+        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), row.GetInt64(2)),
             cancellationToken);
     }
 
     internal async Task<IResult> ListRolesAsync() => Results.Ok(await RolesAsync());
 
-    internal async Task<IResult> DefineRoleAsync(string name, int permissions)
+    internal async Task<IResult> DefineRoleAsync(string name, long permissions)
     {
         if (!MayDelegate(TenantPermission.ManageRoles, permissions, now, now))
         {
@@ -168,7 +169,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
     {
         await using var permission = connection.Command("SELECT permissions FROM secpal.tenant_role WHERE tenant_id = $1 AND id = $2",
             tenant, target);
-        if (await permission.ExecuteScalarAsync(cancellationToken) is not int mask)
+        if (await permission.ExecuteScalarAsync(cancellationToken) is not long mask)
         {
             return TargetUnavailable();
         }
@@ -189,7 +190,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
     {
         var roles = (await RolesAsync()).Where(role => MayDelegate(TenantPermission.ManageAssignments, role.Permissions, now, now))
             .ToArray();
-        var sites = roles.Any(role => (role.Permissions & ~(int)TenantPermission.SiteScoped) == 0)
+        var sites = roles.Any(role => (role.Permissions & ~(long)TenantPermission.SiteScoped) == 0)
             ? await ReadableSiteOptionsAsync() : [];
         await using var command = connection.Command("""
             SELECT a.id, a.membership_id, a.role_id, u.display_name, r.name, a.valid_from, a.valid_until,
@@ -211,7 +212,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         var rows = await TenantStore.ReadAsync(command, row => (Grant: new TenantAssignment(row.GetGuid(0), row.GetGuid(1),
             row.GetGuid(2), row.GetString(3), row.GetString(4), row.GetDateTime(5),
             row.IsDBNull(6) ? null : row.GetDateTime(6), row.GetString(7), row.IsDBNull(8) ? null : row.GetGuid(8),
-            row.IsDBNull(9) ? null : row.GetGuid(9), row.IsDBNull(10) ? null : row.GetGuid(10)), Mask: row.GetInt32(11)), cancellationToken);
+            row.IsDBNull(9) ? null : row.GetGuid(9), row.IsDBNull(10) ? null : row.GetGuid(10)), Mask: row.GetInt64(11)), cancellationToken);
         var assignments = rows.Where(row => row.Grant.SiteId is null || MayReviewSiteAssignment(row.Grant, row.Mask))
             .Select(row => row.Grant).ToArray();
         var historicalSites = assignments.Where(grant => grant.SiteId.HasValue).Select(grant => grant.SiteId!.Value).ToHashSet();
@@ -219,7 +220,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             assignments, await EstablishmentsAsync(null), sites.Where(site => site.Active || historicalSites.Contains(site.Id)).ToArray()));
     }
 
-    private bool MayReviewSiteAssignment(TenantAssignment grant, int permissions) =>
+    private bool MayReviewSiteAssignment(TenantAssignment grant, long permissions) =>
         grant.Status is "revoked" or "expired"
             ? MayDelegate(TenantPermission.ManageAssignments, permissions, now, now)
             : MayDelegate(TenantPermission.ManageAssignments, permissions,
@@ -243,7 +244,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         await using var role = connection.Command("""
             SELECT permissions FROM secpal.tenant_role WHERE tenant_id = $1 AND id = $2
             """, tenant, assignment.RoleId);
-        if (await role.ExecuteScalarAsync(cancellationToken) is not int permissions)
+        if (await role.ExecuteScalarAsync(cancellationToken) is not long permissions)
         {
             return TargetUnavailable();
         }
@@ -254,14 +255,14 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         }
 
         if (assignment.EstablishmentId is { } unit
-            && ((permissions & ~(int)TenantPermission.EstablishmentScoped) != 0
+            && ((permissions & ~(long)TenantPermission.EstablishmentScoped) != 0
                 || (await EstablishmentsAsync([unit])).Length != 1))
         {
             return TargetUnavailable();
         }
 
         if (assignment.SiteId is { } site
-            && ((permissions & ~(int)TenantPermission.SiteScoped) != 0 || !await CanChangeSiteAsync(site, TenantPermission.ReadSites)))
+            && ((permissions & ~(long)TenantPermission.SiteScoped) != 0 || !await CanChangeSiteAsync(site, TenantPermission.ReadSites)))
         {
             return TargetUnavailable();
         }
@@ -270,7 +271,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         if (assignment.EmploymentPeriodId is { } period)
         {
             if (!Has(TenantPermission.LinkPersonnel | TenantPermission.ReadEmployment)
-                || (permissions & ~(int)TenantPermission.EmploymentDependent) != 0)
+                || (permissions & ~(long)TenantPermission.EmploymentDependent) != 0)
             {
                 return TenantStore.Denied("delegation");
             }
@@ -326,13 +327,13 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
                 return TargetUnavailable();
             }
 
-            canDelegate = MayDelegate(TenantPermission.ManageAssignments, row.GetInt32(1), row.GetDateTime(2),
+            canDelegate = MayDelegate(TenantPermission.ManageAssignments, row.GetInt64(1), row.GetDateTime(2),
                 row.IsDBNull(3) ? null : row.GetDateTime(3));
             siteId = row.IsDBNull(4) ? null : row.GetGuid(4);
         }
 
         if (siteId is Guid site && (!canDelegate || await SiteAuthorityAsync(site) is not { } access ||
-            (access.Permissions & (int)TenantPermission.ReadSites) == 0))
+            (access.Permissions & (long)TenantPermission.ReadSites) == 0))
         {
             return TargetUnavailable();
         }
@@ -362,6 +363,6 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2), row.GetBoolean(3)) : null;
     }
 
-    private bool MayDelegate(TenantPermission required, int permissions, DateTime from, DateTime? until) =>
+    private bool MayDelegate(TenantPermission required, long permissions, DateTime from, DateTime? until) =>
         grants.Any(grant => grant.IsActive(now) && grant.Covers(required, permissions, from, until));
 }

@@ -6,13 +6,14 @@ using Fido2NetLib;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using SecPal.Identity;
+using SecPal.Work;
 using static SecPal.Identity.IdentityEndpoints;
 
 namespace SecPal.Tenants;
 
 internal static partial class TenantEndpoints
 {
-    internal static void MapTenantEndpoints(this WebApplication app, IdentitySettings? settings)
+    internal static void MapTenantEndpoints(this WebApplication app, IdentitySettings? settings, AndroidWorkPolicy? androidWork)
     {
         var personal = Configure(app.MapGroup("/api/identity/tenants"));
         personal.MapGet("", async (HttpContext http, [FromServices] TenantStore tenants) =>
@@ -62,11 +63,13 @@ internal static partial class TenantEndpoints
         }).Produces<TenantReference>(StatusCodes.Status201Created);
 
         var work = Configure(app.MapGroup("/api/work/tenants/{membershipId:guid}"));
-        work.AddEndpointFilter((invocation, next) => WorkClient.IsQualified(settings)
+        work.AddEndpointFilter((invocation, next) => WorkClient.IsQualified(settings, androidWork)
             ? next(invocation) : ValueTask.FromResult<object?>(TenantStore.Denied("work_endpoint")));
         var writes = ProtectWrites(work.MapGroup(""), settings);
         MapPersonnel(work, writes);
         MapOperations(work, writes);
+        MapGuardLog(work, writes, (http, store, membership, action) =>
+            Run(http, store, membership, null, false, action), describe: true);
         work.MapGet("/effective", (HttpContext http, [FromServices] TenantStore store, Guid membershipId) =>
             Run(http, store, membershipId, null, false, scope => scope.EffectiveAsync()))
             .Produces<EffectiveTenantPermission>();
@@ -95,7 +98,7 @@ internal static partial class TenantEndpoints
             Run(http, store, membershipId, TenantPermission.ManageRoles, true, scope => scope.ListRolesAsync()))
             .Produces<TenantRole[]>();
         writes.MapPost("/roles", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, DefineTenantRole request) =>
-            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (int)TenantPermission.Catalog
+            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (long)TenantPermission.Catalog
                 ? Run(http, store, membershipId, TenantPermission.ManageRoles, true,
                     scope => scope.DefineRoleAsync(name, request.Permissions))
                 : Task.FromResult(Results.BadRequest())).Produces(StatusCodes.Status204NoContent);

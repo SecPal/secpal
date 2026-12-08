@@ -47,11 +47,11 @@ pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal 
 wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql
-for authority in migration runtime backup fido_updater; do
+for authority in migration runtime backup fido_updater guard_retention; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
-  if [[ $authority == backup ]]; then
-    printf '%s\n' "$password" > "$scratch/backup-password"
+  if [[ $authority == backup || $authority == guard_retention ]]; then
+    printf '%s\n' "$password" > "$scratch/$authority-password"
   fi
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$authority" "$password" > "$scratch/$authority"
@@ -105,7 +105,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 19 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 20 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -244,6 +244,11 @@ if pg -c 'UPDATE secpal.site_establishment SET access_withdrawn_at = NULL, acces
   exit 1
 fi
 stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+source tests/guard-logbook-integration
+guard_check_after_work
+stop_app
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
@@ -272,9 +277,10 @@ PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
   --enable-row-security --no-unlogged-table-data > "$scratch/backup.dump"
 pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
 pg -c 'REVOKE ALL ON DATABASE secpal_recovery FROM PUBLIC'
-pg -c 'GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime, secpal_fido_updater, secpal_backup'
+pg -c 'GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime, secpal_fido_updater, secpal_backup, secpal_guard_retention'
 "$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
   --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
+guard_check_restore
 recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.identity_credential),
   (SELECT count(*) FROM secpal.installation_identity_authority),

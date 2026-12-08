@@ -142,6 +142,10 @@ internal static class WorkOAuth
                 http.Features.Set(new AndroidWorkSession(session, endpoint));
                 return await next(invocation);
             }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                return Results.Conflict();
+            }
             catch (NpgsqlException)
             {
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
@@ -163,10 +167,12 @@ internal static class WorkOAuth
                 ? Results.NoContent() : TenantStore.Denied("work_endpoint");
         }).ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites", (HttpContext http, TenantStore tenants, Guid membership, int? offset) =>
-            offset is < 0 or > 10000 ? Task.FromResult(Results.BadRequest()) : ReadSitesAsync(http, tenants, membership,
+            offset is < 0 or > 10000 ? Task.FromResult(Results.BadRequest()) : RunWorkAsync(http, tenants, membership,
                 work => work.SitesAsync("", null, null, "active", offset ?? 0))).Produces<SiteDirectory>().ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites/{site:guid}", (HttpContext http, TenantStore tenants, Guid membership, Guid site) =>
-            ReadSitesAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
+            RunWorkAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
+        var guard = api.MapGroup("/tenants/{membershipId:guid}");
+        TenantEndpoints.MapGuardLog(guard, guard, RunWorkAsync, describe: false);
         api.MapPost("/logout", async (HttpContext http, SessionStore sessions, CancellationToken token) =>
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
@@ -175,7 +181,7 @@ internal static class WorkOAuth
         }).ExcludeFromDescription();
     }
 
-    private static Task<IResult> ReadSitesAsync(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> read)
+    private static Task<IResult> RunWorkAsync(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> read)
     {
         var current = http.Features.Get<AndroidWorkSession>()!;
         return tenants.WorkAsync(current.Session, membership, null, false, read, http.RequestAborted, current.Endpoint.Id);

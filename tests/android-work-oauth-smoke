@@ -36,7 +36,7 @@ export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/migration"
 export SECPAL_ANDROID_WORK_ENABLED=1 SECPAL_ANDROID_WORK_VERIFIER=/bin/false
 export SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
 export SECPAL_ANDROID_WORK_PROFILE=samsung-xcover7-tee
-export SECPAL_ANDROID_WORK_APP_VERSION=2026120702 SECPAL_ANDROID_WORK_MIN_OS_VERSION=170000
+export SECPAL_ANDROID_WORK_APP_VERSION=2026120803 SECPAL_ANDROID_WORK_MIN_OS_VERSION=170000
 export SECPAL_ANDROID_WORK_MIN_PATCH_MONTH=202611
 export SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH=20261105 SECPAL_ANDROID_WORK_MIN_BOOT_PATCH=20261105
 export SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE="$scratch/oauth.pfx"
@@ -154,7 +154,10 @@ dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
-npm --prefix web test -- identity.spec.ts --project desktop --grep "Android OAuth continuation" --reporter=list
+reporter=list
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=list,github; fi
+npm --prefix web test -- identity.spec.ts --project desktop \
+  --grep "Android OAuth continuation and shared browser guard provisioning" --reporter="$reporter"
 
 # Exercise the exact same unauthenticated authorization redirect with the
 # normal product filter and with a provider override in the isolated control.

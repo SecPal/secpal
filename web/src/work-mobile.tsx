@@ -22,11 +22,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 import { i18n, translations } from "./i18n";
+import { GuardLogbook } from "./guard-logbook";
+import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
 import { theme } from "./theme";
 
 const messages = {
@@ -88,22 +90,46 @@ type Tenant = {
   approval: "pending" | "approved" | "suspended" | "revoked";
 };
 type Endpoint = { id: string; fingerprint: string };
-type LocalEndpoint = Partial<Endpoint> & { signedIn?: boolean };
+type LocalEndpoint = Partial<Endpoint> & {
+  signedIn?: boolean;
+  sessionId?: string;
+};
+type Session = { sessionId: string };
 const native = registerPlugin<{
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
   signIn(): Promise<void>;
-  signOut(): Promise<void>;
-  status(): Promise<Endpoint & { tenants: Tenant[] }>;
-  selectTenant(input: { membershipId: string }): Promise<void>;
-  sites(input: {
-    membershipId: string;
-    offset: number;
-  }): Promise<components["schemas"]["SiteDirectory"]>;
-  site(input: {
-    membershipId: string;
-    siteId: string;
-  }): Promise<components["schemas"]["SiteDetails"]>;
+  signOut(input: Session): Promise<void>;
+  status(input: Session): Promise<Endpoint & { tenants: Tenant[] }>;
+  selectTenant(input: Session & { membershipId: string }): Promise<void>;
+  sites(
+    input: Session & {
+      membershipId: string;
+      offset: number;
+    },
+  ): Promise<components["schemas"]["SiteDirectory"]>;
+  guard<T>(
+    input: Session & {
+      membershipId: string;
+      siteId: string;
+      operation: string;
+      body?: unknown;
+    },
+  ): Promise<T>;
+  exportGuardEvidence(
+    input: Session & {
+      membershipId: string;
+      siteId: string;
+      entryId: string;
+      version: string;
+    },
+  ): Promise<void>;
+  site(
+    input: Session & {
+      membershipId: string;
+      siteId: string;
+    },
+  ): Promise<components["schemas"]["SiteDetails"]>;
 }>("WorkEndpoint");
 
 const queryClient = new QueryClient({
@@ -113,60 +139,45 @@ const queryClient = new QueryClient({
 function MobileWork() {
   const { t } = useTranslation();
   const query = useQueryClient();
-  const [membershipId, setMembership] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [siteId, setSite] = useState("");
+  const [retired, setRetired] = useState<string>();
   const local = useQuery({
     queryKey: ["endpoint"],
-    queryFn: native.localStatus,
+    queryFn: async ({ signal }) => {
+      const current = await native.localStatus();
+      signal.throwIfAborted();
+      return current;
+    },
+    refetchInterval: 5000,
   });
-  const status = useQuery({
-    queryKey: ["status"],
-    queryFn: native.status,
-    refetchInterval: 15000,
-    enabled: local.data?.signedIn === true,
-  });
-  const approved =
-    status.data?.tenants.filter((tenant) => tenant.approval === "approved") ??
-    [];
-  const selected = approved.some(
-    (tenant) => tenant.membershipId === membershipId,
-  );
-  const sites = useQuery({
-    queryKey: ["sites", membershipId, offset],
-    queryFn: () => native.sites({ membershipId, offset }),
-    enabled: selected,
-  });
-  const site = useQuery({
-    queryKey: ["site", membershipId, siteId],
-    queryFn: () => native.site({ membershipId, siteId }),
-    enabled: selected && !!siteId,
-  });
-  const clearSites = () => {
-    setMembership("");
-    setSite("");
-    setOffset(0);
-    query.removeQueries({ queryKey: ["sites"] });
-    query.removeQueries({ queryKey: ["site"] });
+  const refresh = () => query.invalidateQueries({ queryKey: ["endpoint"] });
+  const retire = (sessionId: string) => {
+    if (
+      query.getQueryData<LocalEndpoint>(["endpoint"])?.sessionId === sessionId
+    ) {
+      setRetired(sessionId);
+      void refresh();
+    }
   };
   const action = useMutation({
     mutationFn: async (run: () => Promise<unknown>) => run(),
-    onSettled: async () => {
-      await query.invalidateQueries({ queryKey: ["endpoint"] });
-    },
+    onSettled: refresh,
   });
-  const error =
-    action.error ?? status.error ?? sites.error ?? site.error ?? local.error;
-  const code = error && "code" in error ? error.code : null;
-  const serverAvailable = !status.isError && !sites.isError && !site.isError;
 
   if (!Capacitor.isNativePlatform())
     return <Alert>{t("workAndroidOnly")}</Alert>;
 
+  const sessionId = local.data?.signedIn ? local.data.sessionId : undefined;
+  const session = sessionId && sessionId !== retired ? sessionId : undefined;
+  const error = action.error ?? local.error;
   return (
     <Stack>
       <Title order={1}>{t("workTitle")}</Title>
       {local.isPending && <Loader aria-label={t("loading")} />}
+      {error && (
+        <Alert color="red" role="alert">
+          {t("workFailed")}
+        </Alert>
+      )}
       {local.data && !local.data.id && (
         <>
           <Text>{t("workEnrolling")}</Text>
@@ -178,50 +189,140 @@ function MobileWork() {
           </Button>
         </>
       )}
-      {local.data?.id && (
-        <>
-          {!selected && (
-            <>
-              <Text>{t("workApproval")}</Text>
-              <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-                {local.data.id}
-                <br />
-                {local.data.fingerprint}
-              </Text>
-            </>
-          )}
-          {local.data.signedIn ? (
-            <Group>
-              <Button
-                variant="default"
-                onClick={() => {
-                  clearSites();
-                  void status.refetch();
-                }}
-              >
-                {t("workRefresh")}
-              </Button>
-              <Button
-                variant="default"
-                onClick={() => {
-                  clearSites();
-                  query.removeQueries({ queryKey: ["status"] });
-                  action.mutate(native.signOut);
-                }}
-              >
-                {t("signOut")}
-              </Button>
-            </Group>
-          ) : (
+      {local.data?.id &&
+        (session ? (
+          <MobileSession
+            key={session}
+            endpoint={local.data}
+            sessionId={session}
+            onExpired={() => retire(session)}
+            onLogout={() => {
+              setRetired(session);
+              action.mutate(() => native.signOut({ sessionId: session }));
+            }}
+          />
+        ) : (
+          <>
+            {retired && <Text>{t("workSignInAgain")}</Text>}
             <Button
               loading={action.isPending}
               onClick={() => action.mutate(native.signIn)}
             >
               {t("signIn")}
             </Button>
-          )}
+          </>
+        ))}
+    </Stack>
+  );
+}
+
+function MobileSession({
+  endpoint,
+  sessionId,
+  onExpired,
+  onLogout,
+}: {
+  endpoint: LocalEndpoint;
+  sessionId: string;
+  onExpired: () => void;
+  onLogout: () => void;
+}) {
+  const { t } = useTranslation();
+  const query = useQueryClient();
+  const [membershipId, setMembership] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [siteId, setSite] = useState("");
+  async function run<T>(operation: () => Promise<T>) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "401"
+      )
+        onExpired();
+      throw error;
+    }
+  }
+  const status = useQuery({
+    queryKey: ["status", sessionId],
+    queryFn: () => run(() => native.status({ sessionId })),
+    refetchInterval: 15000,
+  });
+  const approved =
+    status.data?.tenants.filter((tenant) => tenant.approval === "approved") ??
+    [];
+  const selected = approved.some(
+    (tenant) => tenant.membershipId === membershipId,
+  );
+  useEffect(() => {
+    if (status.isSuccess && !selected) {
+      setMembership("");
+      setSite("");
+      setOffset(0);
+    }
+  }, [status.isSuccess, selected]);
+  const sites = useQuery({
+    queryKey: ["sites", sessionId, membershipId, offset],
+    queryFn: () => run(() => native.sites({ sessionId, membershipId, offset })),
+    enabled: selected && status.isSuccess,
+  });
+  const site = useQuery({
+    queryKey: ["site", sessionId, membershipId, siteId],
+    queryFn: () => run(() => native.site({ sessionId, membershipId, siteId })),
+    refetchInterval: 15000,
+    enabled: selected && status.isSuccess && !!siteId,
+  });
+  const guardRequest: GuardRequest = (operation, body) =>
+    run(() =>
+      native.guard({ sessionId, membershipId, siteId, operation, body }),
+    );
+  const clearSites = () => {
+    setMembership("");
+    setSite("");
+    setOffset(0);
+    query.removeQueries({ queryKey: ["sites", sessionId] });
+    query.removeQueries({ queryKey: ["site", sessionId] });
+    query.removeQueries({
+      queryKey: ["guard", `${sessionId}/${membershipId}/${siteId}`],
+    });
+  };
+  const selection = useMutation({
+    mutationFn: (next: string) =>
+      run(() => native.selectTenant({ sessionId, membershipId: next })),
+  });
+  const error = selection.error ?? status.error ?? sites.error ?? site.error;
+  const code = error && "code" in error ? error.code : null;
+  const serverAvailable = !status.isError && !sites.isError && !site.isError;
+
+  return (
+    <>
+      {!selected && (
+        <>
+          <Text>{t("workApproval")}</Text>
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+            {endpoint.id}
+            <br />
+            {endpoint.fingerprint}
+          </Text>
         </>
       )}
+      <Group>
+        <Button
+          variant="default"
+          disabled={selection.isPending}
+          onClick={() => {
+            void status.refetch();
+          }}
+        >
+          {t("workRefresh")}
+        </Button>
+        <Button variant="default" onClick={onLogout}>
+          {t("signOut")}
+        </Button>
+      </Group>
       {error && (
         <Alert color="red" role="alert">
           {t(
@@ -233,7 +334,7 @@ function MobileWork() {
           )}
         </Alert>
       )}
-      {local.data?.signedIn && status.data && serverAvailable && (
+      {status.isSuccess && (
         <>
           {!!approved.length && (
             <NativeSelect
@@ -250,12 +351,11 @@ function MobileWork() {
                 const next = event.currentTarget.value;
                 clearSites();
                 if (next)
-                  action.mutate(async () => {
-                    await native.selectTenant({ membershipId: next });
-                    setMembership(next);
+                  selection.mutate(next, {
+                    onSuccess: () => setMembership(next),
                   });
               }}
-              disabled={action.isPending}
+              disabled={selection.isPending}
             />
           )}
           {status.data.tenants
@@ -314,9 +414,31 @@ function MobileWork() {
               )}
             </>
           )}
+          {site.data &&
+            guardHasAny(site.data.permissions) &&
+            !guardDenied(status.error) &&
+            !guardDenied(site.error) && (
+              <GuardLogbook
+                key={`${sessionId}/${membershipId}/${siteId}`}
+                scope={`${sessionId}/${membershipId}/${siteId}`}
+                authorityAvailable={serverAvailable}
+                request={guardRequest}
+                exportProof={(entryId, version) =>
+                  run(() =>
+                    native.exportGuardEvidence({
+                      sessionId,
+                      membershipId,
+                      siteId,
+                      entryId,
+                      version,
+                    }),
+                  )
+                }
+              />
+            )}
         </>
       )}
-    </Stack>
+    </>
   );
 }
 

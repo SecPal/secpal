@@ -109,7 +109,8 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         }
 
         var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken);
-        if (permission is { } required && (authority.Permissions & (int)required) == 0)
+        authority.WorkEndpoint = endpoint;
+        if (permission is { } required && (authority.Permissions & (long)required) == 0)
         {
             return Denied("permission");
         }
@@ -186,7 +187,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
                 AND (a.site_id IS NULL OR EXISTS (SELECT 1 FROM secpal.customer_site s
                     WHERE (s.tenant_id, s.id) = (a.tenant_id, a.site_id) AND s.deactivated_at IS NULL))
             """, tenant, membership, session.AccountId, now, today);
-        var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt32(0), row.GetDateTime(1),
+        var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt64(0), row.GetDateTime(1),
             row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
             row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5), row.IsDBNull(6) ? null : row.GetGuid(6)), cancellationToken);
         return new TenantWork(connection, tenant, membership, session.AccountId, now, today, hardware, grants, cancellationToken);
