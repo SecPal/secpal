@@ -4867,7 +4867,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
   ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
-      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120802,
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120803,
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
       170000, 202611, 20261105, 20261105, ARRAY[${serials}],
       now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)

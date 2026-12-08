@@ -45,6 +45,10 @@ jobs:
           npx --no-install playwright install --with-deps chromium
           cd ..
           tests/android-work-oauth-smoke artifacts/android-work-server
+      - name: Check packaged mobile session lifecycle
+        run: |
+          npm --prefix web run build:work
+          npm --prefix web test -- work-mobile.spec.ts --project desktop --reporter=list,github
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-work-server
