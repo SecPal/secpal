@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -26,6 +27,9 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
+
+internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
+    ActivityResultContracts.CreateDocument("application/json")
 
 internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
     fun isCurrent(current: WorkAccess?, generation: Long) =
@@ -232,7 +236,7 @@ class WorkPlugin : Plugin() {
     private var pickerOpen = false
     private val guardDocument = lazy {
         activity.activityResultRegistry.register(
-            "secpal-guard-${UUID.randomUUID()}", ActivityResultContracts.CreateDocument("application/json"),
+            "secpal-guard-${UUID.randomUUID()}", guardDocumentContract(),
             ::finishGuardExport,
         )
     }

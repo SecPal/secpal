@@ -55,7 +55,7 @@ class GuardExportAuthorizationTest {
         val results = LinkedBlockingQueue<Int>()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                val create = ActivityResultContracts.CreateDocument("application/json")
+                val create = guardDocumentContract()
                 val launcher = activity.activityResultRegistry.register(
                     "test-guard-document", ActivityResultContracts.StartActivityForResult(),
                 ) { results.add(it.resultCode) }
