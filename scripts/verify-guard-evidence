@@ -183,6 +183,7 @@ def authenticate(key, domain, value):
 
 
 def identify_streams(rows, state, key):
+    rows = rows["evidence"] if isinstance(rows, dict) else rows
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
         for entry, history in verified_streams(rows, state["tenant"]).items()
@@ -195,19 +196,118 @@ def validate_state(state, key):
     for handle, head in state["heads"].items():
         digest(handle)
         digest(head)
+    if (state.get("authority") is None) != (state.get("policies") is None):
+        raise ValueError("Incomplete retention authority binding")
+    if state.get("authority") is not None:
+        authority(state["authority"])
+        if policies(state["policies"]) != state["policies"]:
+            raise ValueError("Non-canonical retention policy binding")
     for receipt in [*state["retired"], *([state["pending"]] if state["pending"] else [])]:
         payload = receipt["payload"]
         mac = authenticate(key, b"SecPal guard deletion v1\0", payload)
         if payload["tenant"] != state["tenant"] or not hmac.compare_digest(mac, receipt["mac"]):
             raise ValueError("Invalid deletion receipt")
+        authority(payload.get("authority"))
+    if state["pending"] and state["pending"]["payload"]["authority"] != state.get("authority"):
+        raise ValueError("Pending deletion belongs to another database authority")
 
 
-def transition(state, streams, *, transaction_status=None):
+def policies(value):
+    if not isinstance(value, list):
+        raise ValueError("Invalid retention policy snapshot")
+    result = []
+    keys = set()
+    for row in value:
+        if not isinstance(row, list) or len(row) != 3 or not isinstance(row[2], int) or not 1 <= row[2] <= 36525:
+            raise ValueError("Invalid retention policy row")
+        site, category, days = row
+        for item in (site, category):
+            if item is not None and str(uuid.UUID(item)) != item:
+                raise ValueError("Invalid retention policy scope")
+        if (site, category) in keys:
+            raise ValueError("Duplicate retention policy scope")
+        keys.add((site, category))
+        result.append([site, category, days])
+    return sorted(result, key=lambda row: (row[0] is not None, row[0] or "", row[1] is not None, row[1] or ""))
+
+
+def authority(value):
+    if not isinstance(value, dict) or set(value) != {"authority", "installation", "origin", "database", "databaseOid"}:
+        raise ValueError("Database is not an admitted guard authority")
+    for name in ("authority", "installation"):
+        if str(uuid.UUID(value[name])) != value[name]:
+            raise ValueError("Malformed guard authority")
+    if not all(isinstance(value[name], str) and value[name] for name in ("origin", "database")):
+        raise ValueError("Malformed guard authority")
+    position(value["databaseOid"])
+    return value
+
+
+def effective_days(approved, site, category):
+    values = {(row[0], row[1]): row[2] for row in approved}
+    if (site, category) in values:
+        return values[site, category]
+    scoped = [values[key] for key in ((site, None), (None, category)) if key in values]
+    if len(scoped) == 2 and scoped[0] != scoped[1]:
+        return None
+    return scoped[0] if scoped else values.get((None, None))
+
+
+def parse_instant(value):
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError("Malformed retention instant")
+    return datetime.datetime.fromisoformat(value[:-1] + "+00:00")
+
+
+def eligible_targets(snapshot, tenant, approved, decided, batch):
+    rows = snapshot["evidence"]
+    verified_streams(rows, tenant)
+    facts = {}
+    for row in rows:
+        entry = row["entry"]
+        document = row["document"]
+        fact = facts.setdefault(entry, {
+            "entry": entry, "site": document[2], "category": document[15], "matter": document[18],
+            "recipient": document[17], "received": row["received"], "held": False,
+            "checkpoint": row["digest"],
+        })
+        fact["received"] = row["received"]
+        fact["checkpoint"] = row["digest"]
+        if row["kind"] in ("held", "released"):
+            fact["held"] = row["kind"] == "held"
+    for fact in facts.values():
+        if fact["matter"] is not None:
+            root = facts.get(fact["matter"])
+            if root is None or root["matter"] != root["entry"] or root["site"] != fact["site"] \
+                    or root["recipient"] != fact["recipient"]:
+                raise ValueError("Evidence contains an invalid matter cohort")
+        fact["cohort"] = fact["matter"] or fact["entry"]
+        fact["days"] = effective_days(approved, fact["site"], fact["category"])
+    cohorts = {}
+    for fact in facts.values():
+        cohorts.setdefault(fact["cohort"], []).append(fact)
+    eligible = []
+    for cohort, members in cohorts.items():
+        if all(not item["held"] and item["days"] is not None
+               and parse_instant(item["received"]) + datetime.timedelta(days=item["days"]) <= decided
+               for item in members):
+            eligible.append(cohort)
+    selected = set(sorted(eligible, key=lambda item: uuid.UUID(item).int)[:batch])
+    return sorted([{
+        "entry": item["entry"], "cohort": item["cohort"], "site": item["site"],
+        "category": item["category"], "received": item["received"], "days": item["days"],
+        "checkpoint": item["checkpoint"],
+    } for item in facts.values() if item["cohort"] in selected], key=lambda item: uuid.UUID(item["entry"]).int)
+
+
+def transition(state, streams, *, transaction_status=None, live_authority=None):
     """Prove every trusted head in its own validated prefix, or reconcile the pending batch."""
     pending = state["pending"]
     removed = {}
     if pending:
         payload = pending["payload"]
+        if live_authority != payload["authority"]:
+            raise ValueError("Pending deletion belongs to another database authority")
         if payload["reference"] != sha(json_bytes(state["heads"])).hex():
             raise ValueError("Deletion receipt does not match the current reference")
         targets = payload["heads"]
@@ -268,12 +368,14 @@ def save(directory, state):
     replace_state(directory / "reference.json", json_bytes(state) + b"\n")
 
 
-def prepare_deletion(state, key, heads, xid):
+def prepare_deletion(state, key, targets, xid):
     handles = {head: handle for handle, head in state["heads"].items()}
+    heads = [target["checkpoint"] for target in targets]
     if not isinstance(heads, list) or not heads or len(set(heads)) != len(heads) or not set(heads) <= handles.keys():
         raise ValueError("Deletion returned checkpoints outside the independently confirmed reference")
     payload = {
         "tenant": state["tenant"],
+        "authority": state["authority"],
         "xid": str(position(xid)),
         "prepared": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "reference": sha(json_bytes(state["heads"])).hex(),
@@ -294,26 +396,74 @@ def live_snapshot(service, tenant):
     return json.loads(result.stdout, object_pairs_hook=unique_pairs)
 
 
+def checked_snapshot(state, key, backup):
+    tenant = state["tenant"]
+    snapshot = live_snapshot(backup, tenant)
+    live_authority = authority(snapshot.get("authority"))
+    if state.get("authority") != live_authority:
+        raise ValueError("Database authority differs from the independently approved primary")
+    if policies(snapshot.get("policies")) != state.get("policies"):
+        raise ValueError("Retention policy differs from its independent approval")
+    return snapshot, live_authority
+
+
 def live_transition(state, key, backup):
     tenant = state["tenant"]
-    streams = identify_streams(live_snapshot(backup, tenant), state, key)
+    snapshot, live_authority = checked_snapshot(state, key, backup)
+    streams = identify_streams(snapshot, state, key)
     status = None
     if state["pending"]:
         xid = position(state["pending"]["payload"]["xid"])
+        query = f"""BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended('secpal.tenant:' || encode(uuid_send(:'guard_tenant'::uuid), 'hex'), 0))
+\\g /dev/null
+SELECT jsonb_build_array(secpal.guard_custody_authority(:'guard_tenant'::uuid), pg_xact_status('{xid}'::xid8));
+COMMIT;
+"""
         result = subprocess.run(
-            [*psql(backup, tenant), "-c", f"SELECT pg_xact_status('{xid}'::xid8)"],
+            psql(backup, tenant), input=query,
             capture_output=True, check=True, timeout=30, text=True,
         )
-        status = result.stdout.strip()
-    return transition(state, streams, transaction_status=status)
+        transaction_authority, status = json.loads(result.stdout, object_pairs_hook=unique_pairs)
+        if authority(transaction_authority) != live_authority:
+            raise ValueError("Transaction evidence belongs to another database authority")
+    return transition(state, streams, transaction_status=status, live_authority=live_authority), snapshot
+
+
+def authorize_retention(directory, state, key, backup, recovery):
+    snapshot = live_snapshot(backup, state["tenant"])
+    live_authority = authority(snapshot.get("authority"))
+    approved = policies(snapshot.get("policies"))
+    streams = identify_streams(snapshot, state, key)
+    if state["pending"]:
+        raise ValueError("Pending deletion must be reconciled on its originating primary")
+    if state.get("authority") is None:
+        if recovery:
+            raise ValueError("Initial authority binding is not a recovery")
+        state = transition(state, streams)
+    elif state["authority"] == live_authority:
+        if recovery:
+            raise ValueError("Recovery authority is unchanged")
+        state = transition(state, streams)
+    elif not recovery:
+        raise ValueError("A different database authority requires controlled recovery reconciliation")
+    elif {handle: history[-1] for handle, history in streams.items()} != state["heads"] \
+            or state.get("policies") != approved:
+        raise ValueError("Recovery candidate differs from the independent evidence or policy reference")
+    state["authority"] = live_authority
+    state["policies"] = approved
+    save(directory, state)
+    print("Retention policy and database authority approved.")
 
 
 def maintain(directory, state, key, backup, retention, batch):
     if not 1 <= batch <= 1000 or backup == retention:
         raise ValueError("Distinct libpq services and a batch of 1–1000 are required")
     tenant = state["tenant"]
-    state = live_transition(state, key, backup)
-    save(directory, state)
+    had_pending = state["pending"] is not None
+    state, snapshot = live_transition(state, key, backup)
+    if had_pending:
+        save(directory, state)
 
     # Deletion is uncommitted until the independent prepare record is durable.
     # Closing stdin on any failure rolls back the database transaction.
@@ -323,13 +473,22 @@ def maintain(directory, state, key, backup, retention, batch):
             db.stdin.write(f"""BEGIN;
 SET LOCAL statement_timeout = '60s';
 SET LOCAL idle_in_transaction_session_timeout = '90s';
-SELECT jsonb_build_array(pg_current_xact_id()::text, coalesce(jsonb_agg(encode(last_checkpoint, 'hex')), '[]'::jsonb))
-FROM secpal.guard_purge(:'guard_tenant'::uuid, {batch});
+SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_tenant'::uuid, {batch}));
 """)
             db.stdin.flush()
-            xid, heads = json.loads(db.stdout.readline())
-            if heads:
-                state = prepare_deletion(state, key, heads, xid)
+            xid, plan = json.loads(db.stdout.readline(), object_pairs_hook=unique_pairs)
+            plan_authority = authority(plan.get("authority"))
+            decided = parse_instant(plan.get("decided"))
+            if plan_authority != state["authority"] or policies(plan.get("policies")) != state["policies"]:
+                raise ValueError("Retention connection differs from the approved database or policy authority")
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if abs((decided - now).total_seconds()) > 300:
+                raise ValueError("Retention decision time is outside the independent clock bound")
+            targets = plan.get("targets")
+            if not isinstance(targets, list) or targets != eligible_targets(snapshot, tenant, state["policies"], decided, batch):
+                raise ValueError("Database deletion plan differs from independently verified eligibility")
+            if targets:
+                state = prepare_deletion(state, key, targets, xid)
                 save(directory, state)
             db.stdin.write("COMMIT;\n\\echo committed\n")
             db.stdin.flush()
@@ -340,7 +499,7 @@ FROM secpal.guard_purge(:'guard_tenant'::uuid, {batch});
         if db.wait(timeout=90):
             raise ValueError("Retention transaction failed")
 
-    state = live_transition(state, key, backup)
+    state, _ = live_transition(state, key, backup)
     save(directory, state)
     print("Guard custody and retention completed.")
 
@@ -363,6 +522,10 @@ def main():
     run.add_argument("backup_service")
     run.add_argument("retention_service")
     run.add_argument("--batch", type=int, default=100)
+    authorize = modes.add_parser("authorize-retention")
+    authorize.add_argument("custody", type=Path)
+    authorize.add_argument("backup_service")
+    authorize.add_argument("--recovery", action="store_true")
     prune = modes.add_parser("prune-receipts")
     prune.add_argument("custody", type=Path)
     prune.add_argument("before", type=datetime.date.fromisoformat, help="Confirmed expiry horizon of potentially affected backups")
@@ -381,7 +544,7 @@ def main():
                 if reference.exists() or key_path.exists():
                     raise ValueError("Custody has already been initialized")
                 state = {"format": "secpal-guard-custody-v1", "tenant": str(args.tenant),
-                         "heads": {}, "pending": None, "retired": []}
+                         "heads": {}, "pending": None, "retired": [], "authority": None, "policies": None}
                 key = os.urandom(32)
                 result = transition(state, identify_streams(read(args.evidence), state, key))
                 if args.adopt and sorted(result["heads"].values()) != read(args.adopt):
@@ -398,6 +561,8 @@ def main():
             validate_state(state, key)
             if args.mode == "maintain":
                 maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch)
+            elif args.mode == "authorize-retention":
+                authorize_retention(args.custody, state, key, args.backup_service, args.recovery)
             elif args.mode == "prune-receipts":
                 if state["pending"] or args.before > datetime.datetime.now(datetime.timezone.utc).date():
                     raise ValueError("Cannot retire receipts during reconciliation or before the horizon")

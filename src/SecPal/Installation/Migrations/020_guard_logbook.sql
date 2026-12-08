@@ -8,7 +8,8 @@ ALTER TABLE secpal.tenant_role DROP CONSTRAINT tenant_role_permissions_check,
 -- A dump or crash must not reactivate this tenant's guard log. A separately
 -- authorized operator reconciles evidence and authorities before admission.
 CREATE UNLOGGED TABLE secpal.guard_logbook_admission (
-    tenant_id uuid PRIMARY KEY REFERENCES secpal.tenant(id)
+    tenant_id uuid PRIMARY KEY REFERENCES secpal.tenant(id),
+    authority uuid NOT NULL DEFAULT gen_random_uuid()
 );
 ALTER TABLE secpal.guard_logbook_admission ENABLE ROW LEVEL SECURITY;
 ALTER TABLE secpal.guard_logbook_admission FORCE ROW LEVEL SECURITY;
@@ -17,6 +18,20 @@ REVOKE ALL ON secpal.guard_logbook_admission FROM PUBLIC, secpal_runtime, secpal
 -- pg_dump locks selected tables even with --no-unlogged-table-data. The
 -- backup role can lock this table but has no RLS policy that exposes rows.
 GRANT SELECT ON secpal.guard_logbook_admission TO secpal_backup;
+
+CREATE FUNCTION secpal.guard_custody_authority(organization uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT jsonb_build_object('authority', a.authority, 'installation', t.installation_id,
+        'origin', live.origin, 'database', current_database(), 'databaseOid', database.oid::text)
+    FROM secpal.guard_logbook_admission a
+    JOIN secpal.tenant t ON t.id = a.tenant_id
+    JOIN secpal.tenant_continuity continuity ON continuity.tenant_id = t.id
+    JOIN secpal.live_installation_identity live ON live.id = t.installation_id
+    JOIN pg_catalog.pg_database database ON database.datname = current_database()
+    WHERE a.tenant_id = organization AND NOT pg_is_in_recovery();
+$$;
+REVOKE ALL ON FUNCTION secpal.guard_custody_authority(uuid) FROM PUBLIC, secpal_runtime;
+GRANT EXECUTE ON FUNCTION secpal.guard_custody_authority(uuid) TO secpal_backup;
 
 CREATE FUNCTION secpal.guard_tenant()
 RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -268,38 +283,118 @@ RETURNS integer LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WHERE tenant_id = organization AND (site_id IS NULL OR site_id = site) AND (category_id IS NULL OR category_id = category);
 $$;
 
+CREATE FUNCTION secpal.guard_projection_inconsistent(organization uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT FROM secpal.guard_entry e
+        LEFT JOIN LATERAL (
+            SELECT * FROM secpal.guard_evidence v
+            WHERE (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+            ORDER BY v.position DESC LIMIT 1
+        ) head ON true
+        LEFT JOIN LATERAL (
+            SELECT * FROM secpal.guard_evidence v
+            WHERE (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                AND v.kind IN ('recorded', 'supplemented', 'corrected')
+            ORDER BY v.position DESC LIMIT 1
+        ) current_content ON true
+        LEFT JOIN LATERAL (
+            SELECT v.kind FROM secpal.guard_evidence v
+            WHERE (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                AND v.kind IN ('held', 'released') ORDER BY v.position DESC LIMIT 1
+        ) hold ON true
+        LEFT JOIN secpal.guard_evidence first ON
+            (first.tenant_id, first.site_id, first.entry_id, first.position) = (e.tenant_id, e.site_id, e.id, 1)
+        LEFT JOIN secpal.guard_entry matter ON
+            (matter.tenant_id, matter.site_id, matter.id) = (e.tenant_id, e.site_id, e.matter_id)
+        WHERE e.tenant_id = organization AND (
+            e.last_event IS DISTINCT FROM head.id OR e.last_change IS DISTINCT FROM current_content.id
+            OR first.kind IS DISTINCT FROM 'recorded'
+            OR first.document->>1 IS DISTINCT FROM e.tenant_id::text
+            OR first.document->>2 IS DISTINCT FROM e.site_id::text
+            OR first.document->>4 IS DISTINCT FROM e.id::text
+            OR e.book_id IS DISTINCT FROM (first.document->>3)::uuid
+            OR e.creator_membership IS DISTINCT FROM (first.document->>9)::uuid
+            OR e.recipient_membership IS DISTINCT FROM (first.document->>17)::uuid
+            OR e.category_id IS DISTINCT FROM (first.document->>15)::uuid
+            OR e.template_version IS DISTINCT FROM (first.document->>16)::uuid
+            OR e.matter_id IS DISTINCT FROM (first.document->>18)::uuid
+            OR e.matter_state IS DISTINCT FROM head.document->>19
+            OR e.matter_id IS NOT NULL AND (matter.matter_id IS DISTINCT FROM matter.id
+                OR e.recipient_membership IS DISTINCT FROM matter.recipient_membership)
+            OR e.hold IS DISTINCT FROM (hold.kind IS NOT DISTINCT FROM 'held')
+            OR e.occurred_at IS DISTINCT FROM (current_content.document->>12)::timestamptz
+            OR e.last_received IS DISTINCT FROM head.received_at
+            OR e.cancelled IS DISTINCT FROM EXISTS (SELECT FROM secpal.guard_evidence v
+                WHERE (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                    AND v.kind = 'cancelled')));
+$$;
+REVOKE ALL ON FUNCTION secpal.guard_projection_inconsistent(uuid) FROM PUBLIC, secpal_runtime;
+GRANT EXECUTE ON FUNCTION secpal.guard_projection_inconsistent(uuid) TO secpal_backup;
+
+CREATE FUNCTION secpal.guard_custody_snapshot(organization uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT jsonb_build_object(
+        'authority', secpal.guard_custody_authority(organization),
+        'policies', (SELECT coalesce(jsonb_agg(jsonb_build_array(site_id, category_id, days)
+            ORDER BY site_id NULLS FIRST, category_id NULLS FIRST), '[]'::jsonb)
+            FROM secpal.guard_retention_policy WHERE tenant_id = organization),
+        'evidence', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'tenant', tenant_id, 'site', site_id, 'entry', entry_id, 'event', id, 'position', position::text,
+            'received', to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'kind', kind, 'recipient', recipient_membership, 'document', document,
+            'nonce', encode(nonce, 'hex'), 'leaf', encode(leaf, 'hex'), 'root', encode(root, 'hex'),
+            'predecessor', encode(predecessor, 'hex'), 'digest', encode(checkpoint, 'hex'))
+            ORDER BY tenant_id, site_id, entry_id, position), '[]'::jsonb)
+            FROM secpal.guard_evidence WHERE tenant_id = organization));
+$$;
+REVOKE ALL ON FUNCTION secpal.guard_custody_snapshot(uuid) FROM PUBLIC, secpal_runtime;
+GRANT EXECUTE ON FUNCTION secpal.guard_custody_snapshot(uuid) TO secpal_backup;
+
 CREATE FUNCTION secpal.guard_purge(organization uuid, batch integer)
-RETURNS TABLE (entry_id uuid, last_checkpoint bytea)
+RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE decision timestamptz := statement_timestamp();
+DECLARE authority jsonb;
+DECLARE result jsonb;
 BEGIN
     IF batch IS NULL OR batch NOT BETWEEN 1 AND 1000 THEN RAISE invalid_parameter_value; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('secpal.tenant:' || encode(uuid_send(organization), 'hex'), 0));
-    IF NOT EXISTS (SELECT 1 FROM secpal.guard_logbook_admission WHERE tenant_id = organization)
-        OR NOT EXISTS (SELECT 1 FROM secpal.tenant_continuity WHERE tenant_id = organization)
-    THEN RAISE insufficient_privilege USING MESSAGE = 'Guard logbook reconciliation required'; END IF;
+    authority := secpal.guard_custody_authority(organization);
+    IF authority IS NULL THEN
+        RAISE insufficient_privilege USING MESSAGE = 'Guard logbook reconciliation required';
+    END IF;
+    IF secpal.guard_projection_inconsistent(organization) THEN
+        RAISE integrity_constraint_violation USING MESSAGE = 'Guard projection differs from its evidence';
+    END IF;
 
-    RETURN QUERY
-        WITH candidates AS MATERIALIZED (
-            SELECT coalesce(e.matter_id, e.id) AS cohort FROM secpal.guard_entry e
+    WITH facts AS MATERIALIZED (
+            SELECT first.site_id, first.entry_id AS id,
+                coalesce((first.document->>18)::uuid, first.entry_id) AS cohort,
+                (first.document->>15)::uuid AS category_id, recent.received_at,
+                hold.kind IS NOT DISTINCT FROM 'held' AS held
+            FROM secpal.guard_evidence first
             JOIN LATERAL (SELECT v.received_at FROM secpal.guard_evidence v WHERE
-                (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                (v.tenant_id, v.site_id, v.entry_id) = (first.tenant_id, first.site_id, first.entry_id)
                 ORDER BY v.position DESC LIMIT 1) recent ON true
             LEFT JOIN LATERAL (SELECT v.kind FROM secpal.guard_evidence v WHERE
-                (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                (v.tenant_id, v.site_id, v.entry_id) = (first.tenant_id, first.site_id, first.entry_id)
                 AND v.kind IN ('held', 'released') ORDER BY v.position DESC LIMIT 1) hold ON true
-            CROSS JOIN LATERAL (SELECT secpal.guard_retention_days(e.tenant_id, e.site_id, e.category_id) AS days) policy
-            WHERE e.tenant_id = organization
-            GROUP BY coalesce(e.matter_id, e.id)
-            HAVING bool_and(hold.kind IS DISTINCT FROM 'held' AND policy.days IS NOT NULL
-                AND recent.received_at + policy.days * interval '24 hours' <= statement_timestamp())
-            ORDER BY cohort LIMIT batch
+            WHERE first.tenant_id = organization AND first.position = 1
+        ), candidates AS MATERIALIZED (
+            SELECT f.cohort FROM facts f
+            CROSS JOIN LATERAL (SELECT secpal.guard_retention_days(organization, f.site_id, f.category_id) AS days) policy
+            GROUP BY f.cohort
+            HAVING bool_and(NOT f.held AND policy.days IS NOT NULL
+                AND f.received_at + policy.days * interval '24 hours' <= decision)
+            ORDER BY f.cohort LIMIT batch
         ), targets AS MATERIALIZED (
-            SELECT e.site_id, e.id, latest.checkpoint FROM secpal.guard_entry e
-            JOIN candidates c ON c.cohort = coalesce(e.matter_id, e.id)
+            SELECT f.site_id, f.id, f.cohort, f.category_id, f.received_at, policy.days, latest.checkpoint
+            FROM facts f JOIN candidates c ON c.cohort = f.cohort
             JOIN LATERAL (SELECT v.checkpoint FROM secpal.guard_evidence v WHERE
-                (v.tenant_id, v.site_id, v.entry_id) = (e.tenant_id, e.site_id, e.id)
+                (v.tenant_id, v.site_id, v.entry_id) = (organization, f.site_id, f.id)
                 ORDER BY v.position DESC LIMIT 1) latest ON true
-            WHERE e.tenant_id = organization
+            CROSS JOIN LATERAL (SELECT secpal.guard_retention_days(organization, f.site_id, f.category_id) AS days) policy
         ), removed_requests AS (
             DELETE FROM secpal.guard_request r USING targets t
             WHERE r.tenant_id = organization AND (r.site_id, r.entry_id) = (t.site_id, t.id)
@@ -310,8 +405,17 @@ BEGIN
             DELETE FROM secpal.guard_entry e USING targets t
             WHERE e.tenant_id = organization AND (e.site_id, e.id) = (t.site_id, t.id)
             RETURNING e.id
-        )
-        SELECT t.id, t.checkpoint FROM targets t JOIN removed_entries r ON r.id = t.id;
+        ) SELECT jsonb_build_object('authority', authority,
+            'policies', (SELECT coalesce(jsonb_agg(jsonb_build_array(site_id, category_id, days)
+                ORDER BY site_id NULLS FIRST, category_id NULLS FIRST), '[]'::jsonb)
+                FROM secpal.guard_retention_policy WHERE tenant_id = organization),
+            'decided', to_char(decision AT TIME ZONE 'UTC',
+                'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'targets', coalesce(jsonb_agg(jsonb_build_object(
+                'entry', t.id, 'cohort', t.cohort, 'site', t.site_id, 'category', t.category_id,
+                'received', to_char(t.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                'days', t.days, 'checkpoint', encode(t.checkpoint, 'hex')) ORDER BY t.id), '[]'::jsonb))
+        INTO result FROM targets t JOIN removed_entries r ON r.id = t.id;
+    RETURN result;
 END;
 $$;
 REVOKE ALL ON FUNCTION secpal.guard_tenant(), secpal.guard_membership(), secpal.guard_retention_days(uuid, uuid, uuid),

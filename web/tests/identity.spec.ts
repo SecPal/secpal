@@ -5516,16 +5516,9 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const receipts = await Promise.all(races.map((item) => item.json()));
   expect(receipts[0]).toEqual(receipts[1]);
   const receipt = receipts[0] as Schema["GuardReceipt"];
-  const snapshotQuery = readFileSync(
-    "../deploy/guard-evidence-snapshot.sql",
-    "utf8",
-  )
-    .split("SELECT coalesce")[1]!
-    .split("COMMIT;")[0]!
-    .replace(":'guard_tenant'", `'${tenant}'`);
   writeFileSync(
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-initial.json"),
-    sql(`SELECT coalesce${snapshotQuery}`),
+    sql(`SELECT secpal.guard_custody_snapshot('${tenant}')`),
   );
   const firstProof = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
     entryId: receipt.entryId,

@@ -35,6 +35,10 @@ guard_check_after_work() {
   "$guard" initialize "$scratch/guard-initial.json" "$custody" "$guard_organization"
   local first_head
   first_head=$(jq -er '.heads[]' "$custody/reference.json")
+  guard_snapshot secpal > "$scratch/guard-pre-retention.json"
+  { printf 'BEGIN; SET LOCAL session_replication_role = replica;\n';
+    python3 -B "$fixture" age "$scratch/guard-pre-retention.json" "$purge" "$second";
+    printf 'COMMIT;\n'; } | pg -Atq
   guard_snapshot secpal > "$live"
   "$guard" advance "$live" "$custody"
   "$guard" snapshot "$live" "$custody"
@@ -69,10 +73,7 @@ guard_check_after_work() {
   done
   "$guard" snapshot "$live" "$custody"
 
-  [[ $(pg -Atc "SET ROLE secpal_guard_retention; SELECT count(*) FROM secpal.guard_purge('$guard_organization', 10)") == $'SET\n0' ]]
-
   # Use actual backup and retention logins via the suite's container client.
-  # The test-only clock shift leaves the evidence bytes intact.
   guard_custody_exercise "$custody" "$fixture"
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id IN ('$purge', '$second')") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id IN ('$purge', '$second')") == 0 ]]
@@ -95,8 +96,10 @@ arguments=()
 while (($#)); do
   if [[ $1 == -d ]]; then
     case "$2" in
-      service=guard-test-backup) role=backup ;;
-      service=guard-test-retention) role=guard_retention ;;
+      service=guard-test-backup) role=backup; database=secpal ;;
+      service=guard-test-retention) role=guard_retention; database=secpal ;;
+      service=guard-restore-backup) role=backup; database=secpal_recovery ;;
+      service=guard-restore-retention) role=guard_retention; database=secpal_recovery ;;
       *) exit 2 ;;
     esac
     shift 2
@@ -108,13 +111,68 @@ done
 export PGPASSWORD
 PGPASSWORD=$(<"$GUARD_TEST_SCRATCH/$role-password")
 exec "$SECPAL_TEST_ENGINE" exec -i -e PGPASSWORD "$SECPAL_TEST_DB" psql \
-  -h 127.0.0.1 -d secpal -U "secpal_$role" "${arguments[@]}"
+  -h 127.0.0.1 -d "$database" -U "secpal_$role" "${arguments[@]}"
 CLIENT
   chmod +x "$scratch/client/psql"
   export PATH="$scratch/client:$PATH" GUARD_TEST_SCRATCH="$scratch"
 
   pg -Atq -c "SELECT pg_get_functiondef('secpal.guard_purge(uuid,integer)'::regprocedure)" > "$scratch/guard-purge-native.sql"
-  { printf 'SET ROLE secpal_migration;\n'; sed "s/statement_timestamp()/(statement_timestamp() + interval '400 days')/g" "$scratch/guard-purge-native.sql"; printf ';\n'; } | pg -Atq
+  "$guard" authorize-retention "$custody" guard-test-backup
+  jq -e '.authority != null and (.policies | type == "array")' "$custody/reference.json"
+
+  local trusted_reference alternative
+  trusted_reference=$(sha256sum "$custody/reference.json")
+  pg -Atq -c "UPDATE secpal.guard_retention_policy SET days = days + 1
+    WHERE tenant_id = '$guard_organization' AND site_id IS NULL AND category_id IS NULL"
+  guard_reject "$guard" maintain "$custody" guard-test-backup guard-test-retention
+  [[ $(sha256sum "$custody/reference.json") == "$trusted_reference" ]]
+  pg -Atq -c "UPDATE secpal.guard_retention_policy SET days = days - 1
+    WHERE tenant_id = '$guard_organization' AND site_id IS NULL AND category_id IS NULL"
+  alternative=$(pg -Atc "SELECT alternative.category_id || '|' || alternative.template_version
+    FROM secpal.guard_entry target JOIN secpal.guard_entry alternative ON alternative.tenant_id = target.tenant_id
+        AND alternative.category_id <> target.category_id
+    WHERE target.id = '$purge' LIMIT 1")
+
+  # Mutable projection fields cannot influence the protected deletion plan.
+  guard_reject pg -Atq -v guard_tenant="$guard_organization" -v target="$purge" \
+      -v category="${alternative%%|*}" -v template="${alternative##*|}" <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE secpal.guard_entry SET category_id = :'category', template_version = :'template' WHERE id = :'target';
+SET LOCAL ROLE secpal_guard_retention;
+SELECT secpal.guard_purge(:'guard_tenant', 10);
+COMMIT;
+SQL
+  guard_reject pg -Atq -v guard_tenant="$guard_organization" -v target="$second" -v matter="$held" <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE secpal.guard_entry SET matter_id = :'matter' WHERE id = :'target';
+SET LOCAL ROLE secpal_guard_retention;
+SELECT secpal.guard_purge(:'guard_tenant', 10);
+COMMIT;
+SQL
+  guard_reject pg -Atq -v guard_tenant="$guard_organization" -v target="$purge" <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE secpal.guard_entry SET hold = true WHERE id = :'target';
+SET LOCAL ROLE secpal_guard_retention;
+SELECT secpal.guard_purge(:'guard_tenant', 10);
+COMMIT;
+SQL
+  [[ $(sha256sum "$custody/reference.json") == "$trusted_reference" ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id IN ('$purge', '$second')") == 2 ]]
+
+  # A real database function can return and delete known checkpoints, but the
+  # independent eligible set rejects its held cohort and rolls the transaction back.
+  python3 -B "$fixture" untrusted-plan "$held" | { printf 'SET ROLE secpal_migration;\n'; cat; } | pg -Atq
+  guard_reject "$guard" maintain "$custody" guard-test-backup guard-test-retention
+  [[ $(sha256sum "$custody/reference.json") == "$trusted_reference" ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$held' OR matter_id = '$held'") == 2 ]]
+  { printf 'SET ROLE secpal_migration;\n'; cat "$scratch/guard-purge-native.sql"; printf ';\n'; } | pg -Atq
+
+  # The verified plan now contains the two expired, unheld streams.
+  [[ $(pg -Atc "BEGIN; SET LOCAL ROLE secpal_guard_retention;
+    SELECT jsonb_array_length(secpal.guard_purge('$guard_organization', 10)->'targets'); ROLLBACK") == $'BEGIN\nSET\n2\nROLLBACK' ]]
   python3 -B "$fixture" before-commit "$custody"
   guard_snapshot secpal > "$scratch/guard-rollback.json"
   guard_reject "$guard" snapshot "$scratch/guard-rollback.json" "$custody"
@@ -131,7 +189,14 @@ CLIENT
   "$guard" maintain "$custody" guard-test-backup guard-test-retention
   "$guard" snapshot "$scratch/guard-deleted.json" "$custody"
   jq -e '(.pending == null) and (.retired | length == 1)' "$custody/reference.json"
-  { printf 'SET ROLE secpal_migration;\n'; cat "$scratch/guard-purge-native.sql"; printf ';\n'; } | pg -Atq
+
+  # Loss of tenant continuity on the original database cannot change custody.
+  local after_retention
+  after_retention=$(sha256sum "$custody/reference.json")
+  pg -Atq -c "DELETE FROM secpal.tenant_continuity WHERE tenant_id = '$guard_organization'"
+  guard_reject "$guard" maintain "$custody" guard-test-backup guard-test-retention
+  [[ $(sha256sum "$custody/reference.json") == "$after_retention" ]]
+  pg -Atq -c "INSERT INTO secpal.tenant_continuity VALUES ('$guard_organization')"
 )
 
 guard_check_restore() {
@@ -140,4 +205,40 @@ guard_check_restore() {
   pg --dbname=secpal_recovery -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
   [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.guard_logbook_admission') == 0 ]]
   guard_reject pg --dbname=secpal_recovery -Atc "SET ROLE secpal_guard_retention; SELECT * FROM secpal.guard_purge('$guard_organization', 1)"
+
+  export PATH="$scratch/client:$PATH" GUARD_TEST_SCRATCH="$scratch"
+  local before_restore
+  before_restore=$(sha256sum "$scratch/guard-custody/reference.json")
+  guard_reject "$guard" maintain "$scratch/guard-custody" guard-restore-backup guard-restore-retention
+  [[ $(sha256sum "$scratch/guard-custody/reference.json") == "$before_restore" ]]
+
+  # Give the isolated restore its own synthetic recovery authority. It is valid
+  # locally but cannot impersonate the independently bound original primary.
+  local installation origin
+  installation=$(pg --dbname=secpal_recovery -Atc "SELECT installation_id FROM secpal.tenant WHERE id = '$guard_organization'")
+  origin=$(pg -Atc "SELECT origin FROM secpal.live_installation_identity WHERE id = '$installation'")
+  pg --dbname=secpal_recovery -Atq -v installation="$installation" -v origin="$origin" \
+      -v tenant="$guard_organization" <<'SQL'
+INSERT INTO secpal.installation_identity_continuity (installation_id, origin, database_oid)
+VALUES (:'installation', :'origin', (SELECT oid FROM pg_database WHERE datname = current_database()));
+INSERT INTO secpal.tenant_continuity VALUES (:'tenant');
+INSERT INTO secpal.guard_logbook_admission (tenant_id) VALUES (:'tenant');
+SQL
+  cp -a "$scratch/guard-custody" "$scratch/guard-untrusted/reconciled-restore"
+  "$guard" authorize-retention "$scratch/guard-untrusted/reconciled-restore" guard-restore-backup --recovery
+  "$guard" maintain "$scratch/guard-untrusted/reconciled-restore" guard-restore-backup guard-restore-retention
+  guard_reject "$guard" maintain "$scratch/guard-custody" guard-test-backup guard-restore-retention
+  [[ $(sha256sum "$scratch/guard-custody/reference.json") == "$before_restore" ]]
+  cp -a "$scratch/guard-custody" "$scratch/guard-untrusted/restored-pending"
+  python3 -B tests/guard-custody-fixture.py restore-pending "$scratch/guard-untrusted/restored-pending"
+  local pending_reference
+  pending_reference=$(sha256sum "$scratch/guard-untrusted/restored-pending/reference.json")
+  guard_reject "$guard" maintain "$scratch/guard-untrusted/restored-pending" \
+      guard-restore-backup guard-restore-retention
+  [[ $(sha256sum "$scratch/guard-untrusted/restored-pending/reference.json") == "$pending_reference" ]]
+  pg --dbname=secpal_recovery -Atq -v tenant="$guard_organization" -v installation="$installation" <<'SQL'
+DELETE FROM secpal.guard_logbook_admission WHERE tenant_id = :'tenant';
+DELETE FROM secpal.tenant_continuity WHERE tenant_id = :'tenant';
+DELETE FROM secpal.installation_identity_continuity WHERE installation_id = :'installation';
+SQL
 }
