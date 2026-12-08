@@ -327,7 +327,8 @@ class WorkPlugin : Plugin() {
                     access = null
                     invalidateGuardExport()
                 }
-                call.reject("Work request was rejected", failure.status.toString())
+                call.reject("Work request was rejected", failure.status.toString(),
+                    failure.reason?.let { JSObject().put("reason", it) })
             } catch (_: Exception) {
                 call.reject("Could not complete the Work request", "work_unavailable")
             }

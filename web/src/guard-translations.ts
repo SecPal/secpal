@@ -80,6 +80,8 @@ export const guardTranslations = {
       "The logbook could not be loaded. Check your connection and try again.",
     guardConflict:
       "The details or access changed, or the request conflicts with an earlier submission. Review the current entry and try again.",
+    guardRetentionMissing:
+      "No effective retention policy is configured for this entry. Ask an authorized administrator to configure it, then submit your draft again.",
     guardInvalid: "Check the required fields, selections and time format.",
     guardUnavailable: "The logbook is unavailable with your current access.",
     guardSetupBook: "Set up the general logbook",
@@ -220,6 +222,8 @@ export const guardTranslations = {
       "Das Wachbuch konnte nicht geladen werden. Prüfe die Verbindung und versuche es erneut.",
     guardConflict:
       "Angaben oder Rechte haben sich geändert oder der Vorgang steht im Konflikt mit einer früheren Übermittlung. Prüfe den aktuellen Eintrag.",
+    guardRetentionMissing:
+      "Für diesen Eintrag ist keine wirksame Aufbewahrungsregel hinterlegt. Bitte eine berechtigte Person aus der Administration, die Regel einzurichten, und sende den Entwurf danach erneut.",
     guardInvalid: "Prüfe Pflichtfelder, Auswahlwerte und Zeitangaben.",
     guardUnavailable:
       "Das Wachbuch ist mit deinem aktuellen Zugang nicht verfügbar.",

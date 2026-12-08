@@ -6,13 +6,14 @@ using Fido2NetLib;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using SecPal.Identity;
+using SecPal.Work;
 using static SecPal.Identity.IdentityEndpoints;
 
 namespace SecPal.Tenants;
 
 internal static partial class TenantEndpoints
 {
-    internal static void MapTenantEndpoints(this WebApplication app, IdentitySettings? settings)
+    internal static void MapTenantEndpoints(this WebApplication app, IdentitySettings? settings, AndroidWorkPolicy? androidWork)
     {
         var personal = Configure(app.MapGroup("/api/identity/tenants"));
         personal.MapGet("", async (HttpContext http, [FromServices] TenantStore tenants) =>
@@ -62,7 +63,7 @@ internal static partial class TenantEndpoints
         }).Produces<TenantReference>(StatusCodes.Status201Created);
 
         var work = Configure(app.MapGroup("/api/work/tenants/{membershipId:guid}"));
-        work.AddEndpointFilter((invocation, next) => WorkClient.IsQualified(settings)
+        work.AddEndpointFilter((invocation, next) => WorkClient.IsQualified(settings, androidWork)
             ? next(invocation) : ValueTask.FromResult<object?>(TenantStore.Denied("work_endpoint")));
         var writes = ProtectWrites(work.MapGroup(""), settings);
         MapPersonnel(work, writes);

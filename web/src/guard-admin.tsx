@@ -21,6 +21,7 @@ import { useTranslation } from "react-i18next";
 import {
   guardCan,
   guardLabel,
+  guardRetentionMissing,
   guardStatus,
   type GuardRequest,
   type GuardSchema,
@@ -42,8 +43,9 @@ export function GuardFeedback({
   const { t } = useTranslation();
   if (error) {
     const status = guardStatus(error);
-    const message =
-      status === 409
+    const message = guardRetentionMissing(error)
+      ? "guardRetentionMissing"
+      : status === 409
         ? "guardConflict"
         : status === 400
           ? "guardInvalid"

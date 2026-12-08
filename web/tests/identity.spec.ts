@@ -4827,13 +4827,13 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   await context.close();
 });
 
-test("Android OAuth continuation and certificate-bound code redemption", async ({}, info) => {
+test("Android OAuth continuation and shared browser guard provisioning", async ({}, info) => {
   const socketPath = process.env.SECPAL_TEST_ANDROID_OAUTH_SOCKET;
   test.skip(
     info.project.name !== "desktop" || !socketPath,
     "Uses the isolated Android qualification fixture",
   );
-  test.setTimeout(180_000);
+  test.setTimeout(220_000);
 
   const scratch = process.env.SECPAL_TEST_FIXTURE!;
   const host = new URL(origin).hostname;
@@ -4867,7 +4867,7 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
   ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
-      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120801,
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120802,
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
       170000, 202611, 20261105, 20261105, ARRAY[${serials}],
       now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
@@ -5133,26 +5133,200 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
 
     const tenant = randomUUID();
     const member = randomUUID();
+    const operator = randomUUID();
+    const operatorMember = randomUUID();
+    const alternate = randomUUID();
+    const alternateMember = randomUUID();
+    const otherTenant = randomUUID();
+    const otherMember = randomUUID();
     const customer = randomUUID();
     const site = randomUUID();
+    const otherSite = randomUUID();
     const role = randomUUID();
-    sql(`INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
-      SELECT '${tenant}', id, 'Synthetic Android', 'GmbH', 'Test 1', '12345', 'Berlin', 'DE' FROM secpal.installation;
-      INSERT INTO secpal.tenant_continuity VALUES ('${tenant}');
+    sql(`INSERT INTO secpal.identity_account (id, kind, activated_at)
+      VALUES ('${operator}', 'user', now()), ('${alternate}', 'user', now());
+      INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT u.id, i.id, u.label, 'active' FROM secpal.installation i CROSS JOIN
+        (VALUES ('${operator}'::uuid, 'Guard operator'), ('${alternate}'::uuid, 'Alternate recipient')) u(id, label);
+      INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
+      SELECT t.id, i.id, t.label, 'GmbH', 'Test 1', '12345', 'Berlin', 'DE' FROM secpal.installation i CROSS JOIN
+        (VALUES ('${tenant}'::uuid, 'Synthetic Android'), ('${otherTenant}'::uuid, 'Other tenant')) t(id, label);
+      INSERT INTO secpal.tenant_continuity VALUES ('${tenant}'), ('${otherTenant}');
       INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
       INSERT INTO secpal.tenant_membership (installation_id, tenant_id, id, account_id, tenant_epoch)
-      SELECT installation_id, id, '${member}', '${account}', authority_epoch FROM secpal.tenant WHERE id = '${tenant}';
+      SELECT t.installation_id, t.id, m.id, m.account, t.authority_epoch FROM secpal.tenant t JOIN
+        (VALUES ('${tenant}'::uuid, '${member}'::uuid, '${account}'::uuid),
+          ('${tenant}', '${operatorMember}', '${operator}'), ('${tenant}', '${alternateMember}', '${alternate}'),
+          ('${otherTenant}', '${otherMember}', '${alternate}')) m(tenant, id, account) ON m.tenant = t.id;
       INSERT INTO secpal.customer (tenant_id, id, reference, legal_name, street, postal_code, city, country)
       VALUES ('${tenant}', '${customer}', 'C', 'Synthetic client', 'Test 1', '12345', 'Berlin', 'DE');
       INSERT INTO secpal.customer_site (tenant_id, id, customer_id, reference, name, street, postal_code, city, country)
-      VALUES ('${tenant}', '${site}', '${customer}', 'S', 'Synthetic gate', 'Test 1', '12345', 'Berlin', 'DE');
-      INSERT INTO secpal.tenant_role (tenant_id, id, name, permissions) VALUES ('${tenant}', '${role}', 'Synthetic logbook', 549755813887);
+      VALUES ('${tenant}', '${site}', '${customer}', 'S', 'Synthetic gate', 'Test 1', '12345', 'Berlin', 'DE'),
+        ('${tenant}', '${otherSite}', '${customer}', 'O', 'Other gate', 'Test 1', '12345', 'Berlin', 'DE');
+      INSERT INTO secpal.tenant_role (tenant_id, id, name, permissions)
+      VALUES ('${tenant}', '${role}', 'Synthetic guard delegation', 549755813887);
       INSERT INTO secpal.tenant_assignment
         (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
-      SELECT t.id, '${member}', '${role}', t.id, u.authority_epoch, t.authority_epoch, now()
-      FROM secpal.tenant t CROSS JOIN secpal.user_identity u WHERE t.id = '${tenant}' AND u.account_id = '${account}';
+      SELECT t.id, '${operatorMember}', '${role}', t.id, u.authority_epoch, t.authority_epoch, now()
+      FROM secpal.tenant t CROSS JOIN secpal.user_identity u WHERE t.id = '${tenant}' AND u.account_id = '${operator}';
       INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
       SELECT installation_id, id, '${member}', '${endpoint}', 'approved', '${administrator}' FROM secpal.tenant WHERE id = '${tenant}';`);
+
+    const adminPage = await browser.newPage({ ignoreHTTPSErrors: true });
+    const browserWork = `/api/work/tenants/${operatorMember}`;
+    const browserGuard = `${browserWork}/sites/${site}/guard-log`;
+    const personal = "/api/identity/tenants";
+    // Chromium uses the real qualification origin through the local TLS proxy.
+    // APIRequestContext would resolve the actual remote hostname instead.
+    const browserRequest = (
+      path: string,
+      options?: { data?: unknown; csrf?: boolean },
+    ) =>
+      adminPage.evaluate(
+        async ({ path, options }) => {
+          const headers = new Headers();
+          if (options && options.csrf !== false) {
+            const response = await fetch("/api/identity/csrf");
+            headers.set("X-CSRF-Token", (await response.json()).token);
+          }
+          if (options?.data !== undefined)
+            headers.set("Content-Type", "application/json");
+          const response = await fetch(path, {
+            method: options ? "POST" : "GET",
+            headers,
+            body: JSON.stringify(options?.data),
+          });
+          return { status: response.status, body: await response.text() };
+        },
+        { path, options },
+      );
+    const provision = async (path: string, data?: unknown, status = 204) => {
+      const response = await browserRequest(path, { data });
+      expect(response.status, `${path}: ${response.body}`).toBe(status);
+      return response.body;
+    };
+    await adminPage.goto(origin);
+    expect((await browserRequest(`${browserWork}/effective`)).status).toBe(401);
+    await addVirtualKey(adminPage);
+    await fixtureTenantKey(adminPage, operator, "Guard operator", "passkey");
+    await adminPage
+      .getByRole("button", { name: "Sign in with a passkey" })
+      .click();
+    await expect
+      .poll(async () => (await browserRequest("/api/identity/account")).status)
+      .toBe(200);
+    await provision(`${personal}/select`, { membershipId: operatorMember });
+    const effective = await browserRequest(`${browserWork}/effective`);
+    expect(effective.status, effective.body).toBe(200);
+    expect(
+      (await browserRequest(`/api/work/tenants/${otherMember}/effective`))
+        .status,
+    ).toBe(403);
+
+    const retention = { categoryId: null, days: 30 };
+    const routes = { primary: member, alternate: alternateMember };
+    expect(
+      JSON.parse(await provision(`${browserGuard}/retention`, retention, 403)),
+    ).toEqual({ reason: "hardware" });
+    expect(
+      JSON.parse(await provision(`${browserGuard}/routes`, routes, 403)),
+    ).toEqual({ reason: "hardware" });
+
+    // Seed only synthetic authenticator eligibility. The proof itself is a
+    // fresh, signed WebAuthn assertion accepted by the qualification server.
+    const model = randomUUID();
+    sql(`SELECT secpal.accept_fido_metadata(1, 'fixture', decode(repeat('00', 32), 'hex'),
+      current_date + 1, ARRAY['${model}'::uuid], '[]', 'accepted')`);
+    const firstKey = await fixtureTenantKey(
+      adminPage,
+      operator,
+      "Operator hardware A",
+      "hardware",
+    );
+    const secondKey = await fixtureTenantKey(
+      adminPage,
+      operator,
+      "Operator hardware B",
+      "hardware",
+    );
+    sql(`INSERT INTO secpal.tenant_hardware_set (account_id, id, first_key, second_key)
+      SELECT '${operator}', gen_random_uuid(), a.id, b.id FROM secpal.identity_credential a, secpal.identity_credential b
+      WHERE a.reference = '${firstKey}' AND b.reference = '${secondKey}'`);
+    const proofOptions = `${personal}/hardware/proof/options`;
+    const proofVerify = `${personal}/hardware/proof/verify`;
+    const invalidProof = await fixtureAssertion(
+      adminPage,
+      JSON.parse(await provision(proofOptions, undefined, 200)),
+    );
+    await provision(
+      proofVerify,
+      {
+        ...invalidProof,
+        response: { ...invalidProof.response, signature: "AA" },
+      },
+      403,
+    );
+    await provision(`${browserGuard}/retention`, retention, 403);
+    const assertion = await fixtureAssertion(
+      adminPage,
+      JSON.parse(await provision(proofOptions, undefined, 200)),
+    );
+    await provision(proofVerify, assertion);
+    expect(
+      (
+        await browserRequest(`${browserGuard}/retention`, {
+          data: retention,
+          csrf: false,
+        })
+      ).status,
+    ).toBe(403);
+
+    const readSites = 2 ** 18;
+    const readGuard = 2 ** 24;
+    const worker =
+      readSites +
+      readGuard +
+      2 ** 25 +
+      2 ** 31 +
+      2 ** 33 +
+      2 ** 35 +
+      2 ** 37 +
+      2 ** 38;
+    const recipient = readSites + readGuard + 2 ** 32;
+    const exporter = 2 ** 36;
+    for (const [name, permissions] of [
+      ["Guard worker", worker],
+      ["Guard recipient", recipient],
+      ["Guard exporter", exporter],
+    ] as const) {
+      await provision(`${browserWork}/roles`, { name, permissions });
+    }
+    const roles = JSON.parse(
+      (await browserRequest(`${browserWork}/roles`)).body,
+    ) as components["schemas"]["TenantRole"][];
+    const roleId = (name: string) =>
+      roles.find((item) => item.name === name)!.id;
+    for (const [membershipId, name] of [
+      [member, "Guard worker"],
+      [member, "Guard recipient"],
+      [member, "Guard exporter"],
+      [alternateMember, "Guard recipient"],
+    ] as const) {
+      await provision(`${browserWork}/assignments`, {
+        membershipId,
+        roleId: roleId(name),
+        siteId: site,
+      });
+    }
+    const directory = JSON.parse(
+      (await browserRequest(`${browserWork}/assignments`)).body,
+    ) as components["schemas"]["TenantAssignmentDirectory"];
+    const revoke = (name: string) => {
+      const grant = directory.assignments.find(
+        (item) => item.membershipId === member && item.roleId === roleId(name),
+      )!;
+      return provision(`${browserWork}/assignments/${grant.id}/revoke`);
+    };
     const scope = `/api/work/android/tenants/${member}`;
     const guard = `${scope}/sites/${site}/guard-log`;
     const work = (
@@ -5175,22 +5349,21 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
       ).status,
     ).toBe(401);
     expect((await work(`${scope}/select`, undefined, "POST")).status).toBe(204);
-    expect((await work(`${guard}/books`, { name: null })).status).toBe(204);
     expect(
       (
-        await work(`${scope}/guard-log/retention`, {
-          categoryId: null,
-          days: 30,
-        })
+        await work(
+          `/api/work/android/tenants/${otherMember}/select`,
+          undefined,
+          "POST",
+        )
       ).status,
     ).toBe(403);
     expect(
-      (await work(`${guard}/routes`, { primary: member, alternate: member }))
-        .status,
-    ).toBe(403);
-    sql(
-      `INSERT INTO secpal.guard_retention_policy (tenant_id, days) VALUES ('${tenant}', 30)`,
-    );
+      (await work(`${scope}/sites/${otherSite}/guard-log/setup`)).status,
+    ).toBe(404);
+    expect((await work(`${guard}/books`, { name: null })).status).toBe(204);
+    expect((await work(`${guard}/retention`, retention)).status).toBe(403);
+    expect((await work(`${guard}/routes`, routes)).status).toBe(403);
     const setup = JSON.parse(
       (await work(`${guard}/setup`)).body,
     ) as components["schemas"]["GuardSetup"];
@@ -5206,6 +5379,63 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
       content: { title: "Android synthetic operation", answers: {} },
       confidential: false,
     };
+    const missingPolicy = await work(`${guard}/entries`, event);
+    expect(missingPolicy.status).toBe(409);
+    expect(JSON.parse(missingPolicy.body)).toEqual({
+      reason: "guard_retention",
+    });
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_evidence WHERE tenant_id = '${tenant}'`,
+      ),
+    ).toBe("0");
+    await adminPage.goto(`${origin}/work/${operatorMember}`);
+    await adminPage.getByRole("tab", { name: "Guard logbook" }).click();
+    await adminPage.getByLabel("Site", { exact: true }).selectOption(site);
+    await adminPage.getByRole("tab", { name: "Record an event" }).click();
+    await adminPage
+      .getByLabel("Event category")
+      .selectOption(category.categoryId);
+    await adminPage.getByRole("button", { name: "Use current time" }).click();
+    const draft = adminPage.getByLabel("Short description");
+    await draft.fill("Browser draft without retention");
+    await adminPage
+      .getByRole("radio", {
+        name: "Colleagues authorized for the site logbook",
+      })
+      .check();
+    await adminPage.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      adminPage
+        .getByRole("alert")
+        .filter({
+          hasText:
+            "No effective retention policy is configured for this entry.",
+        }),
+    ).toBeVisible();
+    await expect(draft).toHaveValue("Browser draft without retention");
+    await expect(
+      adminPage.getByText("The server confirmed the save."),
+    ).toHaveCount(0);
+
+    await provision(`${browserWork}/guard-log/retention`, retention);
+    await provision(`${browserGuard}/routes`, routes);
+    expect(
+      JSON.parse((await browserRequest(`${browserGuard}/routes`)).body).routes,
+    ).toEqual([
+      expect.objectContaining({ route: "primary", membershipId: member }),
+      expect.objectContaining({
+        route: "alternate",
+        membershipId: alternateMember,
+      }),
+    ]);
+    expect(JSON.parse((await work(`${guard}/routes`)).body).routes).toEqual([
+      expect.objectContaining({
+        route: "alternate",
+        membershipId: alternateMember,
+      }),
+    ]);
+
     const accepted = await work(`${guard}/entries`, event);
     expect(accepted.status).toBe(201);
     const entryId = JSON.parse(accepted.body).entryId;
@@ -5238,12 +5468,55 @@ test("Android OAuth continuation and certificate-bound code redemption", async (
         })
       ).status,
     ).toBe(403);
+    await provision(
+      `${browserGuard}/change`,
+      {
+        entryId,
+        change: {
+          requestId: requestId(),
+          expectedVersion: JSON.parse(held.body).version,
+          kind: "released",
+          reason: "Hardware-authorized release",
+        },
+      },
+      200,
+    );
     expect(
       (await work(`${guard}/proof-access`, { entryId, version })).status,
     ).toBe(204);
     expect((await work(`${guard}/proof`, { entryId, version })).status).toBe(
       200,
     );
+    const confidential = JSON.parse(
+      await provision(
+        `${browserGuard}/entries`,
+        {
+          ...event,
+          requestId: requestId(),
+          confidential: true,
+          route: "primary",
+          expectedRecipient: member,
+        },
+        201,
+      ),
+    );
+    const proofTarget = {
+      entryId: confidential.entryId,
+      version: confidential.version,
+    };
+    expect((await work(`${guard}/proof-access`, proofTarget)).status).toBe(204);
+    await revoke("Guard recipient");
+    expect((await work(`${guard}/proof-access`, proofTarget)).status).toBe(404);
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(204);
+    await revoke("Guard exporter");
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(404);
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(200);
+    await revoke("Guard worker");
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(404);
     sql(
       `UPDATE secpal.work_endpoint_approval SET state = 'revoked' WHERE membership_id = '${member}'`,
     );

@@ -106,3 +106,15 @@ export function guardStatus(error: Error) {
         : 0;
   return Number.isFinite(status) ? status : 0;
 }
+
+export function guardRetentionMissing(error: Error) {
+  return (
+    guardStatus(error) === 409 &&
+    (("reason" in error && error.reason === "guard_retention") ||
+      ("data" in error &&
+        typeof error.data === "object" &&
+        error.data !== null &&
+        "reason" in error.data &&
+        error.data.reason === "guard_retention"))
+  );
+}

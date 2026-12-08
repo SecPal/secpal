@@ -31,9 +31,13 @@ export async function apiRequest(
   });
   if (!response.ok) {
     const reason =
-      response.status === 403 &&
+      (response.status === 403 || response.status === 409) &&
       response.headers.get("content-type")?.startsWith("application/json")
-        ? ((await response.json()) as { reason?: string }).reason
+        ? (
+            (await response.json().catch(() => null)) as {
+              reason?: string;
+            } | null
+          )?.reason
         : undefined;
     throw new IdentityError(response.status, reason);
   }
