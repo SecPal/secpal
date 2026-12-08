@@ -75,14 +75,16 @@ class Calendar:
         self.origin = calendar_origin(origin)
         self.remote = RemoteCalendar(origin)
 
-    def update(self, timestamp):
+    def update(self, timestamp, attempt=0):
         # Only the configured origin is contacted. Proof content cannot choose a destination.
-        request = next(promise_nodes(timestamp, self.origin), None)
-        if request is None:
+        promises = {node.msg: node for node in promise_nodes(timestamp, self.origin)}
+        if not promises:
             timestamp.merge(self.remote.submit(timestamp.msg, timeout=5))
             return
+        message = sorted(promises)[attempt % len(promises)]
+        request = promises[message]
         try:
-            request.merge(self.remote.get_timestamp(request.msg, timeout=5))
+            request.merge(self.remote.get_timestamp(message, timeout=5))
         except CommitmentNotFoundError:
             pass
 
@@ -100,9 +102,7 @@ class Bitcoin:
     """Read the active Bitcoin mainnet chain from a separately operated Bitcoin Core."""
 
     def __init__(self, datadir):
-        self.datadir = Path(datadir).resolve(strict=True)
-        self.height = None
-        self.headers = {}
+        self.datadir = Path(datadir).absolute()
 
     def rpc(self, command, *args):
         try:
@@ -116,99 +116,112 @@ class Bitcoin:
             raise ValueError("The independent Bitcoin Core could not answer") from None
 
     def header(self, height):
-        if self.height is None:
-            info = json.loads(self.rpc("getblockchaininfo"))
-            if info.get("chain") != "main" or info.get("initialblockdownload") is not False \
-                    or info.get("backgroundvalidation") is not None or info["blocks"] != info["headers"] \
-                    or not -2 * HOUR <= time.time() - info["time"] <= 3 * HOUR:
-                raise ValueError("The independent Bitcoin Core is not on current mainnet")
-            self.height = info["blocks"]
-        if height > self.height - CONFIRMATIONS + 1:
+        info = json.loads(self.rpc("getblockchaininfo"))
+        if info.get("chain") != "main" or info.get("initialblockdownload") is not False \
+                or info.get("backgroundvalidation") is not None or info["blocks"] != info["headers"] \
+                or not -2 * HOUR <= time.time() - info["time"] <= 3 * HOUR:
+            raise ValueError("The independent Bitcoin Core is not on current mainnet")
+        if height > info["blocks"] - CONFIRMATIONS + 1:
             return None
-        if height not in self.headers:
-            block = self.rpc("getblockhash", height).strip()
-            header = CBlockHeader.deserialize(bytes.fromhex(self.rpc("getblockheader", block, "false").strip()))
-            if header.GetHash()[::-1].hex() != block:
-                raise ValueError("Bitcoin Core returned a mismatched block header")
-            # Obtain the current confirmations after fetching the header, including reorgs.
-            active = json.loads(self.rpc("getblockheader", block, "true"))
-            if active["height"] != height or active["confirmations"] < CONFIRMATIONS:
-                return None
-            self.headers[height] = header
-        return self.headers[height]
+        block = self.rpc("getblockhash", height).strip()
+        header_bytes = bytes.fromhex(self.rpc("getblockheader", block, "false").strip())
+        if len(header_bytes) != 80:
+            raise ValueError("Bitcoin Core returned a malformed block header")
+        header = CBlockHeader.deserialize(header_bytes)
+        if header.GetHash()[::-1].hex() != block:
+            raise ValueError("Bitcoin Core returned a mismatched block header")
+        # Check active-chain depth after fetching the header, without reusing a prior result.
+        active = json.loads(self.rpc("getblockheader", block, "true"))
+        return header if active["height"] == height and active["confirmations"] >= CONFIRMATIONS else None
 
 
-def confirmed_branch(timestamp, bitcoin):
-    """Keep only an independently confirmed path using the OTS Bitcoin operations."""
-    for item in sorted(timestamp.attestations):
-        if type(item) is not BitcoinBlockHeaderAttestation or len(timestamp.msg) != 32:
-            continue
-        header = bitcoin.header(item.height)
+def bitcoin_paths(timestamp):
+    """Keep all supported Bitcoin paths without calendar or unrelated branches."""
+    result = Timestamp(timestamp.msg)
+    if len(timestamp.msg) == 32:
+        result.attestations.update(item for item in timestamp.attestations if type(item) is BitcoinBlockHeaderAttestation)
+    for operation, child in timestamp.ops.items():
+        if type(operation) in OPERATIONS and (branch := bitcoin_paths(child)) is not None:
+            result.ops[operation] = branch
+    return result if result.attestations or result.ops else None
+
+
+def has_confirmation(timestamp, bitcoin):
+    if timestamp is None or bitcoin is None:
+        return False
+    headers = {}
+    for message, item in timestamp.all_attestations():
+        if item.height not in headers:
+            headers[item.height] = bitcoin.header(item.height)
+        header = headers[item.height]
         if header is not None:
             try:
-                item.verify_against_blockheader(timestamp.msg, header)
+                item.verify_against_blockheader(message, header)
             except VerificationError:
                 continue
-            branch = Timestamp(timestamp.msg)
-            branch.attestations.add(item)
-            return branch
-    for operation, child in timestamp.ops.items():
-        if type(operation) in OPERATIONS and (branch := confirmed_branch(child, bitcoin)) is not None:
-            result = Timestamp(timestamp.msg)
-            result.ops[operation] = branch
-            return result
-    return None
+            return True
+    return False
 
 
 def verify_extension(extension, checkpoint, bitcoin):
     if extension["format"] != FORMAT:
         raise ValueError("Unsupported OpenTimestamps extension")
     timestamp = decode(extension["proof"], commitment(checkpoint, extension["nonce"]))
-    if confirmed_branch(timestamp, bitcoin) is None:
+    if not has_confirmation(bitcoin_paths(timestamp), bitcoin):
         raise ValueError("No matching Bitcoin mainnet attestation with six active-chain confirmations")
+
+
+def check_consensus(timestamp, bitcoin):
+    try:
+        return has_confirmation(timestamp, bitcoin), False
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # A failed check must leave the calendar job and portable material usable.
+        return False, True
 
 
 def update_record(checkpoint, record, calendar, bitcoin, now):
     root = commitment(checkpoint, record["nonce"])
-    timestamp = decode(record["pendingProof"], root) if record["pendingProof"] else Timestamp(root)
+    original = record["pendingProof"] or record["proof"]
+    timestamp = decode(original, root) if original else Timestamp(root)
+    portable = bitcoin_paths(timestamp)
+    was_verified = record["proof"] is not None and record["checked"] is not None
+    confirmed, core_error = check_consensus(portable, bitcoin)
     record["attempts"] += 1
-    record["checked"] = now
+    record["checked"] = None
     record["due"] = now + min(DAY, HOUR * 2 ** min(record["attempts"] - 1, 5))
-    record["proof"] = None
     record["error"] = False
-    try:
-        branch = confirmed_branch(timestamp, bitcoin)
-    except ValueError:
-        # Keep recording calendar promises when the verifier is temporarily unavailable.
-        branch = None
-        record["error"] = True
-    if branch is None:
+    has_promise = next(promise_nodes(timestamp, calendar.origin), None) is not None
+    if portable is None or (not confirmed and has_promise):
         try:
-            calendar.update(timestamp)
+            calendar.update(timestamp, record["attempts"] - 1)
             # Round-trip the bounded wire proof before persisting or accepting its attestations.
             candidate = encode(timestamp)
             timestamp = decode(candidate, root)
-            record["pendingProof"] = candidate
         except Exception as error:
             # RemoteCalendar uses a plain Exception for protocol failures.
             if not isinstance(error, (OSError, ValueError, DeserializationError, RecursionError)) and type(error) is not Exception:
                 raise
             record["error"] = True
-            return
-        if not record["error"]:
-            try:
-                branch = confirmed_branch(timestamp, bitcoin)
-            except ValueError:
-                record["error"] = True
-    if branch is not None:
-        record["proof"] = encode(branch)
+        else:
+            record["pendingProof"] = candidate
+            portable = bitcoin_paths(timestamp)
+            if not core_error and candidate != original:
+                confirmed, core_error = check_consensus(portable, bitcoin)
+    record["error"] |= core_error or (was_verified and not confirmed)
+    if confirmed:
+        record["checked"] = now
         record["due"] = now + DAY
+    record["proof"] = encode(portable) if portable is not None else None
 
 
 def run_batch(anchors, heads, calendar, bitcoin, persist, now):
     # Snapshot heads are already independently validated. Each submitted value
     # has its own opening. The upstream calendar batches them for Bitcoin.
     records = anchors["records"]
+    if bitcoin is None:
+        for stream in records.values():
+            for record in stream.values():
+                record["checked"] = None
     for handle, checkpoint in heads.items():
         stream = records.setdefault(handle, {})
         if checkpoint not in stream:
@@ -228,7 +241,10 @@ def run_batch(anchors, heads, calendar, bitcoin, persist, now):
 
 def status(record, now):
     if record["proof"]:
-        return "verified" if now - record["checked"] <= 2 * DAY else "failed"
+        checked = record["checked"]
+        if record.get("error") or (checked is not None and now - checked > 2 * DAY):
+            return "available-check-failed"
+        return "verified" if checked is not None else "available-unverified"
     if record.get("error") or now - record["created"] >= 2 * DAY:
         return "failed"
     return "pending" if record["attempts"] else "locally-protected"

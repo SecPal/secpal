@@ -535,10 +535,10 @@ def anchor_batch(directory, state, key, args):
     if anchors["calendar"] != calendar.origin:
         raise ValueError("Calendar differs from the original custody binding")
     now = int(time.time())
-    ots.run_batch(anchors, state["heads"], calendar, ots.Bitcoin(args.bitcoin_datadir),
-                  lambda: save(directory, state), now)
+    bitcoin = ots.Bitcoin(args.bitcoin_datadir) if args.bitcoin_datadir else None
+    ots.run_batch(anchors, state["heads"], calendar, bitcoin, lambda: save(directory, state), now)
     if args.publisher_service:
-        publish_anchors(directory, state, snapshot, args.publisher_service, now)
+        publish_anchors(directory, state, snapshot, args.publisher_service)
     report_anchors(state, now)
 
 
@@ -550,27 +550,29 @@ def report_anchors(state, now, detailed=False):
         raise ValueError("Reconcile pending deletion before assessing OpenTimestamps status")
     from guard_opentimestamps import status
 
-    totals = dict.fromkeys(("locally-protected", "pending", "verified", "failed"), 0)
+    totals = dict.fromkeys(("locally-protected", "pending", "available-unverified", "verified",
+                            "available-check-failed", "failed"), 0)
     for records in state["anchors"]["records"].values():
         for record in records.values():
             totals[status(record, now)] += 1
+    failed = totals["failed"] or totals["available-check-failed"]
     if detailed:
         print("OpenTimestamps " + " ".join(f"{name}={count}" for name, count in totals.items()))
-    elif not totals["failed"]:
+    elif not failed:
         print("OpenTimestamps custody check completed.")
-    if totals["failed"]:
+    if failed:
         raise ValueError("OpenTimestamps needs attention in protected custody")
 
 
-def publish_anchors(directory, state, snapshot, publisher, now):
-    from guard_opentimestamps import WORK_PER_RUN, status
+def publish_anchors(directory, state, snapshot, publisher):
+    from guard_opentimestamps import WORK_PER_RUN
 
     by_digest = {row["digest"]: row for row in snapshot["evidence"]}
     commands = []
     updates = []
     for records in state["anchors"]["records"].values():
         for head, record in records.items():
-            value = record["proof"] if status(record, now) == "verified" else None
+            value = record["proof"]
             identity = [state["authority"]["authority"], sha(value.encode("ascii")).hex() if value else None]
             if record.get("published") == identity:
                 continue
@@ -611,7 +613,7 @@ def main():
     anchor.add_argument("custody", type=Path)
     anchor.add_argument("backup_service")
     anchor.add_argument("--calendar", required=True)
-    anchor.add_argument("--bitcoin-datadir", required=True, type=Path)
+    anchor.add_argument("--bitcoin-datadir", help="Optionally check consensus using independent Bitcoin Core")
     anchor.add_argument("--publisher-service")
     anchor_status = modes.add_parser("anchor-status")
     anchor_status.add_argument("custody", type=Path)

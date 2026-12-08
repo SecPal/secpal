@@ -7,10 +7,14 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import shlex
+from subprocess import CompletedProcess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+from opentimestamps.core.op import OpSHA1
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -31,6 +35,7 @@ class FixtureCalendar:
         self.submissions = []
         self.upgrades = []
         self.confirm = False
+        self.additional_branch = False
 
     def submit(self, digest, timeout):
         self.submissions.append(digest)
@@ -44,7 +49,12 @@ class FixtureCalendar:
         if not self.confirm:
             raise ots.CommitmentNotFoundError("Synthetic delay")
         timestamp = ots.Timestamp(digest)
+        timestamp.attestations.add(ots.PendingAttestation("https://unrelated.example"))
         timestamp.attestations.add(ots.BitcoinBlockHeaderAttestation(100))
+        timestamp.ops.add(ots.OpAppend(b"unrelated")).attestations.add(ots.PendingAttestation(ORIGIN))
+        timestamp.ops.add(OpSHA1()).ops.add(ots.OpSHA256()).attestations.add(ots.BitcoinBlockHeaderAttestation(99))
+        if self.additional_branch:
+            timestamp.ops.add(ots.OpSHA256()).attestations.add(ots.BitcoinBlockHeaderAttestation(100))
         return timestamp
 
 
@@ -116,7 +126,8 @@ class OpenTimestampsTests(unittest.TestCase):
         extension = {"format": ots.FORMAT, "proof": record["proof"], "nonce": record["nonce"]}
         ots.verify_extension(extension, HEAD, self.bitcoin)
         self.assertEqual(ots.status(record, START + 3 * ots.HOUR), "verified")
-        self.assertIsNone(self.state["records"]["neighbor"][OTHER]["proof"])
+        self.assertEqual(ots.status(self.state["records"]["neighbor"][OTHER], START + 3 * ots.HOUR),
+                         "available-unverified")
         tree = ots.decode(record["proof"], first)
         self.assertEqual([type(item) for _, item in tree.all_attestations()], [ots.BitcoinBlockHeaderAttestation])
         for invalid in (
@@ -136,10 +147,87 @@ class OpenTimestampsTests(unittest.TestCase):
         reorganized.depth = 5
         with self.assertRaises(ValueError):
             ots.verify_extension(extension, HEAD, reorganized)
+        reorganized.depth = 6
         reorganized.chain = "regtest"
-        reorganized.height = None
         with self.assertRaises(ValueError):
             ots.verify_extension(extension, HEAD, reorganized)
+
+    def test_calendar_publishes_all_supported_bitcoin_paths_without_core(self):
+        self.bitcoin = None
+        self.heads = {"stream": HEAD}
+        self.run_batch(START)
+        record = self.state["records"]["stream"][HEAD]
+        state = {"anchors": self.state, "tenant": "fixture", "authority": {"authority": "bound"}}
+        snapshot = {"evidence": [{"site": "site", "entry": "entry", "event": "event", "digest": HEAD}]}
+        with patch.object(guard.subprocess, "run", return_value=CompletedProcess([], 0, stdout="t\n")) as run:
+            guard.publish_anchors(self.directory, state, snapshot, "fixture")
+            run.assert_not_called()
+            self.remote.confirm = True
+            self.run_batch(START + ots.HOUR)
+            self.assertEqual(ots.status(record, START + ots.HOUR), "available-unverified")
+            self.assertIsNone(record["checked"])
+            guard.publish_anchors(self.directory, state, snapshot, "fixture")
+            bind = next(line for line in run.call_args.kwargs["input"].splitlines() if line.startswith("\\bind"))
+            copies = json.loads(bytes.fromhex(shlex.split(bind)[-1]))
+            self.assertEqual(copies, [["site", "entry", "event", HEAD, record["nonce"], record["proof"]]])
+            guard.publish_anchors(self.directory, state, snapshot, "fixture")
+            run.assert_called_once()
+
+        root = ots.commitment(HEAD, record["nonce"])
+        pending = ots.decode(record["pendingProof"], root)
+        self.assertGreater(len(list(pending.all_attestations())), 1)
+        portable = ots.decode(record["proof"], root)
+        self.assertEqual([type(item) for _, item in portable.all_attestations()], [ots.BitcoinBlockHeaderAttestation])
+        with self.assertRaises(ValueError):
+            ots.decode(record["proof"], ots.commitment(OTHER, record["nonce"]))
+        extension = {"format": ots.FORMAT, "proof": record["proof"], "nonce": record["nonce"]}
+        bitcoin = FixtureBitcoin(self.directory)
+        promise = ots.OpSHA256()(root + b"synthetic-calendar")
+        # A structurally valid earlier branch still fails this independently supplied header.
+        bitcoin.root = ots.OpSHA256()(promise)
+        with self.assertRaises(ValueError):
+            ots.verify_extension(extension, HEAD, bitcoin)
+        self.remote.additional_branch = True
+        self.run_batch(record["due"])
+        self.assertEqual(len(self.remote.upgrades), 2)
+        available = ots.decode(record["proof"], root)
+        self.assertEqual(sorted(msg for msg, _ in available.all_attestations()), sorted((promise, bitcoin.root)))
+        self.assertEqual(ots.status(record, record["due"]), "available-unverified")
+        ots.verify_extension({**extension, "proof": record["proof"]}, HEAD, bitcoin)
+
+    def test_reorg_and_core_outage_leave_portable_proof_and_calendar_retry_intact(self):
+        self.heads = {"stream": HEAD}
+        self.run_batch(START)
+        record = self.state["records"]["stream"][HEAD]
+        self.remote.confirm = True
+        self.bitcoin.root = ots.OpSHA256()(ots.commitment(HEAD, record["nonce"]) + b"synthetic-calendar")
+        self.run_batch(START + ots.HOUR)
+        proof = record["proof"]
+        self.assertEqual(ots.status(record, START + ots.HOUR), "verified")
+
+        self.bitcoin.depth = -1
+        recheck = record["due"]
+        self.run_batch(recheck)
+        self.assertEqual(ots.status(record, recheck), "available-check-failed")
+        self.assertIsNone(record["checked"])
+        self.assertEqual(record["proof"], proof)
+        self.assertEqual(len(self.remote.upgrades), 2)
+
+        with patch.object(self.bitcoin, "rpc", side_effect=ValueError("Simulated unavailable Core")):
+            recheck = record["due"]
+            self.run_batch(recheck)
+        self.assertEqual(len(self.remote.upgrades), 3)
+        self.assertEqual(record["proof"], proof)
+        self.assertIsNone(record["checked"])
+
+        self.bitcoin.depth = 6
+        recheck = record["due"]
+        self.run_batch(recheck)
+        self.assertEqual(ots.status(record, recheck), "verified")
+        self.bitcoin = None
+        self.run_batch(recheck + 1)
+        self.assertEqual(ots.status(record, recheck + 1), "available-unverified")
+        self.assertEqual(record["proof"], proof)
 
     def test_submission_error_and_interruption_keep_the_same_opening(self):
         with patch.object(self.remote, "submit", side_effect=KeyboardInterrupt):
@@ -160,6 +248,15 @@ class OpenTimestampsTests(unittest.TestCase):
         self.calendar.update(timestamp)
         self.assertEqual(self.remote.upgrades, [])
         self.assertEqual(self.remote.submissions, [timestamp.msg])
+
+    def test_calendar_retries_each_approved_promise(self):
+        timestamp = ots.Timestamp(b"x" * 32)
+        fork = timestamp.ops.add(ots.OpSHA256())
+        for node in (timestamp, fork):
+            node.attestations.add(ots.PendingAttestation(ORIGIN))
+        self.calendar.update(timestamp, 0)
+        self.calendar.update(timestamp, 1)
+        self.assertEqual(sorted(self.remote.upgrades), sorted((timestamp.msg, fork.msg)))
 
     def test_custody_deletion_removes_pending_openings_and_preserves_neighbors(self):
         self.run_batch(START)
