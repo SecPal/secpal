@@ -20,7 +20,10 @@ COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o /out
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.0@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libjpeg-turbo-progs util-linux \
+# Apply Ubuntu USN-9730-1 to the glibc packages inherited from the pinned base.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libc-gconv-modules-extra \
+    && apt-get install -y --no-install-recommends libjpeg-turbo-progs util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS guard-validator
