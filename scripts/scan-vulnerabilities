@@ -45,11 +45,9 @@ prepare() {
 scan() {
   local name="$1" kind="$2"
   shift 2
-  local started="$SECONDS"
   trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
     --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
     --exit-code 0 --format json "$@" > "$report/$name.json"
-  printf '%s\n' "$((SECONDS - started))" > "$report/$name.time"
 }
 
 package() {
@@ -91,6 +89,19 @@ published() {
   package secpal Npgsql
   package spdx Npgsql
   package cyclonedx react
+}
+
+base_images() {
+  local dockerfile="$1" reference target
+  local -a references
+  mapfile -t references < <(awk 'toupper($1) == "FROM" { print $2 }' "$dockerfile")
+  test "${#references[@]}" -gt 0
+  for index in "${!references[@]}"; do
+    reference="${references[$index]}"
+    target="base-image-$((index + 1))"
+    image "$target" "$reference"
+    printf '%s\n' "$target"
+  done > "$report/base-images.txt"
 }
 
 source_dependencies() {
@@ -142,9 +153,8 @@ case "$1" in
     image postgres "$4"
     published "$2" "$3"
     ;;
-  postgres-sbom)
-    trivy image --platform linux/amd64 --image-src remote --format spdx-json "$2" > "$report/inputs/postgres.spdx.json"
-    scan postgres-spdx sbom /inputs/postgres.spdx.json
+  base-images)
+    base_images "$2"
     ;;
   source)
     source_dependencies "$2" "$3"

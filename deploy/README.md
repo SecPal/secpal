@@ -12,7 +12,7 @@ The administrative deployment environment obtains the checked `main` revision an
 Authenticate GitHub CLI in the administrative environment if needed. Set `revision` to the exact checked commit and `image` to the full `ghcr.io/secpal/secpal@sha256:…` reference. Verify the provenance, the SPDX image SBOM and the CycloneDX SBOM for bundled frontend dependencies.
 
 ```sh
-for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document https://cyclonedx.org/bom; do
+for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3 https://cyclonedx.org/bom; do
   gh attestation verify "oci://$image" \
     --repo SecPal/secpal \
     --signer-workflow SecPal/secpal/.github/workflows/product.yml \
@@ -33,6 +33,37 @@ GitHub's signed certificate carries the source and signer identities. Workflow-p
 3. On the first installation, load [roles.sql](roles.sql) through `podman exec -i systemd-secpal-db psql -X -U postgres -d secpal`. Set three distinct strong passwords using interactive `psql` and its `\password ROLE` command under the database administrator. Use a private file for each secret. Store the Npgsql connection strings for `secpal-runtime` and `secpal-migration` as Podman secrets. Each string uses host `db`, database `secpal`, the corresponding role and password, and `SSL Mode=Disable` on this private single-host container network. The public proxy terminates HTTPS.
 4. Start `secpal-migrate.service` explicitly. After a successful exit, start `secpal-app.service`. During an update, back up first and apply migrations during a controlled app stop. Start the new image and verify readiness. The app binds to host loopback only. The DB has no host port mapping.
 5. Connect the existing HTTPS proxy to the loopback binding. Keep health probes on loopback or the monitoring network. Test `/health/live`, `/health/ready`, and the HTTPS page and read-only API. Use the existing service and endpoint monitoring for liveness, DB readiness and backup freshness.
+
+## Continuous vulnerability assessment and dependency maintenance
+
+The [Vulnerability monitoring workflow](../.github/workflows/vulnerabilities.yml) runs daily at 03:23 UTC and supports **Run workflow** on `main`. It selects the image from the latest successful `main` publication and obtains the immutable digest from GHCR. It verifies provenance and both signed SBOM predicates against the corresponding source commit and scans that digest and the pinned PostgreSQL digest on Linux amd64. It scans the npm and NuGet locks, the hashed OpenTimestamps requirements, and the resolved Android application, test, verifier and Gradle plugin dependency graphs. The Gradle inventories record resolution for the assessed source revision. Keep evidence for the actual APK or verifier deployed if its build resolved a different graph.
+
+The [scan command](../scripts/scan-vulnerabilities) downloads the Trivy vulnerability database and checks that its schema matches the scanner and its last update is within 24 hours. Every assessment also fetches the [CISA Known Exploited Vulnerabilities catalog](https://github.com/cisagov/kev-data). The workflow retains raw reports and emits `complete.json` only after every required input was assessed. It includes the artifact and scanner identities, SHA-256 values of the extracted SBOM predicates, database timestamps, all matched advisories, and which of them have a fixed version. Job summaries surface new or changed high, critical and known-exploited matches against the last successful scheduled report. Manual and PR runs provide additional evidence. Product verification keeps its own build-blocking thresholds.
+
+For triage, compare the affected package and version to the inventory, check the owning distribution or package maintainer advisory, and confirm the vulnerable component and path are present and reachable in the relevant build or installation. Check known exploitation separately from severity and use EPSS for prioritization when available. Document applicability, exposure, mitigation and a follow-up when an applicable patch is unavailable. Use the existing restricted incident process for installation-specific findings.
+
+### Reference installation and Zabbix
+
+Use the administrative environment to install the reviewed `scan-vulnerabilities` and `vulnerability-report.py` in `/usr/local/libexec/secpal-vulnerabilities/` and the [service](systemd/secpal-vulnerabilities.service) and [timer](systemd/secpal-vulnerabilities.timer) in the reference service account's user systemd configuration. Provide read-only access to the attestation API using the approved credential source. Enable the timer and start the service once for a baseline. The service uses the running Quadlet container identities and verifies the active application digest and SBOMs. Keep its reports in the service account's private state directory. A failed scan leaves its previous success evidence available for triage and sets a failed systemd result.
+
+Use the existing Zabbix observer and Matrix problem/recovery routing. Monitor these signals independently of the jobs that produce them.
+
+- Poll `GET /repos/SecPal/secpal/actions/workflows/vulnerabilities.yml/runs?branch=main&event=schedule&per_page=5`. Pass the JSON to `python3 vulnerability-report.py scheduled-health`. Alert on any result other than `ok`, on a failed API or helper invocation, and on missing observations. The independent check allows 30 hours since the last scheduled run or acceptable result and 60 minutes for an in-progress run. Keep manual and PR events out of this check.
+- Check the deployed service result and age of its last complete report. Alert on service failure, missing evidence, missing observations or evidence older than 30 hours. Compare the report digests with the running containers so a deployment after the previous assessment is visible. An immediate reassessment uses the same service.
+- Read `new_actionable` from the last successful scheduled workflow artifact and the private deployed assessment. Process each completed run once and send its run link or local report reference through the existing Matrix route. Keep raw installation inventories and credentials on the monitored host.
+- Assess the installed host OS, pending vendor security updates and reboot state through the existing host update and monitoring channels. Include separately installed components such as the proxy, Podman, deployed Android attestation verifier, OpenTimestamps environment and Bitcoin tooling where used. Check their installed versions against their vendor advisories through the administrative environment. Container and repository reports provide evidence for their own inventories.
+
+Exercise a successful scan, a failed or stale scan, and an absent scheduled run before accepting the monitoring. Verify that Zabbix opens one problem and sends the expected recovery through the existing Matrix destination.
+
+### Dependency updates
+
+Dependabot owns the update schedules and version groups. Use GitHub's protected security settings to verify dependency graph, alerts and security updates separately. Review security updates as they are disclosed, even while routine version updates are cooling down. The Python updater works from the existing hashed requirements. Android application and verifier updates use their own Gradle declarations. Use the Android qualification workflow for changes to either Android project, and the hash-locked OpenTimestamps simulation in Product verification for Python changes. Recheck all affected members of a version group, including the native application for Capacitor and `global.json` for SDK image changes with roll-forward disabled.
+
+The [read-only qualification workflow](../.github/workflows/dependabot-qualification.yml) uses Dependabot metadata and GitHub Dependency Review. The [development host service](systemd/secpal-dependabot-automerge.service) submits eligible npm and NuGet versions through the existing repository-scoped GitHub App with a matching expected head. It independently checks the signed, dependency-only diff against current `main`. GitHub retains strict Product verification, signature enforcement and applicable reviews. The App's native merge preserves the `main` push that starts publication. Install the reviewed script and timer from the administrative environment. Keep the existing App credential in its current custody.
+
+Monitor the service's result and the age of `/var/lib/secpal-dependabot/last-success` independently of the timer. Alert at 45 minutes and on native qualification startup or execution failures for active Dependabot PRs. A successful poll can legitimately find zero candidates. Inspect the exact bot heads and their qualification results when updates are blocked.
+
+Qualify other ecosystems and major updates against the actual affected build, test and deployment paths, with the appropriate independently reviewed evidence for authentication, cryptography, persistence and build or deployment trust. Integrate with native GitHub merge commits when current-head qualification, provenance, licenses and applicable reviews are satisfied. Re-run the affected checks after a rebase or coordinated update and verify the resulting merge's signature.
 
 ## Backup and recovery
 

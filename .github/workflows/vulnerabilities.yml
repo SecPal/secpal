@@ -50,65 +50,15 @@ jobs:
           scripts/scan-vulnerabilities "$REPORT" prepare
           scripts/scan-vulnerabilities "$REPORT" published "$revision" "$image@$digest" "$db_image"
           printf 'Published revision `%s`\n\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare Grype during qualification
+      - name: Check proposed .NET runtime against the current Ubuntu advisories
         if: github.event_name == 'pull_request'
         run: |
-          grype_archive="$RUNNER_TEMP/grype.tar.gz"
-          curl --retry 3 --fail --location --silent --show-error \
-            https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz -o "$grype_archive"
-          printf 'f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538  %s\n' "$grype_archive" | sha256sum --check
-          tar -xzf "$grype_archive" -C "$RUNNER_TEMP" grype
-          export GRYPE_DB_MAX_ALLOWED_BUILT_AGE=24h
-          grype="$RUNNER_TEMP/grype"
-          "$grype" db update
-          "$grype" db status -o json > "$REPORT/grype-db.json"
-          "$grype" version -o json > "$REPORT/grype-version.json"
-          db_image="$(jq -er .ArtifactName "$REPORT/postgres.json")"
-          scripts/scan-vulnerabilities "$REPORT" postgres-sbom "$db_image"
-          for target in secpal postgres; do
-            image="$(jq -er .ArtifactName "$REPORT/$target.json")"
-            /usr/bin/time -f '%e %M' -o "$REPORT/grype-image-$target.time" "$grype" "registry:$image" --platform linux/amd64 -o json > "$REPORT/grype-image-$target.json"
-          done
-          for target in spdx cyclonedx postgres.spdx; do
-            /usr/bin/time -f '%e %M' -o "$REPORT/grype-sbom-$target.time" "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
-          done
-          python3 - "$REPORT" <<'PYTHON'
-          import json, pathlib, sys
-          root = pathlib.Path(sys.argv[1])
-          def load(stem):
-              return json.loads((root / (stem + ".json")).read_text())
-          def emit(title, values):
-              print(f"::notice title={title}::{json.dumps(values, separators=(',', ':'))}")
-          emit("Intelligence", {"trivy":load("trivy"), "grype":load("grype-db")})
-          for target, label, grype in (
-              ("secpal", "SecPal image", "grype-image-secpal"),
-              ("postgres", "PostgreSQL image", "grype-image-postgres"),
-              ("spdx", "SecPal SPDX", "grype-sbom-spdx"),
-              ("cyclonedx", "Frontend CycloneDX", "grype-sbom-cyclonedx"),
-              ("postgres-spdx", "PostgreSQL SPDX", "grype-sbom-postgres.spdx"),
-          ):
-              tv, gr = load(target), load(grype)
-              trivy = {(r["VulnerabilityID"], r["PkgName"].lower(), r["InstalledVersion"]):
-                       [r["Severity"], r.get("FixedVersion"), (r.get("DataSource") or {}).get("ID")]
-                       for result in tv.get("Results", []) for r in result.get("Vulnerabilities") or []}
-              grype_matches = {(r["vulnerability"]["id"], r["artifact"]["name"].lower(), r["artifact"]["version"]):
-                               [r["vulnerability"]["severity"], r["vulnerability"].get("fix"),
-                                r["vulnerability"].get("namespace"), r["vulnerability"].get("epss"),
-                                r["vulnerability"].get("knownExploited")]
-                               for r in gr["matches"]}
-              extra_t = trivy.keys() - grype_matches.keys()
-              extra_g = grype_matches.keys() - trivy.keys()
-              def examples(keys, records):
-                  return [[key, records[key]] for key in sorted(keys, key=lambda k: (
-                      records[k][0].lower() not in ("critical", "high"), k))[:3]]
-              emit(label, {"trivy_package_count":sum(len(r.get("Packages", [])) for r in tv["Results"]),
-                           "trivy_matches":len(trivy), "grype_matches":len(grype_matches),
-                           "trivy_unique":len(extra_t), "grype_unique":len(extra_g),
-                           "trivy_fix_states":[sum(bool(v[1]) for v in trivy.values()),sum(not v[1] for v in trivy.values())],
-                           "trivy_sample":examples(extra_t, trivy), "grype_sample":examples(extra_g, grype_matches),
-                           "trivy_seconds":(root / (target+".time")).read_text().strip(),
-                           "grype_seconds_peak_kib":(root / (grype+".time")).read_text().strip()})
-          PYTHON
+          printf 'FROM %s\n' mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 > "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
+          scripts/scan-vulnerabilities "$REPORT" base-images "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
+          jq -c '[.Results[]?.Packages[]? | select(.Name == "libc6" or .Name == "libssl3t64") | [.Name, .Version]]' "$REPORT/base-image-1.json" |
+            sed 's/^/::notice title=Proposed runtime package versions::/'
+      - name: Scan immutable container build and runtime bases
+        run: scripts/scan-vulnerabilities "$REPORT" base-images Dockerfile
       - name: Remove registry credentials
         if: always()
         run: rm -f "$DOCKER_CONFIG/config.json"
@@ -154,7 +104,10 @@ jobs:
             fi
           fi
       - name: Record complete assessment
-        run: scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle
+        run: |
+          mapfile -t bases < "$REPORT/base-images.txt"
+          test "${#bases[@]}" -gt 0
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle "${bases[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
