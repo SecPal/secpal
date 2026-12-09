@@ -80,7 +80,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     fun removeAccepted(request: UUID) {
         val file = pendingFile(request)
         if (file.exists()) {
-            Os.unlink(file.absolutePath)
+            check(file.delete())
             syncDirectory(directory)
         }
     }
@@ -151,7 +151,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
     private fun syncDirectory(directory: File) {
-        val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY or OsConstants.O_CLOEXEC, 0)
         try {
             Os.fsync(fd)
         } finally {
