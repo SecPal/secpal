@@ -55,8 +55,14 @@ internal sealed partial class TenantWork
         : JsonSerializer.SerializeToElement(new
         {
             Input = input,
-            Originals = files.Select(file => new { file.Original.Type, file.Original.Length, file.Original.Sha256, file.Original.Source,
-                file.Original.CapturedAt })
+            Originals = files.Select(file => new
+            {
+                file.Original.Type,
+                file.Original.Length,
+                file.Original.Sha256,
+                file.Original.Source,
+                file.Original.CapturedAt
+            })
         }, GuardInput.Json);
 
     private async Task<IResult?> CheckGuardUploadsAsync(GuardOriginalUpload[] files, GuardAttachmentStorage? storage)
