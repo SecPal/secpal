@@ -144,7 +144,7 @@ jobs:
       - name: Build unsigned handset qualification input
         run: |
           work/android/gradlew -p work/android --no-daemon :app:assembleRelease
-          mkdir artifacts/android-work-apk
+          mkdir -p artifacts/android-work-apk
           cp work/android/app/build/outputs/apk/release/app-release-unsigned.apk artifacts/android-work-apk/
           git rev-parse HEAD > artifacts/android-work-apk/source-revision.txt
           (cd artifacts/android-work-apk && sha256sum app-release-unsigned.apk > SHA256SUMS)
