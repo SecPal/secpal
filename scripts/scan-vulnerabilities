@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+
+report="$(realpath "$1")"
+shift
+mkdir -p "$report"/{inputs,cache}
+: > "$report/inputs/empty.ignore"
+engine="${CONTAINER_ENGINE:-docker}"
+# Use the same immutable scanner as Product verification.
+trivy_image=ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+trivy() {
+  local registry_config="${DOCKER_CONFIG:-$HOME/.docker}"
+  local -a mounts=()
+  if [[ -f "$registry_config/config.json" ]]; then
+    mounts+=(--volume "$registry_config/config.json:/root/.docker/config.json:ro")
+  fi
+  "$engine" run --rm --platform linux/amd64 "${mounts[@]}" \
+    --volume "$report/inputs:/inputs:ro" --volume "$report/cache:/root/.cache" \
+    "$trivy_image" "$@"
+}
+
+prepare() {
+  trivy image --download-db-only
+  trivy --version --format json > "$report/trivy.json"
+  rm -f "$report/complete.json"
+  jq -e --arg now "$(date -u +%s)" '
+    def timestamp: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    .Version and (.VulnerabilityDB |
+      .Version == 2 and
+      (.UpdatedAt | timestamp) as $updated |
+      ($now | tonumber) as $time |
+      $updated <= $time and $time - $updated <= 86400)
+  ' "$report/trivy.json" >/dev/null
+}
+
+scan() {
+  local name="$1" kind="$2"
+  shift 2
+  trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
+    --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
+    --exit-code 0 --format json "$@" > "$report/$name.json"
+}
+
+package() {
+  local scan="$1" name="$2"
+  jq -e --arg name "$name" '
+    any(.Results[]?.Packages[]?; (.Name | ascii_downcase) == ($name | ascii_downcase))
+  ' "$report/$scan.json" >/dev/null
+}
+
+image() {
+  local name="$1" reference="$2"
+  [[ "$reference" =~ @sha256:[a-f0-9]{64}$ ]]
+  scan "$name" image --image-src remote --platform linux/amd64 "$reference"
+  jq -e --arg reference "$reference" '
+    .ArtifactName == $reference and .Metadata.OS.Family and
+    (.Metadata.OS.Eosl != true) and
+    any(.Results[]?; .Class == "os-pkgs" and (.Packages | length > 0))
+  ' "$report/$name.json" >/dev/null
+}
+
+published() {
+  local revision="$1" reference="$2" predicate target
+  [[ "$revision" =~ ^[a-f0-9]{40}$ && "$reference" =~ ^ghcr\.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
+  for pair in provenance=https://slsa.dev/provenance/v1 spdx=https://spdx.dev/Document/v2.3 cyclonedx=https://cyclonedx.org/bom; do
+    target="${pair%%=*}"
+    predicate="${pair#*=}"
+    gh attestation verify "oci://$reference" --repo SecPal/secpal \
+      --signer-workflow SecPal/secpal/.github/workflows/product.yml \
+      --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
+      --deny-self-hosted-runners --predicate-type "$predicate" --format json \
+      > "$report/inputs/$target.verified.json"
+  done
+  for target in spdx cyclonedx; do
+    jq -e 'map(.verificationResult.statement.predicate) | unique | if length == 1 then .[0] else error("Ambiguous verified SBOM") end' \
+      "$report/inputs/$target.verified.json" > "$report/inputs/$target.json"
+    scan "$target" sbom "/inputs/$target.json"
+  done
+  image secpal "$reference"
+  package secpal Npgsql
+  package spdx Npgsql
+  package cyclonedx react
+}
+
+source_dependencies() {
+  local repository="$1" gradle="$2" lock
+  cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
+    "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
+  scan source fs --offline-scan --file-patterns 'pip:guard-opentimestamps-requirements.txt' /inputs
+  package source react
+  package source Npgsql
+  package source opentimestamps
+  package source python-bitcoinlib
+  package source pycryptodomex
+  mkdir -p "$report/inputs/gradle"
+  for lock in app verifier app-build verifier-build; do
+    test -s "$gradle/$lock.gradle.lockfile"
+    cp "$gradle/$lock.gradle.lockfile" "$report/inputs/gradle"
+  done
+  scan gradle fs --offline-scan /inputs/gradle
+  for lock in app verifier app-build verifier-build; do
+    jq -e --arg lock "$lock.gradle.lockfile" 'any(.Results[]?;
+      (.Target | endswith($lock)) and .Type == "gradle" and (.Packages | length > 0)
+    )' "$report/gradle.json" >/dev/null
+  done
+  package gradle net.openid:appauth
+  package gradle com.android.keyattestation:keyattestation
+  package gradle com.android.tools.build:gradle
+}
+
+case "$1" in
+  prepare)
+    prepare
+    ;;
+  published)
+    image postgres "$4"
+    published "$2" "$3"
+    ;;
+  source)
+    source_dependencies "$2" "$3"
+    ;;
+  deployed)
+    published "$2" "$3"
+    image postgres "$4"
+    ;;
+  complete)
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "${@:2}"
+    ;;
+  *)
+    exit 2
+    ;;
+esac

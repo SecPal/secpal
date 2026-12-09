@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Vulnerability monitoring
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/vulnerabilities.yml'
+      - 'scripts/scan-vulnerabilities'
+      - 'scripts/vulnerability-*'
+
+permissions:
+  actions: read
+  attestations: read
+  contents: read
+  packages: read
+
+jobs:
+  assess:
+    if: github.repository == 'SecPal/secpal' && (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REPORT: ${{ runner.temp }}/vulnerabilities
+      GRADLE_INVENTORY: ${{ runner.temp }}/gradle-inventory
+      DOCKER_CONFIG: ${{ runner.temp }}/vulnerability-registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          revision="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/product.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          image=ghcr.io/secpal/secpal
+          digest="$(docker buildx imagetools inspect "$image:sha-$revision" --format '{{json .Manifest}}' | jq -er .digest)"
+          db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
+          scripts/scan-vulnerabilities "$REPORT" prepare
+          scripts/scan-vulnerabilities "$REPORT" published "$revision" "$image@$digest" "$db_image"
+          printf 'Published revision `%s`\n\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare Grype during qualification
+        if: github.event_name == 'pull_request'
+        run: |
+          grype_archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --retry 3 --fail --location --silent --show-error \
+            https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz -o "$grype_archive"
+          printf 'f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538  %s\n' "$grype_archive" | sha256sum --check
+          tar -xzf "$grype_archive" -C "$RUNNER_TEMP" grype
+          export GRYPE_DB_MAX_ALLOWED_BUILT_AGE=24h
+          grype="$RUNNER_TEMP/grype"
+          "$grype" db update
+          "$grype" db status -o json > "$REPORT/grype-db.json"
+          "$grype" version -o json > "$REPORT/grype-version.json"
+          db_image="$(jq -er .ArtifactName "$REPORT/postgres.json")"
+          docker run --rm --platform linux/amd64 --volume "$REPORT/cache:/root/.cache" \
+            ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --platform linux/amd64 --image-src remote --format spdx-json "$db_image" > "$REPORT/inputs/postgres.spdx.json"
+          for target in secpal postgres; do
+            image="$(jq -er .ArtifactName "$REPORT/$target.json")"
+            /usr/bin/time -v "$grype" "registry:$image" --platform linux/amd64 -o json > "$REPORT/grype-image-$target.json"
+          done
+          for target in spdx cyclonedx postgres.spdx; do
+            /usr/bin/time -v "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ''
+      - name: Resolve Android and verifier dependencies without building
+        run: |
+          npm --prefix web ci --ignore-scripts --no-audit --no-fund
+          sdkmanager 'platforms;android-36'
+          for project in work/android work/android/verifier; do
+            work/android/gradlew -p "$project" --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" secpalVulnerabilityInventory
+          done
+      - name: Scan pinned source dependency graphs
+        run: scripts/scan-vulnerabilities "$REPORT" source "$PWD" "$GRADLE_INVENTORY"
+      - name: Record complete assessment
+        run: scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: vulnerability-assessment
+          path: |
+            ${{ env.REPORT }}/*.json
+            ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/gradle/
+          if-no-files-found: warn
+          retention-days: 14
