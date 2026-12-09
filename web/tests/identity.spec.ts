@@ -4911,7 +4911,31 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     ],
   });
   try {
-    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    const guardContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await guardContext.newPage();
+    const signInButton = page.getByRole("button", {
+      name: "Sign in with a passkey",
+      exact: true,
+    });
+    const continuation = page.getByRole("link", {
+      name: "Continue to SecPal WORK",
+    });
+    const browserAccount = async () => {
+      const accountTab = await guardContext.newPage();
+      try {
+        const response = await accountTab.goto(`${origin}/api/identity/account`);
+        return response?.ok()
+          ? ((await response.json()).accountId as string)
+          : null;
+      } finally {
+        await accountTab.close();
+      }
+    };
+    await page.goto(origin);
+    const participantKey = await addVirtualKey(page);
+    await fixtureTenantKey(page, account, participant, "passkey");
+    await signInButton.click();
+    await expect.poll(browserAccount).toBe(account);
     const callback = `${origin}/work/android/callback`;
     const newRequest = () => {
       const verifier = randomBytes(32).toString("base64url");
@@ -4959,17 +4983,13 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
         forwarded.get("login_hint") === first.hint &&
         forwarded.get("code_challenge") === first.challenge,
     ).toBe(true);
-    await addVirtualKey(page);
-    await fixtureTenantKey(page, account, participant, "passkey");
-    await page
-      .getByRole("button", { name: "Sign in with a passkey", exact: true })
-      .click();
-    const continuation = page.getByRole("link", {
-      name: "Continue to SecPal WORK",
-    });
+    await signInButton.click();
     await expect(continuation).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/work/sign-in");
     expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("0");
+    const otherTransaction = await page.context().newPage();
+    await otherTransaction.goto(newRequest().url);
+    expect(new URL(otherTransaction.url()).pathname).toBe("/work/sign-in");
     const callbackRedirect = authorizeResponse();
     await continuation.click();
 
@@ -4995,6 +5015,10 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       return code!;
     };
     const code = await responseCode(await callbackRedirect, first.state);
+    await otherTransaction.goto(first.url);
+    expect(new URL(otherTransaction.url()).pathname).toBe("/work/sign-in");
+    await otherTransaction.close();
+    expect(await browserAccount()).toBe(account);
     const openApp = page.getByRole("link", { name: "Return to SecPal WORK" });
     const intent = await openApp.getAttribute("href");
     const expected = new URL(page.url());
@@ -5028,8 +5052,12 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     await expect(openApp).toHaveAttribute("data-test-gesture", "true");
 
     const waiting = newRequest();
-    const expiringRedirect = authorizeResponse();
     await page.goto(waiting.url);
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    await signInButton.click();
+    await expect(continuation).toBeVisible();
+    const expiringRedirect = authorizeResponse();
+    await continuation.click();
     const expiredCode = await responseCode(
       await expiringRedirect,
       waiting.state,
@@ -5582,6 +5610,78 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     ).toBe(403);
     expect((await work(`${guard}/entries`, event)).status).toBe(403);
 
+    expect(
+      (
+        await send(
+          "/api/work/android/logout",
+          endpointCert,
+          {},
+          redeemed.accessToken,
+        )
+      ).status,
+    ).toBe(204);
+    expect((await nativeStatus(endpointCert)).status).toBe(401);
+    expect(await browserAccount()).toBe(account);
+
+    await participantKey.connection.send(
+      "WebAuthn.removeVirtualAuthenticator",
+      {
+        authenticatorId: participantKey.authenticatorId,
+      },
+    );
+    await addVirtualKey(page);
+    await fixtureTenantKey(page, operator, "Incoming guard", "passkey");
+    sql(`INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+      SELECT installation_id, id, '${operatorMember}', '${endpoint}', 'approved', '${administrator}'
+      FROM secpal.tenant WHERE id = '${tenant}';`);
+
+    const handover = newRequest();
+    await page.goto(handover.url);
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    await signInButton.click();
+    await expect(continuation).toBeVisible();
+    const handoverRedirect = authorizeResponse();
+    await continuation.click();
+    const handoverCode = await responseCode(
+      await handoverRedirect,
+      handover.state,
+    );
+    const incoming = await exchange(
+      endpointCert,
+      form(handoverCode, handover.verifier),
+    );
+    expect(incoming.status).toBe(200);
+    const incomingStatus = await send(
+      "/api/work/android/status",
+      endpointCert,
+      undefined,
+      incoming.accessToken,
+    );
+    expect(incomingStatus.status).toBe(200);
+    expect(JSON.parse(incomingStatus.body).tenants).toEqual([
+      expect.objectContaining({
+        membershipId: operatorMember,
+        approval: "approved",
+      }),
+    ]);
+    expect(
+      sql(`SELECT count(*) FROM secpal.work_session w
+      JOIN secpal.live_user_session s ON s.hash = w.session_hash
+      WHERE s.account_id = '${operator}' AND w.endpoint_id = '${endpoint}'
+        AND NOT EXISTS (SELECT 1 FROM secpal.tenant_selection t WHERE t.session_hash = w.session_hash)`),
+    ).toBe("1");
+    expect(
+      (
+        await send(
+          "/api/work/android/status",
+          certificate("wrong-endpoint"),
+          undefined,
+          incoming.accessToken,
+        )
+      ).status,
+    ).toBe(401);
+    expect(await browserAccount()).toBe(account);
+
     await new Promise<void>((resolve) =>
       setTimeout(resolve, Math.max(0, expires - performance.now())),
     );
@@ -5589,7 +5689,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       (await exchange(endpointCert, form(expiredCode, waiting.verifier)))
         .status,
     ).toBe(400);
-    expect(sql("SELECT count(*) FROM secpal.work_oauth_code_use")).toBe("1");
+    expect(sql("SELECT count(*) FROM secpal.work_oauth_code_use")).toBe("2");
     // Wait for the console logger to drain the earlier token request entries.
     const applicationLog = () =>
       readFileSync(join(scratch, "server.log"), "utf8");
@@ -5610,11 +5710,17 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
         waiting.state,
         waiting.hint,
         waiting.challenge,
+        handover.state,
+        handover.hint,
+        handover.challenge,
         code,
         expiredCode,
+        handoverCode,
         first.verifier,
         waiting.verifier,
+        handover.verifier,
         redeemed.accessToken!,
+        incoming.accessToken!,
       ].some((value) => log.includes(value)),
       "OAuth redirect parameters, codes, PKCE verifiers and tokens must stay out of application logs",
     ).toBe(false);

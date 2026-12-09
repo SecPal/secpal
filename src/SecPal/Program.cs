@@ -238,6 +238,7 @@ if (androidWork is not null)
     app.MapWorkEndpointApproval(identitySettings!);
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     app.MapWorkOAuth(androidWork);
+    app.MapWorkSignIn(identitySettings!);
 #endif
 }
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
