@@ -32,6 +32,7 @@ class GuardExportAuthorizationTest {
         assertTrue(session.allows(authorization))
         session.invalidateExports(original)
         assertFalse(session.allows(authorization))
+        assertTrue(runCatching { session.exportAuthorization(original, member) }.isFailure)
         session.confirmSelection(session.beginSelection(), UUID.randomUUID())
         session.confirmSelection(session.beginSelection(), member)
         assertFalse(session.allows(authorization))

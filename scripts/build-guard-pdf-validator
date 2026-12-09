@@ -17,7 +17,7 @@ source_dir="$scratch/qpdf-$version"
 cmake -S "$source_dir" -B "$scratch/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DBUILD_DOC=OFF -DBUILD_STATIC_LIBS=OFF -DREQUIRE_CRYPTO_OPENSSL=ON
-cmake --build "$scratch/build" --target qpdf fix-qdf --parallel 2
+cmake --build "$scratch/build" --target qpdf fix-qdf zlib-flate --parallel 2
 cmake --install "$scratch/build" --component cli
 cmake --install "$scratch/build" --component lib
 install -Dm644 "$source_dir/LICENSE.txt" "$prefix/share/qpdf/COPYING"
