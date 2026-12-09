@@ -5,6 +5,7 @@
 """Verify a guard proof or an offline snapshot against a separately held reference."""
 
 import argparse
+import base64
 from contextlib import contextmanager
 import datetime
 import fcntl
@@ -73,12 +74,47 @@ def leaf_hash(document, nonce):
         attachment_manifest(document)
         domain = b"\x00SecPal guard evidence v2\0"
     elif len(document) == 25 and document[0] == OFFLINE_FORMAT:
-        if document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None:
-            raise ValueError("Invalid offline guard evidence")
+        offline_payload(document)
         domain = b"\x00SecPal guard evidence v3\0"
     else:
         raise ValueError("Evidence document format mismatch")
     return sha(domain + digest(nonce) + canonical(document))
+
+
+def offline_payload(document):
+    evidence = document[24]
+    if (document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None
+            or not isinstance(evidence, dict) or evidence.get("method") != "fido2-uv"):
+        raise ValueError("Invalid offline guard evidence")
+    encoded = evidence.get("endpointPayload")
+    if not isinstance(encoded, str) or not 1 <= len(encoded) <= 87_384:
+        raise ValueError("Invalid offline payload length")
+    payload = base64.b64decode(encoded, validate=True)
+    if sha(payload) != digest(evidence.get("endpointPayloadDigest")):
+        raise ValueError("Offline payload digest mismatch")
+    original = json.loads(payload)
+    if not isinstance(original, dict):
+        raise ValueError("Invalid signed offline payload")
+    binding = {
+        "tenant": document[1], "site": document[2], "membership": document[9], "endpoint": document[10],
+        "grant": evidence.get("grant"), "policy": evidence.get("policy"), "installation": evidence.get("installation"),
+        "credentialFingerprint": evidence.get("credentialFingerprint"),
+    }
+    if any(original.get(key) != value or not isinstance(value, str) for key, value in binding.items()):
+        raise ValueError("Offline payload scope mismatch")
+    record = original.get("record")
+    if not isinstance(record, dict) or any(record.get(key) != value for key, value in {
+        "bookId": document[3], "categoryId": document[15], "templateVersion": document[16],
+        "content": document[21], "requestId": document[23],
+    }.items()):
+        raise ValueError("Offline payload content mismatch")
+    for key, value in (("occurredAt", document[12]), ("capturedAt", document[13])):
+        # Preserve equivalent offsets and fractional precision from the original capture.
+        original_time = record.get(key)
+        if not isinstance(original_time, str) or not isinstance(value, str):
+            raise ValueError("Missing offline event time")
+        if datetime.datetime.fromisoformat(original_time) != datetime.datetime.fromisoformat(value):
+            raise ValueError("Offline payload time mismatch")
 
 
 def attachment_manifest(document):

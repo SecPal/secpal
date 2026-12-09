@@ -33,10 +33,11 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
 
 internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
     byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket);
-internal sealed record OfflineGrantResponse(Guid Id, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
+internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
     long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook);
 
-internal sealed record OfflineCapture(Guid Grant, string CredentialFingerprint, long ProofEarliest, long ProofLatest,
+internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Membership,
+    string CredentialFingerprint, long ProofEarliest, long ProofLatest,
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record);
 internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature);
@@ -124,7 +125,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         await SetContextAsync(connection, hash, site, null, token);
         var work = new TenantWork(connection, site.Tenant, Guid.Empty, Guid.Empty, site.IssuedAt, default, false, [], token);
         var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite));
-        var grant = new OfflineGrantResponse(grantId, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
+        var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
             Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot);
         var encoded = JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
         return encoded.Length <= 524_000 ? Results.Bytes(encoded, "application/json")
@@ -203,9 +204,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         await SetContextAsync(connection, hash, site, ticket.Membership, token);
         var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
             ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
-            FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Signature),
-            Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()), Convert.ToBase64String(capture.ClientDataJson),
-            Convert.ToBase64String(capture.AuthenticatorData), Convert.ToBase64String(capture.AssertionSignature),
+            FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
+            Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
             Convert.ToBase64String(person.CoseKey));
         var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, site.IssuedAt, default, false, [], token)
         {
@@ -226,7 +226,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
     }
 
     private static bool ValidCapture(OfflineGrantTicket ticket, OfflineCapture capture) =>
-        capture.Grant == ticket.Id && capture.CredentialFingerprint == ticket.CredentialFingerprint
+        (capture.Grant, capture.Installation, capture.Endpoint, capture.Tenant, capture.Site, capture.Policy, capture.Membership)
+            == (ticket.Id, ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site, ticket.Policy, ticket.Membership)
+        && capture.CredentialFingerprint == ticket.CredentialFingerprint
         && (ticket.Permissions & Write) != 0 && capture.Record is not null
         && capture.ProofEarliest >= ticket.IssuedAt && capture.ProofLatest >= capture.ProofEarliest
         && capture.CaptureEarliest >= capture.ProofEarliest && capture.CaptureLatest >= capture.ProofLatest

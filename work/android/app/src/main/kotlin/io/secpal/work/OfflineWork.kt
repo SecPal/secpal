@@ -172,6 +172,10 @@ internal class OfflineWork(
             .put("confidential", false).put("openMatter", false)
         val proof = current.assertion
         val payload = JSONObject().put("grant", grant.id.toString())
+            .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
+            .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
+            .put("policy", grant.response.getString("policy"))
+            .put("membership", credential.getString("membership"))
             .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
             .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
             .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)

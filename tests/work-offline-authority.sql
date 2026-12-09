@@ -111,6 +111,8 @@ BEGIN
     PERFORM set_config('secpal.test_category', category::text, true);
     PERFORM set_config('secpal.test_template', template::text, true);
     PERFORM set_config('secpal.test_endpoint', endpoint::text, true);
+    PERFORM set_config('secpal.test_revision',
+        (SELECT p.authority_revision FROM secpal.work_offline_people(origin, key_digest) p), true);
 END;
 $$;
 
@@ -183,6 +185,18 @@ BEGIN
 END;
 $$;
 
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.user_identity SET generation = gen_random_uuid(), sign_in_since = clock_timestamp()
+WHERE account_id::text = current_setting('secpal.test_guard');
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_people(current_setting('secpal.offline_origin'),
+        decode(current_setting('secpal.offline_certificate'), 'hex')) p
+        WHERE p.authority_revision IS DISTINCT FROM current_setting('secpal.test_revision'))
+    THEN RAISE EXCEPTION 'A previous personal sign-in generation could reuse its offline authority'; END IF;
+END;
+$$;
 SET LOCAL ROLE secpal_migration;
 UPDATE secpal.identity_credential SET revoked_at = statement_timestamp()
 WHERE account_id::text = current_setting('secpal.test_guard');

@@ -111,7 +111,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                 CASE WHEN a.establishment_id IS NOT NULL THEN
                     least(boundary.ends_before, placement.ends_before)::timestamp AT TIME ZONE site.business_zone END)) AS next_end,
             encode(sha256(convert_to(string_agg(
-                jsonb_build_array(a.id, r.permissions & 50593792, employee.id, employment.id, employment.ends_before,
+                jsonb_build_array(u.generation, extract(epoch FROM u.sign_in_since),
+                    a.id, r.permissions & 50593792, employee.id, employment.id, employment.ends_before,
                     extract(epoch FROM a.valid_until), boundary.starts_on, boundary.ends_before, placement.ends_before)::text,
                 ',' ORDER BY a.id), 'UTF8')), 'hex') AS revision
         FROM site
