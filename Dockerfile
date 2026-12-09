@@ -8,7 +8,7 @@ RUN npm ci --no-fund --no-audit
 COPY web/ ./
 RUN npm run build
 
-FROM mcr.microsoft.com/dotnet/sdk:11.0.100@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS backend
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
 WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 COPY global.json ./
@@ -19,11 +19,16 @@ COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/
 COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o /out
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf AS runtime
-# Apply Ubuntu USN-9730-1 to the glibc packages inherited from the pinned base.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libc-gconv-modules-extra \
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 AS runtime
+# Ubuntu USN-9730-1. Retire this layer when the pinned Microsoft base carries the fix.
+RUN glibc=2.43-2ubuntu2.8 \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends --no-remove --only-upgrade \
+        "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
     && apt-get install -y --no-install-recommends libjpeg-turbo-progs util-linux \
+    && for package in libc6 libc-bin libc-gconv-modules-extra; do \
+        test "$(dpkg-query -W -f='${Version}' "$package")" = "$glibc" || exit 1; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS guard-validator
