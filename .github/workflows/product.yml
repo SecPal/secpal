@@ -81,7 +81,7 @@ jobs:
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           docker run --rm --entrypoint /usr/bin/djpeg secpal-reference:checked -version
           tests/guard-validator docker secpal-reference:checked
-          tests/guard-validator docker secpal-reference:checked artifacts/synthetic/guard-validator
+          tests/guard-validator docker secpal-reference:checked artifacts/synthetic
           docker save secpal-reference:checked -o artifacts/reference/image.tar
           docker volume create secpal-trivy >/dev/null
           scan() {

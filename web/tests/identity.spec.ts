@@ -5433,7 +5433,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       }),
     ]);
 
-    const originals = await adminPage.context().newPage();
+    const originals = await browser.newPage();
     await originals.setContent("<p>Synthetic Android guard attachment</p>");
     const pdf = (await originals.pdf()).toString("base64");
     const photo = await originals.evaluate(() => {
