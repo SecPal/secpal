@@ -6439,11 +6439,15 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     SET LOCAL secpal.origin TO '${origin}';
     SET LOCAL secpal.tenant TO '${tenant}';
     SELECT count(*) FROM secpal.guard_entry;
+    SELECT count(*) FROM secpal.guard_attachment;
     SET LOCAL secpal.tenant TO '${randomUUID()}';
     SELECT count(*) FROM secpal.guard_entry;
+    SELECT count(*) FROM secpal.guard_attachment;
     ROLLBACK;`);
   expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
     "28",
+    "2",
+    "0",
     "0",
   ]);
 
@@ -6503,6 +6507,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       422,
     );
   }
+  const duplicate = { source: "imported", bytes: picture };
+  await post(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    { record: attempted, attachments: [duplicate, duplicate] },
+    422,
+  );
   expect(
     sql(
       `SELECT count(*) FROM secpal.guard_request WHERE request_id = '${attempted.requestId}'`,

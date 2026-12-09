@@ -130,7 +130,15 @@ test("native WORK discards tenant and site state when the session changes", asyn
           companyPermissions: 0,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],
-          templates: [],
+          templates: [
+            {
+              categoryId: "fixture-category",
+              version: "fixture-template",
+              enabled: true,
+              confidentialDefault: false,
+              form: { label: { original: "Synthetic category" }, fields: [] },
+            },
+          ],
         };
       if (method === "guard" && input?.operation === "query")
         return { entries: [], next: null };
@@ -193,21 +201,35 @@ test("native WORK discards tenant and site state when the session changes", asyn
   const draft = page.getByLabel("Short description");
   await record.click();
   await draft.fill("Unsent original draft");
+  const category = page.getByLabel("Event category");
+  const original = page.getByText("prior-session-original.pdf", {
+    exact: true,
+  });
+  await category.selectOption("fixture-category");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "prior-session-original.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
+  });
+  await expect(original).toBeVisible();
 
   failure = "work_unavailable";
   await page.getByRole("button", { name: "Refresh approval status" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(draft).toHaveCount(0);
+  await expect(original).toHaveCount(0);
   failure = undefined;
   await page.getByRole("button", { name: "Refresh approval status" }).click();
   await expect(company).toHaveValue("member-a");
   await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
   await expect(draft).toHaveValue("Unsent original draft");
+  await expect(original).toBeVisible();
 
   failure = "401";
   await page.clock.fastForward(16_000);
   const signIn = page.getByRole("button", { name: "Sign in with a passkey" });
   await expect(signIn).toBeVisible();
+  await expect(original).toHaveCount(0);
   await expect(page.getByText("Fixture street", { exact: false })).toHaveCount(
     0,
   );
@@ -230,6 +252,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await firstSite.click();
   await record.click();
   await expect(draft).toHaveValue("");
+  await category.selectOption("fixture-category");
+  await expect(original).toHaveCount(0);
   await company.selectOption("member-b");
   await expect(
     page.getByRole("button", { name: "Second site · Berlin" }),

@@ -74,6 +74,10 @@ jobs:
         run: |
           mkdir -p artifacts/reference
           docker build --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" -t secpal-reference:checked .
+          qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
+            sed -n 's/^qpdf version //p')
+          [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          docker run --rm --entrypoint /usr/bin/djpeg secpal-reference:checked -version
           docker save secpal-reference:checked -o artifacts/reference/image.tar
           docker volume create secpal-trivy >/dev/null
           scan() {
@@ -83,7 +87,12 @@ jobs:
           scan image --input /workspace/artifacts/reference/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
           db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
           scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
-          scan image --input /workspace/artifacts/reference/image.tar --format spdx-json > artifacts/reference/sbom.spdx.json
+          scan image --input /workspace/artifacts/reference/image.tar --format spdx-json |
+            jq --arg version "$qpdf_version" '.packages += [{SPDXID:"SPDXRef-QPDF-SourceBuild", name:"qpdf",
+                versionInfo:$version, downloadLocation:("https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v" + $version),
+                filesAnalyzed:false, licenseDeclared:"Apache-2.0"}]
+              | .relationships += [{spdxElementId:"SPDXRef-DOCUMENT", relationshipType:"DESCRIBES",
+                relatedSpdxElement:"SPDXRef-QPDF-SourceBuild"}]' > artifacts/reference/sbom.spdx.json
           scan fs --format cyclonedx --skip-dirs /workspace/web/node_modules /workspace/web > artifacts/reference/web.cdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
