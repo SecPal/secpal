@@ -1,0 +1,196 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Vulnerability monitoring
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      published_revision:
+        description: Optional full source commit SHA for the image selected for activation
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/vulnerabilities.yml'
+      - 'scripts/scan-vulnerabilities'
+      - 'scripts/vulnerability-*'
+      - 'scripts/tests/test_vulnerability_report.py'
+      - 'work/android/build-verifier'
+
+permissions:
+  actions: read
+  attestations: read
+  contents: read
+  packages: read
+
+jobs:
+  assess:
+    if: github.repository == 'SecPal/secpal' && (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Set assessment paths
+        run: |
+          {
+            printf 'REPORT=%s/vulnerabilities\n' "$RUNNER_TEMP"
+            printf 'GRADLE_INVENTORY=%s/gradle-inventory\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/vulnerability-registry\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test report completeness and failure detection
+        if: github.event_name == 'pull_request'
+        run: python3 -B -m unittest discover -s scripts/tests -p test_vulnerability_report.py
+      - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_REVISION: ${{ inputs.published_revision }}
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          revision="${PUBLISHED_REVISION:-$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/product.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')}"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          image=ghcr.io/secpal/secpal
+          digest="$(docker buildx imagetools inspect "$image:sha-$revision" --format '{{json .Manifest}}' | jq -er .digest)"
+          db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
+          scripts/scan-vulnerabilities "$REPORT" prepare
+          scripts/scan-vulnerabilities "$REPORT" published "$revision" "$image@$digest" "$db_image"
+          printf 'Published revision `%s`\n\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan immutable container build and runtime bases
+        run: scripts/scan-vulnerabilities "$REPORT" base-images Dockerfile
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$DOCKER_CONFIG/config.json"
+      - name: Scan npm, NuGet and hashed Python source dependency graphs
+        run: scripts/scan-vulnerabilities "$REPORT" source "$PWD"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ''
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          cache-disabled: true
+          dependency-graph: generate
+          dependency-graph-continue-on-failure: false
+          dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
+      - name: Resolve Android and verifier dependencies without building
+        run: |
+          npm --prefix web ci --ignore-scripts --no-audit --no-fund
+          sdkmanager 'platforms;android-36'
+          inventory_log="$RUNNER_TEMP/gradle-inventory.log"
+          init="$PWD/scripts/vulnerability-gradle.init.gradle"
+          revision="$(git rev-parse HEAD)"
+          export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
+          resolve() {
+            local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$1"
+            local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
+            local snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
+            shift 2
+            for attempt in 1 2; do
+              if [[ -f "$snapshot" ]]; then unlink "$snapshot"; fi
+              if "$@" > "$inventory_log" 2>&1; then
+                break
+              fi
+              if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
+                printf '::error title=Gradle dependency inventory::%s\n' "$(tail -c 2300 "$inventory_log" | base64 -w0)"
+                exit 1
+              fi
+              echo 'The Android dependency lookup failed. Retrying once.'
+              sleep 30
+            done
+          }
+          resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --init-script "$init" secpalVulnerabilityInventory
+          resolve verifier runtimeClasspath work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
+      - name: Scan resolved Gradle graphs
+        run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
+      - name: Verify the Android and verifier dependency snapshots
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          revision="$(git rev-parse HEAD)"
+          save_snapshot() {
+            local correlator="secpal-gradle-$1" manifest="$2" expected="$3" snapshot
+            snapshot="$GRADLE_INVENTORY/snapshots/$correlator.json"
+            jq -e --arg sha "$revision" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" \
+              --arg correlator "$correlator" --arg manifest "$manifest" --arg expected "$expected" '
+              .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator and
+              any(.manifests[]; .file.source_location == $manifest and
+                any(.resolved[]; .package_url | test($expected)))
+            ' "$snapshot" >/dev/null
+            jq -r --arg manifest "$manifest" '
+              .manifests[] | select(.file.source_location == $manifest) |
+              "- \($manifest) resolved \(.resolved | length) packages."
+            ' "$snapshot" >> "$GITHUB_STEP_SUMMARY"
+            cp "$snapshot" "$REPORT/inputs/gradle/"
+          }
+          save_snapshot app work/android/settings.gradle '^pkg:/?maven/net\.openid/appauth@'
+          save_snapshot verifier work/android/verifier/settings.gradle.kts '^pkg:/?maven/co\.nstant\.in/cbor@'
+      - name: Load the last complete scheduled assessment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/vulnerabilities.yml/runs?branch=main&event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')"
+          if [[ -n "$previous" ]]; then
+            available="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous/artifacts?name=vulnerability-assessment" --jq 'any(.artifacts[]; .expired == false)')"
+            if [[ "$available" == true ]]; then
+              gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name vulnerability-assessment --dir "$RUNNER_TEMP/previous-assessment"
+              test -s "$RUNNER_TEMP/previous-assessment/complete.json"
+              printf 'VULNERABILITY_BASELINE=%s/previous-assessment/complete.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+            else
+              echo '::notice::Previous assessment evidence expired. Current actionable matches will be reviewed again.'
+            fi
+          fi
+      - name: Record complete assessment
+        run: |
+          mapfile -t bases < "$REPORT/base-images.txt"
+          test "${#bases[@]}" -gt 0
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle "${bases[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: vulnerability-assessment
+          path: |
+            ${{ env.REPORT }}/*.json
+            ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/gradle/
+          if-no-files-found: error
+          retention-days: 14
+
+  submit-gradle:
+    if: github.repository == 'SecPal/secpal' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    needs: assess
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vulnerability-assessment
+          path: ${{ runner.temp }}/assessment
+      - name: Submit the two snapshots from this assessment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          directory="$RUNNER_TEMP/assessment/inputs/gradle"
+          for project in app verifier; do
+            correlator="secpal-gradle-$project"
+            jq -e --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" --arg correlator "$correlator" '
+              .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator
+            ' "$directory/$correlator.json" >/dev/null
+          done
+          for project in app verifier; do
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" \
+              --input "$directory/secpal-gradle-$project.json" --jq .result | grep -Fx SUCCESS
+          done

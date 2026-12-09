@@ -159,10 +159,11 @@ class QualificationTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as directory:
             event, output = (Path(directory) / name for name in ("event.json", "output"))
-            event.write_text(json.dumps({"number": PR, "pull_request": {"head": {"sha": HEAD}}}))
+            event.write_text(json.dumps({"number": PR, "pull_request": {
+                "head": {"sha": HEAD}, "base": {"sha": BASE},
+            }}))
             environment = {
                 "GITHUB_EVENT_PATH": str(event),
-                "GITHUB_SHA": BASE,
                 "GITHUB_OUTPUT": str(output),
                 "DEPENDABOT_METADATA": json.dumps(meta),
                 "DEPENDENCY_CHANGES": json.dumps(graph),
@@ -179,6 +180,10 @@ class QualificationTests(unittest.TestCase):
 
     def test_nuget_qualifies_patch_with_unchanged_transitive_packages(self):
         self.qualify(nuget_fixture(), "nuget")
+
+    def test_android_bridge_updates_require_individual_qualification(self):
+        for package in ("@capacitor/core", "@capacitor/android"):
+            self.assertIsNotNone(POLICY["CRITICAL"].search(package))
 
     def test_critical_transitive_update_needs_review_even_with_graph_coverage(self):
         files, meta, graph = nuget_fixture("Fido2.Models")
@@ -224,8 +229,20 @@ class MergeTests(unittest.TestCase):
             "id": 18,
             "run_attempt": 1,
             "conclusion": "success",
+            "actor": DEPENDABOT,
+            "head_repository": {"id": REPO_ID},
         }
         self.runs = [self.run]
+        self.comparison = {
+            "status": "ahead",
+            "total_commits": 1,
+            "commits": [{
+                "sha": HEAD,
+                "author": DEPENDABOT,
+                "commit": {"verification": {"verified": True}},
+            }],
+            "files": [{"status": "modified", "filename": "web/package-lock.json"}],
+        }
         self.step = {"name": MARKER, "conclusion": "success"}
         self.expected_merge = [
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
@@ -244,6 +261,8 @@ class MergeTests(unittest.TestCase):
             return {"commit": {"sha": self.base_revisions.pop(0)}}
         if path.startswith("actions/workflows/"):
             return {"workflow_runs": self.runs}
+        if path == f"compare/{BASE}...{HEAD}":
+            return self.comparison
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
         return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
 
@@ -278,6 +297,16 @@ class MergeTests(unittest.TestCase):
 
     def test_blocked_native_rules_cannot_merge(self):
         self.pull["mergeStateStatus"] = "BLOCKED"
+        self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_workflow_changes_cannot_qualify_themselves(self):
+        self.comparison["files"].append({"status": "modified", "filename": ".github/workflows/product.yml"})
+        self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_run_must_come_from_dependabot(self):
+        self.run["actor"] = {"id": 123}
         self.invoke_merge()
         self.command.assert_not_called()
 

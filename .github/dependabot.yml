@@ -19,6 +19,8 @@ updates:
         patterns: ["react", "react-dom"]
       react-types:
         patterns: ["@types/react", "@types/react-dom"]
+      capacitor:
+        patterns: ["@capacitor/core", "@capacitor/android"]
   - package-ecosystem: nuget
     directory: /
     schedule:
@@ -42,6 +44,18 @@ updates:
       default-days: 3
   - package-ecosystem: github-actions
     directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+  - package-ecosystem: pip
+    directory: /deploy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+  - package-ecosystem: gradle
+    directories: [/work/android, /work/android/verifier]
     schedule:
       interval: weekly
     cooldown:

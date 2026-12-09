@@ -25,7 +25,7 @@ PATHS = {
 }
 CRITICAL = re.compile(
     r"fido|webauthn|identity|auth|oauth|openid|oidc|passkey|jose|jwt|crypto|sodium|"
-    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/",
+    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/|^@capacitor/",
     re.IGNORECASE,
 )
 TOOLCHAIN = re.compile(r"^(typescript|@typescript/|vite$|@vitejs/|rolldown|esbuild|@playwright/|playwright)")
@@ -157,7 +157,8 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
 
 def qualify():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    base, head = os.environ["GITHUB_SHA"], event["pull_request"]["head"]["sha"]
+    base = event["pull_request"]["base"]["sha"]
+    head = event["pull_request"]["head"]["sha"]
     number = event["number"]
     live = api("gh", f"pulls/{number}")
     require(live["state"] == "open" and not live["draft"] and live["user"]["id"] == DEPENDABOT_ID
@@ -203,13 +204,27 @@ def merge():
                   and not pr["isDraft"] and not pr["isCrossRepository"]]
     if not candidates:
         return
-    runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request_target"
-                       "&per_page=50")["workflow_runs"]
     for pr in candidates:
         number, head = pr["number"], pr["headRefOid"]
+        runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request"
+                           f"&head_sha={head}&per_page=10")["workflow_runs"]
         title = f"Dependabot PR {number} at {head} on {base}"
         run = next((run for run in runs if run["display_title"] == title), None)
         if not run or run["conclusion"] != "success":
+            continue
+        if run["actor"]["id"] != DEPENDABOT_ID or run["head_repository"]["id"] != REPO_ID:
+            continue
+        # A pull_request workflow can run from a modified workflow definition.
+        # Independently constrain the exact signed diff before trusting its result.
+        comparison = api(APP_GH, f"compare/{base}...{head}")
+        allowed_paths = {path for paths in PATHS.values() for path in paths}
+        if not (comparison["status"] == "ahead" and comparison["total_commits"] == 1
+                and len(comparison["commits"]) == 1 and comparison["commits"][0]["sha"] == head
+                and comparison["commits"][0]["author"]["id"] == DEPENDABOT_ID
+                and comparison["commits"][0]["commit"]["verification"]["verified"]
+                and 0 < len(comparison["files"]) < 300
+                and all(file["status"] == "modified" and file["filename"] in allowed_paths
+                        for file in comparison["files"])):
             continue
         jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
         if not any(step["name"] == "Eligible dependency update" and step["conclusion"] == "success"

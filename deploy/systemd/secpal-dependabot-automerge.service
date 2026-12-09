@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [Unit]
-Description=Enable native automerge for qualified SecPal dependency PRs
+Description=Submit qualified SecPal dependency PRs to GitHub
 
 [Service]
 Type=oneshot
 Environment=PATH=/usr/local/libexec/secpal-reference:/usr/bin
 Environment=GH_PROMPT_DISABLED=1
 WorkingDirectory=/
+StateDirectory=secpal-dependabot
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/secpal-development/dependabot-automerge merge
+ExecStartPost=/usr/bin/touch /var/lib/secpal-dependabot/last-success
 TimeoutStartSec=90
