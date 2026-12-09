@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Security.Cryptography;
 
 namespace SecPal.GuardLog;
 
@@ -12,6 +13,9 @@ internal static class GuardAttachmentValidation
     private const string Jpeg = "image/jpeg";
     private const string PdfTool = "/opt/secpal/qpdf/bin/qpdf";
     private const string JpegTool = "/usr/bin/djpeg";
+    // SHA-256 of Chromium's single APP2 segment for an sRGB canvas, including ICC_PROFILE and its sequence bytes.
+    private static readonly byte[] CanvasSrgbProfile =
+        Convert.FromHexString("c3bb12de30d7357252ec3a5ec781bd2f8a6dd8c69dd7d3de97bbac262d9e1fd4");
     private static readonly string Launcher = Path.Combine(AppContext.BaseDirectory, "guard-validator");
 
     internal static bool Available => OperatingSystem.IsLinux() && File.Exists(PdfTool) && File.Exists(JpegTool) && File.Exists(Launcher);
@@ -32,10 +36,10 @@ internal static class GuardAttachmentValidation
             return false;
         }
 
-        // Check dimensions before decoding. A capture accepts only JFIF metadata
-        // from the encoder (APP0). The decoder checks compressed image data.
+        // Check dimensions and capture metadata before the decoder checks the compressed image.
         var index = 2;
         var frame = false;
+        var profile = false;
         while (index + 4 <= bytes.Length && bytes[index++] == 0xff)
         {
             var marker = bytes[index++];
@@ -50,11 +54,21 @@ internal static class GuardAttachmentValidation
                 return false;
             }
             var segment = bytes.Slice(index + 2, length - 2);
-            if (captured && ((marker is >= 0xe1 and <= 0xef or 0xfe)
-                || marker == 0xe0 && (segment.Length != 14 || !segment.StartsWith("JFIF\0"u8)
-                    || segment[12] != 0 || segment[13] != 0)))
+            if (captured)
             {
-                return false;
+                if (marker == 0xe2)
+                {
+                    if (profile || segment.Length != 470 || !SHA256.HashData(segment).AsSpan().SequenceEqual(CanvasSrgbProfile))
+                    {
+                        return false;
+                    }
+                    profile = true;
+                }
+                else if (marker is >= 0xe1 and <= 0xef or 0xfe || marker == 0xe0 &&
+                    (segment.Length != 14 || !segment.StartsWith("JFIF\0"u8) || segment[12] != 0 || segment[13] != 0))
+                {
+                    return false;
+                }
             }
             if (marker == 0xda)
             {

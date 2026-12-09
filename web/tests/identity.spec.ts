@@ -5439,7 +5439,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const photo = await originals.evaluate(() => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 24;
-      const context = canvas.getContext("2d")!;
+      const context = canvas.getContext("2d", { colorSpace: "srgb" })!;
       context.fillStyle = "#55aadd";
       context.fillRect(0, 0, canvas.width, canvas.height);
       return canvas.toDataURL("image/jpeg").split(",")[1]!;
@@ -5452,7 +5452,25 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
         { source: "imported", bytes: pdf },
       ],
     });
-    expect(accepted.status).toBe(201);
+    expect(accepted.status, accepted.body).toBe(201);
+    const changedProfile = Buffer.from(photo, "base64");
+    const profile = changedProfile.indexOf("ICC_PROFILE\0");
+    expect(profile).toBeGreaterThan(0);
+    changedProfile[profile + 14] = changedProfile[profile + 14]! ^ 1;
+    const rejected = await work(`${guard}/entries-with-attachments`, {
+      record: { ...event, requestId: requestId() },
+      attachments: [
+        {
+          source: "captured",
+          capturedAt: event.occurredAt,
+          bytes: changedProfile.toString("base64"),
+        },
+      ],
+    });
+    expect(rejected.status, rejected.body).toBe(422);
+    expect(JSON.parse(rejected.body)).toEqual({
+      reason: "guard_attachment_invalid",
+    });
     const entryId = JSON.parse(accepted.body).entryId;
     expect(
       sql(

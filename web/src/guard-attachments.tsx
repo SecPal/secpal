@@ -274,7 +274,7 @@ export function GuardFilePicker({
     );
     canvas.width = Math.round(frame.videoWidth * scale);
     canvas.height = Math.round(frame.videoHeight * scale);
-    const context = canvas.getContext("2d");
+    const context = canvas.getContext("2d", { colorSpace: "srgb" });
     if (!context) {
       setCameraError(true);
       return;
