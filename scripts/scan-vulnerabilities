@@ -97,10 +97,18 @@ published() {
 }
 
 base_images() {
-  local dockerfile="$1" reference target index
+  local dockerfile="$1" reference target index external
   local -a references
-  mapfile -t references < <(awk 'toupper($1) == "FROM" { print $2 }' "$dockerfile")
-  test "${#references[@]}" -gt 0
+  external="$(awk '
+    toupper($1) == "FROM" {
+      field = ($2 ~ /^--platform=/ ? 3 : 2)
+      base = tolower($field)
+      if (base != "scratch" && !(base in stages)) print $field
+      if (toupper($(field + 1)) == "AS") stages[tolower($(field + 2))] = 1
+    }
+  ' "$dockerfile")"
+  test -n "$external"
+  mapfile -t references <<< "$external"
   for index in "${!references[@]}"; do
     reference="${references[$index]}"
     target="base-image-$((index + 1))"
