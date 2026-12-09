@@ -6994,9 +6994,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await a.page.getByRole("tab", { name: "Review offline entries" }).click();
   await a.page.getByRole("button", { name: declined.title }).click();
   await expect(a.page.getByText("Original synthetic capture")).toBeVisible();
-  await a.page.getByLabel("Decision", { exact: true }).selectOption("declined");
+  const decisionControl = a.page.getByRole("combobox", {
+    name: "Decision",
+    exact: true,
+  });
+  await expect(decisionControl).toBeVisible();
+  await decisionControl.selectOption("declined");
   await a.page
-    .getByLabel("Reason for the decision")
+    .getByRole("textbox", { name: "Reason for the decision", exact: true })
     .fill("Duplicate of the confirmed site record");
   await a.page.getByRole("button", { name: "Record decision" }).click();
   await expect(a.page.getByText("Declined after review").first()).toBeVisible();
