@@ -85,6 +85,12 @@ static int restrict_syscalls(void)
         PERMIT(execve), PERMIT(openat), PERMIT(close), PERMIT(read), PERMIT(pread64),
         PERMIT(readv), PERMIT(write), PERMIT(writev), PERMIT(lseek), PERMIT(fstat),
         PERMIT(newfstatat), PERMIT(statx), PERMIT(faccessat), PERMIT(faccessat2),
+        // The ELF loader resolves /proc/self/exe for QPDF's $ORIGIN. Landlock
+        // still checks the subsequent library and other file opens.
+        PERMIT(readlinkat),
+#ifdef SYS_readlink
+        PERMIT(readlink),
+#endif
         PERMIT(fcntl), PERMIT(mmap), PERMIT(mprotect), PERMIT(munmap), PERMIT(mremap),
         PERMIT(madvise), PERMIT(brk), PERMIT(getrandom), PERMIT(clock_gettime),
         PERMIT(futex), PERMIT(set_tid_address), PERMIT(set_robust_list), PERMIT(rseq),
@@ -140,6 +146,9 @@ static int stage_original(void)
 static int probe(const char *private_file, const char *foreign_fd)
 {
     char first;
+    char executable[PATH_MAX];
+    if (readlink("/proc/self/exe", executable, sizeof(executable)) <= 0)
+        return 1;
     int input = open(ORIGINAL, O_RDONLY);
     if (input < 0 || read(input, &first, 1) != 1)
         return 1;

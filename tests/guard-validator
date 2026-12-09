@@ -49,13 +49,24 @@ with tempfile.TemporaryDirectory() as scratch:
         # Inside the reference container, the synthetic bind mount is readable
         # by the app user. The probe must refuse it despite those permissions.
         image = sys.argv[2]
-        shell = ("test -r /secrets/runtime && exec 9<<EOF\nsynthetic descriptor\nEOF\n"
-                 "exec 8<&9; /app/guard-validator probe /secrets/runtime /proc/$$/fd/8; exit $?")
+        executable = "/app/guard-validator"
         command = [sys.argv[1], "run", "--rm", "-i", "--read-only", "--cap-drop=ALL",
-                   "--security-opt=no-new-privileges", "-v", f"{secret}:/secrets/runtime:ro",
-                   "--entrypoint"]
+                   "--security-opt=no-new-privileges", "-v", f"{secret}:/secrets/runtime:ro"]
+        if len(sys.argv) > 3:
+            # Exercise the qualification preview layout with a published launcher
+            # and the pinned tools supplied as external read-only mounts.
+            executable = "/preview/guard-validator"
+            for source, target in (
+                (Path(sys.argv[3]), executable),
+                (Path("/opt/secpal/qpdf"), "/opt/secpal/qpdf"),
+                (Path("/usr/bin/djpeg"), "/usr/bin/djpeg"),
+            ):
+                command += ["--mount", f"type=bind,src={source.resolve(strict=True)},dst={target},readonly"]
+        command.append("--entrypoint")
+        shell = ("test -r /secrets/runtime\nexec 9<<EOF\nsynthetic descriptor\nEOF\n"
+                 f"exec 8<&9; {executable} probe /secrets/runtime /proc/$$/fd/8; exit $?")
         def container(mode, data, expected):
-            result = subprocess.run([*command, "/app/guard-validator", image, mode], input=data,
+            result = subprocess.run([*command, executable, image, mode], input=data,
                                     capture_output=True, timeout=20)
             if expected != result.returncode:
                 raise RuntimeError(f"{mode} returned {result.returncode}: {result.stderr.decode(errors='replace')}")
@@ -65,7 +76,7 @@ with tempfile.TemporaryDirectory() as scratch:
         container("pdf-encryption", sample_pdf(), 2)
         container("pdf-check", sample_pdf(), 0)
         subprocess.run([*command, "/bin/bash", image, "-ec", shell], input=sample_pdf(), check=True, timeout=20)
-        print("The reference container accepted JPEG and PDF with the validator confinement active.")
+        print(f"{executable} accepted JPEG and PDF with confinement active inside the read-only container.")
     else:
         fd = os.memfd_create("guard-test-parent-credential", os.MFD_CLOEXEC)
         try:
