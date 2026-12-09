@@ -25,11 +25,14 @@ jobs:
     if: github.repository == 'SecPal/secpal' && (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      REPORT: ${{ runner.temp }}/vulnerabilities
-      GRADLE_INVENTORY: ${{ runner.temp }}/gradle-inventory
-      DOCKER_CONFIG: ${{ runner.temp }}/vulnerability-registry
     steps:
+      - name: Set assessment paths
+        run: |
+          {
+            printf 'REPORT=%s/vulnerabilities\n' "$RUNNER_TEMP"
+            printf 'GRADLE_INVENTORY=%s/gradle-inventory\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/vulnerability-registry\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

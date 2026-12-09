@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 name: Dependabot qualification
-run-name: Dependabot PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.sha }}
+run-name: Dependabot PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.event.pull_request.base.sha }}
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
@@ -34,7 +34,7 @@ jobs:
           steps.metadata.outputs.package-ecosystem == 'nuget'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
-          base-ref: ${{ github.sha }}
+          base-ref: ${{ github.event.pull_request.base.sha }}
           head-ref: ${{ github.event.pull_request.head.sha }}
           fail-on-severity: low
           fail-on-scopes: runtime, development, unknown
@@ -44,11 +44,12 @@ jobs:
         if: steps.review.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DEPENDABOT_METADATA: ${{ steps.metadata.outputs.updated-dependencies-json }}
           DEPENDENCY_CHANGES: ${{ steps.review.outputs.dependency-changes }}
         run: |
           set -o pipefail
-          gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$GITHUB_SHA" --jq .content |
+          gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$BASE_SHA" --jq .content |
             base64 --decode > "$RUNNER_TEMP/dependabot-automerge"
           python3 "$RUNNER_TEMP/dependabot-automerge" qualify
       - name: Eligible dependency update
