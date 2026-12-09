@@ -96,6 +96,10 @@ internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid At
 internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version);
+internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
+    string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
+    string EndpointPayloadDigest, string EndpointSignature, string EndpointPublicKey, string PersonalClientData,
+    string PersonalAuthenticatorData, string PersonalSignature, string PersonalPublicKey);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
 internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator,

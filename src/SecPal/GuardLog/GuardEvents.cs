@@ -31,22 +31,30 @@ internal sealed partial class TenantWork
         """;
 
     internal async Task<IResult> RecordGuardEntryAsync(Guid site, GuardRecord input,
-        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
+        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null,
+        OfflineGuardProvenance? offline = null, bool receiptOnly = false)
     {
-        if (!await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateGuardEntry))
+        if (offline is null && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateGuardEntry))
         {
             return GuardUnavailable();
         }
 
-        if (!await GuardAdmittedAsync())
+        if (offline is null && !await GuardAdmittedAsync())
         {
             return GuardLocked();
         }
 
-        if (!GuardInput.FreshRequest(input.RequestId, now) || input.Content?.IsValid() != true || input.Confidential is null
+        if (!(offline is null ? GuardInput.FreshRequest(input.RequestId, now) : input.RequestId.Version == 4)
+            || input.Content?.IsValid() != true || input.Confidential is null
             || !GuardInput.Timestamp(input.OccurredAt, out var occurred)
             || input.CapturedAt is not null && !GuardInput.Timestamp(input.CapturedAt, out _)
             || input.OpenMatter && input.MatterId.HasValue)
+        {
+            return Results.BadRequest();
+        }
+
+        if (offline is not null && (WorkEndpoint is null || input.Confidential != false || input.OpenMatter
+            || input.MatterId.HasValue || input.CapturedAt is null || uploads is not null))
         {
             return Results.BadRequest();
         }
@@ -66,10 +74,17 @@ internal sealed partial class TenantWork
         {
             return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
         }
-        var request = GuardRequestDocument(input, files);
+        var onlineRequest = GuardRequestDocument(input, files);
+        var request = offline is null ? onlineRequest : JsonSerializer.SerializeToElement(
+            new { record = onlineRequest, offline.EndpointPayloadDigest }, GuardInput.Json);
         if (await GuardReplayAsync(site, null, input.RequestId, request) is { } replay)
         {
             return replay;
+        }
+
+        if (receiptOnly)
+        {
+            return Results.Conflict(new TenantDenial("offline_disposition"));
         }
 
         await using var book = connection.Command("""
@@ -81,7 +96,7 @@ internal sealed partial class TenantWork
         }
 
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == input.CategoryId && option.Enabled);
-        if (template is null)
+        if (template is null || offline is not null && template.ConfidentialDefault)
         {
             return GuardUnavailable();
         }
@@ -106,7 +121,7 @@ internal sealed partial class TenantWork
             return Results.Json(new TenantDenial("guard_retention"), statusCode: StatusCodes.Status409Conflict);
         }
 
-        var access = await GuardPermissionsAsync(site);
+        var access = offline is null ? await GuardPermissionsAsync(site) : 0;
         if ((input.OpenMatter || input.MatterId.HasValue) && !Allows(access, TenantPermission.ManageGuardMatters))
         {
             return GuardUnavailable();
@@ -172,7 +187,7 @@ internal sealed partial class TenantWork
         var captured = GuardInput.Timestamp(input.CapturedAt, out var client) ? GuardInput.WithOffset(client) : null;
         var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, membershipId, recipient,
             version, matterId, state, false, false, GuardInput.WithOffset(occurred), input.Content, template.Form);
-        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files);
+        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
         return Results.Created("", new GuardReceipt(entry, version));
     }
@@ -352,18 +367,21 @@ internal sealed partial class TenantWork
     }
 
     private async Task AppendGuardEvidenceAsync(Guid site, GuardStream stream, Guid version, GuardEvidence[] history, string kind,
-        string? captured, string? reason, GuardContent? content, Guid requestId, JsonElement request, GuardOriginalUpload[] files)
+        string? captured, string? reason, GuardContent? content, Guid requestId, JsonElement request, GuardOriginalUpload[] files,
+        OfflineGuardProvenance? offline = null)
     {
         var position = history.LongLength + 1;
+        var format = offline is not null ? GuardIntegrity.OfflineFormat : files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat;
+        var source = offline is not null ? "android-work-offline" : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
         object?[] fields =
         [
-            files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat,
+            format,
             tenant, site, stream.Book, stream.Id, version, position.ToString(CultureInfo.InvariantCulture),
-            kind, actor, membershipId, WorkEndpoint, WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work",
+            kind, actor, membershipId, WorkEndpoint, source,
             stream.Occurred, captured, GuardInput.Instant(now), stream.Category, stream.Template, stream.Recipient, stream.Matter,
             stream.MatterState, reason, content, stream.Form, requestId
         ];
-        var document = JsonSerializer.SerializeToElement(files.Length == 0 ? fields
+        var document = JsonSerializer.SerializeToElement(offline is not null ? [.. fields, offline] : files.Length == 0 ? fields
             : [.. fields, files.Select(file => file.Original).ToArray()], GuardInput.Json);
         var nonce = RandomNumberGenerator.GetBytes(32);
         var leaf = GuardIntegrity.Leaf(document, nonce);

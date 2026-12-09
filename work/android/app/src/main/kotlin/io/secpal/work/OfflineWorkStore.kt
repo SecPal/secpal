@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package io.secpal.work
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.FileOutputStream
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+
+// Owned by the WORK transport executor. Only the authenticated native workflow
+// may read a grant or handle queued evidence; this is outside the bridge API.
+internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
+    private val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
+    private val authority = File(directory, "authority")
+    private val authorityKey = "secpal.offline.$endpoint.authority"
+    private val pendingKey = "secpal.offline.$endpoint.pending"
+
+    init {
+        if (!directory.isDirectory) {
+            check(directory.mkdir())
+            syncDirectory(context.noBackupFilesDir)
+        }
+    }
+
+    // The active key lives outside app files. A crash during replacement may
+    // require refresh, but a prior copy of the authority file cannot be opened
+    // after invalidation. This assumes an intact OS and Keystore.
+    fun replaceAuthority(payload: ByteArray) {
+        require(payload.size in 1..MAX_PAYLOAD)
+        invalidateAuthority()
+        write(authority, payload, createKey(authorityKey))
+    }
+
+    fun invalidateAuthority() {
+        keyStore().deleteEntry(authorityKey)
+    }
+
+    fun readAuthority(): ByteArray? {
+        val key = key(authorityKey) ?: return null
+        return if (authority.isFile) read(authority, key) else null
+    }
+
+    fun append(request: UUID, payload: ByteArray) {
+        require(payload.size in 1..MAX_PAYLOAD)
+        val file = pendingFile(request)
+        check(!file.exists())
+        val key = key(pendingKey) ?: run {
+            check(pendingRequests().isEmpty())
+            createKey(pendingKey)
+        }
+        write(file, payload, key)
+    }
+
+    fun pendingRequests(): List<UUID> =
+        checkNotNull(directory.list()).mapNotNull { name ->
+            if (name.startsWith(PENDING_PREFIX)) UUID.fromString(name.removePrefix(PENDING_PREFIX)) else null
+        }
+
+    fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)))
+
+    fun markHeld(request: UUID, payload: ByteArray) {
+        require(payload.size in 1..MAX_PAYLOAD)
+        val file = pendingFile(request)
+        check(file.isFile)
+        write(file, payload, checkNotNull(key(pendingKey)))
+    }
+
+    fun removeAccepted(request: UUID) {
+        val file = pendingFile(request)
+        if (file.exists()) {
+            Os.unlink(file.absolutePath)
+            syncDirectory(directory)
+        }
+    }
+
+    private fun pendingFile(request: UUID) = File(directory, "$PENDING_PREFIX$request")
+
+    private fun write(file: File, payload: ByteArray, key: SecretKey) {
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(associatedData(file))
+        val encrypted = cipher.doFinal(payload)
+        val temporary = File.createTempFile("write-", ".tmp", directory)
+        try {
+            FileOutputStream(temporary).use { output ->
+                check(cipher.iv.size == IV_BYTES)
+                output.write(cipher.iv)
+                output.write(encrypted)
+                output.fd.sync()
+            }
+            Os.rename(temporary.absolutePath, file.absolutePath)
+            syncDirectory(directory)
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun read(file: File, key: SecretKey): ByteArray {
+        val encrypted = file.inputStream().use { it.readNBytes(MAX_PAYLOAD + IV_BYTES + TAG_BYTES + 1) }
+        check(encrypted.size in (1 + IV_BYTES + TAG_BYTES)..(MAX_PAYLOAD + IV_BYTES + TAG_BYTES))
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BYTES * 8, encrypted, 0, IV_BYTES))
+        cipher.updateAAD(associatedData(file))
+        return cipher.doFinal(encrypted, IV_BYTES, encrypted.size - IV_BYTES)
+    }
+
+    private fun associatedData(file: File) = "SecPal WORK offline v1:$endpoint:${file.name}".toByteArray(Charsets.UTF_8)
+
+    private fun createKey(alias: String): SecretKey {
+        check(!keyStore().containsAlias(alias))
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUnlockedDeviceRequired(true)
+            .build()
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(spec)
+        val key = generator.generateKey()
+        try {
+            return requireHardware(key)
+        } catch (failure: Exception) {
+            keyStore().deleteEntry(alias)
+            throw failure
+        }
+    }
+
+    private fun key(alias: String): SecretKey? =
+        (keyStore().getKey(alias, null) as? SecretKey)?.let(::requireHardware)
+
+    private fun requireHardware(key: SecretKey): SecretKey {
+        val info = SecretKeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+            .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        check(info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX)
+        return key
+    }
+
+    private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    private fun syncDirectory(directory: File) {
+        val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_CLOEXEC, 0)
+        try {
+            Os.fsync(fd)
+        } finally {
+            Os.close(fd)
+        }
+    }
+
+    private companion object {
+        const val KEYSTORE = "AndroidKeyStore"
+        const val CIPHER = "AES/GCM/NoPadding"
+        const val IV_BYTES = 12
+        const val TAG_BYTES = 16
+        const val MAX_PAYLOAD = 524_288
+        const val PENDING_PREFIX = "pending-"
+    }
+}

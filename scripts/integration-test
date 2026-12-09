@@ -107,7 +107,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 22 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 23 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -256,6 +256,7 @@ app_dir=$production_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
 pg < tests/work-endpoint-authority.sql
+pg < tests/work-offline-authority.sql
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
 [[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
   AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 7 ]]

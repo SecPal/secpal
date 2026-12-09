@@ -5,7 +5,10 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <application android:allowBackup="false" android:label="SecPal WORK"
         android:theme="@style/WorkTheme" android:usesCleartextTraffic="false">
         <activity android:name="io.secpal.work.MainActivity" android:exported="true"

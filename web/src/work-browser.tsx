@@ -78,15 +78,20 @@ export function WorkBrowserApproval() {
   const bootstrap = mode === "first";
   const lost = mode === "lost";
   const installation = bootstrap || lost;
+  const offline = mode === "offline";
   const [endpointId, setEndpoint] = useState("");
   const [membershipId, setMembership] = useState("");
   const [actorMembershipId, setActor] = useState("");
   const [action, setAction] = useState("approved");
   const [confirmed, setConfirmed] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
-  const base = installation
-    ? "tenant-establishment/work-endpoints"
-    : "tenants/work-endpoints";
+  const [siteId, setSiteId] = useState("");
+  const [hours, setHours] = useState("");
+  const base = offline
+    ? "tenants/work-endpoints/offline"
+    : installation
+      ? "tenant-establishment/work-endpoints"
+      : "tenants/work-endpoints";
   const exact = {
     id: endpointId.trim(),
     fingerprint: fingerprint.trim().toLowerCase(),
@@ -98,14 +103,23 @@ export function WorkBrowserApproval() {
     actorMembershipId: installation ? emptyId : actorMembershipId.trim(),
     action: installation ? (lost ? "revoke-installation" : "approved") : action,
   };
+  const request = offline
+    ? {
+        endpointId: exact.id,
+        fingerprint: exact.fingerprint,
+        actorMembershipId: actorMembershipId.trim(),
+        siteId: siteId.trim(),
+        seconds: Number(hours) * 3600,
+      }
+    : approval;
   const inspect = useMutation({
     mutationFn: async () => (await write(`${base}/evidence`, exact)).json(),
   });
   const change = useMutation({
     mutationFn: async () =>
       write(`${base}/verify`, {
-        request: approval,
-        assertion: await assertWithKey(`${base}/options`, approval),
+        request,
+        assertion: await assertWithKey(`${base}/options`, request),
       }),
   });
   const validEndpoint =
@@ -113,12 +127,18 @@ export function WorkBrowserApproval() {
   const fields = [
     { label: "workEnrollmentId", value: endpointId, set: setEndpoint },
     { label: "workFingerprint", value: fingerprint, set: setFingerprint },
-    ...(lost
+    ...(lost || offline
       ? []
       : [{ label: "workMember", value: membershipId, set: setMembership }]),
     ...(installation
       ? []
       : [{ label: "workActor", value: actorMembershipId, set: setActor }]),
+    ...(offline
+      ? [
+          { label: "workOfflineSite", value: siteId, set: setSiteId },
+          { label: "workOfflineHours", value: hours, set: setHours },
+        ]
+      : []),
   ];
 
   return (
@@ -130,6 +150,7 @@ export function WorkBrowserApproval() {
         data={[
           { value: "first", label: t("workFirst") },
           { value: "routine", label: t("workRoutine") },
+          { value: "offline", label: t("workOfflineApproval") },
           { value: "lost", label: t("workLost") },
         ]}
         onChange={(event) => {
@@ -153,7 +174,7 @@ export function WorkBrowserApproval() {
           }}
         />
       ))}
-      {!installation && (
+      {!installation && !offline && (
         <NativeSelect
           label={t("workAction")}
           value={action}
@@ -183,7 +204,13 @@ export function WorkBrowserApproval() {
         <Code block>{JSON.stringify(inspect.data, null, 2)}</Code>
       )}
       <Checkbox
-        label={t(lost ? "workConfirmLost" : "workConfirm")}
+        label={t(
+          offline
+            ? "workConfirmOffline"
+            : lost
+              ? "workConfirmLost"
+              : "workConfirm",
+        )}
         checked={confirmed}
         onChange={(event) => setConfirmed(event.currentTarget.checked)}
       />
@@ -191,7 +218,10 @@ export function WorkBrowserApproval() {
         loading={change.isPending}
         disabled={
           !validEndpoint ||
-          !uuid.test(approval.membershipId) ||
+          (offline
+            ? !uuid.test(siteId.trim()) ||
+              !/^(?:0|[1-9]|1\d|2[0-4])$/.test(hours)
+            : !uuid.test(approval.membershipId)) ||
           !uuid.test(approval.actorMembershipId) ||
           !confirmed ||
           (bootstrap && !inspect.isSuccess)

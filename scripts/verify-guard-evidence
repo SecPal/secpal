@@ -21,6 +21,7 @@ import uuid
 
 FORMAT = "secpal-guard-evidence-v1"
 ATTACHMENT_FORMAT = "secpal-guard-evidence-v2"
+OFFLINE_FORMAT = "secpal-guard-evidence-v3"
 ALGORITHM = "sha256-rfc9162"
 GENESIS = bytes(32)
 
@@ -71,6 +72,10 @@ def leaf_hash(document, nonce):
     elif len(document) == 25 and document[0] == ATTACHMENT_FORMAT:
         attachment_manifest(document)
         domain = b"\x00SecPal guard evidence v2\0"
+    elif len(document) == 25 and document[0] == OFFLINE_FORMAT:
+        if document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None:
+            raise ValueError("Invalid offline guard evidence")
+        domain = b"\x00SecPal guard evidence v3\0"
     else:
         raise ValueError("Evidence document format mismatch")
     return sha(domain + digest(nonce) + canonical(document))

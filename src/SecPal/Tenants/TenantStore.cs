@@ -193,7 +193,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         return new TenantWork(connection, tenant, membership, session.AccountId, now, today, hardware, grants, cancellationToken);
     }
 
-    private static async Task LockAsync(NpgsqlConnection connection, string resource, byte[] key,
+    internal static async Task LockAsync(NpgsqlConnection connection, string resource, byte[] key,
         CancellationToken cancellationToken)
     {
         await using var command = connection.Command("""

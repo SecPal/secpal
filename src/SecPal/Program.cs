@@ -145,6 +145,7 @@ if (androidWork is not null)
     builder.Services.AddWorkEndpoints(androidWork);
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     builder.Services.AddWorkOAuth(androidWork, builder.Configuration);
+    builder.Services.AddSingleton<WorkOffline>();
 #endif
 }
 
@@ -239,6 +240,8 @@ if (androidWork is not null)
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     app.MapWorkOAuth(androidWork);
     app.MapWorkSignIn(identitySettings!);
+    app.MapWorkOfflineApproval(identitySettings!);
+    WorkOffline.Map(app);
 #endif
 }
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();

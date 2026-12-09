@@ -72,6 +72,7 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             }
             if (status == 204) return JSONObject()
             val limit = when {
+                path.endsWith("/offline/grant") -> 524_288
                 path.endsWith("/guard-log/attachment") -> 5_593_000
                 "/guard-log/" in path -> 2_097_152
                 else -> 262_144

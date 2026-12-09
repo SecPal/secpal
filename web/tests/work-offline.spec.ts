@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+test("offline guard can submit and hand over without transferring a draft", async ({
+  context,
+  page,
+}) => {
+  let session: string | undefined;
+  let signIns = 0;
+  let submitted: string | undefined;
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { sessionId?: string; record?: { title: string } },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "prepareOffline") return {};
+      if (method === "signInOffline") {
+        session = `offline-${++signIns}`;
+        return { sessionId: session };
+      }
+      if (method === "addListener") return {};
+      if (!session || input.sessionId !== session)
+        throw new Error("Old session");
+      if (method === "signOutOffline") session = undefined;
+      if (method === "recordOfflineGuardEntry") submitted = input.record?.title;
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Synthetic approved site",
+          timeZone: "Europe/Berlin",
+          books: [{ id: "general", name: "General" }],
+          templates: [
+            {
+              version: "information",
+              form: { label: { original: "Information" } },
+            },
+          ],
+          pending:
+            submitted && signIns === 1
+              ? [{ requestId: "pending", state: "pending" }]
+              : [],
+          entries: submitted
+            ? [
+                {
+                  id: "pending",
+                  occurredAt: "2026-12-09T12:15:00Z",
+                  content: { title: submitted },
+                  pending: true,
+                },
+              ]
+            : [],
+        };
+      return {};
+    },
+  );
+  await page.addInitScript(() => {
+    const bridge = {
+      PluginHeaders: [
+        {
+          name: "WorkEndpoint",
+          methods: [
+            ...[
+              "localStatus",
+              "prepareOffline",
+              "signInOffline",
+              "offlineLogbook",
+              "recordOfflineGuardEntry",
+              "signOutOffline",
+              "removeListener",
+            ].map((name) => ({ name, rtype: "promise" })),
+            { name: "addListener", rtype: "callback" },
+          ],
+        },
+      ],
+      nativeCallback() {
+        return "work-offline-listener";
+      },
+      nativePromise(_plugin: string, method: string, input: unknown) {
+        const fixture = (
+          window as unknown as {
+            offlineFixture: (
+              method: string,
+              input: unknown,
+            ) => Promise<unknown>;
+          }
+        ).offlineFixture;
+        return fixture(method, input);
+      },
+    };
+    Object.assign(window, { androidBridge: {}, Capacitor: bridge });
+  });
+  await page.route("https://work-offline.test/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({
+      path: resolve("dist-work", path === "/" ? "index.html" : `.${path}`),
+    });
+  });
+  await page.goto("https://work-offline.test/");
+  await context.setOffline(true);
+  const signIn = page.getByRole("button", { name: "Sign in offline" });
+  const event = page.getByRole("textbox", { name: "Event", exact: true });
+  await signIn.click();
+  await expect(page.getByText("Synthetic approved site")).toBeVisible();
+  await event.fill("Submitted ordinary entry");
+  await page.getByRole("button", { name: "Save on this device" }).click();
+  await expect(
+    page.getByText("Saved on this device. Waiting for server confirmation."),
+  ).toBeVisible();
+  await event.fill("Private unsubmitted draft");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await signIn.click();
+  await expect(event).toHaveValue("");
+  await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
+  await expect(
+    page.getByText("Your entries awaiting confirmation"),
+  ).toHaveCount(0);
+  expect(submitted).toBe("Submitted ordinary entry");
+});
