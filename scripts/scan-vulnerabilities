@@ -105,7 +105,7 @@ base_images() {
 }
 
 source_dependencies() {
-  local repository="$1" gradle="$2" lock
+  local repository="$1"
   cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
     "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
   scan source fs --offline-scan --file-patterns 'pip:guard-opentimestamps-requirements.txt' /inputs
@@ -114,6 +114,10 @@ source_dependencies() {
   package source opentimestamps
   package source python-bitcoinlib
   package source pycryptodomex
+}
+
+gradle_dependencies() {
+  local gradle="$1" lock
   mkdir -p "$report/inputs/gradle"
   for lock in app verifier app-build verifier-build; do
     test -s "$gradle/$lock.gradle.lockfile"
@@ -157,7 +161,10 @@ case "$1" in
     base_images "$2"
     ;;
   source)
-    source_dependencies "$2" "$3"
+    source_dependencies "$2"
+    ;;
+  gradle)
+    gradle_dependencies "$2"
     ;;
   deployed)
     deployed "$2" "$3"
