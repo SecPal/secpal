@@ -4923,7 +4923,9 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const browserAccount = async () => {
       const accountTab = await guardContext.newPage();
       try {
-        const response = await accountTab.goto(`${origin}/api/identity/account`);
+        const response = await accountTab.goto(
+          `${origin}/api/identity/account`,
+        );
         return response?.ok()
           ? ((await response.json()).accountId as string)
           : null;
