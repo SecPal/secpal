@@ -13,6 +13,7 @@ on:
       - '.github/workflows/vulnerabilities.yml'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/vulnerability-*'
+      - 'scripts/tests/test_vulnerability_report.py'
       - 'work/android/build-verifier'
 
 permissions:
@@ -37,6 +38,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test report completeness and failure detection
+        if: github.event_name == 'pull_request'
+        run: python3 -B -m unittest discover -s scripts/tests -p test_vulnerability_report.py
       - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,17 +55,6 @@ jobs:
           scripts/scan-vulnerabilities "$REPORT" prepare
           scripts/scan-vulnerabilities "$REPORT" published "$revision" "$image@$digest" "$db_image"
           printf 'Published revision `%s`\n\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check proposed .NET runtime against the current Ubuntu advisories
-        if: github.event_name == 'pull_request'
-        run: |
-          printf 'FROM %s\n' mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 > "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
-          scripts/scan-vulnerabilities "$REPORT" base-images "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
-          jq -c '[.Results[]?.Packages[]? | select(.Name == "libc6" or .Name == "libssl3t64") | [.Name, .Version, .Release]]' "$REPORT/base-image-1.json" |
-            sed 's/^/::notice title=Proposed runtime package versions::/'
-          jq -c '[.Results[]?.Vulnerabilities[]? | select(.VulnerabilityID == "CVE-2026-136270") | [.PkgName, .InstalledVersion, .FixedVersion]]' "$REPORT/base-image-1.json" |
-            sed 's/^/::notice title=Proposed runtime glibc advisory::/'
-          docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:11.0.1 --format '{{json .Manifest}}' |
-            jq -r '.digest' | sed 's/^/::notice title=Current published .NET 11.0.1 runtime digest::/'
       - name: Scan immutable container build and runtime bases
         run: scripts/scan-vulnerabilities "$REPORT" base-images Dockerfile
       - name: Remove registry credentials
