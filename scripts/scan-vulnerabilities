@@ -6,11 +6,15 @@ set -euo pipefail
 
 report="$(realpath "$1")"
 shift
-mkdir -p "$report"/{inputs,cache}
-: > "$report/inputs/empty.ignore"
+cache="$report/cache"
 engine="${CONTAINER_ENGINE:-docker}"
 # Use the same immutable scanner as Product verification.
 trivy_image=ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+initialize_report() {
+  mkdir -p "$report/inputs" "$cache"
+  : > "$report/inputs/empty.ignore"
+}
 
 trivy() {
   local registry_config="${DOCKER_CONFIG:-$HOME/.docker}"
@@ -23,7 +27,7 @@ trivy() {
     mounts+=(--volume "$registry_config/config.json:/root/.docker/config.json:ro")
   fi
   "$engine" run --rm --platform linux/amd64 "${mounts[@]}" \
-    --volume "$report/inputs:/inputs:ro$relabel" --volume "$report/cache:/root/.cache:rw$relabel" \
+    --volume "$report/inputs:/inputs:ro$relabel" --volume "$cache:/root/.cache:rw$relabel" \
     "$trivy_image" "$@"
 }
 
@@ -151,8 +155,12 @@ gradle_dependencies() {
   package gradle com.android.tools.build:gradle
 }
 
-deployed() {
+deployed() (
   local app="$1" db="$2" revision app_image db_image digest name running
+  state="$report"
+  mkdir -p "$state"
+  exec 9>"$state/scan.lock"
+  flock 9
   # Read only the fields needed for identity. Full inspect output includes configuration.
   read -r digest name running revision < <(podman container inspect \
     --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app")
@@ -162,11 +170,31 @@ deployed() {
     --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}}' "$db")
   [[ "$running" == true && "$name" == *@sha256:* ]]
   db_image="${name%@*}@$digest"
+
+  report="$(mktemp -d "$state/assessment.XXXXXXXX")"
+  # A signal can arrive immediately after publishing. Preserve any directory
+  # the pointer already names, even if the script has not returned yet.
+  trap 'if [[ "$(readlink "$state/current" || true)" != "${report##*/}" ]]; then rm -rf -- "$report"; fi' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  initialize_report
   prepare
   image postgres "$db_image"
   published "$revision" "$app_image"
-  python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
-}
+  baseline="$state/current/complete.json"
+  if [[ ! -L "$state/current" ]]; then
+    baseline="$state/complete.json"
+  fi
+  VULNERABILITY_BASELINE="${VULNERABILITY_BASELINE:-$baseline}" \
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
+  ln -s -- "${report##*/}" "$report/.current"
+  mv -Tf -- "$report/.current" "$state/current"
+)
+
+if [[ "$1" != deployed ]]; then
+  initialize_report
+fi
 
 case "$1" in
   prepare)
