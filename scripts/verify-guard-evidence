@@ -95,19 +95,22 @@ def offline_payload(document):
     original = json.loads(payload)
     if not isinstance(original, dict):
         raise ValueError("Invalid signed offline payload")
-    binding = {
+    scope = {
         "tenant": document[1], "site": document[2], "membership": document[9], "endpoint": document[10],
         "grant": evidence.get("grant"), "policy": evidence.get("policy"), "installation": evidence.get("installation"),
-        "credentialFingerprint": evidence.get("credentialFingerprint"),
     }
-    if any(original.get(key) != value or not isinstance(value, str) for key, value in binding.items()):
+    if any(not isinstance(original.get(key), str) or str(uuid.UUID(original[key])) != value for key, value in scope.items()):
         raise ValueError("Offline payload scope mismatch")
+    if digest(original.get("credentialFingerprint")) != digest(evidence.get("credentialFingerprint")):
+        raise ValueError("Offline credential fingerprint mismatch")
     record = original.get("record")
-    if not isinstance(record, dict) or any(record.get(key) != value for key, value in {
-        "bookId": document[3], "categoryId": document[15], "templateVersion": document[16],
-        "content": document[21], "requestId": document[23],
-    }.items()):
+    if not isinstance(record, dict) or any(not isinstance(record.get(key), str) or str(uuid.UUID(record[key])) != value
+            for key, value in {"bookId": document[3], "categoryId": document[15],
+                               "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
+    content = record.get("content")
+    if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
+        raise ValueError("Offline guard content mismatch")
     for key, value in (("occurredAt", document[12]), ("capturedAt", document[13])):
         # Preserve equivalent offsets and fractional precision from the original capture.
         original_time = record.get(key)
@@ -115,6 +118,13 @@ def offline_payload(document):
             raise ValueError("Missing offline event time")
         if datetime.datetime.fromisoformat(original_time) != datetime.datetime.fromisoformat(value):
             raise ValueError("Offline payload time mismatch")
+    for key, shown in (("captureEarliest", "captureEarliest"), ("captureLatest", "captureLatest"), ("proofLatest", "personalProofAt")):
+        if type(original.get(key)) is not int or not isinstance(evidence.get(shown), str):
+            raise ValueError("Missing authenticated offline time bounds")
+        observed = datetime.datetime.fromisoformat(evidence[shown])
+        delta = observed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+        if delta != datetime.timedelta(milliseconds=original[key]):
+            raise ValueError("Authenticated offline time bound mismatch")
 
 
 def attachment_manifest(document):

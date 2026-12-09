@@ -3,12 +3,11 @@
 
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
 }
 
 android {
     namespace = 'io.secpal.work'
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = 'io.secpal'
         minSdk = 35
@@ -30,8 +29,6 @@ android {
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets'))
 }
 
-kotlin { jvmToolchain(21) }
-
 def copyWorkUi = tasks.register('copyWorkUi', Sync) {
     def webOutput = rootProject.file('../../web/dist-work')
     from webOutput
@@ -46,7 +43,9 @@ def copyWorkUi = tasks.register('copyWorkUi', Sync) {
 tasks.named('preBuild').configure { dependsOn(copyWorkUi) }
 
 dependencies {
-    implementation project(':capacitor-android')
+    implementation 'com.capacitorjs:core:8.6.3'
+    implementation 'androidx.activity:activity:1.11.0'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'net.openid:appauth:0.11.1'
     implementation 'com.yubico.yubikit:android:3.4.0'
     implementation 'com.yubico.yubikit:fido:3.4.0'

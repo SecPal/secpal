@@ -90,7 +90,7 @@ jobs:
           packages: ''
       - name: Install Android SDK platform
         run: |
-          if ! sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
+          if ! sdkmanager 'platforms;android-37' 'build-tools;36.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
             printf '::error title=Android SDK diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-sdk.log" | base64 -w0)"
             exit 1
           fi
