@@ -95,10 +95,35 @@ internal sealed record GuardAttachmentOriginal(Guid Id, string Type, string Leng
 internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId);
 internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
-internal sealed record GuardReceipt(Guid EntryId, Guid Version);
+internal sealed record GuardReceipt(Guid EntryId, Guid Version,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State = null);
 internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
     string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
-    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey);
+    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WithholdingReason { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineGuardAuthority? Authority { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineGuardCustody? Custody { get; init; }
+}
+internal sealed record OfflineGuardAuthority(Guid Admission, Guid IdentityEpoch, string Revision, string IssuedAt, string ExpiresAt);
+internal sealed record OfflineGuardCustody(Guid Approval, Guid Reviewer, string ApprovedAt);
+internal sealed record GuardOfflineRecoveryInput(Guid Endpoint);
+internal sealed record GuardOfflineRecoveryApproval(Guid Approval);
+internal sealed record GuardOfflineReviewSummary(Guid EntryId, string State, DateTime OccurredAt, DateTime ReceivedAt,
+    string Title, string Author);
+internal sealed record GuardOfflineReviewPage(GuardOfflineReviewSummary[] Entries, bool HasMore);
+internal sealed record GuardOfflineReviewDecision(string Kind, Guid Actor, string Reviewer, string At, string Reason);
+internal sealed record GuardOfflineReviewDetail(Guid EntryId, Guid Version, Guid OriginalVersion, Guid RequestId, string State,
+    Guid Actor, string Author, Guid Endpoint, string OccurredAt, string CapturedAt, string ReceivedAt, string WithholdingReason,
+    string Method, Guid Grant, Guid Policy, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
+    string CredentialFingerprint, OfflineGuardAuthority? Authority, OfflineGuardCustody? Custody, GuardContent Content, GuardForm Form,
+    GuardOfflineReviewDecision[] Decisions, bool CanDecide);
+internal sealed record GuardOfflineReviewInput(Guid RequestId, Guid ExpectedVersion, string Outcome, string Reason);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
 internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator,

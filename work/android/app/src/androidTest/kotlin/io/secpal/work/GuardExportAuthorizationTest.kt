@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +23,15 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class GuardExportAuthorizationTest {
+    @Test
+    fun reconciledOfflineProofKeepsItsOriginalFormatAtTheExportBoundary() {
+        val format = "secpal-guard-evidence-v3"
+        val proof = JSONObject().put("format", format).put("document", JSONArray().put(format))
+        assertEquals(proof.toString(), guardEvidenceBytes(proof).toString(Charsets.UTF_8))
+        proof.put("format", "secpal-guard-evidence-v2")
+        assertTrue(runCatching { guardEvidenceBytes(proof) }.isFailure)
+    }
+
     @Test
     fun neitherSelectingBackNorSigningInAgainRestoresAuthorization() {
         val session = WorkSession()

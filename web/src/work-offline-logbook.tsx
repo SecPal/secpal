@@ -29,7 +29,10 @@ export type OfflineSnapshot = {
     Guard["GuardEntry"],
     "id" | "bookId" | "occurredAt" | "content"
   > & { pending?: boolean })[];
-  pending: { requestId: string; state: "pending" | "held" }[];
+  pending: {
+    requestId: string;
+    state: "pending" | "held" | "withheld" | "clarification";
+  }[];
 };
 export type OfflineRecord = {
   bookId: string;
@@ -48,7 +51,9 @@ export const offlineMessages = {
     offlineSaved: "Saved on this device. Waiting for server confirmation.",
     offlinePending: "Your entries awaiting confirmation",
     offlineEntryPending: "Awaiting server confirmation",
-    offlineHeld: "Your entries awaiting authorized review",
+    offlineHeld: "Your protected entries awaiting transfer for review",
+    offlineWithheld: "Your entries received for authorized review",
+    offlineClarification: "Your entries requiring clarification",
     offlineEnded: "Offline access ended. Sign in again to continue.",
     offlineRecord: "Save on this device",
     offlineEventTitle: "Event",
@@ -65,7 +70,11 @@ export const offlineMessages = {
     offlineSaved: "Auf diesem Gerät gespeichert. Serverbestätigung steht aus.",
     offlinePending: "Deine Einträge ohne Serverbestätigung",
     offlineEntryPending: "Serverbestätigung steht aus",
-    offlineHeld: "Deine Einträge zur autorisierten Klärung",
+    offlineHeld:
+      "Deine geschützten Einträge warten auf Übertragung zur Prüfung",
+    offlineWithheld:
+      "Deine Einträge sind zur autorisierten Prüfung eingegangen",
+    offlineClarification: "Zu deinen Einträgen ist eine Klärung erforderlich",
     offlineEnded: "Der Offline-Zugriff ist beendet. Melde dich erneut an.",
     offlineRecord: "Auf diesem Gerät speichern",
     offlineEventTitle: "Ereignis",
@@ -127,6 +136,12 @@ export function OfflineLogbook({
     0;
   const held =
     snapshot.data?.pending.filter((item) => item.state === "held").length ?? 0;
+  const withheld =
+    snapshot.data?.pending.filter((item) => item.state === "withheld").length ??
+    0;
+  const clarification =
+    snapshot.data?.pending.filter((item) => item.state === "clarification")
+      .length ?? 0;
 
   return (
     <Stack>
@@ -144,6 +159,16 @@ export function OfflineLogbook({
           {held > 0 && (
             <Alert color="orange">
               {t("offlineHeld")} ({held})
+            </Alert>
+          )}
+          {withheld > 0 && (
+            <Alert color="orange">
+              {t("offlineWithheld")} ({withheld})
+            </Alert>
+          )}
+          {clarification > 0 && (
+            <Alert color="orange">
+              {t("offlineClarification")} ({clarification})
             </Alert>
           )}
           {pending > 0 && (

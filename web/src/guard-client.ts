@@ -35,6 +35,7 @@ export const guardPermissions = [
   [2 ** 36, "guardExportPermission"],
   [2 ** 37, "guardRetentionPermission"],
   [2 ** 38, "guardRoutesPermission"],
+  [2 ** 39, "guardOfflineReviewPermission"],
 ] as const;
 
 export const guardMask = guardPermissions.reduce(
@@ -109,12 +110,17 @@ export function guardStatus(error: Error) {
 
 export function guardRetentionMissing(error: Error) {
   return (
-    guardStatus(error) === 409 &&
-    (("reason" in error && error.reason === "guard_retention") ||
-      ("data" in error &&
-        typeof error.data === "object" &&
-        error.data !== null &&
-        "reason" in error.data &&
-        error.data.reason === "guard_retention"))
+    guardStatus(error) === 409 && guardReasonMatches(error, "guard_retention")
+  );
+}
+
+export function guardReasonMatches(error: Error, reason: string) {
+  return (
+    ("reason" in error && error.reason === reason) ||
+    ("data" in error &&
+      typeof error.data === "object" &&
+      error.data !== null &&
+      "reason" in error.data &&
+      error.data.reason === reason)
   );
 }

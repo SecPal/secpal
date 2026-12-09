@@ -24,6 +24,7 @@ internal class OfflineWork(
     private val store = OfflineWorkStore(context, endpoint)
     private val transport = WorkTransport(key)
     private var session: PersonalSession? = null
+    private var lastSubmission: UUID? = null
 
     internal class Grant(
         val response: JSONObject,
@@ -126,11 +127,12 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             val member = item.getString("membership")
-            val held = item.optBoolean("held")
+            val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
+            val state = if (storedState == "pending" && !store.canShowPending(request)) "held" else storedState
             if (member == current.credential.getString("membership")) {
-                pending.put(JSONObject().put("requestId", request.toString()).put("state", if (held) "held" else "pending"))
+                pending.put(JSONObject().put("requestId", request.toString()).put("state", state))
             }
-            if (read && !held && item.getString("policy") == policy && member in members) {
+            if (read && state == "pending" && item.getString("policy") == policy && member in members) {
                 val record = item.getJSONObject("visibleRecord")
                 entries.put(JSONObject().put("id", request.toString()).put("bookId", record.getString("bookId"))
                     .put("occurredAt", record.getString("occurredAt")).put("content", record.getJSONObject("content"))
@@ -206,30 +208,44 @@ internal class OfflineWork(
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
 
-    fun reconcile(): JSONObject {
-        var accepted = 0
-        for (request in store.pendingRequests()) {
+    fun reconcile() {
+        val requests = store.pendingRequests().sorted()
+        val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
+        val start = after.coerceAtLeast(0)
+        val batch = (requests.drop(start) + requests.take(start)).take(20)
+        for (request in batch) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
-            if (item.optBoolean("held")) continue
+            lastSubmission = request
             try {
-                val receipt = transport.request("${WorkTransport.API}/offline/submit", "POST", item.getJSONObject("submission"))
+                // A withheld response can be lost. Once the transfer starts
+                // the server is the authority for ordinary journal visibility.
+                store.hidePending(request)
+                val receipt = transport.request("${WorkTransport.API}/offline/submit", "POST",
+                    item.getJSONObject("submission").put("reviewReceipt", true))
                 UUID.fromString(receipt.getString("entryId"))
                 UUID.fromString(receipt.getString("version"))
-                store.removeAccepted(request)
-                accepted++
+                when (val state = receipt.optString("state", "accepted")) {
+                    "accepted", "declined" -> store.removeAccepted(request)
+                    "withheld", "clarification" -> saveDisposition(request, item, state)
+                    else -> break
+                }
             } catch (failure: WorkRequestException) {
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
-                val retained = item.put("held", true).toString().toByteArray(Charsets.UTF_8)
-                try {
-                    store.markHeld(request, retained)
-                } finally {
-                    retained.fill(0)
-                }
+                if (!item.has("state")) saveDisposition(request, item, "held")
             } catch (_: IOException) {
                 break
             }
         }
-        return JSONObject().put("accepted", accepted)
+    }
+
+    private fun saveDisposition(request: UUID, item: JSONObject, state: String) {
+        if (item.optString("state") == state) return
+        val retained = item.put("state", state).toString().toByteArray(Charsets.UTF_8)
+        try {
+            store.markHeld(request, retained)
+        } finally {
+            retained.fill(0)
+        }
     }
 
     private fun readPending(id: UUID): JSONObject {

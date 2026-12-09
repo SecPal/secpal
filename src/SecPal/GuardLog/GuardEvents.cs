@@ -32,7 +32,7 @@ internal sealed partial class TenantWork
 
     internal async Task<IResult> RecordGuardEntryAsync(Guid site, GuardRecord input,
         GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null,
-        OfflineGuardProvenance? offline = null, bool receiptOnly = false)
+        OfflineGuardProvenance? offline = null)
     {
         if (offline is null && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateGuardEntry))
         {
@@ -77,26 +77,35 @@ internal sealed partial class TenantWork
         var onlineRequest = GuardRequestDocument(input, files);
         var request = offline is null ? onlineRequest : JsonSerializer.SerializeToElement(
             new { record = onlineRequest, offline.EndpointPayloadDigest }, GuardInput.Json);
-        if (await GuardReplayAsync(site, null, input.RequestId, request) is { } replay)
+        if (await GuardReplayAsync(site, null, input.RequestId, request, offline is not null) is { } replay)
         {
             return replay;
-        }
-
-        if (receiptOnly)
-        {
-            return Results.Conflict(new TenantDenial("offline_disposition"));
         }
 
         await using var book = connection.Command("""
             SELECT archived_at IS NULL FROM secpal.guard_book WHERE tenant_id = $1 AND site_id = $2 AND id = $3
             """, tenant, site, input.BookId);
-        if (await book.ExecuteScalarAsync(cancellationToken) is not true)
+        var bookState = await book.ExecuteScalarAsync(cancellationToken);
+        if (bookState is null || offline is null && bookState is not true)
         {
             return GuardUnavailable();
         }
 
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == input.CategoryId && option.Enabled);
-        if (template is null || offline is not null && template.ConfidentialDefault)
+        if (offline is not null && (bookState is not true || template?.Version != input.TemplateVersion
+            || template.ConfidentialDefault || template.Form.AttachmentsRequired))
+        {
+            offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
+            await using var original = connection.Command("""
+                SELECT t.category_id, t.site_id, t.version, t.enabled, t.confidential_default, t.configuration
+                FROM secpal.guard_template t JOIN secpal.guard_category c ON (c.tenant_id, c.id) = (t.tenant_id, t.category_id)
+                WHERE t.tenant_id = $1 AND t.category_id = $2 AND t.version = $3
+                    AND (t.site_id IS NULL OR t.site_id = $4) AND (c.site_id IS NULL OR c.site_id = $4)
+                """, tenant, input.CategoryId, input.TemplateVersion, site);
+            await using var row = await original.ExecuteReaderAsync(cancellationToken);
+            template = await row.ReadAsync(cancellationToken) ? ReadGuardTemplate(row) : null;
+        }
+        if (template is null || offline is not null && (!template.Enabled || template.ConfidentialDefault))
         {
             return GuardUnavailable();
         }
@@ -118,7 +127,11 @@ internal sealed partial class TenantWork
         await using var rule = connection.Command("SELECT secpal.guard_retention_days($1, $2, $3)", tenant, site, input.CategoryId);
         if (await rule.ExecuteScalarAsync(cancellationToken) is not int)
         {
-            return Results.Json(new TenantDenial("guard_retention"), statusCode: StatusCodes.Status409Conflict);
+            if (offline is null)
+            {
+                return Results.Json(new TenantDenial("guard_retention"), statusCode: StatusCodes.Status409Conflict);
+            }
+            offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
         }
 
         var access = offline is null ? await GuardPermissionsAsync(site) : 0;
@@ -176,12 +189,13 @@ internal sealed partial class TenantWork
         var version = Guid.NewGuid();
         var matterId = input.OpenMatter ? entry : input.MatterId;
         var state = input.OpenMatter ? "open" : null;
+        var review = offline?.WithholdingReason is null ? null : "withheld";
         await using var insert = connection.Command("""
             INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version,
-                creator_membership, recipient_membership, occurred_at, last_event, last_change, last_received, matter_id, matter_state)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13)
+                creator_membership, recipient_membership, occurred_at, last_event, last_change, last_received, matter_id, matter_state, offline_review)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13, $14)
             """, tenant, site, entry, input.BookId, input.CategoryId, input.TemplateVersion, membershipId, PersonnelInput.Db(recipient),
-            occurred.UtcDateTime, version, now, PersonnelInput.Db(matterId), PersonnelInput.Db(state));
+            occurred.UtcDateTime, version, now, PersonnelInput.Db(matterId), PersonnelInput.Db(state), PersonnelInput.Db(review));
         await insert.ExecuteNonQueryAsync(cancellationToken);
 
         var captured = GuardInput.Timestamp(input.CapturedAt, out var client) ? GuardInput.WithOffset(client) : null;
@@ -189,7 +203,7 @@ internal sealed partial class TenantWork
             version, matterId, state, false, false, GuardInput.WithOffset(occurred), input.Content, template.Form);
         await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
-        return Results.Created("", new GuardReceipt(entry, version));
+        return Results.Created("", new GuardReceipt(entry, version, review));
     }
 
     internal async Task<IResult> ChangeGuardEntryAsync(Guid site, Guid entry, GuardChange input,
@@ -341,9 +355,10 @@ internal sealed partial class TenantWork
         return merged.IsValid() ? merged : null;
     }
 
-    private async Task<IResult?> GuardReplayAsync(Guid site, Guid? entry, Guid requestId, JsonElement request)
+    private async Task<IResult?> GuardReplayAsync(Guid site, Guid? entry, Guid requestId, JsonElement request, bool offline = false)
     {
-        await using var query = connection.Command("""
+        await using var query = offline ? connection.Command("SELECT * FROM secpal.guard_offline_receipt($1)", requestId)
+            : connection.Command("""
             SELECT site_id, entry_id, event_id, nonce, fingerprint FROM secpal.guard_request
             WHERE tenant_id = $1 AND membership_id = $2 AND request_id = $3
             """, tenant, membershipId, requestId);
@@ -358,7 +373,8 @@ internal sealed partial class TenantWork
             return row.GetGuid(0) == site && (!entry.HasValue || row.GetGuid(1) == entry)
                 && CryptographicOperations.FixedTimeEquals(row.GetFieldValue<byte[]>(4),
                     GuardIntegrity.RequestFingerprint(request, row.GetFieldValue<byte[]>(3)))
-                ? Results.Ok(new GuardReceipt(row.GetGuid(1), row.GetGuid(2))) : Changed();
+                ? Results.Ok(new GuardReceipt(row.GetGuid(1), row.GetGuid(2), offline && !row.IsDBNull(5) ? row.GetString(5) : null))
+                : Changed();
         }
         catch (JsonException)
         {
@@ -561,6 +577,7 @@ internal sealed partial class TenantWork
         }
 
         var history = await GuardEvidenceAsync(site, entry);
+        var canViewReviewReasons = GuardCriticalHardwareVerified && Allows(access, TenantPermission.ReviewOfflineGuardEntry);
         if (!export)
         {
             var after = proofVersion is null ? 0 : Array.FindIndex(history, item => item.Id == proofVersion) + 1;
@@ -571,15 +588,17 @@ internal sealed partial class TenantWork
             var page = history.Skip(after).Take(11).ToArray();
             return Results.Ok(new GuardHistoryPage(page.Take(10).Select(item => new GuardHistoryItem(item.Id, item.Document[7].GetString()!,
                 item.Document[8].GetGuid(), item.ActorName, item.Document[14].GetDateTime(), item.Document[12].GetString()!,
-                item.Document[13].GetString(), item.Document[GuardReason].GetString(),
+                item.Document[13].GetString(),
+                canViewReviewReasons || !IsOfflineReviewDecision(item) ? item.Document[GuardReason].GetString() : null,
                 item.Document[GuardBody].Deserialize<GuardContent>(GuardInput.Json),
                 item.Document.GetArrayLength() > GuardManifest ? ReadGuardManifest(item.Document)
                     .Select(file => new GuardAttachmentView(file.Id, file.Type, file.Source, file.CapturedAt)).ToArray() : null))
                 .ToArray(), page.Length > 10 ? page[9].Id : null));
         }
 
-        var index = proofVersion is null ? history.Length - 1 : Array.FindIndex(history, item => item.Id == proofVersion);
-        if (index < 0)
+        var index = proofVersion is null ? Array.FindLastIndex(history, item => canViewReviewReasons || !IsOfflineReviewDecision(item))
+            : Array.FindIndex(history, item => item.Id == proofVersion);
+        if (index < 0 || !canViewReviewReasons && IsOfflineReviewDecision(history[index]))
         {
             return GuardUnavailable();
         }
@@ -607,6 +626,9 @@ internal sealed partial class TenantWork
             GuardIntegrity.Inclusion(history.Select(item => item.Leaf).ToArray(), index).Select(Hex).ToArray(),
             new(checkpoint.Position.ToString(CultureInfo.InvariantCulture), Hex(checkpoint.Root), Hex(checkpoint.Prior), Hex(checkpoint.Checkpoint)), anchor));
     }
+
+    private static bool IsOfflineReviewDecision(GuardEvidence evidence) =>
+        evidence.Document[7].GetString() is "offline-clarification" or "offline-accepted" or "offline-declined";
 
     private static string Hex(byte[] value) => Convert.ToHexStringLower(value);
 }

@@ -61,6 +61,9 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
             createKey(pendingKey)
         }
         write(file, payload, key)
+        // After a crash before this step the evidence remains recoverable for
+        // reconciliation, but there is no authority to display it.
+        createKey(visibilityAlias(request))
     }
 
     fun pendingRequests(): List<UUID> =
@@ -70,14 +73,24 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
 
     fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)))
 
+    fun canShowPending(request: UUID): Boolean = key(visibilityAlias(request)) != null
+
+    fun hidePending(request: UUID) {
+        keyStore().deleteEntry(visibilityAlias(request))
+    }
+
     fun markHeld(request: UUID, payload: ByteArray) {
         require(payload.size in 1..MAX_PAYLOAD)
         val file = pendingFile(request)
         check(file.isFile)
+        // Invalidate before changing files. A crash or restoring an older
+        // authenticated file cannot recreate this Android Keystore alias.
+        hidePending(request)
         write(file, payload, checkNotNull(key(pendingKey)))
     }
 
     fun removeAccepted(request: UUID) {
+        hidePending(request)
         val file = pendingFile(request)
         if (file.exists()) {
             check(file.delete())
@@ -86,6 +99,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     }
 
     private fun pendingFile(request: UUID) = File(directory, "$PENDING_PREFIX$request")
+    private fun visibilityAlias(request: UUID) = "secpal.offline.$endpoint.visible.$request"
 
     private fun write(file: File, payload: ByteArray, key: SecretKey) {
         val cipher = Cipher.getInstance(CIPHER)

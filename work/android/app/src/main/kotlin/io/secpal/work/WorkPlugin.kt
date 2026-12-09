@@ -34,6 +34,13 @@ internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID
 internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
     ActivityResultContracts.CreateDocument("application/json")
 
+internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
+    val format = response.getString("format")
+    check(format in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2", "secpal-guard-evidence-v3"))
+    check(response.getJSONArray("document").getString(0) == format)
+    return response.toString().toByteArray(Charsets.UTF_8)
+}
+
 internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
     fun isCurrent(current: WorkAccess?, generation: Long) =
         current === access && this.generation == generation
@@ -522,8 +529,7 @@ class WorkPlugin : Plugin() {
             check(exportIsCurrent(pending) && destination.scheme == "content")
             val response = readGuardExport(pending, if (pending.attachment == null) "proof" else "attachment")
             val bytes = if (pending.attachment == null) {
-                check(response.optString("format") in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2"))
-                response.toString().toByteArray(Charsets.UTF_8)
+                guardEvidenceBytes(response)
             } else {
                 check(response.optString("type") == pending.type)
                 Base64.decode(response.getString("bytes"), Base64.NO_WRAP)

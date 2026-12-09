@@ -86,6 +86,10 @@ def offline_payload(document):
     if (document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None
             or not isinstance(evidence, dict) or evidence.get("method") != "fido2-uv"):
         raise ValueError("Invalid offline guard evidence")
+    if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
+        "authority-changed", "expired", "capture-time", "logbook-changed",
+    }:
+        raise ValueError("Invalid offline withholding reason")
     encoded = evidence.get("endpointPayload")
     if not isinstance(encoded, str) or not 1 <= len(encoded) <= 87_384:
         raise ValueError("Invalid offline payload length")
@@ -245,9 +249,19 @@ def verified_streams(rows, tenant):
             frontier, prior, count = [], GENESIS, 0
             streams[entry] = []
             context = [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)]
+            offline_review = "withheld" if doc[0] == OFFLINE_FORMAT and doc[24].get("withholdingReason") else None
+            author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
         count += 1
+        if doc[7] in ("offline-clarification", "offline-accepted", "offline-declined"):
+            outcome = doc[7].removeprefix("offline-")
+            if (offline_review not in ("withheld", "clarification") or outcome == offline_review or doc[8] == author
+                    or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
+                raise ValueError("Invalid offline review transition")
+            offline_review = outcome
+        elif count > 1 and offline_review in ("withheld", "clarification", "declined"):
+            raise ValueError("Ordinary change to unpublished offline evidence")
         if position(doc[6]) != count or position(row["position"]) != count or digest(row["predecessor"]) != prior:
             raise ValueError("Evidence order or predecessor mismatch")
         if (row["entry"], row["event"], row["tenant"], row["site"], row["kind"], row["recipient"], row["received"]) != (
@@ -379,12 +393,15 @@ def eligible_targets(snapshot, tenant, approved, decided, batch):
         fact = facts.setdefault(entry, {
             "entry": entry, "site": document[2], "category": document[15], "matter": document[18],
             "recipient": document[17], "received": row["received"], "held": False,
+            "review_open": document[0] == OFFLINE_FORMAT and "withholdingReason" in document[24],
             "checkpoint": row["digest"],
         })
         fact["received"] = row["received"]
         fact["checkpoint"] = row["digest"]
         if row["kind"] in ("held", "released"):
             fact["held"] = row["kind"] == "held"
+        if row["kind"] in ("offline-accepted", "offline-declined"):
+            fact["review_open"] = False
     for fact in facts.values():
         if fact["matter"] is not None:
             root = facts.get(fact["matter"])
@@ -398,7 +415,7 @@ def eligible_targets(snapshot, tenant, approved, decided, batch):
         cohorts.setdefault(fact["cohort"], []).append(fact)
     eligible = []
     for cohort, members in cohorts.items():
-        if all(not item["held"] and item["days"] is not None
+        if all(not item["held"] and not item["review_open"] and item["days"] is not None
                and parse_instant(item["received"]) + datetime.timedelta(days=item["days"]) <= decided
                for item in members):
             eligible.append(cohort)

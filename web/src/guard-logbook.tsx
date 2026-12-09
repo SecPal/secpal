@@ -47,6 +47,7 @@ import {
   guardCan,
   guardDenied,
   guardLabel,
+  guardReasonMatches,
   guardStatus,
   guardTime,
   requestId,
@@ -74,6 +75,9 @@ const actions = {
   reopened: "guardReopened",
   held: "guardHeld",
   released: "guardReleased",
+  "offline-clarification": "guardOffline_clarification",
+  "offline-accepted": "guardOffline_accepted",
+  "offline-declined": "guardOffline_declined",
 } as const;
 
 const defaultQuery: Query = {
@@ -884,15 +888,18 @@ function History({
                   request={request}
                 />
               ))}
-              {guardCan(setup.permissions, 36) && (
-                <Button
-                  variant="light"
-                  loading={evidence.isPending}
-                  onClick={() => evidence.mutate(item.version)}
-                >
-                  {t("guardProof")}
-                </Button>
-              )}
+              {guardCan(setup.permissions, 36) &&
+                (!item.kind.startsWith("offline-") ||
+                  (guardCan(setup.permissions, 39) &&
+                    setup.criticalHardwareVerified)) && (
+                  <Button
+                    variant="light"
+                    loading={evidence.isPending}
+                    onClick={() => evidence.mutate(item.version)}
+                  >
+                    {t("guardProof")}
+                  </Button>
+                )}
             </Stack>
           </Paper>
         );
@@ -1202,6 +1209,304 @@ function Chronology({
   );
 }
 
+function OfflineReview({
+  request,
+  scope,
+  saved,
+}: {
+  request: GuardRequest;
+  scope: string;
+  saved: () => void;
+}) {
+  const { t } = useTranslation();
+  const [resolved, setResolved] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState("");
+  const [endpoint, setEndpoint] = useState("");
+  const recovery = useMutation({
+    mutationFn: (id: string) =>
+      request<GuardSchema["GuardOfflineRecoveryApproval"]>("offline-recovery", {
+        endpoint: id,
+      }),
+  });
+  const list = useQuery({
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15000,
+    queryKey: ["guard", scope, "offline-review", resolved, offset],
+    queryFn: () =>
+      request<GuardSchema["GuardOfflineReviewPage"]>(
+        `offline-review?resolved=${resolved}&offset=${offset}`,
+      ),
+  });
+  const detail = useQuery({
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15000,
+    enabled: !!selected && !list.isError,
+    queryKey: ["guard", scope, "offline-review", selected],
+    queryFn: () =>
+      request<GuardSchema["GuardOfflineReviewDetail"]>(
+        `offline-review/${selected}`,
+      ),
+  });
+  const page = list.isSuccess ? list.data : undefined;
+  const entry = detail.isSuccess && !list.isError ? detail.data : undefined;
+  return (
+    <Stack>
+      <NativeSelect
+        label={t("guardOfflineReview")}
+        value={resolved ? "resolved" : "open"}
+        data={[
+          { value: "open", label: t("guardOfflineOpen") },
+          { value: "resolved", label: t("guardOfflineResolved") },
+        ]}
+        onChange={(event) => {
+          setResolved(event.currentTarget.value === "resolved");
+          setOffset(0);
+          setSelected("");
+        }}
+      />
+      <GuardFeedback error={list.error ?? detail.error} />
+      {page && !resolved && (
+        <details>
+          <summary>{t("guardOfflineRecovery")}</summary>
+          <Stack
+            component="form"
+            mt="sm"
+            onSubmit={(event) => {
+              event.preventDefault();
+              recovery.mutate(endpoint);
+            }}
+          >
+            <Text size="sm">{t("guardOfflineRecoveryScope")}</Text>
+            <TextInput
+              label={t("guardOfflineEndpoint")}
+              value={endpoint}
+              onChange={(event) => {
+                recovery.reset();
+                setEndpoint(event.currentTarget.value.trim());
+              }}
+              disabled={recovery.isPending}
+              required
+            />
+            <Button
+              type="submit"
+              loading={recovery.isPending}
+              disabled={
+                !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(endpoint)
+              }
+            >
+              {t("guardOfflineRecoveryOpen")}
+            </Button>
+            {recovery.isSuccess && (
+              <Alert role="status">{t("guardOfflineRecoveryReady")}</Alert>
+            )}
+            <GuardFeedback error={recovery.error} />
+          </Stack>
+        </details>
+      )}
+      {page?.entries.length === 0 && <Text>{t("guardOfflineEmpty")}</Text>}
+      {page?.entries.map((item) => (
+        <Group key={item.entryId}>
+          <Badge>{t(`guardOffline_${item.state}`)}</Badge>
+          <Button
+            variant="subtle"
+            aria-pressed={selected === item.entryId}
+            onClick={() => setSelected(item.entryId)}
+          >
+            {item.title}
+          </Button>
+          <Text size="sm">{item.author}</Text>
+        </Group>
+      ))}
+      {(offset > 0 || page?.hasMore) && (
+        <Group>
+          {offset > 0 && (
+            <Button
+              onClick={() => {
+                setOffset(offset - 30);
+                setSelected("");
+              }}
+            >
+              {t("guardPrevious")}
+            </Button>
+          )}
+          {page?.hasMore && (
+            <Button
+              onClick={() => {
+                setOffset(offset + 30);
+                setSelected("");
+              }}
+            >
+              {t("guardNext")}
+            </Button>
+          )}
+        </Group>
+      )}
+      {entry && (
+        <Paper withBorder p="md">
+          <Stack>
+            <Title order={3}>{entry.content.title}</Title>
+            <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            <Text size="sm">
+              {t(`guardOffline_reason_${entry.withholdingReason}`)}
+            </Text>
+            <Text>
+              {t("guardOfflineAuthor", { author: entry.author || entry.actor })}
+            </Text>
+            <Text size="sm">
+              {t("guardOfflineEvent", { time: entry.occurredAt })}
+            </Text>
+            <Text size="sm">
+              {t("guardOfflineCapture", { time: entry.capturedAt })}
+            </Text>
+            <Text size="sm">
+              {t("guardOfflineReceipt", { time: entry.receivedAt })}
+            </Text>
+            <ContentView form={entry.form} content={entry.content} />
+            <details>
+              <summary>{t("guardOfflineProvenance")}</summary>
+              <dl>
+                <dt>{t("guardOfflineRequest")}</dt>
+                <dd>{entry.requestId}</dd>
+                <dt>{t("guardOfflineEndpoint")}</dt>
+                <dd>{entry.endpoint}</dd>
+                {entry.custody && (
+                  <>
+                    <dt>{t("guardOfflineRecoveryApproval")}</dt>
+                    <dd>
+                      {entry.custody.approval} · {entry.custody.approvedAt}
+                    </dd>
+                  </>
+                )}
+                <dt>{t("guardOfflineProof")}</dt>
+                <dd>
+                  {entry.method} · {entry.personalProofAt}
+                </dd>
+                <dt>{t("guardOfflineGrant")}</dt>
+                <dd>
+                  {entry.grant} · {entry.policy}
+                </dd>
+                <dt>{t("guardOfflineWindow")}</dt>
+                <dd>
+                  {entry.captureEarliest} – {entry.captureLatest}
+                </dd>
+              </dl>
+            </details>
+            {entry.decisions.map((decision) => (
+              <Stack key={decision.at} gap={4}>
+                <Badge>
+                  {t(actions[decision.kind as keyof typeof actions])}
+                </Badge>
+                <Text size="sm">
+                  {decision.reviewer || decision.actor} · {decision.at}
+                </Text>
+                <Text
+                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                >
+                  {decision.reason}
+                </Text>
+              </Stack>
+            ))}
+            {entry.canDecide && (
+              <OfflineDecision
+                key={entry.version}
+                entry={entry}
+                request={request}
+                saved={() => {
+                  void list.refetch();
+                  void detail.refetch();
+                  saved();
+                }}
+              />
+            )}
+          </Stack>
+        </Paper>
+      )}
+    </Stack>
+  );
+}
+
+function OfflineDecision({
+  entry,
+  request,
+  saved,
+}: {
+  entry: GuardSchema["GuardOfflineReviewDetail"];
+  request: GuardRequest;
+  saved: () => void;
+}) {
+  const { t } = useTranslation();
+  const [outcome, setOutcome] = useState("");
+  const [reason, setReason] = useState("");
+  const last = useRef<{ outcome: string; reason: string; id: string }>(null);
+  const decide = useMutation({
+    mutationFn: () => {
+      if (last.current?.outcome !== outcome || last.current.reason !== reason)
+        last.current = { outcome, reason, id: requestId() };
+      return request<GuardSchema["GuardReceipt"]>(
+        `offline-review/${entry.entryId}`,
+        {
+          requestId: last.current.id,
+          expectedVersion: entry.version,
+          outcome,
+          reason,
+        },
+      );
+    },
+    onSuccess: saved,
+  });
+  return (
+    <Stack
+      component="form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        decide.mutate();
+      }}
+    >
+      <NativeSelect
+        label={t("guardOfflineDecision")}
+        required
+        value={outcome}
+        disabled={decide.isPending}
+        data={[
+          { value: "", label: t("guardOfflineChoose") },
+          ...(entry.state === "withheld"
+            ? [{ value: "clarification", label: t("guardOfflineAsk") }]
+            : []),
+          { value: "accepted", label: t("guardOfflineAccept") },
+          { value: "declined", label: t("guardOfflineDecline") },
+        ]}
+        onChange={(event) => setOutcome(event.currentTarget.value)}
+      />
+      <Textarea
+        label={t("guardOfflineDecisionReason")}
+        required
+        maxLength={1000}
+        value={reason}
+        disabled={decide.isPending}
+        onChange={(event) => setReason(event.currentTarget.value)}
+      />
+      <Button
+        type="submit"
+        disabled={!outcome || !reason.trim()}
+        loading={decide.isPending}
+      >
+        {t("guardOfflineSave")}
+      </Button>
+      {decide.error &&
+      guardReasonMatches(decide.error, "offline_review_logbook") ? (
+        <Alert role="alert" color="red">
+          {t("guardOfflinePublicationBlocked")}
+        </Alert>
+      ) : (
+        <GuardFeedback error={decide.error} />
+      )}
+    </Stack>
+  );
+}
+
 export function GuardLogbook({
   request,
   exportProof,
@@ -1326,6 +1631,9 @@ export function GuardLogbook({
     guardCan(mask, 24) && "journal",
     guardCan(mask, 25) && "new",
     presentation.canReadConfidential && "confidential",
+    hardwareControl &&
+      [24, 35, 39].every((bit) => guardCan(mask, bit)) &&
+      "offline-review",
     [33, 34, 37, 38].some((bit) => guardCan(mask, bit)) && "settings",
     [34, 37].some((bit) => guardCan(companyMask, bit)) && "company",
   ].filter((option): option is string => !!option);
@@ -1367,6 +1675,11 @@ export function GuardLogbook({
                 {t("guardConfidentialInbox")}
               </Tabs.Tab>
             )}
+            {available.includes("offline-review") && (
+              <Tabs.Tab value="offline-review">
+                {t("guardOfflineReview")}
+              </Tabs.Tab>
+            )}
             {available.includes("settings") && (
               <Tabs.Tab value="settings">{t("guardConfiguration")}</Tabs.Tab>
             )}
@@ -1375,6 +1688,14 @@ export function GuardLogbook({
             )}
           </Tabs.List>
         )}
+        <Tabs.Panel value="offline-review" pt="md">
+          {ready &&
+            (presentation.criticalHardwareVerified ? (
+              <OfflineReview request={request} scope={scope} saved={saved} />
+            ) : (
+              <GuardHardwareNotice control={hardwareControl} />
+            ))}
+        </Tabs.Panel>
         <Tabs.Panel value="journal" pt="md">
           {ready && (
             <Chronology
