@@ -7,6 +7,9 @@
 !LICENSES/
 !LICENSES/*.txt
 !global.json
+!scripts/
+!scripts/build-guard-pdf-validator
+!scripts/guard-validator.c
 !src/
 !src/SecPal/
 !src/SecPal/**

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def sample_pdf():
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate((
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
+    ), 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{number} 0 obj\n{body}\nendobj\n".encode())
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(pdf)
+
+
+def verify(executable, secret_path, foreign_fd):
+    jpeg = subprocess.run(["/usr/bin/cjpeg"], check=True,
+                          input=b"P6\n1 1\n255\nabc", capture_output=True).stdout
+    for mode, original, expected in (
+        ("jpeg", jpeg, 0), ("pdf-encryption", sample_pdf(), 2), ("pdf-check", sample_pdf(), 0),
+    ):
+        result = subprocess.run([executable, mode], input=original, capture_output=True, timeout=15)
+        if result.returncode != expected:
+            raise RuntimeError(f"{mode} returned {result.returncode}: {result.stderr.decode(errors='replace')}")
+    subprocess.run([executable, "probe", secret_path, foreign_fd],
+                   input=sample_pdf(), check=True, timeout=15)
+    print("The confined decoders accepted JPEG and PDF and refused credential, foreign descriptor and socket access.")
+
+
+with tempfile.TemporaryDirectory() as scratch:
+    secret = Path(scratch) / "synthetic-credential"
+    secret.write_text("disposable synthetic test credential\n")
+    secret.chmod(0o644)
+    if len(sys.argv) > 2:
+        # Inside the reference container, the synthetic bind mount is readable
+        # by the app user. The probe must refuse it despite those permissions.
+        image = sys.argv[2]
+        executable = "/app/guard-validator"
+        command = [sys.argv[1], "run", "--rm", "-i", "--read-only", "--cap-drop=ALL",
+                   "--security-opt=no-new-privileges", "-v", f"{secret}:/secrets/runtime:ro"]
+        layout = "reference image"
+        if len(sys.argv) > 3:
+            # Exercise the qualification preview layout with the published
+            # application and pinned tools supplied as external read-only mounts.
+            layout = "mounted preview"
+            for source, target in (
+                (Path(sys.argv[3]), "/app"),
+                (Path("/opt/secpal/qpdf"), "/opt/secpal/qpdf"),
+                (Path("/usr/bin/djpeg"), "/usr/bin/djpeg"),
+            ):
+                command += ["--mount", f"type=bind,src={source.resolve(strict=True)},dst={target},readonly"]
+        command.append("--entrypoint")
+        shell = ("test -r /secrets/runtime\nexec 9<<EOF\nsynthetic descriptor\nEOF\n"
+                 f"exec 8<&9; {executable} probe /secrets/runtime /proc/$$/fd/8; exit $?")
+        def container(mode, data, expected):
+            result = subprocess.run([*command, executable, image, mode], input=data,
+                                    capture_output=True, timeout=20)
+            if expected != result.returncode:
+                raise RuntimeError(f"{mode} returned {result.returncode}: {result.stderr.decode(errors='replace')}")
+        jpeg = subprocess.run([*command, "/usr/bin/cjpeg", image], check=True,
+                              input=b"P6\n1 1\n255\nabc", capture_output=True).stdout
+        container("jpeg", jpeg, 0)
+        container("pdf-encryption", sample_pdf(), 2)
+        container("pdf-check", sample_pdf(), 0)
+        subprocess.run([*command, "/bin/bash", image, "-ec", shell], input=sample_pdf(), check=True, timeout=20)
+        print(f"The {layout} accepted JPEG and PDF with confinement active inside the read-only container.")
+    else:
+        fd = os.memfd_create("guard-test-parent-credential", os.MFD_CLOEXEC)
+        try:
+            os.write(fd, b"disposable synthetic descriptor")
+            verify(sys.argv[1], str(secret), f"/proc/{os.getpid()}/fd/{fd}")
+        finally:
+            os.close(fd)

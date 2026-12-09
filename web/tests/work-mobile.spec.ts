@@ -4,6 +4,28 @@
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  },
+});
+
+declare global {
+  interface Window {
+    attachmentFixture: {
+      holdPhoto: boolean;
+      holdUpload: boolean;
+      photoEncoded?: () => void;
+      uploadEncoded?: () => void;
+      revoked: string[];
+      foreground: (visible: boolean) => void;
+    };
+  }
+}
+
 function deferred() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {
@@ -28,6 +50,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let sessionId: string | null = "original";
   let nextSession = "renewed";
   let selected = "";
+  let activeView: string | undefined;
+  let uploads = 0;
   let failure: "401" | "work_unavailable" | undefined;
   let delaySelection = false;
   let delaySite = false;
@@ -35,7 +59,23 @@ test("native WORK discards tenant and site state when the session changes", asyn
   const handled = deferred();
   const delayedSite = deferred();
   const siteStarted = deferred();
-  const guardPermissions = 2 ** 24 + 2 ** 25;
+  const guardPermissions = 2 ** 24 + 2 ** 25 + 2 ** 35;
+  const previewStarted = deferred();
+  const previewResponse = deferred();
+  const content = { title: "Synthetic evidence", answers: {} };
+  const time = "2026-12-01T04:05:06Z";
+  const entry = {
+    id: "fixture-entry",
+    bookId: "general",
+    version: "fixture-event",
+    edition: "recorded",
+    change: "recorded",
+    occurredAt: time,
+    receivedAt: time,
+    creatorMembership: tenant.membershipId,
+    content,
+    form: { label: { original: "Synthetic category" }, fields: [] },
+  };
   const calls: {
     method: string;
     session?: string;
@@ -54,6 +94,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         membershipId?: string;
         offset?: number;
         operation?: string;
+        viewId?: string;
       },
     ) => {
       calls.push({
@@ -89,7 +130,12 @@ test("native WORK discards tenant and site state when the session changes", asyn
         selected = "";
         return;
       }
+      if (method === "closeGuardView") {
+        if (input?.viewId === activeView) activeView = undefined;
+        return;
+      }
       if (method === "selectTenant") {
+        activeView = undefined;
         if (delaySelection) {
           handled.resolve();
           await delayed.promise;
@@ -99,6 +145,19 @@ test("native WORK discards tenant and site state when the session changes", asyn
         return;
       }
       if (input?.membershipId !== selected) return { error: "403" };
+      if (method === "openGuardView") {
+        activeView = input?.viewId;
+        return;
+      }
+      if (method === "guard" && (!activeView || input?.viewId !== activeView))
+        return { error: "403" };
+      if (
+        method === "guard" &&
+        input?.operation === "entries-with-attachments"
+      ) {
+        ++uploads;
+        return { error: "work_unavailable" };
+      }
       const name =
         selected === tenant.membershipId ? "First site" : "Second site";
       if (method === "sites")
@@ -130,14 +189,87 @@ test("native WORK discards tenant and site state when the session changes", asyn
           companyPermissions: 0,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],
-          templates: [],
+          templates: [
+            {
+              categoryId: "fixture-category",
+              version: "fixture-template",
+              enabled: true,
+              confidentialDefault: false,
+              form: { label: { original: "Synthetic category" }, fields: [] },
+            },
+          ],
         };
       if (method === "guard" && input?.operation === "query")
-        return { entries: [], next: null };
+        return { entries: [entry], next: null };
+      if (method === "guard" && input?.operation === "history")
+        return {
+          changes: [
+            {
+              version: entry.version,
+              kind: "recorded",
+              actor: "Synthetic guard",
+              occurredAt: time,
+              receivedAt: time,
+              content,
+              attachments: [
+                {
+                  id: "fixture-original",
+                  type: "image/jpeg",
+                  source: "imported",
+                },
+              ],
+            },
+          ],
+          next: null,
+        };
+      if (method === "guard" && input?.operation === "attachment") {
+        previewStarted.resolve();
+        await previewResponse.promise;
+        return { type: "image/jpeg", bytes: "AA==" };
+      }
       throw new Error(`Unexpected operation ${method}`);
     },
   );
   await page.addInitScript(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    const encode = FileReader.prototype.readAsDataURL;
+    const revoke = URL.revokeObjectURL;
+    const attachmentFixture = {
+      holdPhoto: false,
+      holdUpload: false,
+      photoEncoded: undefined as (() => void) | undefined,
+      uploadEncoded: undefined as (() => void) | undefined,
+      revoked: [] as string[],
+      foreground(visible: boolean) {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          value: !visible,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+    };
+    window.attachmentFixture = attachmentFixture;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      toBlob.call(
+        this,
+        (blob) => {
+          if (attachmentFixture.holdPhoto)
+            attachmentFixture.photoEncoded = () => callback(blob);
+          else callback(blob);
+        },
+        type,
+        quality,
+      );
+    };
+    FileReader.prototype.readAsDataURL = function (blob) {
+      if (attachmentFixture.holdUpload)
+        attachmentFixture.uploadEncoded = () => encode.call(this, blob);
+      else encode.call(this, blob);
+    };
+    URL.revokeObjectURL = (url) => {
+      attachmentFixture.revoked.push(url);
+      revoke(url);
+    };
     Object.assign(window, {
       androidBridge: {},
       Capacitor: {
@@ -153,6 +285,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
               "sites",
               "site",
               "guard",
+              "openGuardView",
+              "closeGuardView",
+              "exportGuardAttachment",
             ].map((name) => ({ name, rtype: "promise" })),
           },
         ],
@@ -193,21 +328,126 @@ test("native WORK discards tenant and site state when the session changes", asyn
   const draft = page.getByLabel("Short description");
   await record.click();
   await draft.fill("Unsent original draft");
+  const category = page.getByLabel("Event category");
+  const original = page.getByText("prior-session-original.pdf", {
+    exact: true,
+  });
+  await category.selectOption("fixture-category");
 
+  const openCamera = page.getByRole("button", { name: "Open camera" });
+  const takePhoto = page.getByRole("button", { name: "Take photo" });
+  const captured = page.getByRole("img", { name: "Captured photo original" });
+  await openCamera.click();
+  await takePhoto.click();
+  await expect(captured).toBeVisible();
+  await expect
+    .poll(() =>
+      captured.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+    )
+    .toBeGreaterThan(0);
+  const objectUrl = await captured.getAttribute("src");
+  await page.getByRole("button", { name: "Remove attachment 1" }).click();
+  await expect(captured).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
+      objectUrl,
+    ),
+  ).toBe(true);
+
+  await page.evaluate(() => {
+    window.attachmentFixture.holdPhoto = true;
+  });
+  await openCamera.click();
+  await takePhoto.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean(window.attachmentFixture.photoEncoded)),
+    )
+    .toBe(true);
+  await page.evaluate(() => {
+    const fixture = window.attachmentFixture;
+    fixture.foreground(false);
+    fixture.foreground(true);
+    fixture.photoEncoded?.();
+    fixture.holdPhoto = false;
+  });
+  await expect(openCamera).toBeEnabled();
+  await expect(captured).toHaveCount(0);
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "prior-session-original.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
+  });
+  await expect(original).toBeVisible();
+
+  await page.getByRole("button", { name: "Use current time" }).click();
+  await page
+    .getByRole("radio", { name: "Colleagues authorized for the site logbook" })
+    .check();
+  await page.evaluate(() => {
+    window.attachmentFixture.holdUpload = true;
+  });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean(window.attachmentFixture.uploadEncoded)),
+    )
+    .toBe(true);
   failure = "work_unavailable";
   await page.getByRole("button", { name: "Refresh approval status" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(draft).toHaveCount(0);
+  await expect(original).toHaveCount(0);
   failure = undefined;
   await page.getByRole("button", { name: "Refresh approval status" }).click();
   await expect(company).toHaveValue("member-a");
   await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
   await expect(draft).toHaveValue("Unsent original draft");
+  await expect(original).toBeVisible();
+  await page.evaluate(() => {
+    window.attachmentFixture.uploadEncoded?.();
+    window.attachmentFixture.holdUpload = false;
+  });
+  expect(uploads).toBe(0);
+  await save.click();
+  await expect.poll(() => uploads).toBe(1);
+
+  await page.getByRole("tab", { name: "Chronology" }).click();
+  await page.getByRole("button", { name: "History" }).click();
+  const review = page.getByRole("button", { name: "View photo" });
+  await review.click();
+  await previewStarted.promise;
+  await page.evaluate(() => {
+    window.attachmentFixture.foreground(false);
+    window.attachmentFixture.foreground(true);
+  });
+  await expect(review).toBeEnabled();
+  previewResponse.resolve();
+  await expect(
+    page.getByRole("img", { name: "Imported photo original" }),
+  ).toHaveCount(0);
+  await review.click();
+  const preview = page.getByRole("img", { name: "Imported photo original" });
+  await expect(preview).toBeVisible();
+  const previewUrl = await preview.getAttribute("src");
+  await page.evaluate(() => window.attachmentFixture.foreground(false));
+  await expect(preview).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
+      previewUrl,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.attachmentFixture.foreground(true));
 
   failure = "401";
   await page.clock.fastForward(16_000);
   const signIn = page.getByRole("button", { name: "Sign in with a passkey" });
   await expect(signIn).toBeVisible();
+  await expect(original).toHaveCount(0);
   await expect(page.getByText("Fixture street", { exact: false })).toHaveCount(
     0,
   );
@@ -230,6 +470,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await firstSite.click();
   await record.click();
   await expect(draft).toHaveValue("");
+  await category.selectOption("fixture-category");
+  await expect(original).toHaveCount(0);
   await company.selectOption("member-b");
   await expect(
     page.getByRole("button", { name: "Second site · Berlin" }),

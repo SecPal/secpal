@@ -3,6 +3,30 @@
 
 export const guardTranslations = {
   en: {
+    guardAttachments: "Protected attachments",
+    guardAttachmentRequired: "Protected attachment required",
+    guardRequireAttachments: "Require at least one protected attachment",
+    guardAttachmentLimits:
+      "Up to three JPEG photos or PDFs, 4 MiB each and 8 MiB total.",
+    guardAttachmentChoose: "Choose files",
+    guardAttachmentCamera: "Open camera",
+    guardAttachmentCapture: "Take photo",
+    guardAttachmentClose: "Close preview",
+    guardAttachmentCaptured: "Captured photo original",
+    guardAttachmentPhoto: "Imported photo original",
+    guardAttachmentPdf: "Imported PDF original",
+    guardAttachmentRemove: "Remove attachment {{count}}",
+    guardAttachmentTooLarge:
+      "Choose up to three nonempty files, 4 MiB each and 8 MiB total.",
+    guardAttachmentCameraError:
+      "The camera could not be opened or the photo could not be taken. Check the camera permission and try again.",
+    guardAttachmentImportedPrivacy:
+      "Imported originals keep their existing metadata, which can include location or personal information. Choose files appropriate for this report.",
+    guardAttachmentUploading: "Uploading and checking protected attachments…",
+    guardAttachmentRejected:
+      "An attachment is missing, invalid, duplicated or unsupported. Check the category and replace the affected file before trying again.",
+    guardAttachmentPreview: "View photo",
+    guardAttachmentDownload: "Download original",
     guardPersonalProof:
       "Verify your personal hardware key to change these settings or release a retention hold.",
     guardPersonalProofUnavailable:
@@ -147,6 +171,31 @@ export const guardTranslations = {
     guardRoutesPermission: "Manage guard reporting routes",
   },
   de: {
+    guardAttachments: "Geschützte Anhänge",
+    guardAttachmentRequired: "Geschützter Anhang erforderlich",
+    guardRequireAttachments: "Mindestens einen geschützten Anhang verlangen",
+    guardAttachmentLimits:
+      "Bis zu drei JPEG-Fotos oder PDFs, je 4 MiB und insgesamt 8 MiB.",
+    guardAttachmentChoose: "Dateien auswählen",
+    guardAttachmentCamera: "Kamera öffnen",
+    guardAttachmentCapture: "Foto aufnehmen",
+    guardAttachmentClose: "Vorschau schließen",
+    guardAttachmentCaptured: "Original der Direktaufnahme",
+    guardAttachmentPhoto: "Importiertes Fotooriginal",
+    guardAttachmentPdf: "Importiertes PDF-Original",
+    guardAttachmentRemove: "Anhang {{count}} entfernen",
+    guardAttachmentTooLarge:
+      "Wählen Sie bis zu drei Dateien mit Inhalt, je 4 MiB und insgesamt 8 MiB.",
+    guardAttachmentCameraError:
+      "Die Kamera ließ sich nicht öffnen oder das Foto konnte nicht aufgenommen werden. Prüfen Sie die Kameraberechtigung und versuchen Sie es erneut.",
+    guardAttachmentImportedPrivacy:
+      "Importierte Originale behalten ihre Metadaten. Diese können Standortdaten oder personenbezogene Daten enthalten. Wählen Sie für diese Meldung geeignete Dateien.",
+    guardAttachmentUploading:
+      "Geschützte Anhänge werden hochgeladen und geprüft…",
+    guardAttachmentRejected:
+      "Ein Anhang fehlt, ist ungültig, doppelt vorhanden oder wird nicht unterstützt. Prüfen Sie die Kategorie und ersetzen Sie die betroffene Datei.",
+    guardAttachmentPreview: "Foto ansehen",
+    guardAttachmentDownload: "Original herunterladen",
     guardPersonalProof:
       "Bestätige deinen persönlichen Hardwareschlüssel, um diese Einstellungen zu ändern oder eine Löschsperre aufzuheben.",
     guardPersonalProofUnavailable:

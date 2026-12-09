@@ -20,6 +20,7 @@ import time
 import uuid
 
 FORMAT = "secpal-guard-evidence-v1"
+ATTACHMENT_FORMAT = "secpal-guard-evidence-v2"
 ALGORITHM = "sha256-rfc9162"
 GENESIS = bytes(32)
 
@@ -65,9 +66,58 @@ def canonical(value):
 
 
 def leaf_hash(document, nonce):
-    if len(document) != 24 or document[0] != FORMAT:
+    if len(document) == 24 and document[0] == FORMAT:
+        domain = b"\x00SecPal guard evidence v1\0"
+    elif len(document) == 25 and document[0] == ATTACHMENT_FORMAT:
+        attachment_manifest(document)
+        domain = b"\x00SecPal guard evidence v2\0"
+    else:
         raise ValueError("Evidence document format mismatch")
-    return sha(b"\x00SecPal guard evidence v1\0" + digest(nonce) + canonical(document))
+    return sha(domain + digest(nonce) + canonical(document))
+
+
+def attachment_manifest(document):
+    files = document[24]
+    if document[7] not in {"recorded", "supplemented"} or not isinstance(files, list) or not 1 <= len(files) <= 3:
+        raise ValueError("Invalid attachment manifest")
+    seen = set()
+    total = 0
+    for file in files:
+        if not isinstance(file, dict) or file.keys() != {"id", "type", "length", "sha256", "source", "capturedAt"}:
+            raise ValueError("Invalid attachment description")
+        identifier = str(uuid.UUID(file["id"]))
+        length = position(file["length"])
+        if identifier != file["id"] or identifier in seen or length > 4 * 1024**2:
+            raise ValueError("Invalid attachment identity or length")
+        seen.add(identifier)
+        total += length
+        digest(file["sha256"])
+        if file["type"] not in {"image/jpeg", "application/pdf"} or file["source"] not in {"imported", "captured"}:
+            raise ValueError("Invalid attachment format or source")
+        if file["source"] == "captured" and (file["type"] != "image/jpeg" or document[11] != "android-work" or document[10] is None):
+            raise ValueError("Invalid camera provenance")
+        capture = file["capturedAt"]
+        if file["source"] == "captured":
+            if not isinstance(capture, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}[+-]\d{2}:\d{2}", capture) is None:
+                raise ValueError("Invalid camera capture time")
+            datetime.datetime.fromisoformat(capture)
+        elif capture is not None:
+            raise ValueError("An imported original has no WORK capture time")
+    if total > 8 * 1024**2:
+        raise ValueError("Attachment byte limit exceeded")
+    return files
+
+
+def check_original(document, identifier, path):
+    originals = attachment_manifest(document) if document[0] == ATTACHMENT_FORMAT else []
+    original = next((item for item in originals if item["id"] == identifier), None)
+    if original is None:
+        raise ValueError("The selected event does not commit to this original")
+    length = position(original["length"])
+    with path.open("rb") as source:
+        content = source.read(length + 1)
+    if len(content) != length or sha(content) != digest(original["sha256"]):
+        raise ValueError("Original bytes do not match the evidence")
 
 
 def node(left, right):
@@ -79,9 +129,9 @@ def checkpoint(entry, count, root, previous):
 
 
 def check_proof(package, reference):
-    if package["format"] != FORMAT or package["algorithm"] != ALGORITHM:
-        raise ValueError("Unsupported proof format")
     document = package["document"]
+    if not document or package["format"] != document[0] or package["algorithm"] != ALGORITHM:
+        raise ValueError("Unsupported proof format")
     head = package["checkpoint"]
     leaf = leaf_hash(document, package["nonce"])
     size = position(head["position"])
@@ -608,6 +658,7 @@ def main():
     proof = modes.add_parser("proof")
     proof.add_argument("package", type=Path)
     proof.add_argument("trusted_digest", help="Digest obtained independently of the supplied proof")
+    proof.add_argument("--attachment", nargs=2, metavar=("ID", "PATH"), help="Verify an original against this event")
     proof.add_argument("--bitcoin-datadir", type=Path, help="Require a verified external proof using local Bitcoin Core")
     anchor = modes.add_parser("anchor-synthetic")
     anchor.add_argument("custody", type=Path)
@@ -642,6 +693,9 @@ def main():
         if args.mode == "proof":
             package = read(args.package)
             check_proof(package, args.trusted_digest)
+            if args.attachment is not None:
+                check_original(package["document"], args.attachment[0], Path(args.attachment[1]))
+                print("Original attachment matches the evidence.")
             if args.bitcoin_datadir is not None:
                 from guard_opentimestamps import Bitcoin, verify_extension
 

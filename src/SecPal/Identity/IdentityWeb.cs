@@ -22,6 +22,8 @@ internal static class IdentityWeb
     internal static void AddIdentityWeb(this IServiceCollection services, IdentitySettings settings)
     {
         IdentityKeyBinding.AddKeyRing(services, settings);
+        services.AddSingleton<SecPal.GuardLog.GuardAttachmentProtection>();
+        services.AddSingleton<SecPal.GuardLog.GuardAttachmentStorage>();
         services.AddSingleton(settings);
         services.AddSingleton(new IdentityProcess());
         services.AddSingleton(new Passkeys(settings.Origin, settings.RpId));
@@ -68,6 +70,8 @@ internal static class IdentityWeb
             // Authorization and the server-side session check precede this policy.
             options.AddPolicy("identity-management", context =>
                 FixedWindow(context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown", 90));
+            options.AddPolicy("guard-attachments", _ => RateLimitPartition.GetConcurrencyLimiter("guard-attachments",
+                _ => new ConcurrencyLimiterOptions { PermitLimit = 4, QueueLimit = 0 }));
         });
     }
 

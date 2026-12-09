@@ -22,6 +22,9 @@ internal sealed record GuardChoice(string Key, GuardLabel Label);
 internal sealed record GuardField(string Key, GuardLabel Label, string Kind, bool Required, GuardChoice[] Choices);
 internal sealed record GuardForm(GuardLabel Label, GuardField[] Fields)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AttachmentsRequired { get; init; }
+
     internal bool IsValid() => Label?.IsValid(100) == true && Fields is { Length: <= 30 }
         && Fields.All(field => field is not null && GuardInput.Key(field.Key) && field.Label?.IsValid(120) == true
             && field.Choices is { Length: <= 30 }
@@ -77,6 +80,21 @@ internal sealed record GuardContent(string Title, string? Notes, JsonElement Ans
 }
 
 internal sealed record GuardChange(Guid RequestId, Guid ExpectedVersion, string Kind, string? Reason, GuardContent? Content, string? OccurredAt);
+internal static class GuardAttachmentLimits
+{
+    internal const int Count = 3;
+    internal const int FileBytes = 4 * 1024 * 1024;
+    internal const int TotalBytes = 8 * 1024 * 1024;
+    // Android JSONObject can escape base64 slashes on the wire.
+    internal const int UploadBytes = (TotalBytes * 8 / 3) + 256 * 1024;
+}
+internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null);
+internal sealed record GuardRecordAttachments(GuardRecord Record, GuardAttachmentInput[] Attachments);
+internal sealed record GuardSupplementAttachments(Guid EntryId, GuardChange Change, GuardAttachmentInput[] Attachments);
+internal sealed record GuardAttachmentOriginal(Guid Id, string Type, string Length, string Sha256, string Source, string? CapturedAt);
+internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId);
+internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
+internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
@@ -85,7 +103,8 @@ internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid Te
     string? MatterState, GuardForm Form, GuardContent Content);
 internal sealed record GuardPage(GuardEntry[] Entries, string? Next);
 internal sealed record GuardHistoryItem(Guid Version, string Kind, Guid Actor, string ActorName, DateTime ReceivedAt,
-    string OccurredAt, string? CapturedAt, string? Reason, GuardContent? Content);
+    string OccurredAt, string? CapturedAt, string? Reason, GuardContent? Content,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardAttachmentView[]? Attachments = null);
 internal sealed record GuardHistoryPage(GuardHistoryItem[] Changes, Guid? Next);
 internal sealed record GuardCheckpoint(string Position, string Root, string Predecessor, string Digest);
 internal sealed record GuardProof(string Format, string Algorithm, JsonElement Document, string Nonce, string[] Siblings,

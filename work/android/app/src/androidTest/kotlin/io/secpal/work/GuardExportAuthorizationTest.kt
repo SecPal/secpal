@@ -32,6 +32,7 @@ class GuardExportAuthorizationTest {
         assertTrue(session.allows(authorization))
         session.invalidateExports(original)
         assertFalse(session.allows(authorization))
+        assertTrue(runCatching { session.exportAuthorization(original, member) }.isFailure)
         session.confirmSelection(session.beginSelection(), UUID.randomUUID())
         session.confirmSelection(session.beginSelection(), member)
         assertFalse(session.allows(authorization))
@@ -45,6 +46,38 @@ class GuardExportAuthorizationTest {
         val replacement = session.exportAuthorization(checkNotNull(session.access).id.toString(), member)
         session.invalidateExports(original)
         assertTrue(session.allows(replacement))
+    }
+
+    @Test
+    fun delayedAttachmentNeverStartsProviderWriteAfterScopeChanges() {
+        val session = WorkSession()
+        val tenant = UUID.randomUUID()
+        val site = UUID.randomUUID()
+        session.signIn(session.beginSignIn(), "synthetic original")
+        val sessionId = checkNotNull(session.access).id.toString()
+        session.confirmSelection(session.beginSelection(), tenant)
+        fun open() = session.openGuardView(sessionId, tenant, site, UUID.randomUUID())
+        val firstVisit = open()
+        val destination = mutableListOf<String>()
+        session.handoff(firstVisit) { destination.add("first authorized original") }
+        session.closeGuardView(sessionId, firstVisit.id)
+        assertTrue(runCatching { session.handoff(firstVisit) { destination.add("stale after Back") } }.isFailure)
+
+        val nextVisit = open()
+        session.closeGuardView(sessionId, firstVisit.id)
+        assertTrue(session.allows(nextVisit))
+        assertTrue(runCatching { session.handoff(firstVisit) { destination.add("stale after reentry") } }.isFailure)
+        session.invalidateExports(sessionId)
+        assertTrue(runCatching { session.handoff(nextVisit) { destination.add("stale after tenant switch") } }.isFailure)
+
+        session.confirmSelection(session.beginSelection(), tenant)
+        val beforeSignOut = open()
+        session.clear()
+        session.signIn(session.beginSignIn(), "synthetic replacement")
+        session.confirmSelection(session.beginSelection(), tenant)
+        session.openGuardView(checkNotNull(session.access).id.toString(), tenant, site, UUID.randomUUID())
+        assertTrue(runCatching { session.handoff(beforeSignOut) { destination.add("stale after sign out") } }.isFailure)
+        assertEquals(listOf("first authorized original"), destination)
     }
 
     @Test

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
+using SecPal.GuardLog;
 using SecPal.Identity;
 using SecPal.Installation;
 using SecPal.Tenants;
@@ -82,6 +83,33 @@ if (args is ["--recovery", .. var recoveryArgs])
     }
 }
 
+if (args is ["--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
+{
+    try
+    {
+        var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var prune = args[0] == "--prune-guard-attachments";
+        GuardAttachmentProtection? protection = null;
+        if (!prune)
+        {
+            var settings = IdentitySettings.Read(config)
+                ?? throw new InvalidOperationException("The installation identity settings are required.");
+            protection = new GuardAttachmentProtection(IdentityKeyBinding.OpenKeyRing(settings));
+        }
+        await using var database = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");
+        var count = await GuardAttachmentRecovery.VerifyAsync(database, protection, new GuardAttachmentStorage(config), Guid.Parse(tenantArgument), prune);
+        Console.WriteLine(prune ? $"Removed {count} unreferenced encrypted guard objects."
+            : $"Verified {count} protected guard attachment originals.");
+        return 0;
+    }
+    catch (Exception exception) when (exception is NpgsqlException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
+        or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+    {
+        Console.Error.WriteLine("Guard attachments could not be verified. Check the restored database and its protected key generations.");
+        return 1;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var unixSocket = builder.Configuration["SECPAL_HTTP_SOCKET"];
 if (!string.IsNullOrEmpty(unixSocket))
@@ -125,7 +153,7 @@ var app = builder.Build();
 app.Use(async (context, next) =>
 {
     var headers = context.Response.Headers;
-    headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
     headers.XContentTypeOptions = "nosniff";
     headers["Referrer-Policy"] = "no-referrer";
     if (!context.Request.Path.StartsWithSegments("/assets"))
