@@ -63,9 +63,9 @@ CREATE UNLOGGED TABLE secpal.guard_offline_custody_approval (
 ALTER TABLE secpal.guard_offline_custody_approval ENABLE ROW LEVEL SECURITY;
 ALTER TABLE secpal.guard_offline_custody_approval FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON secpal.guard_offline_custody_approval FROM PUBLIC, secpal_runtime, secpal_backup;
+-- The backup role may lock this unlogged table during a logical dump.
 GRANT SELECT ON secpal.guard_offline_custody_approval TO secpal_backup;
 CREATE POLICY guard_offline_custody_approval_migration ON secpal.guard_offline_custody_approval TO secpal_migration USING (true);
-CREATE POLICY guard_offline_custody_approval_backup ON secpal.guard_offline_custody_approval FOR SELECT TO secpal_backup USING (true);
 
 CREATE FUNCTION secpal.approve_guard_offline_custody(site uuid, endpoint uuid)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

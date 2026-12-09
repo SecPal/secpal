@@ -4,7 +4,7 @@
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
-        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 11
+        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 12
     THEN RAISE EXCEPTION 'A guard table is missing forced row security'; END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention')
@@ -28,6 +28,8 @@ BEGIN
         OR NOT has_function_privilege('secpal_guard_retention', 'secpal.guard_purge(uuid,integer)', 'EXECUTE')
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_evidence_recipient()', 'EXECUTE')
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_matter_boundary()', 'EXECUTE')
+        OR has_table_privilege('secpal_runtime', 'secpal.guard_offline_custody_approval', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+        OR has_function_privilege('secpal_runtime', 'secpal.guard_offline_reviewer_revision(uuid,uuid,uuid)', 'EXECUTE')
         OR EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND confrelid IN
             ('secpal.guard_evidence'::regclass, 'secpal.guard_entry'::regclass) AND confdeltype <> 'a'
             AND NOT (conrelid IN ('secpal.guard_ots_export'::regclass, 'secpal.guard_attachment'::regclass)
@@ -80,8 +82,8 @@ RESET ROLE;
 SET ROLE secpal_backup;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM secpal.guard_logbook_admission)
-    THEN RAISE EXCEPTION 'The backup login could read live guard admission'; END IF;
+    IF EXISTS (SELECT FROM secpal.guard_logbook_admission) OR EXISTS (SELECT FROM secpal.guard_offline_custody_approval)
+    THEN RAISE EXCEPTION 'The backup login could read live guard admission or custody approval'; END IF;
 END
 $$;
 RESET ROLE;
