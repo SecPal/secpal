@@ -41,7 +41,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$DOCKER_CONFIG"
-          trap 'docker logout ghcr.io >/dev/null' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           revision="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/product.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')"
           [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
@@ -70,11 +69,14 @@ jobs:
             image --platform linux/amd64 --image-src remote --format spdx-json "$db_image" > "$REPORT/inputs/postgres.spdx.json"
           for target in secpal postgres; do
             image="$(jq -er .ArtifactName "$REPORT/$target.json")"
-            /usr/bin/time -v "$grype" "registry:$image" --platform linux/amd64 -o json > "$REPORT/grype-image-$target.json"
+            /usr/bin/time -f '%e %M' -o "$REPORT/grype-image-$target.time" "$grype" "registry:$image" --platform linux/amd64 -o json > "$REPORT/grype-image-$target.json"
           done
           for target in spdx cyclonedx postgres.spdx; do
-            /usr/bin/time -v "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
+            /usr/bin/time -f '%e %M' -o "$REPORT/grype-sbom-$target.time" "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
           done
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$DOCKER_CONFIG/config.json"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version

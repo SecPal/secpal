@@ -24,16 +24,15 @@ trivy() {
 }
 
 prepare() {
+  rm -f "$report/complete.json"
   trivy image --download-db-only
   trivy --version --format json > "$report/trivy.json"
-  rm -f "$report/complete.json"
   jq -e --arg now "$(date -u +%s)" '
     def timestamp: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    .Version and (.VulnerabilityDB |
-      .Version == 2 and
-      (.UpdatedAt | timestamp) as $updated |
-      ($now | tonumber) as $time |
-      $updated <= $time and $time - $updated <= 86400)
+    (.VulnerabilityDB.UpdatedAt | timestamp) as $updated |
+    ($now | tonumber) as $time |
+    .Version == "0.77.0" and .VulnerabilityDB.Version == 2 and
+    $updated <= $time and $time - $updated <= 86400
   ' "$report/trivy.json" >/dev/null
 }
 
@@ -57,7 +56,7 @@ image() {
   [[ "$reference" =~ @sha256:[a-f0-9]{64}$ ]]
   scan "$name" image --image-src remote --platform linux/amd64 "$reference"
   jq -e --arg reference "$reference" '
-    .ArtifactName == $reference and .Metadata.OS.Family and
+    .ArtifactName == $reference and (.Metadata.OS.Family | type == "string" and length > 0) and
     (.Metadata.OS.Eosl != true) and
     any(.Results[]?; .Class == "os-pkgs" and (.Packages | length > 0))
   ' "$report/$name.json" >/dev/null
@@ -112,6 +111,22 @@ source_dependencies() {
   package gradle com.android.tools.build:gradle
 }
 
+deployed() {
+  local app="$1" db="$2" inventory revision app_image db_image
+  # Read only the fields needed for identity. Full inspect output includes configuration.
+  inventory="$(podman container inspect "$app" "$db")"
+  app_image="$(jq -er '.[0] | select(.State.Running) | .ImageName | select(endswith("@" + ($digest // "")))' \
+    --arg digest "$(jq -er '.[0].ImageDigest' <<< "$inventory")" <<< "$inventory")"
+  db_image="$(jq -er '.[1] | select(.State.Running) | .ImageName | select(endswith("@" + ($digest // "")))' \
+    --arg digest "$(jq -er '.[1].ImageDigest' <<< "$inventory")" <<< "$inventory")"
+  revision="$(jq -er '.[0].Config.Labels["org.opencontainers.image.revision"]' <<< "$inventory")"
+  prepare
+  image postgres "$db_image"
+  published "$revision" "$app_image"
+  scripts_dir="$(dirname "$0")"
+  python3 "$scripts_dir/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
+}
+
 case "$1" in
   prepare)
     prepare
@@ -124,8 +139,7 @@ case "$1" in
     source_dependencies "$2" "$3"
     ;;
   deployed)
-    published "$2" "$3"
-    image postgres "$4"
+    deployed "$2" "$3"
     ;;
   complete)
     python3 "$(dirname "$0")/vulnerability-report.py" "$report" "${@:2}"
