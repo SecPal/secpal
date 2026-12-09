@@ -26,7 +26,7 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
-    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets'))
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets').get().asFile)
 }
 
 def copyWorkUi = tasks.register('copyWorkUi', Sync) {
