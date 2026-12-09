@@ -48,17 +48,18 @@ internal sealed class SessionStore(NpgsqlDataSource dataSource, IdentityProcess 
     }
 
     internal async Task<OpenedSession?> AuthenticateAsync(AuthenticatorAssertionRawResponse response, LoginChallenge challenge,
-        Passkeys passkeys, byte[]? previousSession, CancellationToken cancellationToken)
+        Passkeys passkeys, byte[]? previousSession, CancellationToken cancellationToken,
+        bool? ordinary = null, TimeSpan? lifetime = null)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
-        if (await EligibleAssertion.VerifyAsync(connection, passkeys, response, challenge.Options, cancellationToken, ordinary: null) is not Guid accountId)
+        if (await EligibleAssertion.VerifyAsync(connection, passkeys, response, challenge.Options, cancellationToken, ordinary: ordinary) is not Guid accountId)
         {
             return null;
         }
 
-        var session = new OpenedSession(accountId, IdentitySecrets.Create(), DateTimeOffset.UtcNow.AddHours(8));
+        var session = new OpenedSession(accountId, IdentitySecrets.Create(), DateTimeOffset.UtcNow.Add(lifetime ?? TimeSpan.FromHours(8)));
         await using var save = connection.Command("""
             WITH expired AS (DELETE FROM secpal.identity_session
                 WHERE expires_at <= clock_timestamp() OR (hash = $6 AND process_id = $4))

@@ -17,7 +17,6 @@ using SecPal.Identity;
 using SecPal.Tenants;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 using static OpenIddict.Server.OpenIddictServerEvents;
-using static SecPal.Identity.IdentityEndpoints;
 
 namespace SecPal.Work;
 
@@ -197,9 +196,7 @@ internal static class WorkOAuth
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var browser = await http.AuthenticateAsync(IdentityWeb.Scheme);
-        if (ReadManagedSession(http) is not { } session || browser.Properties?.IssuedUtc is not { } issued
-            || DateTimeOffset.UtcNow - issued > TimeSpan.FromMinutes(2)
+        if (await WorkSignIn.TakeAsync(http, sessions, token) is not { } session
             || !await sessions.IsActiveAsync(session.Hash, session.AccountId, token))
         {
             return Results.Redirect(QueryHelpers.AddQueryString("/work/sign-in", "request", http.Request.QueryString.Value ?? ""));

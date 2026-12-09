@@ -15,12 +15,7 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  assertWithKey,
-  IdentityFeedback,
-  request,
-  write,
-} from "./identity-client";
+import { assertWithKey, IdentityFeedback, write } from "./identity-client";
 
 const signInCopy = {
   en: {
@@ -40,10 +35,13 @@ export function WorkBrowserSignIn() {
     "request",
   );
   const signIn = useMutation({
-    mutationFn: async () => {
-      await write("login/verify", await assertWithKey("login/options"));
-      await request("account");
-    },
+    mutationFn: async () =>
+      write("work-sign-in/verify", {
+        request: returnQuery,
+        assertion: await assertWithKey("work-sign-in/options", {
+          request: returnQuery,
+        }),
+      }),
   });
   if (
     duplicate !== undefined ||
