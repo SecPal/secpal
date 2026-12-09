@@ -47,13 +47,17 @@ export function GuardFeedback({
       ? "guardRetentionMissing"
       : status === 409
         ? "guardConflict"
-        : status === 400
-          ? "guardInvalid"
-          : status === 403 || status === 404
-            ? "guardUnavailable"
-            : writing
-              ? "guardFailure"
-              : "guardLoadFailed";
+        : status === 422
+          ? "guardAttachmentRejected"
+          : status === 413
+            ? "guardAttachmentTooLarge"
+            : status === 400
+              ? "guardInvalid"
+              : status === 403 || status === 404
+                ? "guardUnavailable"
+                : writing
+                  ? "guardFailure"
+                  : "guardLoadFailed";
     return (
       <Alert color="red" role="alert">
         {t(message)}
@@ -123,7 +127,7 @@ function TemplateEditor({
   pending: boolean;
 }) {
   const { t } = useTranslation();
-  const [form, setForm] = useState(
+  const [form, setForm] = useState<GuardSchema["GuardForm"]>(
     template?.form ?? { label: { original: "" }, fields: [] },
   );
   const [enabled, setEnabled] = useState(template?.enabled ?? true);
@@ -177,6 +181,13 @@ function TemplateEditor({
         label={t("guardDefaultConfidential")}
         checked={confidential}
         onChange={(event) => setConfidential(event.currentTarget.checked)}
+      />
+      <Checkbox
+        label={t("guardRequireAttachments")}
+        checked={form.attachmentsRequired ?? false}
+        onChange={(event) =>
+          setForm({ ...form, attachmentsRequired: event.currentTarget.checked })
+        }
       />
       {form.fields.map((field, index) => (
         <Fieldset legend={`${t("guardField")} ${index + 1}`} key={index}>

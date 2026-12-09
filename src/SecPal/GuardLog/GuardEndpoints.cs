@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Mvc;
 using SecPal.GuardLog;
 
@@ -47,6 +48,30 @@ internal static partial class TenantEndpoints
             run(http, store, membershipId, scope => scope.GuardHistoryAsync(site, input.EntryId, input.Version, true, checkOnly: true))).Produces(204);
         write.MapPost("/proof", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardHistoryTarget input) =>
             run(http, store, membershipId, scope => scope.GuardHistoryAsync(site, input.EntryId, input.Version, true))).Produces<GuardProof>();
+        write.MapPost("/entries-with-attachments", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, GuardRecordAttachments input) =>
+            WithGuardUploads(input.Attachments, () => input.Record is null ? Task.FromResult(Results.BadRequest())
+                : run(http, store, membershipId, scope => scope.RecordGuardEntryAsync(site, input.Record, input.Attachments, protection, storage))))
+            .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
+            .Produces<GuardReceipt>(201).Produces<GuardReceipt>();
+        write.MapPost("/supplement-with-attachments", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, GuardSupplementAttachments input) =>
+            WithGuardUploads(input.Attachments, () => input.Change is null ? Task.FromResult(Results.BadRequest())
+                : run(http, store, membershipId, scope => scope.ChangeGuardEntryAsync(site, input.EntryId, input.Change, input.Attachments, protection, storage))))
+            .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
+            .Produces<GuardReceipt>();
+        write.MapPost("/attachment", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, GuardAttachmentTarget input) =>
+            run(http, store, membershipId, scope => scope.ReadGuardAttachmentAsync(site, input, protection, storage, checkOnly: false)))
+            .RequireRateLimiting("guard-attachments").Produces<GuardAttachmentContent>();
+        write.MapPost("/attachment-access", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, GuardAttachmentTarget input) =>
+            run(http, store, membershipId, scope => scope.ReadGuardAttachmentAsync(site, input, protection, storage, checkOnly: true)))
+            .RequireRateLimiting("guard-attachments").Produces(204);
 
         var company = work.MapGroup("/guard-log");
         var companyWrite = writes.MapGroup("/guard-log");
@@ -60,6 +85,32 @@ internal static partial class TenantEndpoints
             run(http, store, membershipId, scope => scope.GuardRetentionRulesAsync(null, null))).Produces<GuardRetentionRules>();
         companyWrite.MapPost("/retention", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, GuardRetentionRule input) =>
             run(http, store, membershipId, scope => scope.GuardRetentionRulesAsync(null, input))).Produces(204);
+    }
+
+    private static async Task<IResult> WithGuardUploads(GuardAttachmentInput[]? files, Func<Task<IResult>> run)
+    {
+        if (files is null)
+        {
+            return Results.BadRequest();
+        }
+        try
+        {
+            return await run();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        finally
+        {
+            foreach (var file in files)
+            {
+                if (file?.Bytes is { } bytes)
+                {
+                    CryptographicOperations.ZeroMemory(bytes);
+                }
+            }
+        }
     }
 
     private static void GuardConstraints(RouteGroupBuilder group, bool describe)

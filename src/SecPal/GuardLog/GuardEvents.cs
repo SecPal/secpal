@@ -30,7 +30,8 @@ internal sealed partial class TenantWork
             ON (latest.tenant_id, latest.site_id, latest.entry_id, latest.id) = (e.tenant_id, e.site_id, e.id, e.last_event)
         """;
 
-    internal async Task<IResult> RecordGuardEntryAsync(Guid site, GuardRecord input)
+    internal async Task<IResult> RecordGuardEntryAsync(Guid site, GuardRecord input,
+        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
     {
         if (!await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateGuardEntry))
         {
@@ -60,7 +61,12 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        var request = JsonSerializer.SerializeToElement(input, GuardInput.Json);
+        var files = uploads is null ? [] : DescribeGuardUploads(uploads);
+        if (files is null)
+        {
+            return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+        }
+        var request = GuardRequestDocument(input, files);
         if (await GuardReplayAsync(site, null, input.RequestId, request) is { } replay)
         {
             return replay;
@@ -88,6 +94,10 @@ internal sealed partial class TenantWork
         if (!template.Form.Accepts(input.Content.Answers))
         {
             return Results.BadRequest();
+        }
+        if (template.Form.AttachmentsRequired && files.Length == 0)
+        {
+            return Results.UnprocessableEntity(new TenantDenial("guard_attachment_required"));
         }
 
         await using var rule = connection.Command("SELECT secpal.guard_retention_days($1, $2, $3)", tenant, site, input.CategoryId);
@@ -142,6 +152,11 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
+        if (await CheckGuardUploadsAsync(files, storage) is { } validationError)
+        {
+            return validationError;
+        }
+
         var entry = Guid.NewGuid();
         var version = Guid.NewGuid();
         var matterId = input.OpenMatter ? entry : input.MatterId;
@@ -157,11 +172,13 @@ internal sealed partial class TenantWork
         var captured = GuardInput.Timestamp(input.CapturedAt, out var client) ? GuardInput.WithOffset(client) : null;
         var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, membershipId, recipient,
             version, matterId, state, false, false, GuardInput.WithOffset(occurred), input.Content, template.Form);
-        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request);
+        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files);
+        await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
         return Results.Created("", new GuardReceipt(entry, version));
     }
 
-    internal async Task<IResult> ChangeGuardEntryAsync(Guid site, Guid entry, GuardChange input)
+    internal async Task<IResult> ChangeGuardEntryAsync(Guid site, Guid entry, GuardChange input,
+        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
     {
         var access = await GuardPermissionsAsync(site);
         if ((access & (long)TenantPermission.GuardLog) == 0)
@@ -187,7 +204,7 @@ internal sealed partial class TenantWork
             "held" or "released" => TenantPermission.ManageGuardRetention,
             _ => (TenantPermission?)null
         };
-        if (permission is null || !Allows(access, permission.Value))
+        if (permission is null || !Allows(access, permission.Value) || uploads is not null && input.Kind != "supplemented")
         {
             return GuardUnavailable();
         }
@@ -200,7 +217,8 @@ internal sealed partial class TenantWork
         var contentChange = input.Kind is "corrected" or "supplemented";
         if (!GuardInput.FreshRequest(input.RequestId, now) || input.ExpectedVersion == Guid.Empty
             || !GuardInput.Text(input.Reason, 2000, input.Kind is "corrected" or "cancelled" or "flagged" or "held" or "released")
-            || (contentChange ? input.Content?.IsValid() != true : input.Content is not null)
+            || (contentChange && (uploads is null || input.Content is not null)
+                ? input.Content?.IsValid() != true : input.Content is not null)
             || (input.OccurredAt is not null && (input.Kind != "corrected" || !GuardInput.Timestamp(input.OccurredAt, out _))))
         {
             return Results.BadRequest();
@@ -211,7 +229,12 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        var request = JsonSerializer.SerializeToElement(input, GuardInput.Json);
+        var files = uploads is null ? [] : DescribeGuardUploads(uploads);
+        if (files is null)
+        {
+            return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+        }
+        var request = GuardRequestDocument(input, files);
         if (await GuardReplayAsync(site, entry, input.RequestId, request) is { } replay)
         {
             return replay;
@@ -227,11 +250,15 @@ internal sealed partial class TenantWork
         var content = input.Content;
         if (input.Kind == "supplemented")
         {
-            content = SupplementGuardContent(current.Content, content!);
+            content = content is null ? current.Content : SupplementGuardContent(current.Content, content, files.Length > 0);
         }
         if (contentChange && (content is null || !current.Form.Accepts(content.Answers)))
         {
             return Results.BadRequest();
+        }
+        if (await CheckGuardUploadsAsync(files, storage) is { } validationError)
+        {
+            return validationError;
         }
 
         if (GuardInput.Timestamp(input.OccurredAt, out var occurred))
@@ -254,7 +281,8 @@ internal sealed partial class TenantWork
         };
         var version = Guid.NewGuid();
         var history = await GuardEvidenceAsync(site, entry);
-        await AppendGuardEvidenceAsync(site, current, version, history, input.Kind, null, input.Reason, content, input.RequestId, request);
+        await AppendGuardEvidenceAsync(site, current, version, history, input.Kind, null, input.Reason, content, input.RequestId, request, files);
+        await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
         await using var update = connection.Command("""
             UPDATE secpal.guard_entry SET last_event = $4, last_change = CASE WHEN $5 THEN $4 ELSE last_change END,
                 last_received = $6, occurred_at = $7, cancelled = $8, hold = $9, matter_state = $10
@@ -273,7 +301,7 @@ internal sealed partial class TenantWork
                 && entry.Value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)));
     }
 
-    private static GuardContent? SupplementGuardContent(GuardContent current, GuardContent addition)
+    private static GuardContent? SupplementGuardContent(GuardContent current, GuardContent addition, bool hasAttachments)
     {
         if (addition.Answers.ValueKind != JsonValueKind.Object || !string.Equals(current.Title, addition.Title, StringComparison.Ordinal))
         {
@@ -282,7 +310,7 @@ internal sealed partial class TenantWork
 
         var answers = current.Answers.EnumerateObject().ToDictionary(property => property.Name, property => property.Value);
         var supplied = addition.Answers.EnumerateObject().ToArray();
-        if (supplied.Length == 0 && string.IsNullOrWhiteSpace(addition.Notes))
+        if (!hasAttachments && supplied.Length == 0 && string.IsNullOrWhiteSpace(addition.Notes))
         {
             return null;
         }
@@ -324,16 +352,19 @@ internal sealed partial class TenantWork
     }
 
     private async Task AppendGuardEvidenceAsync(Guid site, GuardStream stream, Guid version, GuardEvidence[] history, string kind,
-        string? captured, string? reason, GuardContent? content, Guid requestId, JsonElement request)
+        string? captured, string? reason, GuardContent? content, Guid requestId, JsonElement request, GuardOriginalUpload[] files)
     {
         var position = history.LongLength + 1;
-        var document = JsonSerializer.SerializeToElement(new object?[]
-        {
-            GuardIntegrity.Format, tenant, site, stream.Book, stream.Id, version, position.ToString(CultureInfo.InvariantCulture),
+        object?[] fields =
+        [
+            files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat,
+            tenant, site, stream.Book, stream.Id, version, position.ToString(CultureInfo.InvariantCulture),
             kind, actor, membershipId, WorkEndpoint, WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work",
             stream.Occurred, captured, GuardInput.Instant(now), stream.Category, stream.Template, stream.Recipient, stream.Matter,
             stream.MatterState, reason, content, stream.Form, requestId
-        }, GuardInput.Json);
+        ];
+        var document = JsonSerializer.SerializeToElement(files.Length == 0 ? fields
+            : [.. fields, files.Select(file => file.Original).ToArray()], GuardInput.Json);
         var nonce = RandomNumberGenerator.GetBytes(32);
         var leaf = GuardIntegrity.Leaf(document, nonce);
         var root = GuardIntegrity.Root([.. history.Select(item => item.Leaf), leaf]);
@@ -523,7 +554,10 @@ internal sealed partial class TenantWork
             return Results.Ok(new GuardHistoryPage(page.Take(10).Select(item => new GuardHistoryItem(item.Id, item.Document[7].GetString()!,
                 item.Document[8].GetGuid(), item.ActorName, item.Document[14].GetDateTime(), item.Document[12].GetString()!,
                 item.Document[13].GetString(), item.Document[GuardReason].GetString(),
-                item.Document[GuardBody].Deserialize<GuardContent>(GuardInput.Json))).ToArray(), page.Length > 10 ? page[9].Id : null));
+                item.Document[GuardBody].Deserialize<GuardContent>(GuardInput.Json),
+                item.Document.GetArrayLength() > GuardManifest ? ReadGuardManifest(item.Document)
+                    .Select(file => new GuardAttachmentView(file.Id, file.Type, file.Source, file.CapturedAt)).ToArray() : null))
+                .ToArray(), page.Length > 10 ? page[9].Id : null));
         }
 
         var index = proofVersion is null ? history.Length - 1 : Array.FindIndex(history, item => item.Id == proofVersion);
@@ -551,7 +585,7 @@ internal sealed partial class TenantWork
             }
         }
 
-        return Results.Ok(new GuardProof(GuardIntegrity.Format, GuardIntegrity.Algorithm, target.Document, Hex(target.Nonce),
+        return Results.Ok(new GuardProof(target.Document[0].GetString()!, GuardIntegrity.Algorithm, target.Document, Hex(target.Nonce),
             GuardIntegrity.Inclusion(history.Select(item => item.Leaf).ToArray(), index).Select(Hex).ToArray(),
             new(checkpoint.Position.ToString(CultureInfo.InvariantCulture), Hex(checkpoint.Root), Hex(checkpoint.Prior), Hex(checkpoint.Checkpoint)), anchor));
     }

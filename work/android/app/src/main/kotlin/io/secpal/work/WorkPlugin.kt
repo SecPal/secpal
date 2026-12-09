@@ -214,6 +214,8 @@ class WorkPlugin : Plugin() {
 
     @PluginMethod
     fun guard(call: PluginCall) = execute(call, sessionBound = true) {
+        val membership = UUID.fromString(call.getString("membershipId"))
+        val authorization = session.exportAuthorization(call.getString("sessionId"), membership)
         val operation = checkNotNull(call.getString("operation"))
         val body = call.getObject("body")
         val company = operation.startsWith("company-")
@@ -223,14 +225,18 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof", "matter-access")
+            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+                "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)
-        authorized(tenantPath(call) + site + "/guard-log/" + name, if (body == null) "GET" else "POST", body)
+        val path = "${WorkTransport.API}/tenants/$membership$site/guard-log/$name"
+        val result = transport().request(path, if (body == null) "GET" else "POST", body, authorization.access.token)
+        check(session.allows(authorization))
+        result
     }
 
     private data class PendingExport(val call: PluginCall, val authorization: GuardExportAuthorization,
-        val site: UUID, val entry: UUID, val version: UUID)
+        val site: UUID, val entry: UUID, val version: UUID, val attachment: UUID?, val type: String?)
 
     private var pendingExport: PendingExport? = null
     private var pickerOpen = false
@@ -240,27 +246,47 @@ class WorkPlugin : Plugin() {
             ::finishGuardExport,
         )
     }
+    private val guardJpeg = guardOriginalDestination("image/jpeg")
+    private val guardPdf = guardOriginalDestination("application/pdf")
+
+    private fun guardOriginalDestination(type: String) = lazy {
+        activity.activityResultRegistry.register(
+            "secpal-guard-${UUID.randomUUID()}", ActivityResultContracts.CreateDocument(type), ::finishGuardExport,
+        )
+    }
 
     @PluginMethod
-    fun exportGuardEvidence(call: PluginCall) {
+    fun exportGuardEvidence(call: PluginCall) = prepareGuardExport(call, false)
+
+    @PluginMethod
+    fun exportGuardAttachment(call: PluginCall) = prepareGuardExport(call, true)
+
+    private fun prepareGuardExport(call: PluginCall, attachment: Boolean) {
         activity.runOnUiThread {
             try {
                 check(pendingExport == null && !pickerOpen)
                 val membership = UUID.fromString(call.getString("membershipId"))
                 val authorization = session.exportAuthorization(call.getString("sessionId"), membership)
+                val type = if (attachment) checkNotNull(call.getString("type")) else null
+                require(type == null || type in setOf("image/jpeg", "application/pdf"))
+                val original = if (attachment) UUID.fromString(call.getString("attachmentId")) else null
                 val request = PendingExport(call, authorization, UUID.fromString(call.getString("siteId")),
-                    UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")))
+                    UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")), original, type)
                 pendingExport = request
                 executor.execute {
                     try {
                         check(exportIsCurrent(request))
-                        readGuardProof(request, "proof-access")
+                        readGuardExport(request, if (attachment) "attachment-access" else "proof-access")
                         activity.runOnUiThread {
                             if (pendingExport === request) {
                                 try {
                                     check(exportIsCurrent(request))
                                     pickerOpen = true
-                                    guardDocument.value.launch("secpal-guard-evidence.json")
+                                    when (request.type) {
+                                        "image/jpeg" -> guardJpeg.value.launch("secpal-guard-original.jpg")
+                                        "application/pdf" -> guardPdf.value.launch("secpal-guard-original.pdf")
+                                        else -> guardDocument.value.launch("secpal-guard-evidence.json")
+                                    }
                                 } catch (_: Exception) {
                                     pickerOpen = false
                                     pendingExport = null
@@ -299,11 +325,22 @@ class WorkPlugin : Plugin() {
 
         execute(pending.call) {
             check(exportIsCurrent(pending) && destination.scheme == "content")
-            val proof = readGuardProof(pending, "proof")
-            check(proof.optString("format") == "secpal-guard-evidence-v1" && exportIsCurrent(pending))
-            checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use {
+            val response = readGuardExport(pending, if (pending.attachment == null) "proof" else "attachment")
+            val bytes = if (pending.attachment == null) {
+                check(response.optString("format") in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2"))
+                response.toString().toByteArray(Charsets.UTF_8)
+            } else {
+                check(response.optString("type") == pending.type)
+                Base64.decode(response.getString("bytes"), Base64.NO_WRAP)
+            }
+            try {
                 check(exportIsCurrent(pending))
-                it.write(proof.toString().toByteArray(Charsets.UTF_8))
+                checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use {
+                    check(exportIsCurrent(pending))
+                    it.write(bytes)
+                }
+            } finally {
+                bytes.fill(0)
             }
             JSONObject()
         }
@@ -312,10 +349,11 @@ class WorkPlugin : Plugin() {
     private fun exportIsCurrent(pending: PendingExport) =
         session.allows(pending.authorization)
 
-    private fun readGuardProof(pending: PendingExport, operation: String): JSONObject {
+    private fun readGuardExport(pending: PendingExport, operation: String): JSONObject {
         val original = pending.authorization.access
         val path = "${WorkTransport.API}/tenants/${original.membership}/sites/${pending.site}/guard-log/$operation"
         val body = JSONObject().put("entryId", pending.entry.toString()).put("version", pending.version.toString())
+        pending.attachment?.let { body.put("attachmentId", it.toString()) }
         return transport().request(path, "POST", body, original.token)
     }
 
@@ -332,6 +370,8 @@ class WorkPlugin : Plugin() {
         session.clear()
         pendingExport = null
         if (guardDocument.isInitialized()) guardDocument.value.unregister()
+        if (guardJpeg.isInitialized()) guardJpeg.value.unregister()
+        if (guardPdf.isInitialized()) guardPdf.value.unregister()
         super.handleOnDestroy()
     }
 

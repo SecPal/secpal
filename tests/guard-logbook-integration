@@ -44,6 +44,24 @@ guard_check_after_work() {
   "$guard" snapshot "$live" "$custody"
   "$guard" proof "$proof" "$reference"
   "$guard" proof "$scratch/guard-first-proof.json" "$first_head"
+  local original_id
+  original_id=$(<"$scratch/guard-original-id")
+  "$guard" proof "$scratch/guard-attachment-proof.json" "$reference" --attachment "$original_id" "$scratch/guard-original.jpg"
+  printf 'Modified original\n' > "$scratch/guard-modified-original.jpg"
+  guard_reject "$guard" proof "$scratch/guard-attachment-proof.json" "$reference" \
+    --attachment "$original_id" "$scratch/guard-modified-original.jpg"
+  guard_reject pg -Atq -v guard_tenant="$guard_organization" -v target="$held" <<'SQL'
+BEGIN;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, recipient_membership, position, received_at,
+    kind, document, nonce, leaf, root, predecessor, checkpoint)
+SELECT latest.tenant_id, latest.site_id, latest.entry_id, gen_random_uuid(), NULL, latest.position + 1, now(),
+    'supplemented', source.document, source.nonce, source.leaf, source.root, latest.checkpoint, source.checkpoint
+FROM secpal.guard_evidence latest JOIN secpal.guard_evidence source USING (tenant_id, site_id, entry_id)
+WHERE latest.tenant_id = :'guard_tenant' AND latest.entry_id = :'target' AND latest.kind = 'held'
+    AND source.document->>0 = 'secpal-guard-evidence-v2';
+COMMIT;
+SQL
   python3 -B "$fixture" before-replace "$custody"
 
   # Both primary rewrites have a valid completely recomputed Merkle chain.
@@ -79,11 +97,45 @@ guard_check_after_work() {
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id IN ('$purge', '$second')") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_request WHERE entry_id IN ('$purge', '$second')") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE (id = '$held' OR matter_id = '$held')") == 2 ]]
+  local purged_id directory stale backup
+  purged_id=$(<"$scratch/guard-purged-original")
+  directory="$SECPAL_GUARD_ATTACHMENT_DIRECTORY/${guard_organization//-/}"
+  backup="$scratch/backup"
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_attachment WHERE id = '$purged_id'") == 0 ]]
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_attachment WHERE id = '$original_id'") == 1 ]]
+  [[ -f "$directory/${purged_id//-/}.bin" ]]
+  stale="$directory/$(openssl rand -hex 16).bin"
+  cp -p "$directory/${original_id//-/}.bin" "$stale"
+  touch -d '2 hours ago' "$stale" "$directory/${purged_id//-/}.bin"
+  SECPAL_GUARD_BACKUP_CONNECTION_FILE="$backup" dotnet "$synthetic_dir/SecPal.dll" \
+    --prune-guard-attachments "$guard_organization"
+  [[ ! -e "$directory/${purged_id//-/}.bin" && ! -e "$stale" && -f "$directory/${original_id//-/}.bin" ]]
   "$guard" proof "$proof" "$reference"
   "$guard" proof "$scratch/guard-first-proof.json" "$first_head"
   guard_reject "$guard" snapshot "$live" "$custody"
   pg -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
 }
+
+guard_check_attachment_restore() (
+  set -e
+  local original_id path
+  original_id=$(<"$scratch/guard-original-id")
+  cp -a "$SECPAL_GUARD_ATTACHMENT_DIRECTORY" "$scratch/restored-guard-objects"
+  cp -a "$SECPAL_IDENTITY_KEY_DIRECTORY" "$scratch/restored-guard-keys"
+  sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/backup" > "$scratch/guard-restore-reader"
+  export SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/guard-restore-reader"
+  export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
+  export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
+  local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-guard-attachments "$guard_organization")
+  "${verify[@]}" | grep -Fx 'Verified 2 protected guard attachment originals.'
+  guard_reject dotnet "$synthetic_dir/SecPal.dll" --prune-guard-attachments "$guard_organization"
+  path="$SECPAL_GUARD_ATTACHMENT_DIRECTORY/${guard_organization//-/}/${original_id//-/}.bin"
+  mv "$path" "$path.test-missing"
+  guard_reject "${verify[@]}"
+  mv "$path.test-missing" "$path"
+  SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/tls.pfx" guard_reject "${verify[@]}"
+  "${verify[@]}" | grep -Fx 'Verified 2 protected guard attachment originals.'
+)
 
 guard_custody_exercise() (
   set -e

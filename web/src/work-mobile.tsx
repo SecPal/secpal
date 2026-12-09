@@ -28,6 +28,7 @@ import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { GuardLogbook } from "./guard-logbook";
+import { GuardAttachmentDevice } from "./guard-attachments";
 import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
 import { theme } from "./theme";
 
@@ -123,6 +124,14 @@ const native = registerPlugin<{
       entryId: string;
       version: string;
     },
+  ): Promise<void>;
+  exportGuardAttachment(
+    input: Session &
+      components["schemas"]["GuardAttachmentTarget"] & {
+        membershipId: string;
+        siteId: string;
+        type: string;
+      },
   ): Promise<void>;
   site(
     input: Session & {
@@ -418,23 +427,37 @@ function MobileSession({
             guardHasAny(site.data.permissions) &&
             !guardDenied(status.error) &&
             !guardDenied(site.error) && (
-              <GuardLogbook
-                key={`${sessionId}/${membershipId}/${siteId}`}
-                scope={`${sessionId}/${membershipId}/${siteId}`}
-                authorityAvailable={serverAvailable}
-                request={guardRequest}
-                exportProof={(entryId, version) =>
+              <GuardAttachmentDevice.Provider
+                value={(target, type) =>
                   run(() =>
-                    native.exportGuardEvidence({
+                    native.exportGuardAttachment({
                       sessionId,
                       membershipId,
                       siteId,
-                      entryId,
-                      version,
+                      ...target,
+                      type,
                     }),
                   )
                 }
-              />
+              >
+                <GuardLogbook
+                  key={`${sessionId}/${membershipId}/${siteId}`}
+                  scope={`${sessionId}/${membershipId}/${siteId}`}
+                  authorityAvailable={serverAvailable}
+                  request={guardRequest}
+                  exportProof={(entryId, version) =>
+                    run(() =>
+                      native.exportGuardEvidence({
+                        sessionId,
+                        membershipId,
+                        siteId,
+                        entryId,
+                        version,
+                      }),
+                    )
+                  }
+                />
+              </GuardAttachmentDevice.Provider>
             )}
         </>
       )}

@@ -44,11 +44,19 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             if (body != null) {
                 request.setRequestProperty("Content-Type", "application/json")
                 request.doOutput = true
-                request.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val encoded = body.toString().toByteArray(Charsets.UTF_8)
+                try {
+                    request.setFixedLengthStreamingMode(encoded.size)
+                    if (path.endsWith("-with-attachments")) request.readTimeout = 60_000
+                    request.outputStream.use { it.write(encoded) }
+                } finally {
+                    encoded.fill(0)
+                }
             }
             val status = request.responseCode
             if (status !in 200..299) {
-                val reason = if (status == 409 && method == "POST" && path.endsWith("/guard-log/entries") &&
+                val reason = if (status == 409 && method == "POST" &&
+                    (path.endsWith("/guard-log/entries") || path.endsWith("/guard-log/entries-with-attachments")) &&
                     request.contentType?.substringBefore(';') == "application/json") {
                     runCatching {
                         request.errorStream?.use { stream ->
@@ -63,7 +71,11 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
                 throw WorkRequestException(status, reason)
             }
             if (status == 204) return JSONObject()
-            val limit = if ("/guard-log/" in path) 2_097_152 else 262_144
+            val limit = when {
+                path.endsWith("/guard-log/attachment") -> 5_593_000
+                "/guard-log/" in path -> 2_097_152
+                else -> 262_144
+            }
             val data = request.inputStream.use { it.readNBytes(limit + 1) }
             if (data.size > limit) throw IOException("Work response exceeds the supported size")
             return JSONObject(data.toString(Charsets.UTF_8))

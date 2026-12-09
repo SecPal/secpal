@@ -30,6 +30,13 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  GuardFilePicker,
+  GuardOriginalView,
+  encodeGuardDraft,
+  useCurrentGuardView,
+  type GuardDraftFile,
+} from "./guard-attachments";
+import {
   GuardFeedback,
   GuardHardwareNotice,
   GuardSettings,
@@ -350,6 +357,8 @@ function RecordEntry({
   const [occurred, setOccurred] = useState(emptyTime);
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [files, setFiles] = useState<GuardDraftFile[]>([]);
+  const current = useCurrentGuardView();
   const [answers, setAnswers] = useState<Answers>({});
   const [open, setOpen] = useState(false);
   const [visibility, setVisibility] = useState(
@@ -368,8 +377,19 @@ function RecordEntry({
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: (value: GuardSchema["GuardRecord"]) =>
-      request<GuardSchema["GuardReceipt"]>("entries", value),
+    mutationFn: async ({
+      record,
+      files,
+    }: {
+      record: GuardSchema["GuardRecord"];
+      files: GuardDraftFile[];
+    }) =>
+      request<GuardSchema["GuardReceipt"]>(
+        files.length ? "entries-with-attachments" : "entries",
+        files.length
+          ? { record, attachments: await encodeGuardDraft(files, current) }
+          : record,
+      ),
     onSuccess: onRecorded,
     onMutate: onSending,
   });
@@ -391,27 +411,34 @@ function RecordEntry({
           !template ||
           !time ||
           !visibility ||
+          (template.form.attachmentsRequired && !files.length) ||
           (visibility === "confidential" && !choice)
         )
           return;
         write.mutate({
-          requestId: requestId(),
-          bookId: book,
-          categoryId: template.categoryId,
-          templateVersion: template.version,
-          occurredAt: time,
-          capturedAt: new Date().toISOString(),
-          content: { title, notes: notes || null, answers },
-          confidential: visibility === "confidential",
-          route: choice ? choice.route : null,
-          expectedRecipient: choice ? choice.membershipId : null,
-          openMatter: !related && open,
-          matterId: related?.id ?? null,
+          files,
+          record: {
+            requestId: requestId(),
+            bookId: book,
+            categoryId: template.categoryId,
+            templateVersion: template.version,
+            occurredAt: time,
+            capturedAt: new Date().toISOString(),
+            content: { title, notes: notes || null, answers },
+            confidential: visibility === "confidential",
+            route: choice ? choice.route : null,
+            expectedRecipient: choice ? choice.membershipId : null,
+            openMatter: !related && open,
+            matterId: related?.id ?? null,
+          },
         });
       }}
     >
       <Title order={2}>{t(related ? "guardContribute" : "guardNew")}</Title>
       <GuardFeedback error={write.error ?? routes.error} writing />
+      {write.isPending && files.length > 0 && (
+        <Text role="status">{t("guardAttachmentUploading")}</Text>
+      )}
       <fieldset
         disabled={write.isPending || retry}
         style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
@@ -538,11 +565,19 @@ function RecordEntry({
                 )}
               </>
             ))}
+          {template && (
+            <GuardFilePicker
+              files={files}
+              onChange={setFiles}
+              required={template.form.attachmentsRequired}
+            />
+          )}
           <Button
             type="submit"
             disabled={
               !template ||
               !visibility ||
+              (template.form.attachmentsRequired && !files.length) ||
               (visibility === "confidential" && !choice)
             }
             loading={write.isPending}
@@ -586,11 +621,24 @@ function EditEntry({
     correction ? (entry.content.answers as Answers) : {},
   );
   const [reason, setReason] = useState("");
+  const [files, setFiles] = useState<GuardDraftFile[]>([]);
+  const current = useCurrentGuardView();
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: (value: GuardSchema["GuardChangeTarget"]) =>
-      request<GuardSchema["GuardReceipt"]>("change", value),
+    mutationFn: async ({
+      value,
+      files,
+    }: {
+      value: GuardSchema["GuardChangeTarget"];
+      files: GuardDraftFile[];
+    }) =>
+      request<GuardSchema["GuardReceipt"]>(
+        files.length ? "supplement-with-attachments" : "change",
+        files.length
+          ? { ...value, attachments: await encodeGuardDraft(files, current) }
+          : value,
+      ),
     onSuccess: onSaved,
     onMutate: onSending,
   });
@@ -601,23 +649,29 @@ function EditEntry({
       onSubmit={(event) => {
         event.preventDefault();
         write.mutate({
-          entryId: entry.id,
-          change: {
-            requestId: requestId(),
-            expectedVersion: entry.version,
-            kind,
-            reason: reason || null,
-            occurredAt: guardTime(occurred),
-            content:
-              correction || supplement
-                ? { title, notes: notes || null, answers }
-                : null,
+          files,
+          value: {
+            entryId: entry.id,
+            change: {
+              requestId: requestId(),
+              expectedVersion: entry.version,
+              kind,
+              reason: reason || null,
+              occurredAt: guardTime(occurred),
+              content:
+                correction || supplement
+                  ? { title, notes: notes || null, answers }
+                  : null,
+            },
           },
         });
       }}
     >
       <Title order={4}>{t(actions[kind])}</Title>
       <GuardFeedback error={write.error} writing />
+      {write.isPending && files.length > 0 && (
+        <Text role="status">{t("guardAttachmentUploading")}</Text>
+      )}
       <fieldset
         disabled={write.isPending || retry}
         style={{ border: 0, padding: 0, margin: 0 }}
@@ -672,6 +726,7 @@ function EditEntry({
             onChange={(event) => setReason(event.currentTarget.value)}
             autosize
           />
+          {supplement && <GuardFilePicker files={files} onChange={setFiles} />}
           <Button type="submit" loading={write.isPending}>
             {t("guardSave")}
           </Button>
@@ -779,6 +834,15 @@ function History({
                   />
                 </>
               )}
+              {item.attachments?.map((original) => (
+                <GuardOriginalView
+                  key={original.id}
+                  original={original}
+                  entryId={entry.id}
+                  version={item.version}
+                  request={request}
+                />
+              ))}
               {guardCan(setup.permissions, 36) && (
                 <Button
                   variant="light"

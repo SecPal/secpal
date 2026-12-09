@@ -4433,6 +4433,181 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/entries-with-attachments": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardRecordAttachments"];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardReceipt"];
+          };
+        };
+        /** @description Created */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardReceipt"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/supplement-with-attachments": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardSupplementAttachments"];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardReceipt"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/attachment": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardAttachmentTarget"];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardAttachmentContent"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/attachment-access": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardAttachmentTarget"];
+        };
+      };
+      responses: {
+        /** @description No Content */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/guard-log/templates": {
     parameters: {
       query?: never;
@@ -4983,6 +5158,32 @@ export interface components {
       location: null | string;
       isDefault: boolean;
     };
+    GuardAttachmentContent: {
+      type: string;
+      /** Format: byte */
+      bytes: string;
+    };
+    GuardAttachmentInput: {
+      source: string;
+      /** Format: byte */
+      bytes: string;
+      capturedAt?: null | string;
+    };
+    GuardAttachmentTarget: {
+      /** Format: uuid */
+      entryId: string;
+      /** Format: uuid */
+      version: string;
+      /** Format: uuid */
+      attachmentId: string;
+    };
+    GuardAttachmentView: {
+      /** Format: uuid */
+      id: string;
+      type: string;
+      source: string;
+      capturedAt: null | string;
+    };
     GuardBook: {
       /** Format: uuid */
       id: string;
@@ -5070,6 +5271,7 @@ export interface components {
     GuardForm: {
       label: components["schemas"]["GuardLabel"];
       fields: components["schemas"]["GuardField"][];
+      attachmentsRequired?: boolean;
     };
     GuardHistoryItem: {
       /** Format: uuid */
@@ -5084,6 +5286,7 @@ export interface components {
       capturedAt: null | string;
       reason: null | string;
       content: null | components["schemas"]["GuardContent"];
+      attachments?: null | components["schemas"]["GuardAttachmentView"][];
     };
     GuardHistoryPage: {
       changes: components["schemas"]["GuardHistoryItem"][];
@@ -5163,6 +5366,10 @@ export interface components {
       /** Format: uuid */
       matterId: null | string;
     };
+    GuardRecordAttachments: {
+      record: components["schemas"]["GuardRecord"];
+      attachments: components["schemas"]["GuardAttachmentInput"][];
+    };
     GuardRetentionRule: {
       /** Format: uuid */
       categoryId: null | string;
@@ -5212,6 +5419,12 @@ export interface components {
       criticalHardwareVerified: boolean;
       books: components["schemas"]["GuardBook"][];
       templates: components["schemas"]["GuardTemplate"][];
+    };
+    GuardSupplementAttachments: {
+      /** Format: uuid */
+      entryId: string;
+      change: components["schemas"]["GuardChange"];
+      attachments: components["schemas"]["GuardAttachmentInput"][];
     };
     GuardTemplate: {
       /** Format: uuid */
