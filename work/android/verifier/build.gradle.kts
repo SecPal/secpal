@@ -15,6 +15,16 @@ dependencies {
     implementation("com.android.keyattestation:keyattestation:0.4")
     implementation("com.google.code.gson:gson:2.14.0")
     testImplementation(kotlin("test-junit"))
+    constraints {
+        implementation("org.bouncycastle:bcpkix-jdk18on") {
+            version { strictly("1.87") }
+            because("Use the patched Bouncy Castle family for attestation certificate processing.")
+        }
+        implementation("com.google.guava:guava") {
+            version { strictly("33.7.2-jre") }
+            because("Use the patched JRE release for CVE-2026-102554.")
+        }
+    }
 }
 
 kotlin { jvmToolchain(21) }
