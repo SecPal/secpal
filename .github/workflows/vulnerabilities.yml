@@ -78,14 +78,28 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: ''
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          cache-disabled: true
+          dependency-graph: generate
+          dependency-graph-continue-on-failure: false
+          dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
       - name: Resolve Android and verifier dependencies without building
         run: |
           npm --prefix web ci --ignore-scripts --no-audit --no-fund
           sdkmanager 'platforms;android-36'
           inventory_log="$RUNNER_TEMP/gradle-inventory.log"
           init="$PWD/scripts/vulnerability-gradle.init.gradle"
+          revision="$(git rev-parse HEAD)"
+          export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
+            local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$1"
+            local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
+            local snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
+            shift 2
             for attempt in 1 2; do
+              if [[ -f "$snapshot" ]]; then unlink "$snapshot"; fi
               if "$@" > "$inventory_log" 2>&1; then
                 break
               fi
@@ -97,10 +111,31 @@ jobs:
               sleep 30
             done
           }
-          resolve work/android/gradlew -p work/android --no-daemon --init-script "$init" secpalVulnerabilityInventory
-          resolve work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
+          resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --init-script "$init" secpalVulnerabilityInventory
+          resolve verifier runtimeClasspath work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
       - name: Scan resolved Gradle graphs
         run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
+      - name: Verify the Android and verifier dependency snapshots
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          revision="$(git rev-parse HEAD)"
+          save_snapshot() {
+            local correlator="secpal-gradle-$1" manifest="$2" expected="$3" snapshot
+            snapshot="$GRADLE_INVENTORY/snapshots/$correlator.json"
+            jq -e --arg sha "$revision" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" \
+              --arg correlator "$correlator" --arg manifest "$manifest" --arg expected "$expected" '
+              .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator and
+              any(.manifests[]; .file.source_location == $manifest and
+                any(.resolved[]; .package_url | test($expected)))
+            ' "$snapshot" >/dev/null
+            jq -r --arg manifest "$manifest" '
+              .manifests[] | select(.file.source_location == $manifest) |
+              "- \($manifest) resolved \(.resolved | length) packages."
+            ' "$snapshot" >> "$GITHUB_STEP_SUMMARY"
+            cp "$snapshot" "$REPORT/inputs/gradle/"
+          }
+          save_snapshot app work/android/settings.gradle '^pkg:/?maven/net\.openid/appauth@'
+          save_snapshot verifier work/android/verifier/settings.gradle.kts '^pkg:/?maven/co\.nstant\.in/cbor@'
       - name: Load the last complete scheduled assessment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,3 +166,31 @@ jobs:
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error
           retention-days: 14
+
+  submit-gradle:
+    if: github.repository == 'SecPal/secpal' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    needs: assess
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vulnerability-assessment
+          path: ${{ runner.temp }}/assessment
+      - name: Submit the two snapshots from this assessment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          directory="$RUNNER_TEMP/assessment/inputs/gradle"
+          for project in app verifier; do
+            correlator="secpal-gradle-$project"
+            jq -e --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" --arg correlator "$correlator" '
+              .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator
+            ' "$directory/$correlator.json" >/dev/null
+          done
+          for project in app verifier; do
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" \
+              --input "$directory/secpal-gradle-$project.json" --jq .result | grep -Fx SUCCESS
+          done
