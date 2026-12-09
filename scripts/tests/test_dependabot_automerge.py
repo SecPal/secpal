@@ -181,6 +181,10 @@ class QualificationTests(unittest.TestCase):
     def test_nuget_qualifies_patch_with_unchanged_transitive_packages(self):
         self.qualify(nuget_fixture(), "nuget")
 
+    def test_android_bridge_updates_require_individual_qualification(self):
+        for package in ("@capacitor/core", "@capacitor/android"):
+            self.assertIsNotNone(POLICY["CRITICAL"].search(package))
+
     def test_critical_transitive_update_needs_review_even_with_graph_coverage(self):
         files, meta, graph = nuget_fixture("Fido2.Models")
         change_locked_nuget_package(files, "Fido2.Models", "2.3.1")

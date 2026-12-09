@@ -25,7 +25,7 @@ PATHS = {
 }
 CRITICAL = re.compile(
     r"fido|webauthn|identity|auth|oauth|openid|oidc|passkey|jose|jwt|crypto|sodium|"
-    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/",
+    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/|^@capacitor/",
     re.IGNORECASE,
 )
 TOOLCHAIN = re.compile(r"^(typescript|@typescript/|vite$|@vitejs/|rolldown|esbuild|@playwright/|playwright)")
