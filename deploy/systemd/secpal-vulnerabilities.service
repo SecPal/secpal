@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[Unit]
+Description=Assess the running SecPal and PostgreSQL images
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=secpal-vulnerabilities
+Environment=CONTAINER_ENGINE=podman
+EnvironmentFile=-%h/.config/secpal/vulnerabilities.env
+ExecStart=/usr/local/libexec/secpal-vulnerabilities/scan-vulnerabilities ${STATE_DIRECTORY} deployed systemd-secpal-app systemd-secpal-db
+TimeoutStartSec=30min

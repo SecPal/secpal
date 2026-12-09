@@ -24,7 +24,6 @@ trivy() {
 }
 
 prepare() {
-  rm -f "$report/complete.json"
   trivy image --download-db-only
   trivy --version --format json > "$report/trivy.json"
   jq -e --arg now "$(date -u +%s)" '
@@ -34,14 +33,19 @@ prepare() {
     .Version == "0.77.0" and .VulnerabilityDB.Version == 2 and
     $updated <= $time and $time - $updated <= 86400
   ' "$report/trivy.json" >/dev/null
+  curl --fail --silent --show-error --retry 3 --max-time 60 \
+    https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json \
+    -o "$report/inputs/kev.json"
 }
 
 scan() {
   local name="$1" kind="$2"
   shift 2
+  local started="$SECONDS"
   trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
     --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
     --exit-code 0 --format json "$@" > "$report/$name.json"
+  printf '%s\n' "$((SECONDS - started))" > "$report/$name.time"
 }
 
 package() {
@@ -123,8 +127,7 @@ deployed() {
   prepare
   image postgres "$db_image"
   published "$revision" "$app_image"
-  scripts_dir="$(dirname "$0")"
-  python3 "$scripts_dir/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
+  python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
 }
 
 case "$1" in
@@ -134,6 +137,10 @@ case "$1" in
   published)
     image postgres "$4"
     published "$2" "$3"
+    ;;
+  postgres-sbom)
+    trivy image --platform linux/amd64 --image-src remote --format spdx-json "$2" > "$report/inputs/postgres.spdx.json"
+    scan postgres-spdx sbom /inputs/postgres.spdx.json
     ;;
   source)
     source_dependencies "$2" "$3"
