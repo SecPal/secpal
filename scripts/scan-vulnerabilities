@@ -75,20 +75,91 @@ image() {
   ' "$report/$name.json" >/dev/null
 }
 
+public_github() {
+  curl --disable --fail --silent --show-error --max-time 25 --max-filesize 33554432 \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/SecPal/secpal/$1"
+}
+
+public_bundles() {
+  local digest="$1" entry url
+  # Match verify-reference's public API path and reuse its decoder for external bundles.
+  public_github "attestations/$digest?per_page=100" |
+    jq -ce '.attestations[] | select(.repository_id == 1484729628)' |
+    while IFS= read -r entry; do
+      if jq -e '.bundle | type == "object"' <<< "$entry" >/dev/null; then
+        jq -c .bundle <<< "$entry"
+      else
+        url="$(jq -er '.bundle_url | select(test("^https://[a-z0-9]+\\.blob\\.core\\.windows\\.net/[!-~]+$"))' <<< "$entry")" || return 1
+        [[ "$url" != *'"'* && "$url" != *'\'* ]] || return 1
+        printf 'url = "%s"\n' "$url" |
+          curl --disable --fail --silent --show-error --max-time 25 --max-filesize 33554432 --config - |
+          decode-bundle
+      fi
+    done
+}
+
+verified_public_run() {
+  local revision="$1" invocation run_id attempt
+  invocation="$(jq -ser '
+    map(map(.verificationResult.signature.certificate.runInvocationURI)) as $runs |
+    first($runs[0][] | select(. as $run | all($runs[]; index($run) != null)))
+  ' "$report/inputs/"{provenance,spdx,cyclonedx}.verified.json)" || return 1
+  [[ "$invocation" =~ ^https://github\.com/SecPal/secpal/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || return 1
+  run_id="${BASH_REMATCH[1]}"
+  attempt="${BASH_REMATCH[2]}"
+  public_github "actions/runs/$run_id/attempts/$attempt" |
+    jq -e --argjson run "$run_id" --argjson attempt "$attempt" --arg revision "$revision" '
+      .id == $run and .run_attempt == $attempt and .status == "completed" and .conclusion == "success" and
+      .event == "push" and .head_branch == "main" and .head_sha == $revision and
+      .path == ".github/workflows/product.yml" and .repository.id == 1484729628 and .head_repository.id == 1484729628
+    ' >/dev/null || return 1
+  public_github "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
+    any(.jobs[]; .name == "Product verification" and .conclusion == "success") and
+    any(.jobs[]; .name == "Reference image and attestations" and .conclusion == "success" and
+      ((["Publish the checked image", "Attest build provenance", "Attest the SPDX SBOM", "Attest the frontend SBOM"] -
+        [.steps[] | select(.conclusion == "success").name]) | length == 0))
+  ' >/dev/null || return 1
+  printf '%s\n' "$invocation"
+}
+
 published() {
-  local revision="$1" reference="$2" predicate target
+  local revision="$1" reference="$2" mode="${3:-authenticated}" predicate target pair invocation=
+  local -a bundle=()
   [[ "$revision" =~ ^[a-f0-9]{40}$ && "$reference" =~ ^ghcr\.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
+  if [[ "$mode" == public ]]; then
+    public_bundles "${reference#*@}" > "$report/inputs/bundles.jsonl"
+    bundle=(--bundle "$report/inputs/bundles.jsonl")
+  fi
   for pair in provenance=https://slsa.dev/provenance/v1 spdx=https://spdx.dev/Document/v2.3 cyclonedx=https://cyclonedx.org/bom; do
     target="${pair%%=*}"
     predicate="${pair#*=}"
     gh attestation verify "oci://$reference" --repo SecPal/secpal \
       --signer-workflow SecPal/secpal/.github/workflows/product.yml \
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
-      --deny-self-hosted-runners --predicate-type "$predicate" --format json \
+      --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
+    if [[ "$mode" == public ]]; then
+      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" '
+        map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+          $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
+          $v.statement.predicateType == $predicate and
+          any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
+        select(length > 0)
+      ' "$report/inputs/$target.verified.json" > "$report/inputs/$target.checked.json"
+      mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
+    fi
   done
+  if [[ "$mode" == public ]]; then
+    if ! invocation="$(verified_public_run "$revision")"; then
+      printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
+      return 1
+    fi
+  fi
   for target in spdx cyclonedx; do
-    jq -e 'map(.verificationResult.statement.predicate) | unique | if length == 1 then .[0] else error("Ambiguous verified SBOM") end' \
+    jq -e --arg run "$invocation" '
+      map(.verificationResult | select($run == "" or .signature.certificate.runInvocationURI == $run) |
+        .statement.predicate) | unique | if length == 1 then .[0] else error("Ambiguous verified SBOM") end
+    ' \
       "$report/inputs/$target.verified.json" > "$report/inputs/$target.json"
     scan "$target" sbom "/inputs/$target.json"
   done
@@ -96,8 +167,10 @@ published() {
   package secpal Npgsql
   package spdx Npgsql
   package cyclonedx react
-  jq -n --arg revision "$revision" --arg image "$reference" \
-    '{revision:$revision,image:$image,workflow:".github/workflows/product.yml"}' > "$report/published.json"
+  jq -n --arg revision "$revision" --arg image "$reference" --arg run "$invocation" '
+    {revision:$revision,image:$image,workflow:".github/workflows/product.yml"} +
+    if $run == "" then {} else {run:$run} end
+  ' > "$report/published.json"
 }
 
 base_images() {
@@ -157,6 +230,8 @@ gradle_dependencies() {
 
 deployed() (
   local app="$1" db="$2" revision app_image db_image digest name running
+  export GH_PROMPT_DISABLED=1
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
   state="$report"
   mkdir -p "$state"
   exec 9>"$state/scan.lock"
@@ -181,7 +256,7 @@ deployed() (
   initialize_report
   prepare
   image postgres "$db_image"
-  published "$revision" "$app_image"
+  published "$revision" "$app_image" public
   baseline="$state/current/complete.json"
   if [[ ! -L "$state/current" ]]; then
     baseline="$state/complete.json"
