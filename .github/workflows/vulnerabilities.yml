@@ -69,6 +69,9 @@ jobs:
             image="$(jq -er .ArtifactName "$REPORT/$target.json")"
             /usr/bin/time -f '%e %M' -o "$REPORT/grype-image-$target.time" "$grype" "registry:$image" --platform linux/amd64 -o json > "$REPORT/grype-image-$target.json"
           done
+          for target in spdx cyclonedx postgres.spdx; do
+            /usr/bin/time -f '%e %M' -o "$REPORT/grype-sbom-$target.time" "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
+          done
           python3 - "$REPORT" <<'PYTHON'
           import json, pathlib, sys
           root = pathlib.Path(sys.argv[1])
@@ -87,7 +90,7 @@ jobs:
               tv, gr = load(target), load(grype)
               trivy = {(r["VulnerabilityID"], r["PkgName"].lower(), r["InstalledVersion"]):
                        [r["Severity"], r.get("FixedVersion"), (r.get("DataSource") or {}).get("ID")]
-                       for result in tv.get("Results", []) for r in result.get("Vulnerabilities", [])}
+                       for result in tv.get("Results", []) for r in result.get("Vulnerabilities") or []}
               grype_matches = {(r["vulnerability"]["id"], r["artifact"]["name"].lower(), r["artifact"]["version"]):
                                [r["vulnerability"]["severity"], r["vulnerability"].get("fix"),
                                 r["vulnerability"].get("namespace"), r["vulnerability"].get("epss"),
@@ -106,9 +109,6 @@ jobs:
                            "trivy_seconds":(root / (target+".time")).read_text().strip(),
                            "grype_seconds_peak_kib":(root / (grype+".time")).read_text().strip()})
           PYTHON
-          for target in spdx cyclonedx postgres.spdx; do
-            /usr/bin/time -f '%e %M' -o "$REPORT/grype-sbom-$target.time" "$grype" "sbom:$REPORT/inputs/$target.json" -o json > "$REPORT/grype-sbom-$target.json"
-          done
       - name: Remove registry credentials
         if: always()
         run: rm -f "$DOCKER_CONFIG/config.json"
