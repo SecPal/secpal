@@ -125,11 +125,17 @@ jobs:
           packages: ''
       - name: Resolve Android and verifier dependencies without building
         run: |
-          npm --prefix web ci --ignore-scripts --no-audit --no-fund
-          sdkmanager 'platforms;android-36'
-          for project in work/android work/android/verifier; do
-            work/android/gradlew -p "$project" --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" secpalVulnerabilityInventory
-          done
+          inventory_log="$RUNNER_TEMP/gradle-inventory.log"
+          if ! (
+            set -e
+            npm --prefix web ci --ignore-scripts --no-audit --no-fund &&
+            sdkmanager 'platforms;android-36' &&
+            work/android/gradlew -p work/android --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" secpalVulnerabilityInventory &&
+            work/android/gradlew -p work/android/verifier --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" secpalVulnerabilityInventory
+          ) > "$inventory_log" 2>&1; then
+            printf '::error title=Gradle dependency inventory::%s\n' "$(tail -c 2300 "$inventory_log" | base64 -w0)"
+            exit 1
+          fi
       - name: Scan pinned source dependency graphs
         run: scripts/scan-vulnerabilities "$REPORT" source "$PWD" "$GRADLE_INVENTORY"
       - name: Load the last complete scheduled assessment

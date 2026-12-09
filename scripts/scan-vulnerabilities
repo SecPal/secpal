@@ -14,12 +14,16 @@ trivy_image=ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b
 
 trivy() {
   local registry_config="${DOCKER_CONFIG:-$HOME/.docker}"
+  local relabel=
   local -a mounts=()
+  if [[ "$engine" == podman ]]; then
+    relabel=,Z
+  fi
   if [[ -f "$registry_config/config.json" ]]; then
     mounts+=(--volume "$registry_config/config.json:/root/.docker/config.json:ro")
   fi
   "$engine" run --rm --platform linux/amd64 "${mounts[@]}" \
-    --volume "$report/inputs:/inputs:ro" --volume "$report/cache:/root/.cache" \
+    --volume "$report/inputs:/inputs:ro$relabel" --volume "$report/cache:/root/.cache:rw$relabel" \
     "$trivy_image" "$@"
 }
 
