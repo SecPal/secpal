@@ -13,6 +13,35 @@ ALTER TABLE secpal.guard_evidence DROP CONSTRAINT guard_evidence_kind_check,
     ADD CHECK (kind IN ('recorded', 'corrected', 'supplemented', 'cancelled', 'flagged', 'closed', 'reopened', 'held',
         'released', 'offline-clarification', 'offline-accepted', 'offline-declined'));
 
+-- Derive the exact live assignment basis for the short custody window.
+-- A newly assigned grant cannot revive a window issued under the old grant.
+CREATE FUNCTION secpal.guard_offline_reviewer_revision(organization uuid, site uuid, member uuid)
+RETURNS bytea LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE WHEN bit_or(role.permissions) & 584132591616 = 584132591616
+        THEN sha256(convert_to(string_agg(assignment.id::text || ':' || (role.permissions & 584132591616)::text,
+            ',' ORDER BY assignment.id), 'UTF8')) END
+    FROM secpal.tenant t
+    JOIN secpal.tenant_membership reviewer ON (reviewer.tenant_id, reviewer.id, reviewer.tenant_epoch) =
+        (t.id, member, t.authority_epoch) AND reviewer.state = 'active'
+    JOIN secpal.live_user_identity identity ON identity.account_id = reviewer.account_id AND identity.state = 'active'
+    JOIN secpal.tenant_assignment assignment ON
+        (assignment.tenant_id, assignment.scope_tenant_id, assignment.membership_id,
+            assignment.tenant_epoch, assignment.identity_epoch) = (t.id, t.id, reviewer.id, t.authority_epoch, identity.authority_epoch)
+    JOIN secpal.tenant_role role ON (role.tenant_id, role.id) = (assignment.tenant_id, assignment.role_id)
+    CROSS JOIN LATERAL (SELECT secpal.business_date(t.business_time_zone, statement_timestamp()) AS today) civil
+    WHERE t.id = organization AND assignment.revoked_at IS NULL AND (role.permissions & 584132591616) <> 0
+        AND assignment.valid_from <= statement_timestamp()
+        AND (assignment.valid_until IS NULL OR assignment.valid_until > statement_timestamp())
+        AND secpal.employment_assignment_active(assignment, civil.today)
+        AND (assignment.site_id = site OR (assignment.site_id IS NULL AND (assignment.establishment_id IS NULL OR EXISTS (
+            SELECT FROM secpal.site_establishment boundary
+            WHERE (boundary.tenant_id, boundary.site_id, boundary.establishment_id) = (t.id, site, assignment.establishment_id)
+                AND boundary.initial_access_boundary AND boundary.access_withdrawn_at IS NULL
+                AND boundary.starts_on <= civil.today AND (boundary.ends_before IS NULL OR boundary.ends_before > civil.today)
+        ))));
+$$;
+REVOKE ALL ON FUNCTION secpal.guard_offline_reviewer_revision(uuid, uuid, uuid) FROM PUBLIC;
+
 CREATE UNLOGGED TABLE secpal.guard_offline_custody_approval (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     installation_id uuid NOT NULL,
@@ -21,8 +50,10 @@ CREATE UNLOGGED TABLE secpal.guard_offline_custody_approval (
     endpoint_id uuid NOT NULL,
     admission_id uuid NOT NULL,
     tenant_epoch uuid NOT NULL,
+    site_policy_id uuid NOT NULL,
     reviewer uuid NOT NULL,
     reviewer_generation uuid NOT NULL,
+    reviewer_revision bytea NOT NULL CHECK (octet_length(reviewer_revision) = 32),
     approved_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     UNIQUE (tenant_id, site_id, endpoint_id),
     FOREIGN KEY (installation_id, endpoint_id) REFERENCES secpal.work_endpoint(installation_id, id),
@@ -45,22 +76,24 @@ BEGIN
     DELETE FROM secpal.guard_offline_custody_approval
     WHERE tenant_id = secpal.guard_tenant() AND approved_at + interval '15 minutes' <= statement_timestamp();
     INSERT INTO secpal.guard_offline_custody_approval
-        (installation_id, tenant_id, site_id, endpoint_id, admission_id, tenant_epoch, reviewer, reviewer_generation)
+        (installation_id, tenant_id, site_id, endpoint_id, admission_id, tenant_epoch, site_policy_id, reviewer, reviewer_generation, reviewer_revision)
     SELECT prior.installation_id, prior.tenant_id, prior.site_id, prior.endpoint_id, admission.authority,
-        t.authority_epoch, member.id, identity.generation
+        t.authority_epoch, prior.policy_id, member.id, identity.generation, scope.revision
     FROM secpal.work_offline_site_approval prior
     JOIN secpal.guard_logbook_admission admission ON admission.tenant_id = prior.tenant_id
     JOIN secpal.tenant t ON t.id = prior.tenant_id
     JOIN secpal.tenant_membership member ON (member.tenant_id, member.id, member.tenant_epoch) =
         (t.id, secpal.guard_membership(), t.authority_epoch) AND member.state = 'active'
     JOIN secpal.live_user_identity identity ON identity.account_id = member.account_id AND identity.state = 'active'
+    CROSS JOIN LATERAL (SELECT secpal.guard_offline_reviewer_revision(t.id, site, member.id) AS revision) scope
     JOIN secpal.work_endpoint device ON (device.installation_id, device.id) = (prior.installation_id, prior.endpoint_id)
-    WHERE (prior.tenant_id, prior.site_id, prior.endpoint_id) = (secpal.guard_tenant(), site, endpoint)
+    WHERE (prior.tenant_id, prior.site_id, prior.endpoint_id) = (secpal.guard_tenant(), site, endpoint) AND scope.revision IS NOT NULL
         AND (prior.seconds = 0 OR prior.tenant_epoch <> t.authority_epoch OR device.revoked_at IS NOT NULL
             OR device.evidence_expires_at <= statement_timestamp()
             OR NOT EXISTS (SELECT FROM secpal.work_endpoint_live WHERE endpoint_id = device.id))
     ON CONFLICT (tenant_id, site_id, endpoint_id) DO UPDATE SET id = excluded.id, reviewer = excluded.reviewer,
-        reviewer_generation = excluded.reviewer_generation, tenant_epoch = excluded.tenant_epoch,
+        reviewer_generation = excluded.reviewer_generation, reviewer_revision = excluded.reviewer_revision,
+        tenant_epoch = excluded.tenant_epoch, site_policy_id = excluded.site_policy_id,
         admission_id = excluded.admission_id, approved_at = excluded.approved_at
     RETURNING id INTO approval;
     RETURN approval;
@@ -78,7 +111,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     FROM secpal.guard_offline_custody_approval approved
     JOIN secpal.work_endpoint e ON (e.installation_id, e.id) = (approved.installation_id, approved.endpoint_id)
     JOIN secpal.work_offline_site_approval history
-        ON (history.tenant_id, history.site_id, history.endpoint_id) = (approved.tenant_id, approved.site_id, e.id)
+        ON (history.tenant_id, history.site_id, history.endpoint_id, history.policy_id) =
+            (approved.tenant_id, approved.site_id, e.id, approved.site_policy_id)
     JOIN secpal.tenant t ON (t.installation_id, t.id) = (approved.installation_id, approved.tenant_id)
         AND t.authority_epoch = approved.tenant_epoch
     JOIN secpal.tenant_continuity continuity ON continuity.tenant_id = t.id
@@ -89,27 +123,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         (t.id, approved.reviewer, t.authority_epoch) AND reviewer.state = 'active'
     JOIN secpal.live_user_identity identity ON identity.account_id = reviewer.account_id AND identity.state = 'active'
         AND identity.generation = approved.reviewer_generation
-    CROSS JOIN LATERAL (SELECT secpal.business_date(t.business_time_zone, statement_timestamp()) AS today) civil
-    CROSS JOIN LATERAL (
-        -- ReadSites, ReadGuardLog, ReadGuardHistory, ReviewOfflineGuardEntry.
-        SELECT bit_or(role.permissions) & 584132591616 AS permissions
-        FROM secpal.tenant_assignment assignment
-        JOIN secpal.tenant_role role ON (role.tenant_id, role.id) = (assignment.tenant_id, assignment.role_id)
-        WHERE (assignment.tenant_id, assignment.scope_tenant_id, assignment.membership_id,
-                assignment.tenant_epoch, assignment.identity_epoch) = (t.id, t.id, reviewer.id, t.authority_epoch, identity.authority_epoch)
-            AND assignment.revoked_at IS NULL AND assignment.valid_from <= statement_timestamp()
-            AND (assignment.valid_until IS NULL OR assignment.valid_until > statement_timestamp())
-            AND secpal.employment_assignment_active(assignment, civil.today)
-            AND (assignment.site_id = s.id OR (assignment.site_id IS NULL AND (assignment.establishment_id IS NULL OR EXISTS (
-                SELECT FROM secpal.site_establishment boundary
-                WHERE (boundary.tenant_id, boundary.site_id, boundary.establishment_id) = (t.id, s.id, assignment.establishment_id)
-                    AND boundary.initial_access_boundary AND boundary.access_withdrawn_at IS NULL
-                    AND boundary.starts_on <= civil.today AND (boundary.ends_before IS NULL OR boundary.ends_before > civil.today)
-            ))))
-    ) reviewer_scope
     WHERE e.certificate_hash = certificate_digest AND (t.id, s.id) = (organization, site)
         AND s.deactivated_at IS NULL AND approved.approved_at + interval '15 minutes' > statement_timestamp() AND NOT pg_is_in_recovery()
-        AND reviewer_scope.permissions = 584132591616
+        AND approved.reviewer_revision = secpal.guard_offline_reviewer_revision(t.id, s.id, reviewer.id)
     ORDER BY approved.approved_at DESC, approved.id LIMIT 1;
 $$;
 REVOKE ALL ON FUNCTION secpal.approve_guard_offline_custody(uuid, uuid), secpal.guard_offline_recovery(text, bytea, uuid, uuid) FROM PUBLIC;

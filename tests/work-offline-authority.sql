@@ -287,8 +287,9 @@ FROM reviewer_role role JOIN secpal.tenant_membership m USING (tenant_id)
 JOIN secpal.user_identity u ON u.account_id = m.account_id
 WHERE m.id::text <> current_setting('secpal.test_member');
 INSERT INTO secpal.guard_offline_custody_approval
-    (installation_id, tenant_id, site_id, endpoint_id, admission_id, tenant_epoch, reviewer, reviewer_generation)
-SELECT p.installation_id, p.tenant_id, p.site_id, p.endpoint_id, g.authority, p.tenant_epoch, m.id, u.generation
+    (installation_id, tenant_id, site_id, endpoint_id, admission_id, tenant_epoch, site_policy_id, reviewer, reviewer_generation, reviewer_revision)
+SELECT p.installation_id, p.tenant_id, p.site_id, p.endpoint_id, g.authority, p.tenant_epoch, p.policy_id, m.id, u.generation,
+    secpal.guard_offline_reviewer_revision(p.tenant_id, p.site_id, m.id)
 FROM secpal.work_offline_site_approval p JOIN secpal.guard_logbook_admission g USING (tenant_id)
 JOIN secpal.tenant_membership m ON m.tenant_id = p.tenant_id AND m.id <> p.decided_by
 JOIN secpal.user_identity u ON u.account_id = m.account_id
@@ -311,6 +312,20 @@ BEGIN
     THEN RAISE EXCEPTION 'Controlled custody escaped its original scope or restored ordinary authority'; END IF;
 END;
 $$;
+SAVEPOINT policy_rotation;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.work_offline_site_approval SET policy_id = gen_random_uuid()
+WHERE endpoint_id::text = current_setting('secpal.test_endpoint');
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.guard_offline_recovery(current_setting('secpal.offline_origin'),
+        decode(current_setting('secpal.offline_certificate'), 'hex'),
+        current_setting('secpal.test_tenant')::uuid, current_setting('secpal.test_site')::uuid))
+    THEN RAISE EXCEPTION 'A replacement site policy inherited a transfer window'; END IF;
+END;
+$$;
+ROLLBACK TO SAVEPOINT policy_rotation;
 SET LOCAL ROLE secpal_migration;
 UPDATE secpal.tenant_assignment SET revoked_at = statement_timestamp()
 WHERE role_id IN (SELECT id FROM secpal.tenant_role WHERE name = 'Fixture custody reviewer');
@@ -321,6 +336,21 @@ BEGIN
         decode(current_setting('secpal.offline_certificate'), 'hex'),
         current_setting('secpal.test_tenant')::uuid, current_setting('secpal.test_site')::uuid))
     THEN RAISE EXCEPTION 'A revoked reviewer assignment retained authority to receive evidence'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.tenant_assignment
+    (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+SELECT a.tenant_id, a.membership_id, a.role_id, a.scope_tenant_id, a.identity_epoch, a.tenant_epoch, a.site_id, statement_timestamp()
+FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+WHERE r.name = 'Fixture custody reviewer' AND a.revoked_at IS NOT NULL;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.guard_offline_recovery(current_setting('secpal.offline_origin'),
+        decode(current_setting('secpal.offline_certificate'), 'hex'),
+        current_setting('secpal.test_tenant')::uuid, current_setting('secpal.test_site')::uuid))
+    THEN RAISE EXCEPTION 'A replacement reviewer assignment revived an old transfer window'; END IF;
 END;
 $$;
 ROLLBACK;
