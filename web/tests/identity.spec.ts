@@ -5577,6 +5577,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   test.setTimeout(155_000);
   type Schema = components["schemas"];
+  const fixtureDirectory = process.env.SECPAL_TEST_FIXTURE!;
   const company = "Elbe Security GmbH";
   const a = await signedInOperationsFixture(
     browser,
@@ -5636,21 +5637,17 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     context.fillRect(0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg").split(",")[1]!;
   });
-  const pdfObjects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
-    "<< /Length 4 >>\nstream\nq Q\nendstream",
-  ];
-  let pdfText = "%PDF-1.4\n";
-  const offsets = pdfObjects.map((content, index) => {
-    const offset = pdfText.length;
-    pdfText += `${index + 1} 0 obj\n${content}\nendobj\n`;
-    return `${String(offset).padStart(10, "0")} 00000 n \n`;
-  });
-  const xref = pdfText.length;
-  pdfText += `xref\n0 5\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  const pdf = Buffer.from(pdfText).toString("base64");
+  const pdfPage = await staff.context.newPage();
+  await pdfPage.setContent("<p>Synthetic guard attachment</p>");
+  const pdfPath = join(fixtureDirectory, "guard-import.pdf");
+  const pdf = (await pdfPage.pdf({ path: pdfPath })).toString("base64");
+  await pdfPage.close();
+  const pdfCheck = run("/opt/secpal/qpdf/bin/qpdf", [
+    "--suppress-recovery",
+    "--check",
+    pdfPath,
+  ]);
+  expect(pdfCheck.status, pdfCheck.stderr).toBe(0);
 
   // The byte fixture exercises transport and authorization. The independent
   // OTS test exercises real proof serialization and the Bitcoin trust policy.
@@ -6113,7 +6110,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     await post(page, work, "attachment-access", privateTarget, 404);
   }
   writeFileSync(
-    join(fixture!, "guard-purged-original"),
+    join(fixtureDirectory, "guard-purged-original"),
     privateTarget.attachmentId,
   );
   const general = await post<Schema["GuardPage"]>(
@@ -6220,14 +6217,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     createHash("sha256").update(Buffer.from(picture, "base64")).digest("hex"),
   );
   writeFileSync(
-    join(fixture!, "guard-attachment-proof.json"),
+    join(fixtureDirectory, "guard-attachment-proof.json"),
     JSON.stringify(attachmentProof),
   );
   writeFileSync(
-    join(fixture!, "guard-original.jpg"),
+    join(fixtureDirectory, "guard-original.jpg"),
     Buffer.from(picture, "base64"),
   );
-  writeFileSync(join(fixture!, "guard-original-id"), original.id);
+  writeFileSync(join(fixtureDirectory, "guard-original-id"), original.id);
   publishProofFixture(receipt.entryId);
   const anchored = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
     entryId: receipt.entryId,
