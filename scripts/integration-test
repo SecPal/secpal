@@ -311,8 +311,9 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.work_endpoint WHERE revoked_at IS NOT NULL),
   (SELECT count(*) FROM secpal.work_endpoint_live),
   (SELECT count(*) FROM secpal.work_oauth_code_use),
-  (SELECT count(*) FROM secpal.work_session)") == '3|1|1|0|0|0' ]]
-echo 'Logical restore retained endpoint history and excluded live enrollment and code/session state.'
+  (SELECT count(*) FROM secpal.work_session),
+  (SELECT count(*) FROM secpal.guard_offline_custody_approval)") == '4|1|2|0|0|0|0' ]]
+echo 'Logical restore retained endpoint history and excluded live enrollment, code/session state and custody windows.'
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
