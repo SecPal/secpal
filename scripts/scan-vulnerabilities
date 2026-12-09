@@ -52,9 +52,12 @@ scan() {
 
 package() {
   local scan="$1" name="$2"
-  jq -e --arg name "$name" '
+  if ! jq -e --arg name "$name" '
     any(.Results[]?.Packages[]?; (.Name | ascii_downcase) == ($name | ascii_downcase))
-  ' "$report/$scan.json" >/dev/null
+  ' "$report/$scan.json" >/dev/null; then
+    printf 'Missing package %s in %s inventory\n' "$name" "$scan" >&2
+    return 1
+  fi
 }
 
 image() {
@@ -89,10 +92,12 @@ published() {
   package secpal Npgsql
   package spdx Npgsql
   package cyclonedx react
+  jq -n --arg revision "$revision" --arg image "$reference" \
+    '{revision:$revision,image:$image,workflow:".github/workflows/product.yml"}' > "$report/published.json"
 }
 
 base_images() {
-  local dockerfile="$1" reference target
+  local dockerfile="$1" reference target index
   local -a references
   mapfile -t references < <(awk 'toupper($1) == "FROM" { print $2 }' "$dockerfile")
   test "${#references[@]}" -gt 0
@@ -108,8 +113,9 @@ source_dependencies() {
   local repository="$1"
   cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
     "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
-  scan source fs --offline-scan --file-patterns 'pip:guard-opentimestamps-requirements.txt' /inputs
+  scan source fs --offline-scan --include-dev-deps --file-patterns 'pip:guard-opentimestamps-requirements.txt' /inputs
   package source react
+  package source typescript
   package source Npgsql
   package source opentimestamps
   package source python-bitcoinlib
@@ -123,26 +129,31 @@ gradle_dependencies() {
     test -s "$gradle/$lock.gradle.lockfile"
     cp "$gradle/$lock.gradle.lockfile" "$report/inputs/gradle"
   done
-  scan gradle fs --offline-scan /inputs/gradle
+  cp "$gradle/keyattestation-source.txt" "$report/inputs/gradle"
+  grep -Eq '^[a-f0-9]{40}$' "$report/inputs/gradle/keyattestation-source.txt"
+  scan gradle fs --offline-scan --include-dev-deps /inputs/gradle
   for lock in app verifier app-build verifier-build; do
     jq -e --arg lock "$lock.gradle.lockfile" 'any(.Results[]?;
       (.Target | endswith($lock)) and .Type == "gradle" and (.Packages | length > 0)
     )' "$report/gradle.json" >/dev/null
   done
   package gradle net.openid:appauth
-  package gradle com.android.keyattestation:keyattestation
+  package gradle com.google.code.gson:gson
+  package gradle co.nstant.in:cbor
   package gradle com.android.tools.build:gradle
 }
 
 deployed() {
-  local app="$1" db="$2" inventory revision app_image db_image
+  local app="$1" db="$2" revision app_image db_image digest name running
   # Read only the fields needed for identity. Full inspect output includes configuration.
-  inventory="$(podman container inspect "$app" "$db")"
-  app_image="$(jq -er '.[0] | select(.State.Running) | .ImageName | select(endswith("@" + ($digest // "")))' \
-    --arg digest "$(jq -er '.[0].ImageDigest' <<< "$inventory")" <<< "$inventory")"
-  db_image="$(jq -er '.[1] | select(.State.Running) | .ImageName | select(endswith("@" + ($digest // "")))' \
-    --arg digest "$(jq -er '.[1].ImageDigest' <<< "$inventory")" <<< "$inventory")"
-  revision="$(jq -er '.[0].Config.Labels["org.opencontainers.image.revision"]' <<< "$inventory")"
+  read -r digest name running revision < <(podman container inspect \
+    --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app")
+  [[ "$running" == true && "$name" == ghcr.io/secpal/secpal@sha256:* ]]
+  app_image="${name%@*}@$digest"
+  read -r digest name running < <(podman container inspect \
+    --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}}' "$db")
+  [[ "$running" == true && "$name" == *@sha256:* ]]
+  db_image="${name%@*}@$digest"
   prepare
   image postgres "$db_image"
   published "$revision" "$app_image"

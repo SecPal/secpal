@@ -13,6 +13,7 @@ on:
       - '.github/workflows/vulnerabilities.yml'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/vulnerability-*'
+      - 'work/android/build-verifier'
 
 permissions:
   actions: read
@@ -55,8 +56,12 @@ jobs:
         run: |
           printf 'FROM %s\n' mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 > "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
           scripts/scan-vulnerabilities "$REPORT" base-images "$RUNNER_TEMP/Dockerfile.dotnet-qualification"
-          jq -c '[.Results[]?.Packages[]? | select(.Name == "libc6" or .Name == "libssl3t64") | [.Name, .Version]]' "$REPORT/base-image-1.json" |
+          jq -c '[.Results[]?.Packages[]? | select(.Name == "libc6" or .Name == "libssl3t64") | [.Name, .Version, .Release]]' "$REPORT/base-image-1.json" |
             sed 's/^/::notice title=Proposed runtime package versions::/'
+          jq -c '[.Results[]?.Vulnerabilities[]? | select(.VulnerabilityID == "CVE-2026-136270") | [.PkgName, .InstalledVersion, .FixedVersion]]' "$REPORT/base-image-1.json" |
+            sed 's/^/::notice title=Proposed runtime glibc advisory::/'
+          docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:11.0.1 --format '{{json .Manifest}}' |
+            jq -r '.digest' | sed 's/^/::notice title=Current published .NET 11.0.1 runtime digest::/'
       - name: Scan immutable container build and runtime bases
         run: scripts/scan-vulnerabilities "$REPORT" base-images Dockerfile
       - name: Remove registry credentials
@@ -80,9 +85,10 @@ jobs:
           npm --prefix web ci --ignore-scripts --no-audit --no-fund
           sdkmanager 'platforms;android-36'
           inventory_log="$RUNNER_TEMP/gradle-inventory.log"
-          for project in work/android work/android/verifier; do
+          init="$PWD/scripts/vulnerability-gradle.init.gradle"
+          resolve() {
             for attempt in 1 2; do
-              if work/android/gradlew -p "$project" --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" secpalVulnerabilityInventory > "$inventory_log" 2>&1; then
+              if "$@" > "$inventory_log" 2>&1; then
                 break
               fi
               if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
@@ -92,7 +98,9 @@ jobs:
               echo 'The Android dependency lookup failed. Retrying once.'
               sleep 30
             done
-          done
+          }
+          resolve work/android/gradlew -p work/android --no-daemon --init-script "$init" secpalVulnerabilityInventory
+          resolve work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
       - name: Scan resolved Gradle graphs
         run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
       - name: Load the last complete scheduled assessment
