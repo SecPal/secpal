@@ -36,6 +36,8 @@ internal data class GuardExportAuthorization(val access: WorkAccess, val generat
         current === access && this.generation == generation
 }
 
+internal data class GuardView(val authorization: GuardExportAuthorization, val site: UUID, val id: UUID)
+
 // Transitions and their picker authorizations are shared by the UI and the
 // transport executor. No session or pending authorization survives the plugin.
 internal class WorkSession {
@@ -43,6 +45,7 @@ internal class WorkSession {
         private set
     private var generation = 0L
     private var transitioning = false
+    private var guardView: GuardView? = null
 
     @Synchronized fun beginSignIn(): Long {
         check(access == null)
@@ -57,6 +60,7 @@ internal class WorkSession {
     @Synchronized fun clear() {
         generation++
         access = null
+        guardView = null
         transitioning = false
     }
 
@@ -65,12 +69,14 @@ internal class WorkSession {
         val pending = checkNotNull(access).copy(membership = null)
         generation++
         access = pending
+        guardView = null
         return GuardExportAuthorization(pending, generation)
     }
 
     @Synchronized fun invalidateExports(sessionId: String?): Long? {
         if (access?.id?.toString()?.equals(sessionId) != true) return null
         transitioning = true
+        guardView = null
         return ++generation
     }
 
@@ -87,6 +93,30 @@ internal class WorkSession {
     }
 
     @Synchronized fun allows(authorization: GuardExportAuthorization) = !transitioning && authorization.isCurrent(access, generation)
+
+    @Synchronized fun openGuardView(sessionId: String?, membership: UUID, site: UUID, id: UUID): GuardView =
+        GuardView(exportAuthorization(sessionId, membership), site, id).also { guardView = it }
+
+    @Synchronized fun closeGuardView(sessionId: String?, id: UUID) {
+        if (access?.id?.toString() == sessionId && guardView?.id == id) guardView = null
+    }
+
+    @Synchronized fun requireGuardView(sessionId: String?, membership: UUID, site: UUID, id: UUID): GuardView {
+        val view = checkNotNull(guardView)
+        check(allows(view) && view.authorization.access.id.toString() == sessionId &&
+            view.authorization.access.membership == membership && view.site == site && view.id == id)
+        return view
+    }
+
+    @Synchronized fun allows(view: GuardView) = guardView === view && allows(view.authorization)
+
+    // Opening the provider supplies no bytes. Serialize the bounded write and
+    // close with view, membership and session invalidation.
+    @Synchronized fun handoff(view: GuardView, write: () -> Unit) {
+        check(allows(view))
+        write()
+    }
+
 }
 
 @CapacitorPlugin(name = "WorkEndpoint")
@@ -219,23 +249,51 @@ class WorkPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun openGuardView(call: PluginCall) {
+        try {
+            session.openGuardView(call.getString("sessionId"), UUID.fromString(call.getString("membershipId")),
+                UUID.fromString(call.getString("siteId")), UUID.fromString(call.getString("viewId")))
+            discardStaleExport()
+            call.resolve()
+        } catch (_: Exception) {
+            call.reject("Work view is unavailable", "work_unavailable")
+        }
+    }
+
+    @PluginMethod
+    fun closeGuardView(call: PluginCall) {
+        try {
+            session.closeGuardView(call.getString("sessionId"), UUID.fromString(call.getString("viewId")))
+            discardStaleExport()
+            call.resolve()
+        } catch (_: Exception) {
+            call.reject("Work view is unavailable", "work_unavailable")
+        }
+    }
+
+    private fun guardView(call: PluginCall) = session.requireGuardView(call.getString("sessionId"),
+        UUID.fromString(call.getString("membershipId")), UUID.fromString(call.getString("siteId")),
+        UUID.fromString(call.getString("viewId")))
+
+    @PluginMethod
     fun guard(call: PluginCall) {
-        val authorization = try {
-            session.exportAuthorization(call.getString("sessionId"), UUID.fromString(call.getString("membershipId")))
+        val view = try {
+            guardView(call)
         } catch (_: Exception) {
             call.reject("Work request is no longer available", "work_unavailable")
             return
         }
-        execute(call, sessionBound = true) { guardRequest(call, authorization) }
+        execute(call, sessionBound = true) { guardRequest(call, view) }
     }
 
-    private fun guardRequest(call: PluginCall, authorization: GuardExportAuthorization): JSONObject {
-        check(session.allows(authorization))
+    private fun guardRequest(call: PluginCall, view: GuardView): JSONObject {
+        check(session.allows(view))
+        val authorization = view.authorization
         val operation = checkNotNull(call.getString("operation"))
         val body = call.getObject("body")
         val company = operation.startsWith("company-")
         val name = operation.removePrefix("company-")
-        val site = if (company) "" else "/sites/${UUID.fromString(call.getString("siteId"))}"
+        val site = if (company) "" else "/sites/${view.site}"
         val valid = when {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("setup", "routes", "retention")
@@ -246,12 +304,12 @@ class WorkPlugin : Plugin() {
         require(valid)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
         val result = transport().request(path, if (body == null) "GET" else "POST", body, authorization.access.token)
-        check(session.allows(authorization))
+        check(session.allows(view))
         return result
     }
 
-    private data class PendingExport(val call: PluginCall, val authorization: GuardExportAuthorization,
-        val site: UUID, val entry: UUID, val version: UUID, val attachment: UUID?, val type: String?)
+    private data class PendingExport(val call: PluginCall, val view: GuardView,
+        val entry: UUID, val version: UUID, val attachment: UUID?, val type: String?)
 
     private var pendingExport: PendingExport? = null
     private var pickerOpen = false
@@ -280,12 +338,11 @@ class WorkPlugin : Plugin() {
         activity.runOnUiThread {
             try {
                 check(pendingExport == null && !pickerOpen)
-                val membership = UUID.fromString(call.getString("membershipId"))
-                val authorization = session.exportAuthorization(call.getString("sessionId"), membership)
+                val view = guardView(call)
                 val type = if (attachment) checkNotNull(call.getString("type")) else null
                 require(type == null || type in setOf("image/jpeg", "application/pdf"))
                 val original = if (attachment) UUID.fromString(call.getString("attachmentId")) else null
-                val request = PendingExport(call, authorization, UUID.fromString(call.getString("siteId")),
+                val request = PendingExport(call, view,
                     UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")), original, type)
                 pendingExport = request
                 executor.execute {
@@ -350,9 +407,15 @@ class WorkPlugin : Plugin() {
             }
             try {
                 check(exportIsCurrent(pending))
-                checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use {
-                    check(exportIsCurrent(pending))
-                    it.write(bytes)
+                val output = checkNotNull(context.contentResolver.openOutputStream(destination, "w"))
+                var writing = false
+                try {
+                    session.handoff(pending.view) {
+                        writing = true
+                        output.use { it.write(bytes) }
+                    }
+                } finally {
+                    if (!writing) output.close()
                 }
             } finally {
                 bytes.fill(0)
@@ -362,11 +425,11 @@ class WorkPlugin : Plugin() {
     }
 
     private fun exportIsCurrent(pending: PendingExport) =
-        session.allows(pending.authorization)
+        session.allows(pending.view)
 
     private fun readGuardExport(pending: PendingExport, operation: String): JSONObject {
-        val original = pending.authorization.access
-        val path = "${WorkTransport.API}/tenants/${original.membership}/sites/${pending.site}/guard-log/$operation"
+        val original = pending.view.authorization.access
+        val path = "${WorkTransport.API}/tenants/${original.membership}/sites/${pending.view.site}/guard-log/$operation"
         val body = JSONObject().put("entryId", pending.entry.toString()).put("version", pending.version.toString())
         pending.attachment?.let { body.put("attachmentId", it.toString()) }
         return transport().request(path, "POST", body, original.token)

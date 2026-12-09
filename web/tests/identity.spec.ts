@@ -5433,7 +5433,25 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       }),
     ]);
 
-    const accepted = await work(`${guard}/entries`, event);
+    const originals = await adminPage.context().newPage();
+    await originals.setContent("<p>Synthetic Android guard attachment</p>");
+    const pdf = (await originals.pdf()).toString("base64");
+    const photo = await originals.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 24;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#55aadd";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg").split(",")[1]!;
+    });
+    await originals.close();
+    const accepted = await work(`${guard}/entries-with-attachments`, {
+      record: event,
+      attachments: [
+        { source: "captured", capturedAt: event.occurredAt, bytes: photo },
+        { source: "imported", bytes: pdf },
+      ],
+    });
     expect(accepted.status).toBe(201);
     const entryId = JSON.parse(accepted.body).entryId;
     expect(
@@ -5442,6 +5460,26 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       ),
     ).toBe(`${endpoint}|android-work`);
     const version = JSON.parse(accepted.body).version as string;
+    const history = await work(`${guard}/history`, { entryId });
+    expect(history.status).toBe(200);
+    const [imageOriginal, pdfOriginal] = (
+      JSON.parse(history.body) as components["schemas"]["GuardHistoryPage"]
+    ).changes[0]!.attachments!;
+    expect(imageOriginal?.source).toBe("captured");
+    expect(pdfOriginal?.source).toBe("imported");
+    for (const [original, bytes] of [
+      [imageOriginal!, photo],
+      [pdfOriginal!, pdf],
+    ] as const) {
+      const download = await work(`${guard}/attachment`, {
+        entryId,
+        version,
+        attachmentId: original.id,
+      });
+      expect(download.status).toBe(200);
+      expect(JSON.parse(download.body)).toEqual({ type: original.type, bytes });
+    }
+
     const held = await work(`${guard}/change`, {
       entryId,
       change: {

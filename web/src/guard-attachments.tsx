@@ -13,7 +13,6 @@ import {
 import {
   createContext,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -22,6 +21,7 @@ import { useTranslation } from "react-i18next";
 import { GuardFeedback } from "./guard-admin";
 import {
   currentGuardTime,
+  guardDenied,
   guardTime,
   type GuardRequest,
   type GuardSchema,
@@ -46,39 +46,133 @@ const countLimit = 3;
 const fileLimit = 4 * 1024 ** 2;
 const totalLimit = 8 * 1024 ** 2;
 
-export function useCurrentGuardView() {
-  const active = useRef(false);
+export function useGuardAttachmentAuthority(
+  available = true,
+  foreground = true,
+) {
+  const [authority, setAuthority] = useState<AbortSignal>();
   useLayoutEffect(() => {
-    active.current = true;
+    let generation: AbortController | undefined;
+    function invalidate() {
+      generation?.abort();
+      generation = undefined;
+      setAuthority(undefined);
+    }
+    function revalidate() {
+      generation?.abort();
+      generation =
+        available && navigator.onLine && (!foreground || !document.hidden)
+          ? new AbortController()
+          : undefined;
+      setAuthority(generation?.signal);
+    }
+    revalidate();
+    // Native document selection may leave the foreground. Camera, encoding
+    // and preview completions belong to the foreground that started them.
+    if (foreground) document.addEventListener("visibilitychange", revalidate);
+    window.addEventListener("pagehide", invalidate);
+    window.addEventListener("pageshow", revalidate);
+    window.addEventListener("offline", invalidate);
+    window.addEventListener("online", revalidate);
     return () => {
-      active.current = false;
+      generation?.abort();
+      if (foreground)
+        document.removeEventListener("visibilitychange", revalidate);
+      window.removeEventListener("pagehide", invalidate);
+      window.removeEventListener("pageshow", revalidate);
+      window.removeEventListener("offline", invalidate);
+      window.removeEventListener("online", revalidate);
     };
-  }, []);
-  return () => active.current && navigator.onLine;
+  }, [available, foreground]);
+  return available ? authority : undefined;
 }
 
-export async function encodeGuardDraft(
+async function encodeGuardDraft(
   files: GuardDraftFile[],
-  current: () => boolean,
+  authority: AbortSignal,
 ) {
+  authority.throwIfAborted();
   const result = await Promise.all(
     files.map(async ({ file, source, capturedAt }) => ({
       source,
       capturedAt,
-      bytes: await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const bytes = String(reader.result).split(",", 2)[1];
-          if (bytes) resolve(bytes);
-          else reject(new Error("File could not be read"));
-        };
-        reader.onerror = () => reject(new Error("File could not be read"));
-        reader.readAsDataURL(file);
-      }),
+      bytes: await readGuardDraftFile(file, authority),
     })),
   );
-  if (!current()) throw new Error("Guard view is unavailable");
+  authority.throwIfAborted();
   return result;
+}
+
+export async function sendGuardAttachments(
+  request: GuardRequest,
+  operation: string,
+  payload: object,
+  files: GuardDraftFile[],
+  authority?: AbortSignal,
+) {
+  if (!authority) throw new Error("Guard view is unavailable");
+  const attachments = await encodeGuardDraft(files, authority);
+  authority.throwIfAborted();
+  const receipt = await request<GuardSchema["GuardReceipt"]>(operation, {
+    ...payload,
+    attachments,
+  });
+  authority.throwIfAborted();
+  return receipt;
+}
+
+function readGuardDraftFile(file: Blob, authority: AbortSignal) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    const abort = () => {
+      reject(authority.reason);
+      reader.abort();
+    };
+    reader.onloadend = () => authority.removeEventListener("abort", abort);
+    reader.onload = () => {
+      const bytes = String(reader.result).split(",", 2)[1];
+      if (bytes) resolve(bytes);
+      else reject(new Error("File could not be read"));
+    };
+    reader.onabort = () => reject(authority.reason);
+    reader.onerror = () => reject(new Error("File could not be read"));
+    authority.addEventListener("abort", abort, { once: true });
+    reader.readAsDataURL(file);
+  });
+}
+
+function CapturedGuardPhoto({
+  file,
+  authority,
+}: {
+  file: Blob;
+  authority?: AbortSignal;
+}) {
+  const { t } = useTranslation();
+  const [url, setUrl] = useState<string>();
+  useLayoutEffect(() => {
+    if (!authority || authority.aborted) return;
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    const release = () => {
+      URL.revokeObjectURL(objectUrl);
+      setUrl(undefined);
+    };
+    authority.addEventListener("abort", release, { once: true });
+    return () => {
+      authority.removeEventListener("abort", release);
+      release();
+    };
+  }, [authority, file]);
+  return authority && !authority.aborted && url ? (
+    <Image
+      src={url}
+      alt={t("guardAttachmentCaptured")}
+      fit="contain"
+      maw={480}
+      mah={360}
+    />
+  ) : null;
 }
 
 export function GuardFilePicker({
@@ -92,29 +186,38 @@ export function GuardFilePicker({
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
-  const current = useCurrentGuardView();
+  const authority = useGuardAttachmentAuthority();
+  const pickerAuthority = useGuardAttachmentAuthority(true, false);
+  const picking = useRef<AbortSignal>(undefined);
   const [error, setError] = useState(false);
   const [camera, setCamera] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [encoding, setEncoding] = useState(false);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const reset = useRef<() => void>(null);
   const latestFiles = useRef(files);
   latestFiles.current = files;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!authority) return;
+    const invalidate = () => {
+      setCamera(null);
+      setStarting(false);
+      setEncoding(false);
+    };
+    authority.addEventListener("abort", invalidate, { once: true });
+    return () => authority.removeEventListener("abort", invalidate);
+  }, [authority]);
+
+  useLayoutEffect(() => {
     if (!camera || !video.current) return;
     const element = video.current;
     element.srcObject = camera;
-    const hide = () => {
-      if (document.hidden) setCamera(null);
-    };
-    document.addEventListener("visibilitychange", hide);
     return () => {
       camera.getTracks().forEach((track) => track.stop());
       element.srcObject = null;
-      document.removeEventListener("visibilitychange", hide);
     };
   }, [camera]);
 
@@ -129,6 +232,7 @@ export function GuardFilePicker({
   }
 
   async function startCamera() {
+    if (!authority || authority.aborted) return;
     setCameraError(false);
     setStarting(true);
     try {
@@ -140,22 +244,28 @@ export function GuardFilePicker({
           height: { ideal: 1080 },
         },
       });
-      if (current() && !document.hidden) {
+      if (!authority.aborted) {
         setReady(false);
         setCamera(stream);
       } else {
         stream.getTracks().forEach((track) => track.stop());
       }
     } catch {
-      if (current()) setCameraError(true);
+      if (!authority.aborted) setCameraError(true);
     } finally {
-      if (current()) setStarting(false);
+      if (!authority.aborted) setStarting(false);
     }
   }
 
   function capture() {
     const frame = video.current;
-    if (!frame?.videoWidth || !frame.videoHeight) return;
+    if (
+      !authority ||
+      authority.aborted ||
+      !frame?.videoWidth ||
+      !frame.videoHeight
+    )
+      return;
     const capturedAt = guardTime(currentGuardTime())!;
     const canvas = document.createElement("canvas");
     const scale = Math.min(
@@ -171,10 +281,12 @@ export function GuardFilePicker({
     }
     context.drawImage(frame, 0, 0, canvas.width, canvas.height);
     setCamera(null);
+    setEncoding(true);
     canvas.toBlob(
       (file) => {
         canvas.width = canvas.height = 0;
-        if (!current()) return;
+        if (authority.aborted) return;
+        setEncoding(false);
         if (file) add([{ file, source: "captured", capturedAt }]);
         else setCameraError(true);
       },
@@ -196,7 +308,14 @@ export function GuardFilePicker({
           accept="image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
           onChange={(picked) => {
             reset.current?.();
-            if (current() && picked.length)
+            const selectedIn = picking.current;
+            picking.current = undefined;
+            if (
+              pickerAuthority &&
+              !pickerAuthority.aborted &&
+              (!selectedIn || selectedIn === pickerAuthority) &&
+              picked.length
+            )
               add(picked.map((file) => ({ file, source: "imported" })));
           }}
         >
@@ -205,7 +324,11 @@ export function GuardFilePicker({
               {...props}
               type="button"
               variant="light"
-              disabled={files.length >= countLimit}
+              disabled={!authority || files.length >= countLimit}
+              onClick={() => {
+                picking.current = pickerAuthority;
+                props.onClick();
+              }}
             >
               {t("guardAttachmentChoose")}
             </Button>
@@ -215,8 +338,8 @@ export function GuardFilePicker({
           <Button
             type="button"
             variant="light"
-            loading={starting}
-            disabled={files.length >= countLimit}
+            loading={starting || encoding}
+            disabled={!authority || files.length >= countLimit}
             onClick={startCamera}
           >
             {t("guardAttachmentCamera")}
@@ -249,24 +372,29 @@ export function GuardFilePicker({
         </>
       )}
       {files.map(({ file, source }, index) => (
-        <Group key={index}>
-          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-            {source === "imported" && file instanceof File
-              ? file.name
-              : t("guardAttachmentCaptured")}
-          </Text>
-          <Button
-            type="button"
-            size="compact-xs"
-            variant="default"
-            onClick={() => {
-              onChange(files.filter((_, position) => position !== index));
-              setError(false);
-            }}
-          >
-            {t("guardAttachmentRemove", { count: index + 1 })}
-          </Button>
-        </Group>
+        <Stack key={index} gap="xs">
+          {source === "captured" && (
+            <CapturedGuardPhoto file={file} authority={authority} />
+          )}
+          <Group>
+            <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+              {source === "imported" && file instanceof File
+                ? file.name
+                : t("guardAttachmentCaptured")}
+            </Text>
+            <Button
+              type="button"
+              size="compact-xs"
+              variant="default"
+              onClick={() => {
+                onChange(files.filter((_, position) => position !== index));
+                setError(false);
+              }}
+            >
+              {t("guardAttachmentRemove", { count: index + 1 })}
+            </Button>
+          </Group>
+        </Stack>
       ))}
       {error && (
         <Alert color="red" role="alert">
@@ -298,16 +426,28 @@ export function GuardOriginalView({
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
-  const current = useCurrentGuardView();
+  const authority = useGuardAttachmentAuthority();
   const [preview, setPreview] = useState<string>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL(preview);
-    },
-    [preview],
-  );
+  const previewUrl = useRef<string>(undefined);
+  function releasePreview() {
+    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+    previewUrl.current = undefined;
+  }
+  useLayoutEffect(() => {
+    if (!authority) return;
+    const invalidate = () => {
+      releasePreview();
+      setPreview(undefined);
+      setPending(false);
+    };
+    authority.addEventListener("abort", invalidate, { once: true });
+    return () => {
+      authority.removeEventListener("abort", invalidate);
+      releasePreview();
+    };
+  }, [authority]);
   const image = original.type === "image/jpeg";
   const name = t(
     original.source === "captured"
@@ -318,6 +458,7 @@ export function GuardOriginalView({
   );
 
   async function open(inline: boolean) {
+    if (!authority || authority.aborted) return;
     setPending(true);
     setError(null);
     const target = { entryId, version, attachmentId: original.id };
@@ -330,7 +471,7 @@ export function GuardOriginalView({
         "attachment",
         target,
       );
-      if (!current()) return;
+      if (authority.aborted) return;
       if (response.type !== original.type) throw new Error("Unexpected format");
       const bytes = Uint8Array.from(atob(response.bytes), (byte) =>
         byte.charCodeAt(0),
@@ -340,6 +481,8 @@ export function GuardOriginalView({
       );
       bytes.fill(0);
       if (inline) {
+        releasePreview();
+        previewUrl.current = url;
         setPreview(url);
       } else {
         const link = document.createElement("a");
@@ -349,14 +492,19 @@ export function GuardOriginalView({
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (failure) {
-      if (current())
-        setError(
+      if (!authority.aborted) {
+        const error =
           failure instanceof Error
             ? failure
-            : new Error("Attachment unavailable"),
-        );
+            : new Error("Attachment unavailable");
+        if (guardDenied(error)) {
+          releasePreview();
+          setPreview(undefined);
+        }
+        setError(error);
+      }
     } finally {
-      if (current()) setPending(false);
+      if (!authority.aborted) setPending(false);
     }
   }
 
@@ -369,7 +517,7 @@ export function GuardOriginalView({
           <time dateTime={original.capturedAt}>{original.capturedAt}</time>
         </Text>
       )}
-      {preview && (
+      {authority && !authority.aborted && preview && (
         <Image src={preview} alt={name} fit="contain" maw={480} mah={360} />
       )}
       <Group>
@@ -377,8 +525,13 @@ export function GuardOriginalView({
           <Button
             size="xs"
             variant="light"
-            disabled={pending}
-            onClick={() => (preview ? setPreview(undefined) : void open(true))}
+            disabled={!authority || pending}
+            onClick={() => {
+              if (preview) {
+                releasePreview();
+                setPreview(undefined);
+              } else void open(true);
+            }}
           >
             {t(preview ? "guardAttachmentClose" : "guardAttachmentPreview")}
           </Button>
@@ -387,6 +540,7 @@ export function GuardOriginalView({
           size="xs"
           variant="light"
           loading={pending}
+          disabled={!authority}
           onClick={() => open(false)}
         >
           {t("guardAttachmentDownload")}

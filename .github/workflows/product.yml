@@ -69,6 +69,8 @@ jobs:
           npx --no-install playwright install --with-deps chromium
           cd ..
           dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          tests/guard-validator artifacts/synthetic/guard-validator
           scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image
         run: |
@@ -78,6 +80,7 @@ jobs:
             sed -n 's/^qpdf version //p')
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           docker run --rm --entrypoint /usr/bin/djpeg secpal-reference:checked -version
+          tests/guard-validator docker secpal-reference:checked
           docker save secpal-reference:checked -o artifacts/reference/image.tar
           docker volume create secpal-trivy >/dev/null
           scan() {

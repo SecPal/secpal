@@ -22,7 +22,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
@@ -96,6 +96,8 @@ type LocalEndpoint = Partial<Endpoint> & {
   sessionId?: string;
 };
 type Session = { sessionId: string };
+type GuardSite = { siteId: string; viewId: string };
+type GuardScope = Session & GuardSite & { membershipId: string };
 const native = registerPlugin<{
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
@@ -103,6 +105,8 @@ const native = registerPlugin<{
   signOut(input: Session): Promise<void>;
   status(input: Session): Promise<Endpoint & { tenants: Tenant[] }>;
   selectTenant(input: Session & { membershipId: string }): Promise<void>;
+  openGuardView(input: GuardScope): Promise<void>;
+  closeGuardView(input: Session & { viewId: string }): Promise<void>;
   sites(
     input: Session & {
       membershipId: string;
@@ -110,26 +114,20 @@ const native = registerPlugin<{
     },
   ): Promise<components["schemas"]["SiteDirectory"]>;
   guard<T>(
-    input: Session & {
-      membershipId: string;
-      siteId: string;
+    input: GuardScope & {
       operation: string;
       body?: unknown;
     },
   ): Promise<T>;
   exportGuardEvidence(
-    input: Session & {
-      membershipId: string;
-      siteId: string;
+    input: GuardScope & {
       entryId: string;
       version: string;
     },
   ): Promise<void>;
   exportGuardAttachment(
-    input: Session &
+    input: GuardScope &
       components["schemas"]["GuardAttachmentTarget"] & {
-        membershipId: string;
-        siteId: string;
         type: string;
       },
   ): Promise<void>;
@@ -240,7 +238,47 @@ function MobileSession({
   const query = useQueryClient();
   const [membershipId, setMembership] = useState("");
   const [offset, setOffset] = useState(0);
-  const [siteId, setSite] = useState("");
+  const [guardSite, setGuardSite] = useState<GuardSite | null>(null);
+  const activeSite = useRef<GuardSite | null>(null);
+  const siteId = guardSite?.siteId ?? "";
+  const viewId = guardSite?.viewId ?? "";
+  function closeSite() {
+    const prior = activeSite.current;
+    activeSite.current = null;
+    if (prior)
+      void native
+        .closeGuardView({ sessionId, viewId: prior.viewId })
+        .catch(() => undefined);
+    setGuardSite(null);
+  }
+  async function openSite(siteId: string) {
+    closeSite();
+    const view = { siteId, viewId: crypto.randomUUID() };
+    activeSite.current = view;
+    try {
+      await run(() =>
+        native.openGuardView({ sessionId, membershipId, ...view }),
+      );
+      if (activeSite.current === view) setGuardSite(view);
+    } catch (error) {
+      if (activeSite.current === view) {
+        closeSite();
+        setSiteError(error as Error);
+      }
+    }
+  }
+  const [siteError, setSiteError] = useState<Error | null>(null);
+  useEffect(
+    () => () => {
+      const prior = activeSite.current;
+      activeSite.current = null;
+      if (prior)
+        void native
+          .closeGuardView({ sessionId, viewId: prior.viewId })
+          .catch(() => undefined);
+    },
+    [sessionId],
+  );
   async function run<T>(operation: () => Promise<T>) {
     try {
       return await operation();
@@ -269,7 +307,7 @@ function MobileSession({
   useEffect(() => {
     if (status.isSuccess && !selected) {
       setMembership("");
-      setSite("");
+      closeSite();
       setOffset(0);
     }
   }, [status.isSuccess, selected]);
@@ -286,11 +324,19 @@ function MobileSession({
   });
   const guardRequest: GuardRequest = (operation, body) =>
     run(() =>
-      native.guard({ sessionId, membershipId, siteId, operation, body }),
+      native.guard({
+        sessionId,
+        membershipId,
+        siteId,
+        viewId,
+        operation,
+        body,
+      }),
     );
   const clearSites = () => {
     setMembership("");
-    setSite("");
+    closeSite();
+    setSiteError(null);
     setOffset(0);
     query.removeQueries({ queryKey: ["sites", sessionId] });
     query.removeQueries({ queryKey: ["site", sessionId] });
@@ -302,9 +348,14 @@ function MobileSession({
     mutationFn: (next: string) =>
       run(() => native.selectTenant({ sessionId, membershipId: next })),
   });
-  const error = selection.error ?? status.error ?? sites.error ?? site.error;
+  const error =
+    selection.error ?? status.error ?? sites.error ?? site.error ?? siteError;
   const code = error && "code" in error ? error.code : null;
   const serverAvailable = !status.isError && !sites.isError && !site.isError;
+  const revoked = guardDenied(status.error) || guardDenied(site.error);
+  useEffect(() => {
+    if (revoked) closeSite();
+  }, [revoked]);
 
   return (
     <>
@@ -328,7 +379,13 @@ function MobileSession({
         >
           {t("workRefresh")}
         </Button>
-        <Button variant="default" onClick={onLogout}>
+        <Button
+          variant="default"
+          onClick={() => {
+            closeSite();
+            onLogout();
+          }}
+        >
           {t("signOut")}
         </Button>
       </Group>
@@ -391,7 +448,10 @@ function MobileSession({
             <Button
               variant="light"
               key={item.id}
-              onClick={() => setSite(item.id)}
+              onClick={() => {
+                setSiteError(null);
+                void openSite(item.id);
+              }}
             >
               {item.name} · {item.city}
             </Button>
@@ -405,7 +465,7 @@ function MobileSession({
       )}
       {selected && siteId && (
         <>
-          <Button variant="default" onClick={() => setSite("")}>
+          <Button variant="default" onClick={closeSite}>
             {t("workBack")}
           </Button>
           {serverAvailable && site.data && (
@@ -434,6 +494,7 @@ function MobileSession({
                       sessionId,
                       membershipId,
                       siteId,
+                      viewId,
                       ...target,
                       type,
                     }),
@@ -441,9 +502,10 @@ function MobileSession({
                 }
               >
                 <GuardLogbook
-                  key={`${sessionId}/${membershipId}/${siteId}`}
+                  key={viewId}
                   scope={`${sessionId}/${membershipId}/${siteId}`}
                   authorityAvailable={serverAvailable}
+                  onAuthorityDenied={closeSite}
                   request={guardRequest}
                   exportProof={(entryId, version) =>
                     run(() =>
@@ -451,6 +513,7 @@ function MobileSession({
                         sessionId,
                         membershipId,
                         siteId,
+                        viewId,
                         entryId,
                         version,
                       }),

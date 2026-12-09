@@ -3,8 +3,6 @@
 
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 
 namespace SecPal.GuardLog;
 
@@ -14,9 +12,9 @@ internal static class GuardAttachmentValidation
     private const string Jpeg = "image/jpeg";
     private const string PdfTool = "/opt/secpal/qpdf/bin/qpdf";
     private const string JpegTool = "/usr/bin/djpeg";
-    private const string Limits = "/usr/bin/prlimit";
+    private static readonly string Launcher = Path.Combine(AppContext.BaseDirectory, "guard-validator");
 
-    internal static bool Available => OperatingSystem.IsLinux() && File.Exists(PdfTool) && File.Exists(JpegTool) && File.Exists(Limits);
+    internal static bool Available => OperatingSystem.IsLinux() && File.Exists(PdfTool) && File.Exists(JpegTool) && File.Exists(Launcher);
 
     internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured)
     {
@@ -96,52 +94,34 @@ internal static class GuardAttachmentValidation
         return false;
     }
 
-    [DllImport("libc", EntryPoint = "memfd_create", SetLastError = true, CharSet = CharSet.Ansi)]
-    private static extern int CreateMemoryFile(string name, uint flags);
+    internal static async Task<bool> IsValidAsync(string type, byte[] bytes, CancellationToken cancellationToken) => type == Jpeg
+        ? await RunAsync("jpeg", bytes, cancellationToken) == 0
+        : await RunAsync("pdf-encryption", bytes, cancellationToken) == 2
+            && await RunAsync("pdf-check", bytes, cancellationToken) == 0;
 
-    internal static async Task<bool> IsValidAsync(string type, byte[] bytes, CancellationToken cancellationToken)
+    private static async Task<int> RunAsync(string mode, byte[] bytes, CancellationToken cancellationToken)
     {
-        const uint closeOnExec = 1;
-        var fd = CreateMemoryFile("secpal-guard-validation", closeOnExec);
-        if (fd < 0)
-        {
-            throw new IOException("Attachment validation memory is unavailable");
-        }
-        using var handle = new SafeFileHandle(fd, ownsHandle: true);
-        await using var memory = new FileStream(handle, FileAccess.ReadWrite);
-        await memory.WriteAsync(bytes, cancellationToken);
-        await memory.FlushAsync(cancellationToken);
-        var input = $"/proc/{Environment.ProcessId}/fd/{fd}";
-        if (type == Jpeg)
-        {
-            return await RunAsync([JpegTool, "-strict", "-maxscans", "32", "-outfile", "/dev/null", input], cancellationToken) == 0;
-        }
-        return await RunAsync([PdfTool, "--is-encrypted", input], cancellationToken) == 2
-            && await RunAsync([PdfTool, "--suppress-recovery", "--check", input], cancellationToken) == 0;
-    }
-
-    private static async Task<int> RunAsync(string[] arguments, CancellationToken cancellationToken)
-    {
-        var start = new ProcessStartInfo(Limits)
+        var start = new ProcessStartInfo(Launcher)
         {
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
         start.Environment.Clear();
-        start.Environment["LC_ALL"] = "C";
-        start.Environment["TMPDIR"] = "/dev/shm";
-        foreach (var argument in (string[])["--as=268435456", "--cpu=3", "--fsize=0", "--core=0", "--", .. arguments])
-        {
-            start.ArgumentList.Add(argument);
-        }
+        start.ArgumentList.Add(mode);
         using var process = Process.Start(start) ?? throw new IOException("Attachment validator could not start");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+            await Task.WhenAll(SendAsync(process, bytes, timeout.Token),
+                process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
                 process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token), process.WaitForExitAsync(timeout.Token));
+            if (process.ExitCode == 125)
+            {
+                throw new IOException("Protected attachment validation is unavailable");
+            }
             return process.ExitCode;
         }
         catch (OperationCanceledException)
@@ -154,5 +134,11 @@ internal static class GuardAttachmentValidation
             cancellationToken.ThrowIfCancellationRequested();
             return -1;
         }
+    }
+
+    private static async Task SendAsync(Process process, byte[] bytes, CancellationToken cancellationToken)
+    {
+        await using var input = process.StandardInput.BaseStream;
+        await input.WriteAsync(bytes, cancellationToken);
     }
 }

@@ -32,8 +32,8 @@ import { useTranslation } from "react-i18next";
 import {
   GuardFilePicker,
   GuardOriginalView,
-  encodeGuardDraft,
-  useCurrentGuardView,
+  sendGuardAttachments,
+  useGuardAttachmentAuthority,
   type GuardDraftFile,
 } from "./guard-attachments";
 import {
@@ -358,7 +358,8 @@ function RecordEntry({
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
-  const current = useCurrentGuardView();
+  const authority = useGuardAttachmentAuthority(!unavailable);
+  const [attachmentDenial, setAttachmentDenial] = useState<Error | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
   const [open, setOpen] = useState(false);
   const [visibility, setVisibility] = useState(
@@ -377,20 +378,32 @@ function RecordEntry({
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: async ({
+    mutationFn: ({
       record,
       files,
+      authority,
     }: {
       record: GuardSchema["GuardRecord"];
       files: GuardDraftFile[];
+      authority?: AbortSignal;
     }) =>
-      request<GuardSchema["GuardReceipt"]>(
-        files.length ? "entries-with-attachments" : "entries",
-        files.length
-          ? { record, attachments: await encodeGuardDraft(files, current) }
-          : record,
-      ),
+      files.length
+        ? sendGuardAttachments(
+            request,
+            "entries-with-attachments",
+            { record },
+            files,
+            authority,
+          )
+        : request<GuardSchema["GuardReceipt"]>("entries", record),
     onSuccess: onRecorded,
+    onError: (error, input) => {
+      if (input.files.length && guardDenied(error)) {
+        setFiles([]);
+        setAttachmentDenial(error);
+        write.reset();
+      }
+    },
     onMutate: onSending,
   });
   const retry = retryable(write.error);
@@ -415,8 +428,10 @@ function RecordEntry({
           (visibility === "confidential" && !choice)
         )
           return;
+        if (attachmentDenial || (files.length && !authority)) return;
         write.mutate({
           files,
+          authority,
           record: {
             requestId: requestId(),
             bookId: book,
@@ -435,12 +450,15 @@ function RecordEntry({
       }}
     >
       <Title order={2}>{t(related ? "guardContribute" : "guardNew")}</Title>
-      <GuardFeedback error={write.error ?? routes.error} writing />
+      <GuardFeedback
+        error={attachmentDenial ?? write.error ?? routes.error}
+        writing
+      />
       {write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
       )}
       <fieldset
-        disabled={write.isPending || retry}
+        disabled={write.isPending || retry || !!attachmentDenial}
         style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
       >
         <Stack>
@@ -565,7 +583,7 @@ function RecordEntry({
                 )}
               </>
             ))}
-          {template && (
+          {template && !attachmentDenial && (
             <GuardFilePicker
               files={files}
               onChange={setFiles}
@@ -587,7 +605,10 @@ function RecordEntry({
         </Stack>
       </fieldset>
       {retry && write.variables && (
-        <Button onClick={() => write.mutate(write.variables!)}>
+        <Button
+          disabled={!authority}
+          onClick={() => write.mutate({ ...write.variables!, authority })}
+        >
           {t("guardRetry")}
         </Button>
       )}
@@ -622,24 +643,37 @@ function EditEntry({
   );
   const [reason, setReason] = useState("");
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
-  const current = useCurrentGuardView();
+  const authority = useGuardAttachmentAuthority();
+  const [attachmentDenial, setAttachmentDenial] = useState<Error | null>(null);
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: async ({
+    mutationFn: ({
       value,
       files,
+      authority,
     }: {
       value: GuardSchema["GuardChangeTarget"];
       files: GuardDraftFile[];
+      authority?: AbortSignal;
     }) =>
-      request<GuardSchema["GuardReceipt"]>(
-        files.length ? "supplement-with-attachments" : "change",
-        files.length
-          ? { ...value, attachments: await encodeGuardDraft(files, current) }
-          : value,
-      ),
+      files.length
+        ? sendGuardAttachments(
+            request,
+            "supplement-with-attachments",
+            value,
+            files,
+            authority,
+          )
+        : request<GuardSchema["GuardReceipt"]>("change", value),
     onSuccess: onSaved,
+    onError: (error, input) => {
+      if (input.files.length && guardDenied(error)) {
+        setFiles([]);
+        setAttachmentDenial(error);
+        write.reset();
+      }
+    },
     onMutate: onSending,
   });
   const retry = retryable(write.error);
@@ -648,8 +682,10 @@ function EditEntry({
       renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
+        if (attachmentDenial || (files.length && !authority)) return;
         write.mutate({
           files,
+          authority,
           value: {
             entryId: entry.id,
             change: {
@@ -668,12 +704,12 @@ function EditEntry({
       }}
     >
       <Title order={4}>{t(actions[kind])}</Title>
-      <GuardFeedback error={write.error} writing />
+      <GuardFeedback error={attachmentDenial ?? write.error} writing />
       {write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
       )}
       <fieldset
-        disabled={write.isPending || retry}
+        disabled={write.isPending || retry || !!attachmentDenial}
         style={{ border: 0, padding: 0, margin: 0 }}
       >
         <Stack>
@@ -726,14 +762,19 @@ function EditEntry({
             onChange={(event) => setReason(event.currentTarget.value)}
             autosize
           />
-          {supplement && <GuardFilePicker files={files} onChange={setFiles} />}
+          {supplement && !attachmentDenial && (
+            <GuardFilePicker files={files} onChange={setFiles} />
+          )}
           <Button type="submit" loading={write.isPending}>
             {t("guardSave")}
           </Button>
         </Stack>
       </fieldset>
       {retry && write.variables && (
-        <Button onClick={() => write.mutate(write.variables!)}>
+        <Button
+          disabled={!authority}
+          onClick={() => write.mutate({ ...write.variables!, authority })}
+        >
           {t("guardRetry")}
         </Button>
       )}
@@ -1167,12 +1208,14 @@ export function GuardLogbook({
   scope,
   authorityAvailable = true,
   hardwareControl,
+  onAuthorityDenied,
 }: {
   request: GuardRequest;
   exportProof: GuardExport;
   scope: string;
   authorityAvailable?: boolean;
   hardwareControl?: ReactNode;
+  onAuthorityDenied?: () => void;
 }) {
   const { t } = useTranslation();
   const [connection, setConnection] = useState({
@@ -1267,8 +1310,9 @@ export function GuardLogbook({
       setRelated(null);
       setLinkRevoked(false);
       setConfirmed(false);
+      onAuthorityDenied?.();
     }
-  }, [denied]);
+  }, [denied, onAuthorityDenied]);
   if (!presentation || denied)
     return setup.isPending ? (
       <Loader aria-label={t("loading")} />
