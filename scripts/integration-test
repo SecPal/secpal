@@ -259,7 +259,7 @@ pg < tests/work-endpoint-authority.sql
 pg < tests/work-offline-authority.sql
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
 [[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
-  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 8 ]]
 if pg -c 'SET ROLE secpal_runtime; SELECT * FROM secpal.work_endpoint_approval'; then
   echo 'Runtime role unexpectedly read unrestricted endpoint approvals' >&2
   exit 1
