@@ -13,6 +13,7 @@ internal static class GuardIntegrity
 {
     internal const string Format = "secpal-guard-evidence-v1";
     internal const string AttachmentFormat = "secpal-guard-evidence-v2";
+    internal const string OfflineFormat = "secpal-guard-evidence-v3";
     internal const string Algorithm = "sha256-rfc9162";
     internal static readonly byte[] Genesis = new byte[32];
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -25,6 +26,7 @@ internal static class GuardIntegrity
         {
             Format when document.GetArrayLength() == 24 => "SecPal guard evidence v1\0"u8,
             AttachmentFormat when document.GetArrayLength() == 25 => "SecPal guard evidence v2\0"u8,
+            OfflineFormat when document.GetArrayLength() == 25 => "SecPal guard evidence v3\0"u8,
             _ => throw new JsonException("Unknown guard evidence format")
         });
         buffer.Write(nonce);

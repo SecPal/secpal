@@ -3887,6 +3887,114 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/offline-recovery": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardOfflineRecoveryInput"];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardOfflineRecoveryApproval"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/offline-review/{entry}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+          entry: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardOfflineReviewDetail"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+          entry: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": components["schemas"]["GuardOfflineReviewInput"];
+        };
+      };
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardReceipt"];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/work/tenants/{membershipId}/sites/{site}/guard-log/books": {
     parameters: {
       query?: never;
@@ -4918,6 +5026,47 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/work/tenants/{membershipId}/sites/{site}/guard-log/offline-review": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: {
+      parameters: {
+        query?: {
+          resolved?: boolean;
+          offset?: number | string;
+        };
+        header?: never;
+        path: {
+          membershipId: string;
+          site: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description OK */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            "application/json": components["schemas"]["GuardOfflineReviewPage"];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/installation": {
     parameters: {
       query?: never;
@@ -5309,6 +5458,80 @@ export interface components {
       entryId: string;
       confidential: boolean;
     };
+    GuardOfflineRecoveryApproval: {
+      /** Format: uuid */
+      approval: string;
+    };
+    GuardOfflineRecoveryInput: {
+      /** Format: uuid */
+      endpoint: string;
+    };
+    GuardOfflineReviewDecision: {
+      kind: string;
+      /** Format: uuid */
+      actor: string;
+      reviewer: string;
+      at: string;
+      reason: string;
+    };
+    GuardOfflineReviewDetail: {
+      /** Format: uuid */
+      entryId: string;
+      /** Format: uuid */
+      version: string;
+      /** Format: uuid */
+      originalVersion: string;
+      /** Format: uuid */
+      requestId: string;
+      state: string;
+      /** Format: uuid */
+      actor: string;
+      author: string;
+      /** Format: uuid */
+      endpoint: string;
+      occurredAt: string;
+      capturedAt: string;
+      receivedAt: string;
+      withholdingReason: string;
+      method: string;
+      /** Format: uuid */
+      grant: string;
+      /** Format: uuid */
+      policy: string;
+      captureEarliest: string;
+      captureLatest: string;
+      personalProofAt: string;
+      credentialFingerprint: string;
+      authority: null | components["schemas"]["OfflineGuardAuthority"];
+      custody: null | components["schemas"]["OfflineGuardCustody"];
+      content: components["schemas"]["GuardContent"];
+      form: components["schemas"]["GuardForm"];
+      decisions: components["schemas"]["GuardOfflineReviewDecision"][];
+      canDecide: boolean;
+    };
+    GuardOfflineReviewInput: {
+      /** Format: uuid */
+      requestId: string;
+      /** Format: uuid */
+      expectedVersion: string;
+      outcome: string;
+      reason: string;
+    };
+    GuardOfflineReviewPage: {
+      entries: components["schemas"]["GuardOfflineReviewSummary"][];
+      hasMore: boolean;
+    };
+    GuardOfflineReviewSummary: {
+      /** Format: uuid */
+      entryId: string;
+      state: string;
+      /** Format: date-time */
+      occurredAt: string;
+      /** Format: date-time */
+      receivedAt: string;
+      title: string;
+      author: string;
+    };
     GuardPage: {
       entries: components["schemas"]["GuardEntry"][];
       next: null | string;
@@ -5345,6 +5568,7 @@ export interface components {
       entryId: string;
       /** Format: uuid */
       version: string;
+      state?: null | string;
     };
     GuardRecord: {
       /** Format: uuid */
@@ -5478,6 +5702,22 @@ export interface components {
       /** Format: date */
       startsOn: null | string;
       establishmentAccess: boolean;
+    };
+    OfflineGuardAuthority: {
+      /** Format: uuid */
+      admission: string;
+      /** Format: uuid */
+      identityEpoch: string;
+      revision: string;
+      issuedAt: string;
+      expiresAt: string;
+    };
+    OfflineGuardCustody: {
+      /** Format: uuid */
+      approval: string;
+      /** Format: uuid */
+      reviewer: string;
+      approvedAt: string;
     };
     OperationalHistory: {
       /** Format: uuid */

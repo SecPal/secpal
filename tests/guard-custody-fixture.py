@@ -4,15 +4,18 @@
 
 """Mutations and interruption points for the disposable PostgreSQL guard fixture."""
 
+import base64
+import datetime
 import importlib.machinery
 import importlib.util
-import datetime
 import json
 from pathlib import Path
 import sys
 from unittest.mock import patch
 
-loader = importlib.machinery.SourceFileLoader("guard_verifier", "scripts/verify-guard-evidence")
+loader = importlib.machinery.SourceFileLoader(
+    "guard_verifier", str(Path(__file__).resolve().parents[1] / "scripts/verify-guard-evidence")
+)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 verifier = importlib.util.module_from_spec(spec)
 loader.exec_module(verifier)
@@ -67,6 +70,59 @@ def age(snapshot, entries):
             )
             previous = checkpoint
         print(f"UPDATE secpal.guard_entry SET last_received = '{instant}'::timestamptz WHERE id = '{entry}';")
+
+
+def seed_offline_review():
+    """Seed only reviewer tests. Transport and personal proof use the handset fixture."""
+    data = json.load(sys.stdin)
+    tenant, site, book, entry, version, actor, author, category, template, request = [
+        str(verifier.uuid.UUID(data[key])) for key in
+        ("tenant", "site", "book", "entry", "version", "actor", "author", "category", "template", "request")
+    ]
+    endpoint, grant, policy, installation = (str(verifier.uuid.uuid4()) for _ in range(4))
+    capture = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=400)
+    timestamp = capture.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    millis = int(capture.timestamp() * 1000)
+    bound = datetime.datetime.fromtimestamp(millis / 1000, datetime.timezone.utc).isoformat()
+    content = {"title": data["title"], "notes": "Original synthetic capture", "answers": {}}
+    fingerprint = verifier.sha(b"Synthetic credential").hex()
+    payload = json.dumps({
+        "tenant": tenant, "site": site, "endpoint": endpoint, "membership": author,
+        "grant": grant, "policy": policy, "installation": installation, "credentialFingerprint": fingerprint,
+        "captureEarliest": millis, "captureLatest": millis, "proofLatest": millis,
+        "record": {"bookId": book, "categoryId": category, "templateVersion": template,
+                   "requestId": request, "occurredAt": timestamp, "capturedAt": timestamp, "content": content},
+    }).encode()
+    provenance = {
+        "installation": installation, "grant": grant, "policy": policy, "method": "fido2-uv",
+        "credentialFingerprint": fingerprint, "captureEarliest": bound, "captureLatest": bound,
+        "personalProofAt": bound, "endpointPayloadDigest": verifier.sha(payload).hex(),
+        "endpointPayload": base64.b64encode(payload).decode(), "endpointSignature": "",
+        "endpointPublicKey": "", "personalPublicKey": "", "withholdingReason": "expired",
+    }
+    doc = [verifier.OFFLINE_FORMAT, tenant, site, book, entry, version, "1", "recorded", actor, author,
+           endpoint, "android-work-offline", timestamp, timestamp, timestamp, category, template,
+           None, None, None, None, content, data["form"], request, provenance]
+    nonce = verifier.os.urandom(32).hex()
+    leaf = verifier.leaf_hash(doc, nonce)
+    checkpoint = verifier.checkpoint(entry, 1, leaf, verifier.GENESIS).hex()
+    document = json.dumps(doc).replace("'", "''")
+    print(f"""
+BEGIN;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version, creator_membership,
+    occurred_at, last_event, last_change, last_received, offline_review)
+VALUES ('{tenant}', '{site}', '{entry}', '{book}', '{category}', '{template}', '{author}',
+    '{timestamp}', '{version}', '{version}', '{timestamp}', 'withheld');
+INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
+    nonce, leaf, root, predecessor, checkpoint)
+VALUES ('{tenant}', '{site}', '{entry}', '{version}', 1, '{timestamp}', 'recorded', '{document}'::jsonb,
+    decode('{nonce}', 'hex'), decode('{leaf.hex()}', 'hex'), decode('{leaf.hex()}', 'hex'),
+    decode(repeat('00', 32), 'hex'), decode('{checkpoint}', 'hex'));
+INSERT INTO secpal.guard_request (tenant_id, site_id, entry_id, event_id, membership_id, request_id, nonce, fingerprint)
+VALUES ('{tenant}', '{site}', '{entry}', '{version}', '{author}', '{request}',
+    decode('{nonce}', 'hex'), decode('{leaf.hex()}', 'hex'));
+COMMIT;""")
 
 
 def untrusted_plan(entry):
@@ -184,5 +240,7 @@ if __name__ == "__main__":
         age(Path(sys.argv[2]), sys.argv[3:])
     elif sys.argv[1] == "untrusted-plan":
         untrusted_plan(sys.argv[2])
+    elif sys.argv[1] == "seed-offline-review":
+        seed_offline_review()
     else:
         scenario(sys.argv[1], Path(sys.argv[2]))

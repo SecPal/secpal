@@ -68,6 +68,24 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
         return await ReadEligibleAsync(command, cancellationToken);
     }
 
+    internal async Task<(bool Known, WorkEndpoint? Endpoint)> FindOfflineAsync(byte[] certificateHash,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.Command("SELECT * FROM secpal.work_endpoint_evidence($1, $2)", policy.Origin, certificateHash);
+        var endpoint = await ReadEvidenceAsync(command, cancellationToken);
+        if (endpoint is null || !policy.Accepts(endpoint.Evidence, DateTimeOffset.UtcNow))
+        {
+            return (true, null);
+        }
+        var restricted = await status.ReadAsync(cancellationToken);
+        if (restricted is null)
+        {
+            return (false, null);
+        }
+        return (true, endpoint.Evidence.AttestationSerials.Any(restricted.Contains) ? null : endpoint);
+    }
+
     internal async Task<WorkEndpoint?> FindAsync(Guid endpoint, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -82,7 +100,13 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
         {
             return null;
         }
+        var endpoint = await ReadEvidenceAsync(command, cancellationToken);
+        return endpoint is not null && policy.Accepts(endpoint.Evidence, DateTimeOffset.UtcNow)
+            && !endpoint.Evidence.AttestationSerials.Any(restricted.Contains) ? endpoint : null;
+    }
 
+    private static async Task<WorkEndpoint?> ReadEvidenceAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken) || row.IsDBNull(row.GetOrdinal("application_id")))
         {
@@ -98,8 +122,7 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
             row.GetString(row.GetOrdinal("application_id")), row.GetString(row.GetOrdinal("attestation_security_level")),
             row.GetString(row.GetOrdinal("keymint_security_level")), row.GetString(row.GetOrdinal("key_origin")),
             row.GetString(row.GetOrdinal("verified_boot_state")), row.GetBoolean(row.GetOrdinal("device_locked")));
-        return policy.Accepts(evidence, DateTimeOffset.UtcNow) && !evidence.AttestationSerials.Any(restricted.Contains)
-            ? new WorkEndpoint(row.GetGuid(row.GetOrdinal("id")), evidence) : null;
+        return new WorkEndpoint(row.GetGuid(row.GetOrdinal("id")), evidence);
     }
 
     private static string Hex(NpgsqlDataReader row, string column) => Convert.ToHexStringLower(row.GetFieldValue<byte[]>(row.GetOrdinal(column)));

@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package io.secpal.work
+
+import android.content.Context
+import android.net.ConnectivityManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.Signature
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.HexFormat
+import java.util.UUID
+
+internal fun Context.hasNoDefaultNetwork(): Boolean =
+    getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
+
+internal class OfflineWork(
+    private val context: Context,
+    private val endpoint: UUID,
+    private val key: KeyStore.PrivateKeyEntry,
+    private val noDefaultNetwork: () -> Boolean = context::hasNoDefaultNetwork,
+    private val sendRequest: (String, String, JSONObject?) -> JSONObject = WorkTransport(key).let { transport ->
+        { path, method, body -> transport.request(path, method, body) }
+    },
+) {
+    private val store = OfflineWorkStore(context, endpoint)
+    private var session: PersonalSession? = null
+    private var lastSubmission: UUID? = null
+
+    internal class Grant(
+        val response: JSONObject,
+        private val request: WorkBootTime,
+        private val receipt: WorkBootTime,
+    ) {
+        val id: UUID = UUID.fromString(response.getString("id"))
+        val window = deadline(response.getLong("expiresAt"))
+        val credentials: JSONArray = response.getJSONArray("credentials")
+
+        fun deadline(expires: Long) = OfflineGrantWindow(request, receipt, response.getLong("issuedAt"), expires)
+    }
+
+    internal class Attempt(val grant: Grant, val fido: OfflineFidoProof)
+    private class PersonalSession(
+        val id: String,
+        val attempt: Attempt,
+        val credential: JSONObject,
+        val assertion: OfflineFidoAssertion,
+        val window: OfflineGrantWindow,
+        val proofTime: OfflineCaptureWindow,
+    )
+
+    fun prepare(onStatus: (JSONObject) -> Unit): JSONObject {
+        val result = if (noDefaultNetwork()) {
+            status()
+        } else {
+            try {
+                refresh()
+            } catch (_: IOException) {
+                status()
+            }
+        }
+        onStatus(result)
+        // The sender is the endpoint. Each record carries the original proof,
+        // independent of the person currently using the phone.
+        reconcile()
+        return result
+    }
+
+    // A successful response replaces older authority even if there are no
+    // eligible users left in the new snapshot.
+    private fun refresh(): JSONObject {
+        val started = now()
+        try {
+            val response = sendRequest("${WorkTransport.API}/offline/grant", "GET", null)
+            val received = now()
+            checkResponse(response)
+            val grant = Grant(response, started, received)
+            clear()
+            val persisted = JSONObject().put("boot", started.bootCount)
+                .put("started", started.elapsedMillis).put("received", received.elapsedMillis)
+                .put("grant", grant.response).toString().toByteArray(Charsets.UTF_8)
+            try {
+                store.replaceAuthority(persisted)
+            } finally {
+                persisted.fill(0)
+            }
+        } catch (failure: WorkRequestException) {
+            if (failure.status in setOf(401, 403, 404, 409)) {
+                clear()
+                store.invalidateAuthority()
+            }
+            throw failure
+        }
+        return status()
+    }
+
+    fun status(): JSONObject {
+        val current = session
+        if (current != null) {
+            val remaining = current.window.remainingMillis(now())
+            if (remaining > 0) return JSONObject().put("sessionId", current.id).put("validForMillis", remaining)
+            clear()
+        }
+        val grant = loadGrant()
+        return JSONObject().put("ready", grant?.let { it.window.at(now()) != null && it.credentials.length() > 0 } == true)
+    }
+
+    fun begin(): Attempt {
+        clear()
+        val grant = checkNotNull(loadGrant())
+        val started = now()
+        check(grant.window.at(started) != null)
+        val eligibleHandles = objects(grant.response, "credentials")
+            .filter { grant.deadline(it.getLong("expiresAt")).at(started) != null }
+            .map { bytes(it, "userHandle") }
+        check(eligibleHandles.isNotEmpty())
+        val proof = OfflineFidoProof(WorkTransport.ORIGIN, grant.response.getString("rpId"), grant.id, eligibleHandles)
+        return Attempt(grant, proof)
+    }
+
+    fun finish(attempt: Attempt, assertion: OfflineFidoAssertion): JSONObject {
+        check(session == null && loadGrant()?.id == attempt.grant.id)
+        val credential = (0 until attempt.grant.credentials.length()).map(attempt.grant.credentials::getJSONObject).single {
+            bytes(it, "credential").contentEquals(assertion.credentialId)
+        }
+        check(credential.getString("id") == attempt.grant.id.toString())
+        val key = OfflineFidoCredential(bytes(credential, "credential"), bytes(credential, "publicKey"), bytes(credential, "userHandle"))
+        check(attempt.fido.verifies(key, assertion))
+        val window = attempt.grant.deadline(credential.getLong("expiresAt"))
+        val time = checkNotNull(window.at(now()))
+        session = PersonalSession(UUID.randomUUID().toString(), attempt, credential, assertion, window, time)
+        return status()
+    }
+
+    fun clear() {
+        session = null
+    }
+
+    fun snapshot(id: String): JSONObject {
+        val current = active(id)
+        val snapshot = current.attempt.grant.response.getJSONObject("logbook")
+        val read = current.credential.getBoolean("canRead")
+        val write = current.credential.getBoolean("canWrite")
+        val entries = if (read) JSONArray(snapshot.getJSONArray("entries").toString()) else JSONArray()
+        val pending = JSONArray()
+        val site = current.attempt.grant.response.getString("site")
+        val policy = current.attempt.grant.response.getString("policy")
+        val members = (0 until current.attempt.grant.credentials.length())
+            .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
+        for (request in store.pendingRequests()) {
+            val item = runCatching { readPending(request) }.getOrNull() ?: continue
+            if (item.getString("site") != site) continue
+            val member = item.getString("membership")
+            val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
+            val state = if (storedState == "pending" && !store.canShowPending(request)) "held" else storedState
+            if (member == current.credential.getString("membership")) {
+                pending.put(JSONObject().put("requestId", request.toString()).put("state", state))
+            }
+            if (read && state == "pending" && item.getString("policy") == policy && member in members) {
+                val record = item.getJSONObject("visibleRecord")
+                entries.put(JSONObject().put("id", request.toString()).put("bookId", record.getString("bookId"))
+                    .put("occurredAt", record.getString("occurredAt")).put("content", record.getJSONObject("content"))
+                    .put("pending", true))
+            }
+        }
+        return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
+            .put("timeZone", current.attempt.grant.response.getString("timeZone"))
+            .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
+            .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
+            .put("entries", entries)
+            .put("pending", pending)
+    }
+
+    fun record(id: String, request: JSONObject): JSONObject {
+        val current = active(id)
+        val credential = current.credential
+        val grant = current.attempt.grant
+        check(credential.getBoolean("canWrite"))
+        val snapshot = grant.response.getJSONObject("logbook")
+        val book = request.getString("bookId")
+        check(objects(snapshot, "books").any { it.getString("id") == book })
+        val template = objects(snapshot, "templates").single { it.getString("version") == request.getString("templateVersion") }
+        val title = request.getString("title").trim()
+        val notes = request.optString("notes").trim()
+        require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
+        val captured = OffsetDateTime.now()
+        val occurs = request.optString("occurredAt").takeIf { it.isNotBlank() }?.let(OffsetDateTime::parse) ?: captured
+        require(occurs.year in 1900..9998 && captured.year in 1900..9998)
+
+        // Check the deadline again after validating the form and before sealing
+        // the record. The submitted request ID is never replaced on retry.
+        val capture = checkNotNull(current.window.at(now()))
+        val requestId = UUID.randomUUID()
+        val record = JSONObject().put("requestId", requestId.toString()).put("bookId", book)
+            .put("categoryId", template.getString("categoryId")).put("templateVersion", template.getString("version"))
+            .put("occurredAt", OCCURRED_FORMAT.format(occurs)).put("capturedAt", OCCURRED_FORMAT.format(captured))
+            .put("content", JSONObject().put("title", title).put("notes", notes).put("answers", JSONObject()))
+            .put("confidential", false).put("openMatter", false)
+        val proof = current.assertion
+        val payload = JSONObject().put("grant", grant.id.toString())
+            .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
+            .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
+            .put("policy", grant.response.getString("policy"))
+            .put("membership", credential.getString("membership"))
+            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
+            .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
+            .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
+            .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
+            .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
+            .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
+            .toString().toByteArray(Charsets.UTF_8)
+        try {
+            val signature = Signature.getInstance("SHA256withECDSA").run {
+                initSign(key.privateKey)
+                update(payload)
+                sign()
+            }
+            val submission = JSONObject().put("ticket", credential.getString("ticket")).put("payload", b64(payload))
+                .put("signature", b64(signature))
+            val stored = JSONObject().put("site", grant.response.getString("site"))
+                .put("policy", grant.response.getString("policy"))
+                .put("membership", credential.getString("membership")).put("submission", submission).put("visibleRecord", record)
+                .toString().toByteArray(Charsets.UTF_8)
+            try {
+                store.append(requestId, stored)
+            } finally {
+                stored.fill(0)
+            }
+        } finally {
+            payload.fill(0)
+        }
+        return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
+    }
+
+    private fun reconcile() {
+        if (noDefaultNetwork()) return
+        val requests = store.pendingRequests().sorted()
+        val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
+        val start = after.coerceAtLeast(0)
+        val batch = (requests.drop(start) + requests.take(start)).take(20)
+        for (request in batch) {
+            val item = runCatching { readPending(request) }.getOrNull() ?: continue
+            if (noDefaultNetwork()) break
+            lastSubmission = request
+            try {
+                // A withheld response can be lost. Once the transfer starts
+                // the server is the authority for ordinary journal visibility.
+                store.hidePending(request)
+                val receipt = sendRequest("${WorkTransport.API}/offline/submit", "POST",
+                    item.getJSONObject("submission").put("reviewReceipt", true))
+                UUID.fromString(receipt.getString("entryId"))
+                UUID.fromString(receipt.getString("version"))
+                when (val state = receipt.optString("state", "accepted")) {
+                    "accepted", "declined" -> store.removeAccepted(request)
+                    "withheld", "clarification" -> saveDisposition(request, item, state)
+                    else -> break
+                }
+            } catch (failure: WorkRequestException) {
+                if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
+                if (!item.has("state")) saveDisposition(request, item, "held")
+            } catch (_: IOException) {
+                break
+            }
+        }
+    }
+
+    private fun saveDisposition(request: UUID, item: JSONObject, state: String) {
+        if (item.optString("state") == state) return
+        val retained = item.put("state", state).toString().toByteArray(Charsets.UTF_8)
+        try {
+            store.markHeld(request, retained)
+        } finally {
+            retained.fill(0)
+        }
+    }
+
+    private fun readPending(id: UUID): JSONObject {
+        val encoded = store.readPending(id)
+        return try {
+            JSONObject(encoded.toString(Charsets.UTF_8))
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    private fun active(id: String): PersonalSession {
+        val current = checkNotNull(session)
+        if (current.window.at(now()) == null) {
+            clear()
+            error("Offline grant expired")
+        }
+        check(current.id == id)
+        return current
+    }
+
+    private fun checkResponse(response: JSONObject) {
+        check(response.getString("endpoint") == endpoint.toString())
+        check(response.getString("rpId") == WorkTransport.HOST)
+    }
+
+    private fun loadGrant(): Grant? {
+        val encoded = store.readAuthority() ?: return null
+        try {
+            val persisted = JSONObject(encoded.toString(Charsets.UTF_8))
+            val boot = persisted.getInt("boot")
+            val response = persisted.getJSONObject("grant")
+            checkResponse(response)
+            return Grant(response, WorkBootTime(boot, persisted.getLong("started")), WorkBootTime(boot, persisted.getLong("received")))
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    private fun now() = checkNotNull(WorkBootTime.read(context))
+
+    private companion object {
+        val OCCURRED_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSxxx")
+        fun b64(value: ByteArray) = Base64.getEncoder().encodeToString(value)
+        fun bytes(json: JSONObject, field: String) = Base64.getDecoder().decode(json.getString(field))
+        fun objects(json: JSONObject, field: String): List<JSONObject> =
+            json.getJSONArray(field).let { array -> (0 until array.length()).map(array::getJSONObject) }
+    }
+}

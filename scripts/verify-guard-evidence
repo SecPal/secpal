@@ -5,6 +5,7 @@
 """Verify a guard proof or an offline snapshot against a separately held reference."""
 
 import argparse
+import base64
 from contextlib import contextmanager
 import datetime
 import fcntl
@@ -21,6 +22,7 @@ import uuid
 
 FORMAT = "secpal-guard-evidence-v1"
 ATTACHMENT_FORMAT = "secpal-guard-evidence-v2"
+OFFLINE_FORMAT = "secpal-guard-evidence-v3"
 ALGORITHM = "sha256-rfc9162"
 GENESIS = bytes(32)
 
@@ -71,9 +73,62 @@ def leaf_hash(document, nonce):
     elif len(document) == 25 and document[0] == ATTACHMENT_FORMAT:
         attachment_manifest(document)
         domain = b"\x00SecPal guard evidence v2\0"
+    elif len(document) == 25 and document[0] == OFFLINE_FORMAT:
+        offline_payload(document)
+        domain = b"\x00SecPal guard evidence v3\0"
     else:
         raise ValueError("Evidence document format mismatch")
     return sha(domain + digest(nonce) + canonical(document))
+
+
+def offline_payload(document):
+    evidence = document[24]
+    if (document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None
+            or not isinstance(evidence, dict) or evidence.get("method") != "fido2-uv"):
+        raise ValueError("Invalid offline guard evidence")
+    if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
+        "authority-changed", "expired", "capture-time", "logbook-changed",
+    }:
+        raise ValueError("Invalid offline withholding reason")
+    encoded = evidence.get("endpointPayload")
+    if not isinstance(encoded, str) or not 1 <= len(encoded) <= 87_384:
+        raise ValueError("Invalid offline payload length")
+    payload = base64.b64decode(encoded, validate=True)
+    if sha(payload) != digest(evidence.get("endpointPayloadDigest")):
+        raise ValueError("Offline payload digest mismatch")
+    original = json.loads(payload)
+    if not isinstance(original, dict):
+        raise ValueError("Invalid signed offline payload")
+    scope = {
+        "tenant": document[1], "site": document[2], "membership": document[9], "endpoint": document[10],
+        "grant": evidence.get("grant"), "policy": evidence.get("policy"), "installation": evidence.get("installation"),
+    }
+    if any(not isinstance(original.get(key), str) or str(uuid.UUID(original[key])) != value for key, value in scope.items()):
+        raise ValueError("Offline payload scope mismatch")
+    if digest(original.get("credentialFingerprint")) != digest(evidence.get("credentialFingerprint")):
+        raise ValueError("Offline credential fingerprint mismatch")
+    record = original.get("record")
+    if not isinstance(record, dict) or any(not isinstance(record.get(key), str) or str(uuid.UUID(record[key])) != value
+            for key, value in {"bookId": document[3], "categoryId": document[15],
+                               "templateVersion": document[16], "requestId": document[23]}.items()):
+        raise ValueError("Offline payload content mismatch")
+    content = record.get("content")
+    if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
+        raise ValueError("Offline guard content mismatch")
+    for key, value in (("occurredAt", document[12]), ("capturedAt", document[13])):
+        # Preserve equivalent offsets and fractional precision from the original capture.
+        original_time = record.get(key)
+        if not isinstance(original_time, str) or not isinstance(value, str):
+            raise ValueError("Missing offline event time")
+        if datetime.datetime.fromisoformat(original_time) != datetime.datetime.fromisoformat(value):
+            raise ValueError("Offline payload time mismatch")
+    for key, shown in (("captureEarliest", "captureEarliest"), ("captureLatest", "captureLatest"), ("proofLatest", "personalProofAt")):
+        if type(original.get(key)) is not int or not isinstance(evidence.get(shown), str):
+            raise ValueError("Missing authenticated offline time bounds")
+        observed = datetime.datetime.fromisoformat(evidence[shown])
+        delta = observed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+        if delta != datetime.timedelta(milliseconds=original[key]):
+            raise ValueError("Authenticated offline time bound mismatch")
 
 
 def attachment_manifest(document):
@@ -194,9 +249,19 @@ def verified_streams(rows, tenant):
             frontier, prior, count = [], GENESIS, 0
             streams[entry] = []
             context = [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)]
+            offline_review = "withheld" if doc[0] == OFFLINE_FORMAT and doc[24].get("withholdingReason") else None
+            author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
         count += 1
+        if doc[7] in ("offline-clarification", "offline-accepted", "offline-declined"):
+            outcome = doc[7].removeprefix("offline-")
+            if (offline_review not in ("withheld", "clarification") or outcome == offline_review or doc[8] == author
+                    or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
+                raise ValueError("Invalid offline review transition")
+            offline_review = outcome
+        elif count > 1 and offline_review in ("withheld", "clarification", "declined"):
+            raise ValueError("Ordinary change to unpublished offline evidence")
         if position(doc[6]) != count or position(row["position"]) != count or digest(row["predecessor"]) != prior:
             raise ValueError("Evidence order or predecessor mismatch")
         if (row["entry"], row["event"], row["tenant"], row["site"], row["kind"], row["recipient"], row["received"]) != (
@@ -328,12 +393,15 @@ def eligible_targets(snapshot, tenant, approved, decided, batch):
         fact = facts.setdefault(entry, {
             "entry": entry, "site": document[2], "category": document[15], "matter": document[18],
             "recipient": document[17], "received": row["received"], "held": False,
+            "review_open": document[0] == OFFLINE_FORMAT and "withholdingReason" in document[24],
             "checkpoint": row["digest"],
         })
         fact["received"] = row["received"]
         fact["checkpoint"] = row["digest"]
         if row["kind"] in ("held", "released"):
             fact["held"] = row["kind"] == "held"
+        if row["kind"] in ("offline-accepted", "offline-declined"):
+            fact["review_open"] = False
     for fact in facts.values():
         if fact["matter"] is not None:
             root = facts.get(fact["matter"])
@@ -347,7 +415,7 @@ def eligible_targets(snapshot, tenant, approved, decided, batch):
         cohorts.setdefault(fact["cohort"], []).append(fact)
     eligible = []
     for cohort, members in cohorts.items():
-        if all(not item["held"] and item["days"] is not None
+        if all(not item["held"] and not item["review_open"] and item["days"] is not None
                and parse_instant(item["received"]) + datetime.timedelta(days=item["days"]) <= decided
                for item in members):
             eligible.append(cohort)

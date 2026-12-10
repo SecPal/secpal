@@ -19,6 +19,20 @@ internal static partial class TenantEndpoints
         GuardConstraints(write, describe);
         site.MapGet("/setup", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site) =>
             run(http, store, membershipId, scope => scope.GuardSetupAsync(site))).Produces<GuardSetup>();
+        if (describe)
+        {
+            write.MapPost("/offline-recovery", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardOfflineRecoveryInput input) =>
+                run(http, store, membershipId, scope => scope.ApproveOfflineGuardRecoveryAsync(site, input))).Produces<GuardOfflineRecoveryApproval>();
+            site.MapGet("/offline-review", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site,
+                bool resolved = false, int offset = 0) =>
+                run(http, store, membershipId, scope => scope.ListOfflineGuardReviewsAsync(site, resolved, offset)))
+                .Produces<GuardOfflineReviewPage>();
+            site.MapGet("/offline-review/{entry:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, Guid entry) =>
+                run(http, store, membershipId, scope => scope.ReadOfflineGuardReviewAsync(site, entry))).Produces<GuardOfflineReviewDetail>();
+            write.MapPost("/offline-review/{entry:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site,
+                Guid entry, GuardOfflineReviewInput input) =>
+                run(http, store, membershipId, scope => scope.DecideOfflineGuardReviewAsync(site, entry, input))).Produces<GuardReceipt>();
+        }
         write.MapPost("/books", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardBookInput input) =>
             run(http, store, membershipId, scope => scope.SaveGuardBookAsync(site, null, input))).Produces(204);
         write.MapPost("/books/{book:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, Guid book, GuardBookInput input) =>

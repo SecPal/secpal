@@ -17,5 +17,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = 'SecPalWork'
-include ':app', ':capacitor-android'
-project(':capacitor-android').projectDir = file('../../web/node_modules/@capacitor/android/capacitor')
+include ':app'

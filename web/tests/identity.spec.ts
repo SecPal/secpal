@@ -5302,6 +5302,30 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       JSON.parse(await provision(proofOptions, undefined, 200)),
     );
     await provision(proofVerify, assertion);
+    const offlineApproval = {
+      endpointId: endpoint,
+      fingerprint: endpointKeyHash,
+      actorMembershipId: operatorMember,
+      siteId: site,
+      seconds: 86400,
+    };
+    const offlineAuthority = `${personal}/work-endpoints/offline`;
+    const offlineOptions = JSON.parse(
+      await provision(`${offlineAuthority}/options`, offlineApproval, 200),
+    );
+    expect(sql("SELECT count(*) FROM secpal.work_offline_site_approval")).toBe(
+      "0",
+    );
+    const offlineProof = {
+      request: offlineApproval,
+      assertion: await fixtureAssertion(adminPage, offlineOptions),
+    };
+    await provision(`${offlineAuthority}/verify`, offlineProof);
+    expect(
+      sql(`SELECT tenant_id, site_id, endpoint_id, decided_by, method, seconds
+        FROM secpal.work_offline_site_approval WHERE endpoint_id = '${endpoint}'`),
+    ).toBe(`${tenant}|${site}|${endpoint}|${operatorMember}|fido2-uv|86400`);
+    await provision(`${offlineAuthority}/verify`, offlineProof, 403);
     expect(
       (
         await browserRequest(`${browserGuard}/retention`, {
@@ -5837,7 +5861,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   sql(`SET ROLE secpal_migration;
     INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
     WITH role AS (
-      INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES ('${tenant}', 'Synthetic logbook administrator', 549755813887)
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES ('${tenant}', 'Synthetic logbook administrator', 1099511627775)
       RETURNING id
     )
     INSERT INTO secpal.tenant_assignment
@@ -5868,6 +5892,9 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     sql(`SELECT encode(s.hash, 'hex') FROM secpal.identity_session s
     JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
     WHERE selected.membership_id = '${aMember}' ORDER BY s.expires_at DESC LIMIT 1`);
+  expect(
+    (await a.page.request.get(`${root(aWork)}/offline-review`)).status(),
+  ).toBe(404);
   await proveOperationsHardware(a.page);
   const siteRead = 262144;
   const ordinary =
@@ -6777,6 +6804,243 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { entryId: secret.entryId, version: secret.version },
     404,
   );
+  await proveOperationsHardware(a.page);
+  const seedWithheld = (title: string, author = staffMember) => {
+    const data = {
+      tenant,
+      site,
+      book: first,
+      entry: randomUUID(),
+      version: randomUUID(),
+      request: randomUUID(),
+      actor: sql(
+        `SELECT account_id FROM secpal.tenant_membership WHERE id = '${author}'`,
+      ),
+      author,
+      category: infoCategory.categoryId,
+      template: infoCategory.version,
+      form: infoCategory.form,
+      title,
+    };
+    const seed = run(
+      "python3",
+      ["-B", "../tests/guard-custody-fixture.py", "seed-offline-review"],
+      JSON.stringify(data),
+    );
+    expect(seed.status, seed.stderr).toBe(0);
+    sql(seed.stdout);
+    return data;
+  };
+  const heldOffline = seedWithheld("Synthetic late ordinary capture");
+  const owned = seedWithheld("Synthetic reviewer-authored capture", aMember);
+  const declined = seedWithheld("Synthetic withheld capture to decline");
+  const review = "offline-review";
+  expect(
+    (await staff.page.request.get(`${root(staffWork)}/${review}`)).status(),
+  ).toBe(404);
+  expect(
+    (
+      await a.page.request.get(
+        `${root(aWork, other)}/${review}/${heldOffline.entry}`,
+      )
+    ).status(),
+  ).toBe(404);
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+    404,
+  );
+  await post(
+    a.page,
+    aWork,
+    "proof",
+    { entryId: heldOffline.entry, version: heldOffline.version },
+    404,
+  );
+  const decision = (expectedVersion: string, outcome: string) => ({
+    requestId: requestId(),
+    expectedVersion,
+    outcome,
+    reason: "Synthetic evidence reviewed against the site record",
+  });
+  await post(
+    a.page,
+    aWork,
+    `${review}/${owned.entry}`,
+    decision(owned.version, "accepted"),
+    404,
+  );
+  const clarified = await post<Schema["GuardReceipt"]>(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    decision(heldOffline.version, "clarification"),
+  );
+  await post(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    decision(heldOffline.version, "accepted"),
+    409,
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+    404,
+  );
+  const accept = decision(clarified.version, "accepted");
+  const reviewReceipt = await post<Schema["GuardReceipt"]>(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    accept,
+  );
+  expect(
+    await post(a.page, aWork, `${review}/${heldOffline.entry}`, accept),
+  ).toEqual(reviewReceipt);
+  expect(reviewReceipt.state).toBe("accepted");
+  const originalProof = await post<Schema["GuardProof"]>(
+    a.page,
+    aWork,
+    "proof",
+    {
+      entryId: heldOffline.entry,
+      version: heldOffline.version,
+    },
+  );
+  expect(originalProof.format).toBe("secpal-guard-evidence-v3");
+  expect(originalProof.document).toMatchObject({
+    8: heldOffline.actor,
+    9: staffMember,
+    23: heldOffline.request,
+  });
+  const read = await post<Schema["GuardHistoryPage"]>(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+  );
+  expect(read.changes.map((item) => item.kind)).toEqual([
+    "recorded",
+    "offline-clarification",
+    "offline-accepted",
+  ]);
+  expect(read.changes.every((item) => !item.reason)).toBe(true);
+  await tenantPost(a.page.request, `${aWork}/roles`, {
+    name: "Synthetic ordinary proof export",
+    permissions: siteRead + 2 ** 36,
+  });
+  const proofRole = (
+    (await readOperations(a.page, `${aWork}/roles`)) as typeof roles
+  ).find((role) => role.name === "Synthetic ordinary proof export")!;
+  await tenantPost(a.page.request, `${aWork}/assignments`, {
+    membershipId: staffMember,
+    roleId: proofRole.id,
+    siteId: site,
+  });
+  expect(
+    (
+      await post<Schema["GuardProof"]>(staff.page, staffWork, "proof", {
+        entryId: heldOffline.entry,
+        version: heldOffline.version,
+      })
+    ).format,
+  ).toBe("secpal-guard-evidence-v3");
+  await post(
+    staff.page,
+    staffWork,
+    "proof",
+    {
+      entryId: heldOffline.entry,
+      version: reviewReceipt.version,
+    },
+    404,
+  );
+  const recoveredEndpoint = randomUUID();
+  sql(`SET ROLE secpal_migration;
+    WITH endpoint AS (
+      INSERT INTO secpal.work_endpoint (id, installation_id, public_key_hash, certificate_hash, application_signer,
+        application_version, boot_key, os_version, os_patch, vendor_patch, boot_patch, attestation_serials,
+        evidence_expires_at)
+      SELECT '${recoveredEndpoint}', installation_id, sha256(uuid_send('${recoveredEndpoint}')), sha256(uuid_send('${recoveredEndpoint}')),
+        sha256(uuid_send('${recoveredEndpoint}')), 1, sha256(uuid_send('${recoveredEndpoint}')), 170000, 202612, 20261201, 20261201,
+        ARRAY['1','2','3'], statement_timestamp() + interval '1 day'
+      FROM secpal.tenant_membership WHERE id = '${aMember}' RETURNING installation_id, id
+    ), live AS (
+      INSERT INTO secpal.work_endpoint_live (endpoint_id) SELECT id FROM endpoint RETURNING endpoint_id
+    )
+    INSERT INTO secpal.work_offline_site_approval (endpoint_id, installation_id, tenant_id, tenant_epoch, site_id, policy_id, method, seconds, decided_by)
+    SELECT e.id, e.installation_id, t.id, t.authority_epoch, '${site}', gen_random_uuid(), 'fido2-uv', 60, '${aMember}'
+    FROM endpoint e JOIN live l ON l.endpoint_id = e.id JOIN secpal.tenant t ON t.id = '${tenant}';`);
+  await post(
+    a.page,
+    aWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  sql(`SET ROLE secpal_migration;
+    UPDATE secpal.work_offline_site_approval SET seconds = 0 WHERE endpoint_id = '${recoveredEndpoint}';
+    UPDATE secpal.work_endpoint SET revoked_at = statement_timestamp(),
+      revoked_by = (SELECT account_id FROM secpal.tenant_membership WHERE id = '${aMember}')
+    WHERE id = '${recoveredEndpoint}';`);
+  await post(
+    staff.page,
+    staffWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  await tenantPost(
+    a.page.request,
+    `${root(aWork, other)}/offline-recovery`,
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  const recovery = await post<Schema["GuardOfflineRecoveryApproval"]>(
+    a.page,
+    aWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+  );
+  expect(
+    sql(
+      `SELECT reviewer FROM secpal.guard_offline_custody_approval WHERE id = '${recovery.approval}'`,
+    ),
+  ).toBe(aMember);
+  await a.page.goto(`/work/${aMember}`);
+  await a.page.getByRole("tab", { name: "Guard logbook", exact: true }).click();
+  await a.page.getByLabel("Site", { exact: true }).selectOption(site);
+  await a.page.getByRole("tab", { name: "Review offline entries" }).click();
+  await a.page.getByRole("button", { name: declined.title }).click();
+  await expect(a.page.getByText("Original synthetic capture")).toBeVisible();
+  const decisionControl = a.page.getByRole("combobox", {
+    name: "Decision",
+    exact: true,
+  });
+  await expect(decisionControl).toBeVisible();
+  await decisionControl.selectOption("declined");
+  await a.page
+    .getByRole("textbox", { name: "Reason for the decision", exact: true })
+    .fill("Duplicate of the confirmed site record");
+  await a.page.getByRole("button", { name: "Record decision" }).click();
+  await expect(a.page.getByText("Declined after review").first()).toBeVisible();
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: declined.entry },
+    404,
+  );
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '${declined.entry}'`,
+    ),
+  ).toBe("2");
   const { credentials } = await primary.device.connection.send(
     "WebAuthn.getCredentials",
     {

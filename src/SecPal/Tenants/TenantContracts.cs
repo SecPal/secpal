@@ -48,15 +48,16 @@ internal enum TenantPermission : long
     ExportGuardEvidence = 1L << 36,
     ManageGuardRetention = 1L << 37,
     ManageGuardRoutes = 1L << 38,
+    ReviewOfflineGuardEntry = 1L << 39,
     GuardLog = ReadGuardLog | CreateGuardEntry | CorrectOwnGuardEntry | CorrectOtherGuardEntry | CancelGuardEntry
         | FlagGuardEntry | ManageGuardMatters | CreateConfidentialGuardEntry | ReadConfidentialGuardEntry | ManageGuardBooks
-        | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes,
+        | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes | ReviewOfflineGuardEntry,
     SiteOperations = ReadSites | ManageSites | ManageSiteActivities,
     SiteScoped = SiteOperations | GuardLog,
     EstablishmentScoped = ReadOrganization | ManageOrganization | ReadPersonnel | ManagePersonnel
         | ReadEmployment | ManageEmployment | ReadQualifications | ManageQualifications | VerifyQualifications | SiteScoped,
     EmploymentDependent = EstablishmentScoped | ReadProfile,
-    Catalog = (1L << 39) - 1
+    Catalog = (1L << 40) - 1
 }
 
 internal sealed record TenantProfile(string LegalName, string LegalForm, string? TradingName, string Street,

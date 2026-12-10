@@ -127,6 +127,8 @@ guard_check_attachment_restore() (
   export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
   export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
   local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-guard-attachments "$guard_organization")
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.guard_evidence
+    WHERE tenant_id = '$guard_organization' AND document->>0 = 'secpal-guard-evidence-v3'") == 3 ]]
   "${verify[@]}" | grep -Fx 'Verified 2 protected guard attachment originals.'
   guard_reject dotnet "$synthetic_dir/SecPal.dll" --prune-guard-attachments "$guard_organization"
   path="$SECPAL_GUARD_ATTACHMENT_DIRECTORY/${guard_organization//-/}/${original_id//-/}.bin"

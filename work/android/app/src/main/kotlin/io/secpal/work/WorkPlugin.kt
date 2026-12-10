@@ -5,6 +5,8 @@ package io.secpal.work
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContract
@@ -25,11 +27,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
 
 internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
     ActivityResultContracts.CreateDocument("application/json")
+
+internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
+    val format = response.getString("format")
+    check(format in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2", "secpal-guard-evidence-v3"))
+    check(response.getJSONArray("document").getString(0) == format)
+    return response.toString().toByteArray(Charsets.UTF_8)
+}
 
 internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
     fun isCurrent(current: WorkAccess?, generation: Long) =
@@ -127,6 +137,13 @@ class WorkPlugin : Plugin() {
     private var flow: AuthorizationRequest? = null
     private val session = WorkSession()
     private var flowGeneration: Long = 0
+    private val offlineGeneration = AtomicLong()
+    private val offlineTransition = Any()
+    private val offlineTimer = Handler(Looper.getMainLooper())
+    @Volatile private var offlineSigningIn = false
+    @Volatile private var offlineSession: String? = null
+    private var offlineReader: OfflineFidoTransport? = null
+    private var offlineWork: OfflineWork? = null
 
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
@@ -135,6 +152,8 @@ class WorkPlugin : Plugin() {
         if (endpoint == null) JSONObject() else JSONObject()
             .put("id", endpoint.toString()).put("fingerprint", state.getString("fingerprint", null))
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
+            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
+            .put("offline", offlineStatus())
     }
 
     @PluginMethod
@@ -165,7 +184,7 @@ class WorkPlugin : Plugin() {
     fun signIn(call: PluginCall) {
         activity.runOnUiThread {
             try {
-                check(flow == null)
+                check(flow == null && !offlineSigningIn && offlineSession == null)
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
                 val transport = transport()
@@ -189,6 +208,109 @@ class WorkPlugin : Plugin() {
             }
         }
     }
+
+    @PluginMethod
+    fun prepareOffline(call: PluginCall) = execute(call) {
+        check(!offlineSigningIn)
+        offline().prepare { status ->
+            if (status.optString("sessionId").isEmpty()) offlineSession?.let { closeOfflineSession(it) }
+        }
+    }
+
+    @PluginMethod
+    fun signInOffline(call: PluginCall) {
+        activity.runOnUiThread {
+            if (flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
+                call.reject("End the current WORK session first", "offline_session")
+                return@runOnUiThread
+            }
+            offlineSigningIn = true
+            val generation = offlineGeneration.incrementAndGet()
+            executor.execute {
+                val attempt = runCatching { offline().begin() }.getOrNull()
+                activity.runOnUiThread {
+                    if (attempt == null || generation != offlineGeneration.get() || activity.isFinishing) {
+                        offlineSigningIn = false
+                        call.reject("Offline sign-in unavailable", "offline_authority")
+                        return@runOnUiThread
+                    }
+                    offlineReader = OfflineFidoTransport(activity, attempt.fido) { assertion ->
+                        offlineReader = null
+                        executor.execute {
+                            try {
+                                check(generation == offlineGeneration.get() && session.access == null && assertion != null)
+                                val status = offline().finish(attempt, assertion)
+                                val id = status.getString("sessionId")
+                                synchronized(offlineTransition) {
+                                    check(generation == offlineGeneration.get())
+                                    offlineSession = id
+                                    offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
+                                }
+                                call.resolve(JSObject.fromJSONObject(status))
+                            } catch (_: Exception) {
+                                offlineWork?.clear()
+                                offlineSession = null
+                                call.reject("Offline sign-in cancelled or rejected", "offline_authorization")
+                            } finally {
+                                offlineSigningIn = false
+                            }
+                        }
+                    }.also { it.start() }
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun offlineLogbook(call: PluginCall) = execute(call) {
+        val id = checkNotNull(call.getString("sessionId"))
+        check(id == offlineSession)
+        val result = offline().snapshot(id)
+        check(id == offlineSession)
+        result
+    }
+
+    @PluginMethod
+    fun recordOfflineGuardEntry(call: PluginCall) = execute(call) {
+        val id = checkNotNull(call.getString("sessionId"))
+        check(id == offlineSession)
+        offline().record(id, checkNotNull(call.getObject("record")))
+    }
+
+    @PluginMethod
+    fun signOutOffline(call: PluginCall) {
+        call.getString("sessionId")?.let { closeOfflineSession(it) }
+        call.resolve()
+    }
+
+    override fun handleOnStop() {
+        closeOfflineSession()
+        super.handleOnStop()
+    }
+
+    private fun closeOfflineSession(expected: String? = null) {
+        synchronized(offlineTransition) {
+            if (expected != null && offlineSession != expected) return
+            offlineGeneration.incrementAndGet()
+            offlineSession = null
+            offlineTimer.removeCallbacksAndMessages(null)
+        }
+        activity.runOnUiThread { offlineReader?.cancel() }
+        notifyListeners("offlineChanged", JSObject())
+        executor.execute {
+            offlineWork?.clear()
+        }
+    }
+
+    private fun offline() = offlineWork ?: OfflineWork(context, checkNotNull(savedEndpoint()), checkNotNull(endpointKey()?.entry()))
+        .also { offlineWork = it }
+
+    private fun offlineStatus(): JSONObject = runCatching {
+        offline().status().also { status ->
+            if (!status.has("sessionId")) offlineSession?.let { closeOfflineSession(it) }
+            if (status.optString("sessionId") != offlineSession) status.remove("sessionId")
+        }
+    }.getOrElse { JSONObject() }
 
     @ActivityCallback
     private fun authorizationResult(call: PluginCall?, result: ActivityResult) {
@@ -399,8 +521,7 @@ class WorkPlugin : Plugin() {
             check(exportIsCurrent(pending) && destination.scheme == "content")
             val response = readGuardExport(pending, if (pending.attachment == null) "proof" else "attachment")
             val bytes = if (pending.attachment == null) {
-                check(response.optString("format") in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2"))
-                response.toString().toByteArray(Charsets.UTF_8)
+                guardEvidenceBytes(response)
             } else {
                 check(response.optString("type") == pending.type)
                 Base64.decode(response.getString("bytes"), Base64.NO_WRAP)

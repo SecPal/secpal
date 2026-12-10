@@ -277,20 +277,27 @@ test("native WORK discards tenant and site state when the session changes", asyn
           {
             name: "WorkEndpoint",
             methods: [
-              "localStatus",
-              "signIn",
-              "signOut",
-              "status",
-              "selectTenant",
-              "sites",
-              "site",
-              "guard",
-              "openGuardView",
-              "closeGuardView",
-              "exportGuardAttachment",
-            ].map((name) => ({ name, rtype: "promise" })),
+              { name: "addListener", rtype: "callback" },
+              ...[
+                "localStatus",
+                "signIn",
+                "signOut",
+                "status",
+                "selectTenant",
+                "sites",
+                "site",
+                "guard",
+                "openGuardView",
+                "closeGuardView",
+                "exportGuardAttachment",
+                "removeListener",
+              ].map((name) => ({ name, rtype: "promise" })),
+            ],
           },
         ],
+        nativeCallback() {
+          return "work-offline-listener";
+        },
         async nativePromise(_plugin: string, method: string, input: unknown) {
           const workFixture = (
             window as unknown as {

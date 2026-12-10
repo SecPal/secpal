@@ -47,9 +47,11 @@ internal static class GuardAttachmentRecovery
             SELECT a.site_id, a.entry_id, a.event_id, m.original, a.wrapped_key, a.ciphertext_length, a.ciphertext_digest
             FROM secpal.guard_attachment a
             JOIN secpal.guard_evidence e ON (e.tenant_id, e.site_id, e.entry_id, e.id) = (a.tenant_id, a.site_id, a.entry_id, a.event_id)
-            CROSS JOIN LATERAL jsonb_array_elements(e.document->24) AS m(original)
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE WHEN e.document->>0 = $2 THEN e.document->24 ELSE '[]'::jsonb END
+            ) AS m(original)
             WHERE a.tenant_id = $1 AND m.original->>'id' = a.id::text
-            """, tenant);
+            """, tenant, GuardIntegrity.AttachmentFormat);
         await using var rows = await objects.ExecuteReaderAsync(CommandBehavior.SequentialAccess);
         var known = new HashSet<Guid>();
         long count = 0;

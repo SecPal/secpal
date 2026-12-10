@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import "@mantine/core/styles.css";
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import {
+  Capacitor,
+  registerPlugin,
+  type PluginListenerHandle,
+} from "@capacitor/core";
 import {
   Alert,
   Button,
@@ -31,9 +35,17 @@ import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
 import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
 import { theme } from "./theme";
+import {
+  OfflineLogbook,
+  offlineMessages,
+  type OfflineRecord,
+  type OfflineSnapshot,
+  type OfflineStatus,
+} from "./work-offline-logbook";
 
 const messages = {
   en: {
+    ...offlineMessages.en,
     workTitle: "SecPal WORK",
     workEnroll: "Enroll this device",
     workEnrolling:
@@ -59,6 +71,7 @@ const messages = {
     workAndroidOnly: "Open the Android WORK app to use this screen.",
   },
   de: {
+    ...offlineMessages.de,
     workTitle: "SecPal WORK",
     workEnroll: "Dieses Gerät registrieren",
     workEnrolling:
@@ -94,6 +107,8 @@ type Endpoint = { id: string; fingerprint: string };
 type LocalEndpoint = Partial<Endpoint> & {
   signedIn?: boolean;
   sessionId?: string;
+  noDefaultNetwork?: boolean;
+  offline?: OfflineStatus;
 };
 type Session = { sessionId: string };
 type GuardSite = { siteId: string; viewId: string };
@@ -103,6 +118,17 @@ const native = registerPlugin<{
   enroll(): Promise<Endpoint>;
   signIn(): Promise<void>;
   signOut(input: Session): Promise<void>;
+  prepareOffline(): Promise<OfflineStatus>;
+  signInOffline(): Promise<OfflineStatus>;
+  signOutOffline(input: Session): Promise<void>;
+  offlineLogbook(input: Session): Promise<OfflineSnapshot>;
+  recordOfflineGuardEntry(
+    input: Session & { record: OfflineRecord },
+  ): Promise<void>;
+  addListener(
+    event: "offlineChanged",
+    listener: () => void,
+  ): Promise<PluginListenerHandle>;
   status(input: Session): Promise<Endpoint & { tenants: Tenant[] }>;
   selectTenant(input: Session & { membershipId: string }): Promise<void>;
   openGuardView(input: GuardScope): Promise<void>;
@@ -147,8 +173,10 @@ function MobileWork() {
   const { t } = useTranslation();
   const query = useQueryClient();
   const [retired, setRetired] = useState<string>();
+  const [retiredOffline, setRetiredOffline] = useState<string>();
   const local = useQuery({
     queryKey: ["endpoint"],
+    networkMode: "always",
     queryFn: async ({ signal }) => {
       const current = await native.localStatus();
       signal.throwIfAborted();
@@ -166,15 +194,62 @@ function MobileWork() {
     }
   };
   const action = useMutation({
+    networkMode: "always",
     mutationFn: async (run: () => Promise<unknown>) => run(),
     onSettled: refresh,
   });
+  const enrolled = !!local.data?.id;
+  useEffect(() => {
+    if (!enrolled || !Capacitor.isNativePlatform()) return;
+    let active = true;
+    let refreshing = false;
+    const update = () => {
+      if (active) void query.invalidateQueries({ queryKey: ["endpoint"] });
+    };
+    const prepare = () => {
+      if (!navigator.onLine || refreshing || document.hidden) return;
+      refreshing = true;
+      void native
+        .prepareOffline()
+        .catch(() => undefined)
+        .finally(() => {
+          refreshing = false;
+          update();
+        });
+    };
+    const onVisible = () => {
+      if (!document.hidden) update();
+    };
+    const listener = native.addListener("offlineChanged", () => {
+      void query.cancelQueries({ queryKey: ["endpoint"] });
+      query.setQueryData<LocalEndpoint>(["endpoint"], (current) =>
+        current ? { ...current, offline: undefined } : current,
+      );
+      update();
+    });
+    window.addEventListener("online", prepare);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(prepare, 60_000);
+    prepare();
+    return () => {
+      active = false;
+      window.removeEventListener("online", prepare);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+      void listener.then((handle) => handle.remove()).catch(() => undefined);
+    };
+  }, [enrolled, query]);
 
   if (!Capacitor.isNativePlatform())
     return <Alert>{t("workAndroidOnly")}</Alert>;
 
   const sessionId = local.data?.signedIn ? local.data.sessionId : undefined;
   const session = sessionId && sessionId !== retired ? sessionId : undefined;
+  const activeOffline = local.data?.offline?.sessionId;
+  const offlineSession =
+    activeOffline && activeOffline !== retiredOffline
+      ? activeOffline
+      : undefined;
   const error = action.error ?? local.error;
   return (
     <Stack>
@@ -208,6 +283,27 @@ function MobileWork() {
               action.mutate(() => native.signOut({ sessionId: session }));
             }}
           />
+        ) : offlineSession ? (
+          <OfflineLogbook
+            key={offlineSession}
+            sessionId={offlineSession}
+            read={() => native.offlineLogbook({ sessionId: offlineSession })}
+            record={(record) =>
+              native.recordOfflineGuardEntry({
+                sessionId: offlineSession,
+                record,
+              })
+            }
+            signOut={() => {
+              setRetiredOffline(offlineSession);
+              query.removeQueries({
+                queryKey: ["offline-logbook", offlineSession],
+              });
+              action.mutate(() =>
+                native.signOutOffline({ sessionId: offlineSession }),
+              );
+            }}
+          />
         ) : (
           <>
             {retired && <Text>{t("workSignInAgain")}</Text>}
@@ -217,6 +313,19 @@ function MobileWork() {
             >
               {t("signIn")}
             </Button>
+            {local.data.offline?.ready ? (
+              <Button
+                variant="light"
+                disabled={action.isPending}
+                onClick={() => action.mutate(native.signInOffline)}
+              >
+                {t("offlineSignIn")}
+              </Button>
+            ) : (
+              (local.data.noDefaultNetwork || !navigator.onLine) && (
+                <Text>{t("offlineNoAuthority")}</Text>
+              )
+            )}
           </>
         ))}
     </Stack>
