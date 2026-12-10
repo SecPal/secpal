@@ -55,7 +55,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
-    private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false)
+    private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false, bool includePendingBadge = false)
     {
         await using var command = connection.Command("""
             SELECT m.id, m.account_id, u.display_name,
@@ -65,7 +65,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND m.tenant_epoch = t.authority_epoch
                 AND (u.state = 'active' OR ($3 AND u.state = 'pending'))))
             ORDER BY u.display_name, m.id
-            """, tenant, activeOnly, activeOnly && await CanPrepareBadgeMembershipAsync());
+            """, tenant, activeOnly, includePendingBadge && await CanPrepareBadgeMembershipAsync());
         return await TenantStore.ReadAsync(command, row => new TenantMembership(row.GetGuid(0), row.GetGuid(1),
             row.GetString(2), row.GetString(3)), cancellationToken);
     }
@@ -217,7 +217,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         var assignments = rows.Where(row => row.Grant.SiteId is null || MayReviewSiteAssignment(row.Grant, row.Mask))
             .Select(row => row.Grant).ToArray();
         var historicalSites = assignments.Where(grant => grant.SiteId.HasValue).Select(grant => grant.SiteId!.Value).ToHashSet();
-        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), roles,
+        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true, includePendingBadge: true), roles,
             assignments, await EstablishmentsAsync(null), sites.Where(site => site.Active || historicalSites.Contains(site.Id)).ToArray()));
     }
 
