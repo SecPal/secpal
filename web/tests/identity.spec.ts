@@ -5302,6 +5302,30 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       JSON.parse(await provision(proofOptions, undefined, 200)),
     );
     await provision(proofVerify, assertion);
+    const offlineApproval = {
+      endpointId: endpoint,
+      fingerprint: endpointKeyHash,
+      actorMembershipId: operatorMember,
+      siteId: site,
+      seconds: 86400,
+    };
+    const offlineAuthority = `${personal}/work-endpoints/offline`;
+    const offlineOptions = JSON.parse(
+      await provision(`${offlineAuthority}/options`, offlineApproval, 200),
+    );
+    expect(sql("SELECT count(*) FROM secpal.work_offline_site_approval")).toBe(
+      "0",
+    );
+    const offlineProof = {
+      request: offlineApproval,
+      assertion: await fixtureAssertion(adminPage, offlineOptions),
+    };
+    await provision(`${offlineAuthority}/verify`, offlineProof);
+    expect(
+      sql(`SELECT tenant_id, site_id, endpoint_id, decided_by, method, seconds
+        FROM secpal.work_offline_site_approval WHERE endpoint_id = '${endpoint}'`),
+    ).toBe(`${tenant}|${site}|${endpoint}|${operatorMember}|fido2-uv|86400`);
+    await provision(`${offlineAuthority}/verify`, offlineProof, 403);
     expect(
       (
         await browserRequest(`${browserGuard}/retention`, {
