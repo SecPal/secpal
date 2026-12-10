@@ -23,5 +23,5 @@ if [[ "${2:-}" == --inventory ]]; then
     printf '%s\n' "$revision" > "$inventory/keyattestation-source.txt"
     tasks=(--init-script "${3:?Supply the dependency inventory init script}" secpalVulnerabilityInventory)
 fi
-"$root/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
+"$root/verifier/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
   --no-daemon --console=plain "${tasks[@]}"
