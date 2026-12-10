@@ -148,18 +148,8 @@ internal class OfflineWork(
     }
 
     fun finishNfc(grant: Grant, identifier: ByteArray): JSONObject {
-        check(identifier.size == 7 && session == null && loadGrant()?.id == grant.id)
-        val credential = eligible(grant, now()).single { entry ->
-            val selector = entry.optJSONObject("staticNfc") ?: return@single false
-            val salt = bytes(selector, "salt")
-            val expected = bytes(selector, "match")
-            check(salt.size == 32 && expected.size == 32)
-            val selected = Mac.getInstance("HmacSHA256").run {
-                init(SecretKeySpec(salt, "HmacSHA256"))
-                doFinal(identifier)
-            }
-            MessageDigest.isEqual(selected, expected)
-        }
+        check(session == null && loadGrant()?.id == grant.id)
+        val credential = matchStaticNfc(eligible(grant, now()), identifier)
         check(credential.getString("id") == grant.id.toString())
         return startSession(grant, credential, null, null)
     }
@@ -367,11 +357,26 @@ internal class OfflineWork(
 
     private fun now() = checkNotNull(WorkBootTime.read(context))
 
-    private companion object {
-        val OCCURRED_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSxxx")
-        fun b64(value: ByteArray) = Base64.getEncoder().encodeToString(value)
-        fun bytes(json: JSONObject, field: String) = Base64.getDecoder().decode(json.getString(field))
-        fun objects(json: JSONObject, field: String): List<JSONObject> =
+    companion object {
+        internal fun matchStaticNfc(eligible: List<JSONObject>, identifier: ByteArray): JSONObject {
+            require(identifier.size == 7)
+            return eligible.single { entry ->
+                val selector = entry.optJSONObject("staticNfc") ?: return@single false
+                val salt = bytes(selector, "salt")
+                val expected = bytes(selector, "match")
+                check(salt.size == 32 && expected.size == 32)
+                val selected = Mac.getInstance("HmacSHA256").run {
+                    init(SecretKeySpec(salt, "HmacSHA256"))
+                    doFinal(identifier)
+                }
+                MessageDigest.isEqual(selected, expected)
+            }
+        }
+
+        private val OCCURRED_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSxxx")
+        private fun b64(value: ByteArray) = Base64.getEncoder().encodeToString(value)
+        private fun bytes(json: JSONObject, field: String) = Base64.getDecoder().decode(json.getString(field))
+        private fun objects(json: JSONObject, field: String): List<JSONObject> =
             json.getJSONArray(field).let { array -> (0 until array.length()).map(array::getJSONObject) }
     }
 }

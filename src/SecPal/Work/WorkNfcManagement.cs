@@ -57,6 +57,7 @@ namespace SecPal.Work
                     ? tenants.WorkAsync(session, membership, TenantPermission.ManageMemberships, false,
                         work => work.NfcSettingsOptionsAsync(), http.RequestAborted)
                     : Task.FromResult(Results.Unauthorized())).ExcludeFromDescription();
+            group.MapGet("/available", () => Results.NoContent()).ExcludeFromDescription();
             group.MapGet("/{membership:guid}/{endpoint:guid}", (HttpContext http, Guid membership, Guid endpoint, TenantStore tenants) =>
                 ReadManagedSession(http) is { } session
                     ? tenants.WorkAsync(session, membership, TenantPermission.ManageMemberships, false,
@@ -123,7 +124,7 @@ namespace SecPal.Tenants
                             $4, $6, $7, statement_timestamp() + interval '2 minutes'
                         FROM secpal.work_nfc_active_policy($5, $1) p
                         JOIN secpal.tenant_membership m ON (m.tenant_id, m.tenant_epoch) = (p.tenant_id, p.tenant_epoch)
-                        JOIN secpal.live_user_identity u ON u.account_id = m.account_id AND u.state = 'active'
+                        JOIN secpal.live_user_identity u ON u.account_id = m.account_id AND u.state IN ('active', 'pending')
                         JOIN secpal.employee_membership employee ON (employee.tenant_id, employee.membership_id) = (m.tenant_id, m.id)
                             AND employee.unlinked_at IS NULL
                         WHERE p.tenant_id = secpal.tenant_context() AND p.site_id = $2 AND m.id = $3 AND m.state = 'active'
@@ -203,7 +204,7 @@ namespace SecPal.Tenants
                 FROM secpal.tenant_membership m JOIN secpal.live_user_identity u ON u.account_id = m.account_id
                 LEFT JOIN secpal.employee_membership e ON (e.tenant_id, e.membership_id) = (m.tenant_id, m.id) AND e.unlinked_at IS NULL
                 LEFT JOIN secpal.work_nfc_credential c ON (c.tenant_id, c.membership_id) = (m.tenant_id, m.id) AND c.revoked_at IS NULL
-                WHERE m.tenant_id = $1 AND (c.id IS NOT NULL OR (m.state = 'active' AND u.state = 'active' AND e.id IS NOT NULL))
+                WHERE m.tenant_id = $1 AND (c.id IS NOT NULL OR (m.state = 'active' AND u.state IN ('active', 'pending') AND e.id IS NOT NULL))
                 ORDER BY u.display_name, m.id
                 """, tenant);
             var employees = await TenantStore.ReadAsync(query, row => new WorkNfcEmployee(row.GetGuid(0), row.GetString(1),

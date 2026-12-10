@@ -141,9 +141,40 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.selected_tenant(native_session, native_process, origin))
         OR secpal.active_tenant_session(native_session, native_process, origin) IS NOT NULL
     THEN RAISE EXCEPTION 'The native session lost its site/process boundary or acquired USER authority'; END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', replace(endpoint::text, '-', ''), true);
+    PERFORM set_config('secpal.tenant', company::text, true);
+    PERFORM set_config('secpal.session', encode(native_session, 'hex'), true);
+    PERFORM set_config('secpal.process', replace(native_process::text, '-', ''), true);
+    PERFORM set_config('secpal.origin', origin, true);
+    IF secpal.tenant_context() IS DISTINCT FROM company THEN
+        RAISE EXCEPTION 'The authorized badge session could not activate its tenant context';
+    END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', replace(gen_random_uuid()::text, '-', ''), true);
+    IF secpal.tenant_context() IS NOT NULL THEN
+        RAISE EXCEPTION 'The tenant context survived an endpoint change';
+    END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', '', true);
+    PERFORM set_config('secpal.tenant', '', true);
+    PERFORM set_config('secpal.session', '', true);
+    PERFORM set_config('secpal.process', '', true);
+    PERFORM set_config('secpal.origin', '', true);
     IF secpal.work_nfc_start_session(origin, endpoint, company, badge, member, guard, badge_grant.credential_authority,
         badge_grant.policy_authority, badge_grant.authority_revision, native_process, native_session, native_code)
     THEN RAISE EXCEPTION 'The same OAuth code established a second native session'; END IF;
+
+    -- Personal enrollment remains pending. Badge authority does not depend on
+    -- issuance of a FIDO2 credential, and cannot activate personal access.
+    UPDATE secpal.user_identity SET state = 'pending', generation = gen_random_uuid() WHERE account_id = guard;
+    UPDATE secpal.identity_account SET activated_at = NULL WHERE id = guard;
+    DELETE FROM secpal.identity_credential WHERE id = credential;
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p WHERE p.credential_id = badge)
+        OR EXISTS (SELECT FROM secpal.work_offline_people(origin, key_digest))
+        OR EXISTS (SELECT FROM secpal.live_user_session WHERE account_id = guard)
+    THEN RAISE EXCEPTION 'Badge-only authority depended on or activated personal sign-in'; END IF;
+    UPDATE secpal.user_identity SET state = 'active', generation = gen_random_uuid() WHERE account_id = guard;
+    UPDATE secpal.identity_account SET activated_at = statement_timestamp() WHERE id = guard;
+    INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
+    VALUES (credential, guard, credential, 0, 'user');
 
     UPDATE secpal.work_nfc_credential SET suspended_at = statement_timestamp(), authority = gen_random_uuid()
     WHERE (tenant_id, id) = (company, badge);

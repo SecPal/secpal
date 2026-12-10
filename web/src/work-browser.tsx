@@ -85,6 +85,19 @@ export function WorkBrowserApproval() {
   const installation = bootstrap || lost;
   const offline = mode === "offline";
   const nfc = mode === "nfc";
+  const badgeSupport = useQuery({
+    queryKey: ["work-static-nfc-support"],
+    queryFn: async () => {
+      try {
+        return (
+          (await identityRequest("tenants/work-endpoints/nfc/available"))
+            .status === 204
+        );
+      } catch {
+        return false;
+      }
+    },
+  });
   const [endpointId, setEndpoint] = useState("");
   const [membershipId, setMembership] = useState("");
   const [actorMembershipId, setActor] = useState("");
@@ -157,7 +170,9 @@ export function WorkBrowserApproval() {
           { value: "first", label: t("workFirst") },
           { value: "routine", label: t("workRoutine") },
           { value: "offline", label: t("workOfflineApproval") },
-          { value: "nfc", label: t("workNfcMode") },
+          ...(badgeSupport.data
+            ? [{ value: "nfc", label: t("workNfcMode") }]
+            : []),
           { value: "lost", label: t("workLost") },
         ]}
         onChange={(event) => {
