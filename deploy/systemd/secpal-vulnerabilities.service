@@ -15,4 +15,4 @@ EnvironmentFile=-%h/.config/secpal/vulnerabilities.env
 ExecStart=/usr/local/libexec/secpal-vulnerabilities/scan-vulnerabilities ${STATE_DIRECTORY} deployed systemd-secpal-app systemd-secpal-db
 TimeoutStartSec=30min
 Restart=on-failure
-RestartSec=15min
+RestartSec=1h
