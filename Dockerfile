@@ -20,14 +20,17 @@ COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o /out
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 AS runtime
-# Ubuntu USN-9730-1. Retire this layer when the pinned Microsoft base carries the fix.
-RUN glibc=2.43-2ubuntu2.8 \
+# Retire these Ubuntu security pins as the pinned Microsoft base carries the fixes.
+RUN glibc=2.43-2ubuntu2.8 shadow=1:4.17.4-2ubuntu3.1 \
+    && set -- 'libzstd1=1.5.7+dfsg-3ubuntu0.1' "login.defs=$shadow" "passwd=$shadow" \
+        'perl-base=5.40.1-7ubuntu0.5' 'tar=1.35+dfsg-4ubuntu0.5' \
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends --no-remove --only-upgrade \
         "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
+    && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
     && apt-get install -y --no-install-recommends libjpeg-turbo-progs util-linux \
-    && for package in libc6 libc-bin libc-gconv-modules-extra; do \
-        test "$(dpkg-query -W -f='${Version}' "$package")" = "$glibc" || exit 1; \
+    && for pin in "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" "$@"; do \
+        test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
     && rm -rf /var/lib/apt/lists/*
 
