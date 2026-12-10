@@ -101,9 +101,11 @@ BEGIN
         EXECUTE format('ALTER TABLE secpal.%I FORCE ROW LEVEL SECURITY', relation);
         EXECUTE format('REVOKE ALL ON secpal.%I FROM PUBLIC, secpal_runtime, secpal_backup', relation);
         EXECUTE format('CREATE POLICY nfc_migration ON secpal.%I TO secpal_migration USING (true)', relation);
+        -- pg_dump needs a lock for the schema even when unlogged data is
+        -- excluded. Leave transient rows inaccessible under forced RLS.
+        EXECUTE format('GRANT SELECT ON secpal.%I TO secpal_backup', relation);
         IF relation NOT IN ('work_nfc_enrollment', 'work_nfc_session') THEN
             EXECUTE format('CREATE POLICY nfc_backup ON secpal.%I FOR SELECT TO secpal_backup USING (true)', relation);
-            EXECUTE format('GRANT SELECT ON secpal.%I TO secpal_backup', relation);
         END IF;
         IF relation <> 'work_nfc_session' THEN
             EXECUTE format('CREATE POLICY nfc_tenant ON secpal.%I TO secpal_runtime USING
