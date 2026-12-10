@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test("offline guard can submit and hand over without transferring a draft", async ({
   context,
@@ -61,6 +61,53 @@ test("offline guard can submit and hand over without transferring a draft", asyn
       return {};
     },
   );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const signIn = page.getByRole("button", { name: "Sign in offline" });
+  const event = page.getByRole("textbox", { name: "Event", exact: true });
+  await signIn.click();
+  await expect(page.getByText("Synthetic approved site")).toBeVisible();
+  await event.fill("Submitted ordinary entry");
+  await page.getByRole("button", { name: "Save on this device" }).click();
+  await expect(
+    page.getByText("Saved on this device. Waiting for server confirmation."),
+  ).toBeVisible();
+  await event.fill("Private unsubmitted draft");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await signIn.click();
+  await expect(event).toHaveValue("");
+  await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
+  await expect(
+    page.getByText("Your entries awaiting confirmation"),
+  ).toHaveCount(0);
+  expect(submitted).toBe("Submitted ordinary entry");
+});
+
+test("WORK shows unavailable offline authority when Android reports no default network", async ({
+  page,
+}) => {
+  await page.exposeFunction("offlineFixture", (method: string) => {
+    if (method === "localStatus")
+      return {
+        id: "qualified",
+        noDefaultNetwork: true,
+        offline: { ready: false },
+      };
+    return {};
+  });
+  await openWorkPage(page);
+  expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+  await expect(
+    page.getByText(
+      "Offline work is unavailable. Connect to refresh this device’s approval.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Sign in offline" }),
+  ).toHaveCount(0);
+});
+
+async function openWorkPage(page: Page) {
   await page.addInitScript(() => {
     const bridge = {
       PluginHeaders: [
@@ -104,23 +151,4 @@ test("offline guard can submit and hand over without transferring a draft", asyn
     });
   });
   await page.goto("https://work-offline.test/");
-  await context.setOffline(true);
-  const signIn = page.getByRole("button", { name: "Sign in offline" });
-  const event = page.getByRole("textbox", { name: "Event", exact: true });
-  await signIn.click();
-  await expect(page.getByText("Synthetic approved site")).toBeVisible();
-  await event.fill("Submitted ordinary entry");
-  await page.getByRole("button", { name: "Save on this device" }).click();
-  await expect(
-    page.getByText("Saved on this device. Waiting for server confirmation."),
-  ).toBeVisible();
-  await event.fill("Private unsubmitted draft");
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await signIn.click();
-  await expect(event).toHaveValue("");
-  await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
-  await expect(
-    page.getByText("Your entries awaiting confirmation"),
-  ).toHaveCount(0);
-  expect(submitted).toBe("Submitted ordinary entry");
-});
+}

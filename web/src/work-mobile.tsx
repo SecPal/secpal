@@ -107,6 +107,7 @@ type Endpoint = { id: string; fingerprint: string };
 type LocalEndpoint = Partial<Endpoint> & {
   signedIn?: boolean;
   sessionId?: string;
+  noDefaultNetwork?: boolean;
   offline?: OfflineStatus;
 };
 type Session = { sessionId: string };
@@ -321,7 +322,9 @@ function MobileWork() {
                 {t("offlineSignIn")}
               </Button>
             ) : (
-              !navigator.onLine && <Text>{t("offlineNoAuthority")}</Text>
+              (local.data.noDefaultNetwork || !navigator.onLine) && (
+                <Text>{t("offlineNoAuthority")}</Text>
+              )
             )}
           </>
         ))}

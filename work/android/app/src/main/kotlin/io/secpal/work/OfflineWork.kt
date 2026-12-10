@@ -4,6 +4,7 @@
 package io.secpal.work
 
 import android.content.Context
+import android.net.ConnectivityManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -16,13 +17,19 @@ import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
 
+internal fun Context.hasNoDefaultNetwork(): Boolean =
+    getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
+
 internal class OfflineWork(
     private val context: Context,
     private val endpoint: UUID,
     private val key: KeyStore.PrivateKeyEntry,
+    private val noDefaultNetwork: () -> Boolean = context::hasNoDefaultNetwork,
+    private val sendRequest: (String, String, JSONObject?) -> JSONObject = WorkTransport(key).let { transport ->
+        { path, method, body -> transport.request(path, method, body) }
+    },
 ) {
     private val store = OfflineWorkStore(context, endpoint)
-    private val transport = WorkTransport(key)
     private var session: PersonalSession? = null
     private var lastSubmission: UUID? = null
 
@@ -48,12 +55,29 @@ internal class OfflineWork(
         val proofTime: OfflineCaptureWindow,
     )
 
-    // Called with no personal session. A successful response replaces older
-    // authority even if there are no eligible users left in the new snapshot.
-    fun refresh(): JSONObject {
+    fun prepare(onStatus: (JSONObject) -> Unit): JSONObject {
+        val result = if (noDefaultNetwork()) {
+            status()
+        } else {
+            try {
+                refresh()
+            } catch (_: IOException) {
+                status()
+            }
+        }
+        onStatus(result)
+        // The sender is the endpoint. Each record carries the original proof,
+        // independent of the person currently using the phone.
+        reconcile()
+        return result
+    }
+
+    // A successful response replaces older authority even if there are no
+    // eligible users left in the new snapshot.
+    private fun refresh(): JSONObject {
         val started = now()
         try {
-            val response = transport.request("${WorkTransport.API}/offline/grant")
+            val response = sendRequest("${WorkTransport.API}/offline/grant", "GET", null)
             val received = now()
             checkResponse(response)
             val grant = Grant(response, started, received)
@@ -214,19 +238,21 @@ internal class OfflineWork(
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
 
-    fun reconcile() {
+    private fun reconcile() {
+        if (noDefaultNetwork()) return
         val requests = store.pendingRequests().sorted()
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
         val start = after.coerceAtLeast(0)
         val batch = (requests.drop(start) + requests.take(start)).take(20)
         for (request in batch) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
+            if (noDefaultNetwork()) break
             lastSubmission = request
             try {
                 // A withheld response can be lost. Once the transfer starts
                 // the server is the authority for ordinary journal visibility.
                 store.hidePending(request)
-                val receipt = transport.request("${WorkTransport.API}/offline/submit", "POST",
+                val receipt = sendRequest("${WorkTransport.API}/offline/submit", "POST",
                     item.getJSONObject("submission").put("reviewReceipt", true))
                 UUID.fromString(receipt.getString("entryId"))
                 UUID.fromString(receipt.getString("version"))

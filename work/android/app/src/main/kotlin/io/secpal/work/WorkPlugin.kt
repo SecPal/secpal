@@ -152,6 +152,7 @@ class WorkPlugin : Plugin() {
         if (endpoint == null) JSONObject() else JSONObject()
             .put("id", endpoint.toString()).put("fingerprint", state.getString("fingerprint", null))
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
+            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
             .put("offline", offlineStatus())
     }
 
@@ -211,18 +212,9 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!offlineSigningIn)
-        val work = offline()
-        val status = try {
-            work.refresh()
-        } catch (_: java.io.IOException) {
-            work.status()
+        offline().prepare { status ->
+            if (status.optString("sessionId").isEmpty()) offlineSession?.let { closeOfflineSession(it) }
         }
-        val stillActive = status.optString("sessionId").takeIf { it.isNotEmpty() }
-        if (stillActive == null) offlineSession?.let { closeOfflineSession(it) }
-        // The sender is the endpoint. The original personal proof travels
-        // with each record, independent of anyone currently using the phone.
-        work.reconcile()
-        status
     }
 
     @PluginMethod
