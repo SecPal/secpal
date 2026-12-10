@@ -6,6 +6,8 @@ name: Vulnerability monitoring
 on:
   schedule:
     - cron: '43 12 * * *'
+  repository_dispatch:
+    types: [secpal-vulnerability-fallback]
   workflow_dispatch:
     inputs:
       published_revision:
@@ -28,7 +30,14 @@ permissions:
 
 jobs:
   assess:
-    if: github.repository == 'SecPal/secpal' && (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: >-
+      github.repository == 'SecPal/secpal' &&
+      (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'repository_dispatch' ||
+       (github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.event.action == 'secpal-vulnerability-fallback' &&
+        github.event.repository.id == 1484729628 &&
+        github.actor_id == '365214297' && github.event.sender.id == 365214297))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -48,7 +57,7 @@ jobs:
       - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISHED_REVISION: ${{ inputs.published_revision }}
+          PUBLISHED_REVISION: ${{ github.event_name == 'workflow_dispatch' && inputs.published_revision || '' }}
         run: |
           mkdir -p "$DOCKER_CONFIG"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -159,6 +168,14 @@ jobs:
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
           scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle "${bases[@]}"
+      - name: Record the authenticated fallback trigger
+        if: github.event_name == 'repository_dispatch'
+        run: |
+          jq --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" \
+            --argjson actor "$GITHUB_ACTOR_ID" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            {event: $event, event_type: .action, repository_id: .repository.id,
+             actor_id: $actor, sender_id: .sender.id, ref: $ref, sha: $sha, run_id: $run, run_attempt: $attempt}
+          ' "$GITHUB_EVENT_PATH" > "$REPORT/trigger.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -171,7 +188,11 @@ jobs:
           retention-days: 14
 
   submit-gradle:
-    if: github.repository == 'SecPal/secpal' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    # The successful assessment has checked the fallback sender before this job can write.
+    if: >-
+      needs.assess.result == 'success' &&
+      github.repository == 'SecPal/secpal' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'repository_dispatch')
     needs: assess
     runs-on: ubuntu-24.04
     timeout-minutes: 5
