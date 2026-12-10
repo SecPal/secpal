@@ -19,7 +19,11 @@ import { useTranslation } from "react-i18next";
 import type { components } from "./api.schema";
 
 type Guard = components["schemas"];
-export type OfflineStatus = { ready?: boolean; sessionId?: string };
+export type OfflineStatus = {
+  ready?: boolean;
+  nfcReady?: boolean;
+  sessionId?: string;
+};
 export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;

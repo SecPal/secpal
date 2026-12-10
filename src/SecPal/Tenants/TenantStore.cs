@@ -74,12 +74,18 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
     }
 
     internal async Task<IResult> WorkAsync(ManagedSession session, Guid intendedMembership, TenantPermission? permission,
-        bool requireHardware, Func<TenantWork, Task<IResult>> operation, CancellationToken cancellationToken, Guid? endpoint = null)
+        bool requireHardware, Func<TenantWork, Task<IResult>> operation, CancellationToken cancellationToken, Guid? endpoint = null,
+        Guid? staticNfcSite = null)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
         await LockAsync(connection, "selection", session.Hash, cancellationToken);
+        if (staticNfcSite.HasValue && endpoint is { } nativeEndpoint)
+        {
+            await using var native = connection.Command("SELECT set_config('secpal.static_nfc_endpoint', $1, true)", nativeEndpoint.ToString("N"));
+            await native.ExecuteNonQueryAsync(cancellationToken);
+        }
         var tenant = await ResolveAsync(connection, session, intendedMembership, cancellationToken);
         if (tenant is null)
         {
@@ -94,7 +100,18 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
             return Denied("membership");
         }
 
-        if (endpoint is Guid workEndpoint)
+        if (endpoint is Guid nfcEndpoint && staticNfcSite is Guid allowedSite)
+        {
+            await using var scope = connection.Command("""
+                SELECT EXISTS (SELECT FROM secpal.work_nfc_scope($1, $2, $3, $4)
+                    WHERE (account_id, tenant_id, membership_id, site_id) = ($5, $6, $7, $8))
+                """, settings.Origin, nfcEndpoint, session.Hash, process.Id, session.AccountId, tenant.Value, intendedMembership, allowedSite);
+            if (await scope.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return Results.Unauthorized();
+            }
+        }
+        else if (endpoint is Guid workEndpoint)
         {
             if (!await WorkEndpointStore.IsActiveAsync(connection, session, workEndpoint, process.Id, settings.Origin, cancellationToken))
             {
@@ -108,8 +125,9 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
             }
         }
 
-        var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken);
+        var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken, staticNfcSite.HasValue);
         authority.WorkEndpoint = endpoint;
+        authority.StaticNfcSite = staticNfcSite;
         if (permission is { } required && (authority.Permissions & (long)required) == 0)
         {
             return Denied("permission");
@@ -158,7 +176,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
     }
 
     private static async Task<TenantWork> ReadAuthorityAsync(NpgsqlConnection connection, ManagedSession session, Guid tenant,
-        Guid membership, CancellationToken cancellationToken)
+        Guid membership, CancellationToken cancellationToken, bool staticNfc = false)
     {
         DateTime now;
         DateOnly today;
@@ -187,7 +205,10 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
                 AND (a.site_id IS NULL OR EXISTS (SELECT 1 FROM secpal.customer_site s
                     WHERE (s.tenant_id, s.id) = (a.tenant_id, a.site_id) AND s.deactivated_at IS NULL))
             """, tenant, membership, session.AccountId, now, today);
-        var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt64(0), row.GetDateTime(1),
+        const TenantPermission guardAdministration = TenantPermission.ManageGuardBooks | TenantPermission.ManageGuardTemplates
+            | TenantPermission.ManageGuardRoutes | TenantPermission.ManageGuardRetention | TenantPermission.ReviewOfflineGuardEntry;
+        var permissionMask = staticNfc ? ~(long)guardAdministration : -1L;
+        var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt64(0) & permissionMask, row.GetDateTime(1),
             row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
             row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5), row.IsDBNull(6) ? null : row.GetGuid(6)), cancellationToken);
         return new TenantWork(connection, tenant, membership, session.AccountId, now, today, hardware, grants, cancellationToken);

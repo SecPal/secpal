@@ -8,4 +8,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <string name="offline_pin_length">Gib die PIN deines Sicherheitsschlüssels ein.</string>
     <string name="offline_key_title">Sicherheitsschlüssel verbinden</string>
     <string name="offline_key_connect">Halte den Schlüssel an den NFC-Leser oder stecke ihn in USB-C und berühre ihn bei Aufforderung.</string>
+    <string name="work_badge_title">NFC-Ausweis vorhalten</string>
+    <string name="work_badge_tap">Halte deinen Ausweis an den NFC-Leser dieses Geräts.</string>
 </resources>

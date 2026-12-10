@@ -16,6 +16,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 internal fun Context.hasNoDefaultNetwork(): Boolean =
     getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
@@ -48,9 +50,10 @@ internal class OfflineWork(
     internal class Attempt(val grant: Grant, val fido: OfflineFidoProof)
     private class PersonalSession(
         val id: String,
-        val attempt: Attempt,
+        val grant: Grant,
         val credential: JSONObject,
-        val assertion: OfflineFidoAssertion,
+        val assertion: OfflineFidoAssertion?,
+        val nonce: ByteArray?,
         val window: OfflineGrantWindow,
         val proofTime: OfflineCaptureWindow,
     )
@@ -108,7 +111,9 @@ internal class OfflineWork(
             clear()
         }
         val grant = loadGrant()
-        return JSONObject().put("ready", grant?.let { it.window.at(now()) != null && it.credentials.length() > 0 } == true)
+        val eligible = grant?.let { eligible(it, now()) }.orEmpty()
+        return JSONObject().put("ready", eligible.any { it.optJSONObject("staticNfc") == null })
+            .put("nfcReady", eligible.any { it.optJSONObject("staticNfc") != null })
     }
 
     fun begin(): Attempt {
@@ -116,8 +121,8 @@ internal class OfflineWork(
         val grant = checkNotNull(loadGrant())
         val started = now()
         check(grant.window.at(started) != null)
-        val eligibleHandles = objects(grant.response, "credentials")
-            .filter { grant.deadline(it.getLong("expiresAt")).at(started) != null }
+        val eligibleHandles = eligible(grant, started)
+            .filter { it.optJSONObject("staticNfc") == null }
             .map { bytes(it, "userHandle") }
         check(eligibleHandles.isNotEmpty())
         val proof = OfflineFidoProof(WorkTransport.ORIGIN, grant.response.getString("rpId"), grant.id, eligibleHandles)
@@ -127,14 +132,46 @@ internal class OfflineWork(
     fun finish(attempt: Attempt, assertion: OfflineFidoAssertion): JSONObject {
         check(session == null && loadGrant()?.id == attempt.grant.id)
         val credential = (0 until attempt.grant.credentials.length()).map(attempt.grant.credentials::getJSONObject).single {
-            bytes(it, "credential").contentEquals(assertion.credentialId)
+            it.optJSONObject("staticNfc") == null && bytes(it, "credential").contentEquals(assertion.credentialId)
         }
         check(credential.getString("id") == attempt.grant.id.toString())
         val key = OfflineFidoCredential(bytes(credential, "credential"), bytes(credential, "publicKey"), bytes(credential, "userHandle"))
         check(attempt.fido.verifies(key, assertion))
-        val window = attempt.grant.deadline(credential.getLong("expiresAt"))
+        return startSession(attempt.grant, credential, assertion, attempt.fido.nonce)
+    }
+
+    fun beginNfc(): Grant {
+        clear()
+        val grant = checkNotNull(loadGrant())
+        check(eligible(grant, now()).any { it.optJSONObject("staticNfc") != null })
+        return grant
+    }
+
+    fun finishNfc(grant: Grant, identifier: ByteArray): JSONObject {
+        check(identifier.size == 7 && session == null && loadGrant()?.id == grant.id)
+        val credential = eligible(grant, now()).single { entry ->
+            val selector = entry.optJSONObject("staticNfc") ?: return@single false
+            val salt = bytes(selector, "salt")
+            val expected = bytes(selector, "match")
+            check(salt.size == 32 && expected.size == 32)
+            val selected = Mac.getInstance("HmacSHA256").run {
+                init(SecretKeySpec(salt, "HmacSHA256"))
+                doFinal(identifier)
+            }
+            MessageDigest.isEqual(selected, expected)
+        }
+        check(credential.getString("id") == grant.id.toString())
+        return startSession(grant, credential, null, null)
+    }
+
+    private fun eligible(grant: Grant, time: WorkBootTime): List<JSONObject> =
+        if (grant.window.at(time) == null) emptyList() else objects(grant.response, "credentials")
+            .filter { grant.deadline(it.getLong("expiresAt")).at(time) != null }
+
+    private fun startSession(grant: Grant, credential: JSONObject, proof: OfflineFidoAssertion?, nonce: ByteArray?): JSONObject {
+        val window = grant.deadline(credential.getLong("expiresAt"))
         val time = checkNotNull(window.at(now()))
-        session = PersonalSession(UUID.randomUUID().toString(), attempt, credential, assertion, window, time)
+        session = PersonalSession(UUID.randomUUID().toString(), grant, credential, proof, nonce, window, time)
         return status()
     }
 
@@ -144,20 +181,25 @@ internal class OfflineWork(
 
     fun snapshot(id: String): JSONObject {
         val current = active(id)
-        val snapshot = current.attempt.grant.response.getJSONObject("logbook")
+        val snapshot = current.grant.response.getJSONObject("logbook")
         val read = current.credential.getBoolean("canRead")
         val write = current.credential.getBoolean("canWrite")
         val entries = if (read) JSONArray(snapshot.getJSONArray("entries").toString()) else JSONArray()
         val pending = JSONArray()
-        val site = current.attempt.grant.response.getString("site")
-        val policy = current.attempt.grant.response.getString("policy")
-        val members = (0 until current.attempt.grant.credentials.length())
-            .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
+        val site = current.grant.response.getString("site")
+        val policy = current.grant.response.getString("policy")
+        val roster = objects(current.grant.response, "credentials")
+        val members = roster.map { it.getString("membership") }.toSet()
+        val nfcRevisions = eligible(current.grant, now()).mapNotNull { it.optJSONObject("staticNfc")?.getString("revision") }.toSet()
         for (request in store.pendingRequests()) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             val member = item.getString("membership")
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
+            val nfcRevision = item.optString("nfcRevision").takeUnless { it.isEmpty() }
+            if (storedState == "pending" && nfcRevision != null && nfcRevision !in nfcRevisions) {
+                store.hidePending(request)
+            }
             val state = if (storedState == "pending" && !store.canShowPending(request)) "held" else storedState
             if (member == current.credential.getString("membership")) {
                 pending.put(JSONObject().put("requestId", request.toString()).put("state", state))
@@ -169,8 +211,8 @@ internal class OfflineWork(
                     .put("pending", true))
             }
         }
-        return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
-            .put("timeZone", current.attempt.grant.response.getString("timeZone"))
+        return JSONObject().put("siteName", current.grant.response.getString("siteName"))
+            .put("timeZone", current.grant.response.getString("timeZone"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries)
@@ -180,7 +222,7 @@ internal class OfflineWork(
     fun record(id: String, request: JSONObject): JSONObject {
         val current = active(id)
         val credential = current.credential
-        val grant = current.attempt.grant
+        val grant = current.grant
         check(credential.getBoolean("canWrite"))
         val snapshot = grant.response.getJSONObject("logbook")
         val book = request.getString("bookId")
@@ -202,19 +244,24 @@ internal class OfflineWork(
             .put("occurredAt", OCCURRED_FORMAT.format(occurs)).put("capturedAt", OCCURRED_FORMAT.format(captured))
             .put("content", JSONObject().put("title", title).put("notes", notes).put("answers", JSONObject()))
             .put("confidential", false).put("openMatter", false)
-        val proof = current.assertion
-        val payload = JSONObject().put("grant", grant.id.toString())
+        val payloadDocument = JSONObject().put("grant", grant.id.toString())
             .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
             .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
             .put("policy", grant.response.getString("policy"))
             .put("membership", credential.getString("membership"))
-            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
+            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes(credential, "credential"))))
             .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
             .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
-            .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
-            .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
-            .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
-            .toString().toByteArray(Charsets.UTF_8)
+            .put("record", record)
+        val proof = current.assertion
+        if (proof == null) {
+            payloadDocument.put("method", "static-nfc")
+        } else {
+            payloadDocument.put("nonce", b64(checkNotNull(current.nonce))).put("clientDataJson", b64(proof.clientDataJson))
+                .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
+                .put("userHandle", b64(checkNotNull(proof.userHandle)))
+        }
+        val payload = payloadDocument.toString().toByteArray(Charsets.UTF_8)
         try {
             val signature = Signature.getInstance("SHA256withECDSA").run {
                 initSign(key.privateKey)
@@ -226,6 +273,7 @@ internal class OfflineWork(
             val stored = JSONObject().put("site", grant.response.getString("site"))
                 .put("policy", grant.response.getString("policy"))
                 .put("membership", credential.getString("membership")).put("submission", submission).put("visibleRecord", record)
+                .put("nfcRevision", credential.optJSONObject("staticNfc")?.getString("revision"))
                 .toString().toByteArray(Charsets.UTF_8)
             try {
                 store.append(requestId, stored)

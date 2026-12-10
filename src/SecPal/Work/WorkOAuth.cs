@@ -29,6 +29,7 @@ internal static class WorkOAuth
     private const string TokenPath = "/work/oauth/token";
     private const string EndpointClaim = "secpal_work_endpoint";
     private const string SessionClaim = "secpal_work_session";
+    private const string NfcClaim = "secpal_work_nfc";
     private const string CodeClaim = "secpal_work_code_id";
     private const string Subject = Claims.Subject;
     private const string ServerScheme = OpenIddictServerAspNetCoreDefaults.AuthenticationScheme;
@@ -133,12 +134,27 @@ internal static class WorkOAuth
                     || ReadSession(principal) is not { } session
                     || !Guid.TryParse(principal.GetClaim(EndpointClaim), out var id)
                     || await endpoints.FindAsync(certificate.GetCertHash(HashAlgorithmName.SHA256), token) is not { } endpoint
-                    || endpoint.Id != id || !await endpoints.IsActiveAsync(session, endpoint.Id, token))
+                    || endpoint.Id != id)
                 {
                     return Results.Unauthorized();
                 }
 
-                http.Features.Set(new AndroidWorkSession(session, endpoint));
+                WorkNfcScope? nfc = null;
+                if (principal.GetClaim(NfcClaim) == WorkNfcIdentifier.Method)
+                {
+                    var badges = http.RequestServices.GetRequiredService<WorkNfc>();
+                    if (await badges.ScopeAsync(session, endpoint.Id, token) is not { } allowed)
+                    {
+                        return Results.Unauthorized();
+                    }
+                    nfc = allowed;
+                }
+                else if (!await endpoints.IsActiveAsync(session, endpoint.Id, token))
+                {
+                    return Results.Unauthorized();
+                }
+
+                http.Features.Set(new AndroidWorkSession(session, endpoint, nfc));
                 return await next(invocation);
             }
             catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -154,12 +170,17 @@ internal static class WorkOAuth
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
             return Results.Ok(new AndroidEndpointStatus(current.Endpoint.Id, current.Endpoint.Evidence.PublicKeyHash,
-                await endpoints.ListAsync(current.Session, current.Endpoint.Id, token)));
+                current.Nfc is { } nfc ? [new WorkTenant(nfc.Membership, nfc.LegalName, "approved")]
+                    : await endpoints.ListAsync(current.Session, current.Endpoint.Id, token)));
         }).Produces<AndroidEndpointStatus>().ExcludeFromDescription();
         api.MapPost("/tenants/{membership:guid}/select", async (HttpContext http, TenantStore tenants,
             WorkEndpointStore endpoints, Guid membership, CancellationToken token) =>
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
+            if (current.Nfc is { } nfc)
+            {
+                return nfc.Membership == membership ? Results.NoContent() : TenantStore.Denied("work_endpoint");
+            }
             return (await endpoints.ListAsync(current.Session, current.Endpoint.Id, token))
                 .Any(tenant => tenant.MembershipId == membership && tenant.Approval == "approved")
                 && await tenants.SelectAsync(current.Session, membership, token)
@@ -167,33 +188,61 @@ internal static class WorkOAuth
         }).ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites", (HttpContext http, TenantStore tenants, Guid membership, int? offset) =>
             offset is < 0 or > 10000 ? Task.FromResult(Results.BadRequest()) : RunWorkAsync(http, tenants, membership,
-                work => work.SitesAsync("", null, null, "active", offset ?? 0))).Produces<SiteDirectory>().ExcludeFromDescription();
+                work => work.SitesAsync("", null, null, "active", offset ?? 0), siteList: true)).Produces<SiteDirectory>().ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites/{site:guid}", (HttpContext http, TenantStore tenants, Guid membership, Guid site) =>
             RunWorkAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
         var guard = api.MapGroup("/tenants/{membershipId:guid}");
         TenantEndpoints.MapGuardLog(guard, guard, RunWorkAsync, describe: false);
-        api.MapPost("/logout", async (HttpContext http, SessionStore sessions, CancellationToken token) =>
+        api.MapPost("/logout", async (HttpContext http, SessionStore sessions, WorkNfc badges, CancellationToken token) =>
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
-            await sessions.RevokeAsync(current.Session.Hash, token);
+            if (current.Nfc is null)
+            {
+                await sessions.RevokeAsync(current.Session.Hash, token);
+            }
+            else
+            {
+                await badges.EndAsync(current.Session, current.Endpoint.Id, token);
+            }
             return Results.NoContent();
         }).ExcludeFromDescription();
     }
 
-    private static Task<IResult> RunWorkAsync(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> read)
+    private static Task<IResult> RunWorkAsync(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> read) =>
+        RunWorkAsync(http, tenants, membership, read, siteList: false);
+
+    private static Task<IResult> RunWorkAsync(HttpContext http, TenantStore tenants, Guid membership,
+        Func<TenantWork, Task<IResult>> read, bool siteList)
     {
         var current = http.Features.Get<AndroidWorkSession>()!;
-        return tenants.WorkAsync(current.Session, membership, null, false, read, http.RequestAborted, current.Endpoint.Id);
+        if (current.Nfc is { } nfc && (membership != nfc.Membership || !siteList
+            && (!Guid.TryParse(http.Request.RouteValues["site"]?.ToString(), out var site) || site != nfc.Site)))
+        {
+            return Task.FromResult(TenantStore.Denied("work_endpoint"));
+        }
+        return tenants.WorkAsync(current.Session, membership, null, false, read, http.RequestAborted, current.Endpoint.Id, current.Nfc?.Site);
     }
 
     private static async Task<IResult> AuthorizeAsync(HttpContext http, WorkEndpointStore endpoints, SessionStore sessions,
-        CancellationToken token)
+        WorkNfc badges, CancellationToken token)
     {
         var request = http.GetOpenIddictServerRequest()!;
         if (!Guid.TryParseExact((string?)request["endpoint"], "D", out var endpointId)
             || await endpoints.FindAsync(endpointId, token) is null)
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (request.HasParameter("nfc"))
+        {
+            var receipt = (string?)request["nfc"];
+            if (badges.ReadAuthorization(receipt) is not { } proof || proof.Endpoint != endpointId
+                || proof.CodeChallenge != request.CodeChallenge || proof.State != request.State)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+            var scoped = new ManagedSession(proof.Account, SHA256.HashData(proof.Code.ToByteArray(bigEndian: true)));
+            return Results.SignIn(CreatePrincipal(scoped, endpointId, accessToken: false, proof.Code, receipt), authenticationScheme: ServerScheme);
         }
 
         if (await WorkSignIn.TakeAsync(http, sessions, token) is not { } session
@@ -205,7 +254,7 @@ internal static class WorkOAuth
         return Results.SignIn(CreatePrincipal(session, endpointId, accessToken: false), authenticationScheme: ServerScheme);
     }
 
-    private static async Task<IResult> ExchangeAsync(HttpContext http, WorkEndpointStore endpoints, CancellationToken token)
+    private static async Task<IResult> ExchangeAsync(HttpContext http, WorkEndpointStore endpoints, WorkNfc badges, CancellationToken token)
     {
         var request = http.GetOpenIddictServerRequest()!;
         var auth = await http.AuthenticateAsync(ServerScheme);
@@ -214,28 +263,51 @@ internal static class WorkOAuth
             || ReadSession(principal) is not { } source || !Guid.TryParse(principal.GetClaim(EndpointClaim), out var endpointId)
             || http.Connection.ClientCertificate is not { } certificate
             || await endpoints.FindAsync(certificate.GetCertHash(HashAlgorithmName.SHA256), token) is not { } endpoint
-            || endpoint.Id != endpointId || await endpoints.RedeemAsync(code, source, endpointId, token) is not { } session)
+            || endpoint.Id != endpointId)
         {
-            return Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
-            {
-                [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InvalidGrant,
-            }), authenticationSchemes: [ServerScheme]);
+            return InvalidGrant();
         }
 
-        return Results.SignIn(CreatePrincipal(session, endpointId, accessToken: true), authenticationScheme: ServerScheme);
+        var receipt = principal.GetClaim(NfcClaim);
+        ManagedSession? session;
+        if (receipt is not null)
+        {
+            if (badges.ReadAuthorization(receipt) is not { } proof || proof.Endpoint != endpointId
+                || proof.Account != source.AccountId || proof.Code != code)
+            {
+                return InvalidGrant();
+            }
+            session = await badges.RedeemAsync(proof, token);
+        }
+        else
+        {
+            session = await endpoints.RedeemAsync(code, source, endpointId, token);
+        }
+        return session is null ? InvalidGrant()
+            : Results.SignIn(CreatePrincipal(session, endpointId, accessToken: true,
+                nfc: receipt is null ? null : WorkNfcIdentifier.Method), authenticationScheme: ServerScheme);
     }
 
-    private static ClaimsPrincipal CreatePrincipal(ManagedSession session, Guid endpoint, bool accessToken)
+    private static IResult InvalidGrant() => Results.Forbid(new AuthenticationProperties(new Dictionary<string, string?>
+    {
+        [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InvalidGrant,
+    }), authenticationSchemes: [ServerScheme]);
+
+    private static ClaimsPrincipal CreatePrincipal(ManagedSession session, Guid endpoint, bool accessToken, Guid? code = null, string? nfc = null)
     {
         var identity = new ClaimsIdentity([new Claim(Subject, session.AccountId.ToString()),
             new Claim(EndpointClaim, endpoint.ToString()), new Claim(SessionClaim, Convert.ToHexString(session.Hash))], ServerScheme);
+        if (nfc is not null)
+        {
+            identity.AddClaim(new Claim(NfcClaim, nfc));
+        }
         if (accessToken)
         {
             identity.SetDestinations(_ => [Destinations.AccessToken]);
         }
         else
         {
-            identity.AddClaim(new Claim(CodeClaim, Guid.NewGuid().ToString()));
+            identity.AddClaim(new Claim(CodeClaim, (code ?? Guid.NewGuid()).ToString()));
         }
         return new ClaimsPrincipal(identity).SetScopes(Scope).SetResources(Audience);
     }
@@ -244,6 +316,6 @@ internal static class WorkOAuth
         Guid.TryParse(principal.GetClaim(Subject), out var account) && principal.GetClaim(SessionClaim) is { Length: 64 } hash
         && hash.All(Uri.IsHexDigit) ? new ManagedSession(account, Convert.FromHexString(hash)) : null;
 
-    private sealed record AndroidWorkSession(ManagedSession Session, WorkEndpoint Endpoint);
+    private sealed record AndroidWorkSession(ManagedSession Session, WorkEndpoint Endpoint, WorkNfcScope? Nfc);
 }
 #endif

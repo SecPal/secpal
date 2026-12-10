@@ -388,7 +388,8 @@ internal sealed partial class TenantWork
     {
         var position = history.LongLength + 1;
         var format = offline is not null ? GuardIntegrity.OfflineFormat : files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat;
-        var source = offline is not null ? "android-work-offline" : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
+        var source = offline is not null ? "android-work-offline" : StaticNfcSite.HasValue ? "android-work-static-nfc"
+            : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
         object?[] fields =
         [
             format,

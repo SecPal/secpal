@@ -11,7 +11,7 @@ DECLARE
     company uuid;
     epoch uuid;
     guard uuid := gen_random_uuid();
-    identity_epoch uuid;
+    guard_epoch uuid;
     member uuid;
     no_employment uuid := gen_random_uuid();
     other_epoch uuid;
@@ -24,6 +24,12 @@ DECLARE
     category uuid := gen_random_uuid();
     template uuid := gen_random_uuid();
     endpoint uuid;
+    badge uuid;
+    badge_lookup bytea := sha256('synthetic badge lookup'::bytea);
+    badge_grant record;
+    native_process uuid := gen_random_uuid();
+    native_session bytea := sha256('synthetic native session'::bytea);
+    native_code bytea := sha256('synthetic native code'::bytea);
     policy uuid := gen_random_uuid();
     admission uuid := gen_random_uuid();
     zone text := 'Europe/Berlin';
@@ -48,7 +54,7 @@ BEGIN
     INSERT INTO secpal.identity_account (id, kind, activated_at)
     VALUES (guard, 'user', statement_timestamp()), (no_employment, 'user', statement_timestamp());
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
-    VALUES (guard, installation, 'Synthetic guard', 'active') RETURNING authority_epoch INTO identity_epoch;
+    VALUES (guard, installation, 'Synthetic guard', 'active') RETURNING authority_epoch INTO guard_epoch;
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
     VALUES (no_employment, installation, 'Synthetic unlinked user', 'active') RETURNING authority_epoch INTO other_epoch;
     INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
@@ -99,6 +105,70 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.work_offline_people('https://other.invalid', key_digest))
         OR EXISTS (SELECT FROM secpal.work_offline_people(origin, other_credential))
     THEN RAISE EXCEPTION 'Employment, credential, scope or known expiry was not enforced'; END IF;
+
+    INSERT INTO secpal.work_nfc_policy
+        (endpoint_id, installation_id, tenant_id, tenant_epoch, site_id, enabled, decided_by)
+    VALUES (endpoint, installation, company, epoch, site, false, member);
+    INSERT INTO secpal.work_nfc_credential
+        (tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by)
+    SELECT company, member, guard_epoch, epoch, link.id, badge_lookup, 'synthetic encrypted badge', member
+    FROM secpal.employee_membership link WHERE link.membership_id = member
+    RETURNING id INTO badge;
+
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Static NFC was available before explicit employer authorization'; END IF;
+    UPDATE secpal.work_nfc_policy SET enabled = true WHERE endpoint_id = endpoint;
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Static NFC bypassed the personal endpoint approval'; END IF;
+    INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+    VALUES (installation, company, member, endpoint, 'approved', guard);
+
+    SELECT * INTO STRICT badge_grant FROM secpal.work_nfc_people(origin, endpoint, statement_timestamp(),
+        statement_timestamp() + interval '15 minutes');
+    IF badge_grant.account_id <> guard OR badge_grant.credential_id <> badge OR badge_grant.permissions <> 50593792
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p
+            WHERE p.credential_id = badge AND p.membership_id = member AND p.permissions = badge_grant.permissions)
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_people(origin, key_digest) p WHERE p.credential_id = credential)
+        OR EXISTS (SELECT FROM secpal.work_offline_nfc_people('https://other.invalid', key_digest))
+    THEN RAISE EXCEPTION 'Static NFC changed ordinary permissions, mixed credentials or origin isolation'; END IF;
+
+    IF NOT secpal.work_nfc_start_session(origin, endpoint, company, badge, member, guard, badge_grant.credential_authority,
+        badge_grant.policy_authority, badge_grant.authority_revision, native_process, native_session, native_code)
+    THEN RAISE EXCEPTION 'The authorized static badge did not establish a native session'; END IF;
+    IF NOT EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process) s
+            WHERE (s.account_id, s.tenant_id, s.membership_id, s.site_id) = (guard, company, member, site))
+        OR EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, gen_random_uuid()))
+        OR EXISTS (SELECT FROM secpal.selected_tenant(native_session, native_process, origin))
+        OR secpal.active_tenant_session(native_session, native_process, origin) IS NOT NULL
+    THEN RAISE EXCEPTION 'The native session lost its site/process boundary or acquired USER authority'; END IF;
+    IF secpal.work_nfc_start_session(origin, endpoint, company, badge, member, guard, badge_grant.credential_authority,
+        badge_grant.policy_authority, badge_grant.authority_revision, native_process, native_session, native_code)
+    THEN RAISE EXCEPTION 'The same OAuth code established a second native session'; END IF;
+
+    UPDATE secpal.work_nfc_credential SET suspended_at = statement_timestamp(), authority = gen_random_uuid()
+    WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process))
+        OR EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Suspension left static NFC authority active'; END IF;
+    BEGIN
+        INSERT INTO secpal.work_nfc_credential
+            (tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by)
+        SELECT tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by
+        FROM secpal.work_nfc_credential WHERE (tenant_id, id) = (company, badge);
+        RAISE EXCEPTION 'A suspended badge allowed a duplicate assignment';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    UPDATE secpal.work_nfc_credential SET suspended_at = NULL, authority = gen_random_uuid()
+    WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process))
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p
+            WHERE p.credential_authority <> badge_grant.credential_authority)
+    THEN RAISE EXCEPTION 'Resuming a badge restored earlier authority'; END IF;
+    UPDATE secpal.work_nfc_credential SET revoked_at = statement_timestamp(), authority = gen_random_uuid(),
+        protected_identifier = NULL, lookup = NULL WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+        OR secpal.work_offline_nfc_author(origin, company, member, badge) IS DISTINCT FROM guard
+    THEN RAISE EXCEPTION 'Revocation lost original authorship or left admission active'; END IF;
 
     PERFORM set_config('secpal.offline_origin', origin, true);
     PERFORM set_config('secpal.offline_certificate', encode(key_digest, 'hex'), true);
