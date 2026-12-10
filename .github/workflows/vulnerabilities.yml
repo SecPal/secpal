@@ -79,7 +79,6 @@ jobs:
         with:
           packages: ''
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        if: github.event_name != 'workflow_dispatch'
         with:
           cache-disabled: true
           dependency-graph: generate
@@ -88,35 +87,39 @@ jobs:
       - name: Resolve Android and verifier dependencies without building
         run: |
           npm --prefix web ci --ignore-scripts --no-audit --no-fund
-          sdkmanager 'platforms;android-36'
-          inventory_log="$RUNNER_TEMP/gradle-inventory.log"
+          sdkmanager 'platforms;android-37.0'
           init="$PWD/scripts/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
-            local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$1"
+            local project="$1" attempt inventory_log snapshot
+            local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$project"
             local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
-            local snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
+            snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
             shift 2
             for attempt in 1 2; do
-              if [[ -f "$snapshot" ]]; then unlink "$snapshot"; fi
+              rm -f "$snapshot"
+              inventory_log="$RUNNER_TEMP/gradle-$project-attempt-$attempt.log"
               if "$@" > "$inventory_log" 2>&1; then
-                break
+                return 0
               fi
+              mkdir -p "$REPORT/inputs/gradle/diagnostics"
+              cp "$inventory_log" "$REPORT/inputs/gradle/diagnostics/"
               if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
-                printf '::error title=Gradle dependency inventory::%s\n' "$(tail -c 2300 "$inventory_log" | base64 -w0)"
-                exit 1
+                printf '::error title=Gradle dependency inventory::%s resolution failed on attempt %s. See %s in the assessment artifact.\n' \
+                  "$project" "$attempt" "${inventory_log##*/}"
+                return 1
               fi
-              echo 'The Android dependency lookup failed. Retrying once.'
+              printf 'The %s dependency lookup failed. Retrying once.\n' "$project"
               sleep 30
             done
           }
-          resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --init-script "$init" secpalVulnerabilityInventory
+          resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --console=plain --info --no-scan \
+            --init-script "$init" secpalVulnerabilityInventory
           resolve verifier runtimeClasspath work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
       - name: Scan resolved Gradle graphs
         run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
       - name: Verify the Android and verifier dependency snapshots
-        if: github.event_name != 'workflow_dispatch'
         run: |
           revision="$(git rev-parse HEAD)"
           save_snapshot() {
