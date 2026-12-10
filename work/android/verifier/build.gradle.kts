@@ -13,7 +13,7 @@ repositories {
 
 dependencies {
     implementation("com.android.keyattestation:keyattestation:0.4")
-    implementation("com.google.code.gson:gson:2.14.0")
+    implementation("com.google.code.gson:gson:2.15.0")
     testImplementation(kotlin("test-junit"))
     constraints {
         implementation("org.bouncycastle:bcpkix-jdk18on") {
