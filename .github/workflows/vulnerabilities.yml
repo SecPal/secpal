@@ -5,7 +5,7 @@ name: Vulnerability monitoring
 
 on:
   schedule:
-    - cron: '23 3 * * *'
+    - cron: '43 12 * * *'
   workflow_dispatch:
     inputs:
       published_revision:
