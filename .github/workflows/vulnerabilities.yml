@@ -148,21 +148,43 @@ jobs:
           }
           save_snapshot app work/android/settings.gradle '^pkg:/?maven/net\.openid/appauth@'
           save_snapshot verifier work/android/verifier/settings.gradle.kts '^pkg:/?maven/co\.nstant\.in/cbor@'
-      - name: Load the last complete scheduled assessment
+      - name: Load the newest complete automatic assessment
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/vulnerabilities.yml/runs?branch=main&event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')"
-          if [[ -n "$previous" ]]; then
-            available="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous/artifacts?name=vulnerability-assessment" --jq 'any(.artifacts[]; .expired == false)')"
-            if [[ "$available" == true ]]; then
-              gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name vulnerability-assessment --dir "$RUNNER_TEMP/previous-assessment"
-              test -s "$RUNNER_TEMP/previous-assessment/complete.json"
-              printf 'VULNERABILITY_BASELINE=%s/previous-assessment/complete.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-            else
-              echo '::notice::Previous assessment evidence expired. Current actionable matches will be reviewed again.'
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/vulnerabilities.yml/runs?branch=main&status=success&per_page=5"
+          candidates="$RUNNER_TEMP/automatic-assessments.tsv"
+          {
+            gh api "$workflow&event=schedule"
+            gh api "$workflow&event=repository_dispatch&actor=secpal-product-development%5Bbot%5D"
+          } | jq -sr --argjson repo "$GITHUB_REPOSITORY_ID" --argjson current "$GITHUB_RUN_ID" '
+            map(.workflow_runs[]) | map(select(
+              .id != $current and .conclusion == "success" and .head_branch == "main" and
+              .repository.id == $repo and .head_repository.id == $repo and
+              (.event == "schedule" or (.event == "repository_dispatch" and .actor.id == 365214297))
+            )) | sort_by(.created_at, .id) | reverse[] | [.id, .event, .head_sha, .run_attempt] | @tsv
+          ' > "$candidates"
+          while IFS=$'\t' read -r previous event revision attempt; do
+            available="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous/artifacts?name=vulnerability-assessment" --jq 'any(.artifacts[]; .name == "vulnerability-assessment" and .expired == false)')"
+            if [[ "$available" != true ]]; then
+              echo '::notice::Previous automatic assessment artifact is unavailable. Checking earlier runs.'
+              continue
             fi
-          fi
+            directory="$RUNNER_TEMP/previous-assessment"
+            gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name vulnerability-assessment --dir "$directory"
+            test -s "$directory/complete.json"
+            jq -e --arg sha "$revision" '.revision == $sha and (.findings | type) == "array"' "$directory/complete.json" >/dev/null
+            if [[ "$event" == repository_dispatch ]]; then
+              jq -e --arg sha "$revision" --argjson repo "$GITHUB_REPOSITORY_ID" --argjson run "$previous" --argjson attempt "$attempt" '
+                .event == "repository_dispatch" and .event_type == "secpal-vulnerability-fallback" and
+                .repository_id == $repo and .actor_id == 365214297 and .sender_id == 365214297 and
+                .ref == "refs/heads/main" and .sha == $sha and .run_id == $run and .run_attempt == $attempt
+              ' "$directory/trigger.json" >/dev/null
+            fi
+            printf 'VULNERABILITY_BASELINE=%s/complete.json\n' "$directory" >> "$GITHUB_ENV"
+            break
+          done < "$candidates"
       - name: Record complete assessment
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
