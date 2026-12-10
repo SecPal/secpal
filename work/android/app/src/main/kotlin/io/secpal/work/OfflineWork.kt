@@ -90,8 +90,14 @@ internal class OfflineWork(
     fun begin(): Attempt {
         clear()
         val grant = checkNotNull(loadGrant())
-        check(grant.window.at(now()) != null && grant.credentials.length() > 0)
-        return Attempt(grant, OfflineFidoProof(WorkTransport.ORIGIN, grant.response.getString("rpId"), grant.id))
+        val started = now()
+        check(grant.window.at(started) != null)
+        val eligibleHandles = objects(grant.response, "credentials")
+            .filter { grant.deadline(it.getLong("expiresAt")).at(started) != null }
+            .map { bytes(it, "userHandle") }
+        check(eligibleHandles.isNotEmpty())
+        val proof = OfflineFidoProof(WorkTransport.ORIGIN, grant.response.getString("rpId"), grant.id, eligibleHandles)
+        return Attempt(grant, proof)
     }
 
     fun finish(attempt: Attempt, assertion: OfflineFidoAssertion): JSONObject {

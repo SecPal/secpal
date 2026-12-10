@@ -32,6 +32,7 @@ internal class OfflineFidoProof(
     origin: String,
     val rpId: String,
     grant: UUID,
+    private val eligibleUserHandles: List<ByteArray>,
 ) {
     val nonce = ByteArray(32).also(SecureRandom()::nextBytes)
     val challenge = sha256("SecPal WORK offline assertion v1\n$grant\n".toByteArray(Charsets.UTF_8) + nonce)
@@ -41,6 +42,11 @@ internal class OfflineFidoProof(
         .put("crossOrigin", false)
         .put("challenge", Base64.getUrlEncoder().withoutPadding().encodeToString(challenge))
         .toString().toByteArray(Charsets.UTF_8)
+
+    fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? =
+        returnedUserHandles.indices.singleOrNull { index ->
+            eligibleUserHandles.any { it.contentEquals(returnedUserHandles[index]) }
+        }
 
     fun verifies(credential: OfflineFidoCredential, assertion: OfflineFidoAssertion): Boolean {
         val data = assertion.authenticatorData

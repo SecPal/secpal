@@ -8,18 +8,36 @@ import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineFidoProofTest {
     @Test
+    fun discoverableAssertionsRequireExactlyOneEligibleHandle() {
+        val employee = byteArrayOf(1)
+        val secondEmployee = byteArrayOf(2)
+        val installationAdmin = byteArrayOf(3)
+        val unrelatedAccount = byteArrayOf(4)
+        val proof = OfflineFidoProof(
+            "https://work.example.test", "work.example.test", UUID.randomUUID(), listOf(employee, secondEmployee),
+        )
+
+        assertEquals(1, proof.eligibleAssertionIndex(listOf(installationAdmin, employee.copyOf(), unrelatedAccount)))
+        assertNull(proof.eligibleAssertionIndex(listOf(installationAdmin, unrelatedAccount)))
+        assertNull(proof.eligibleAssertionIndex(listOf(employee, installationAdmin, secondEmployee)))
+        assertNull(proof.eligibleAssertionIndex(listOf(employee, employee.copyOf())))
+    }
+
+    @Test
     fun freshProofRequiresMatchingCredentialRpAndBothAuthenticatorFlags() {
         val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
         val assigned = OfflineFidoCredential(byteArrayOf(21), key.public.encoded, byteArrayOf(32))
         val grant = UUID.randomUUID()
-        val attempt = OfflineFidoProof("https://work.example.test", "work.example.test", grant)
-        val next = OfflineFidoProof("https://work.example.test", "work.example.test", grant)
+        val attempt = OfflineFidoProof("https://work.example.test", "work.example.test", grant, listOf(assigned.userHandle))
+        val next = OfflineFidoProof("https://work.example.test", "work.example.test", grant, listOf(assigned.userHandle))
 
         fun assertion(flags: Byte, rpId: String = "work.example.test"): OfflineFidoAssertion {
             val digest = MessageDigest.getInstance("SHA-256")

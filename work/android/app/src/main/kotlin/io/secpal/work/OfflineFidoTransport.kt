@@ -19,6 +19,7 @@ import com.yubico.yubikit.core.application.CommandState
 import com.yubico.yubikit.core.fido.FidoConnection
 import com.yubico.yubikit.core.smartcard.SmartCardConnection
 import com.yubico.yubikit.fido.client.Ctap2Client
+import com.yubico.yubikit.fido.client.MultipleAssertionsAvailable
 import com.yubico.yubikit.fido.client.clientdata.ClientDataProvider
 import com.yubico.yubikit.fido.ctap.Ctap2Session
 import com.yubico.yubikit.fido.webauthn.AuthenticatorAssertionResponse
@@ -119,8 +120,14 @@ internal class OfflineFidoTransport(
             )
             open().use { session ->
                 val client = Ctap2Client(session)
-                val answer = client.getAssertion(ClientDataProvider.fromClientDataJson(proof.clientDataJson),
-                    options, proof.rpId, credentialPin, state)
+                val clientData = ClientDataProvider.fromClientDataJson(proof.clientDataJson)
+                val answer = try {
+                    client.getAssertion(clientData, options, proof.rpId, credentialPin, state)
+                } catch (multiple: MultipleAssertionsAvailable) {
+                    // This selects a candidate only. OfflineWork still verifies the full proof.
+                    val index = checkNotNull(proof.eligibleAssertionIndex(multiple.users.map { it.id }))
+                    multiple.select(index)
+                }
                 val response = answer.response as AuthenticatorAssertionResponse
                 OfflineFidoAssertion(answer.rawId, response.clientDataJson, response.authenticatorData, response.signature,
                     response.userHandle)
