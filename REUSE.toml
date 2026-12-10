@@ -16,6 +16,7 @@ path = [
   "web/tsconfig.json",
   "work/android/app/src/main/assets/capacitor.config.json",
   "work/android/gradle/wrapper/gradle-wrapper.properties",
+  "work/android/verifier/gradle/wrapper/gradle-wrapper.properties",
 ]
 SPDX-FileCopyrightText = "2026 SecPal Contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
@@ -33,6 +34,12 @@ SPDX-FileCopyrightText = "2025-2026 SecPal Contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 [[annotations]]
-path = ["work/android/gradlew", "work/android/gradle/wrapper/gradle-wrapper.jar"]
+path = [
+  "work/android/gradlew",
+  "work/android/gradle/wrapper/gradle-wrapper.jar",
+  "work/android/verifier/gradlew",
+  "work/android/verifier/gradlew.bat",
+  "work/android/verifier/gradle/wrapper/gradle-wrapper.jar",
+]
 SPDX-FileCopyrightText = "Gradle, Inc."
 SPDX-License-Identifier = "Apache-2.0"

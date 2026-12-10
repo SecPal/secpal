@@ -26,7 +26,7 @@ The accepted physical exercise ran against server revision `c02dcd48ff7c6389a922
 
 ## Build and test
 
-Use the Node version from `.node-version`, JDK 21, the checked Gradle wrapper and the Android SDK platform selected in `app/build.gradle`.
+Use the Node version from `.node-version`, JDK 21, the checked Android Gradle wrapper and the SDK platform selected in `app/build.gradle`. The standalone verifier uses its own pinned wrapper for both the build and dependency inventory.
 
 ```sh
 npm --prefix web ci
