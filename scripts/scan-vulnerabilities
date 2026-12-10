@@ -195,13 +195,24 @@ base_images() {
 }
 
 source_dependencies() {
-  local repository="$1"
+  local repository="$1" lock
   cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
+    "$repository/src/SecPal/packages.work-qualification.lock.json" \
     "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
-  scan source fs --offline-scan --include-dev-deps --file-patterns 'pip:guard-opentimestamps-requirements.txt' /inputs
+  scan source fs --offline-scan --include-dev-deps \
+    --file-patterns 'pip:guard-opentimestamps-requirements.txt' \
+    --file-patterns 'nuget:packages\.work-qualification\.lock\.json$' /inputs
+  for lock in packages.lock.json packages.work-qualification.lock.json; do
+    if ! jq -e --arg lock "$lock" '
+      any(.Results[]?; .Target == $lock and .Type == "nuget" and
+        any(.Packages[]?; (.Name | ascii_downcase) == "npgsql"))
+    ' "$report/source.json" >/dev/null; then
+      printf 'Missing NuGet graph for %s in source inventory\n' "$lock" >&2
+      return 1
+    fi
+  done
   package source react
   package source typescript
-  package source Npgsql
   package source opentimestamps
   package source python-bitcoinlib
   package source pycryptodomex
