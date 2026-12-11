@@ -2,6 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
+# Retire these build-stage pins when the pinned Trixie base includes the fixes.
+RUN glibc=2.41-12+deb13u6 shadow=1:4.17.4-2+deb13u1 \
+    && set -- "libc6=$glibc" "libc-bin=$glibc" "login.defs=$shadow" "passwd=$shadow" 'libzstd1=1.5.7+dfsg-1+deb13u1' \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
+    && for pin do \
+        test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-fund --no-audit
