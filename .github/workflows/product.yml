@@ -66,7 +66,8 @@ jobs:
           dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
       - name: Check REUSE compliance
         run: pipx run --spec 'reuse==6.3.0' reuse lint
-      - name: Check runtime dependency licenses and frontend SBOM
+      # The reference verifier matches this step name in the publication evidence.
+      - name: Check runtime dependency licenses
         run: |
           mkdir -p artifacts/reference
           pnpm --dir web sbom --sbom-format cyclonedx --prod > artifacts/reference/web.cdx.json
