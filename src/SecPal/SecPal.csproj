@@ -33,8 +33,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <PackageReference Include="OpenIddict.Validation.ServerIntegration" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
     <PackageReference Include="OpenIddict.Validation.AspNetCore" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
     <PackageReference Include="Fido2" Version="[4.3.3]" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.0]" />
-    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.0]" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.1]" />
+    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.1]" PrivateAssets="all" />
     <InternalsVisibleTo Include="SecPal.IdentityFixture" />
     <EmbeddedResource Include="Identity/GlobalSignRootR46.pem" />
     <EmbeddedResource Include="Installation/Migrations/*.sql" />
