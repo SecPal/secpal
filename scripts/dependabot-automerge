@@ -368,6 +368,12 @@ def exact_gradle_jobs(workflow, number, base, head, required):
     return "qualified"
 
 
+def main_has_merge_queue():
+    query = 'query { repository(owner:"SecPal", name:"secpal") { mergeQueue(branch:"main") { id } } }'
+    response = subprocess.check_output([APP_GH, "api", "graphql", "-f", f"query={query}"], text=True)
+    return json.loads(response)["data"]["repository"]["mergeQueue"] is not None
+
+
 def merge():
     base = api(APP_GH, "branches/main")["commit"]["sha"]
     pulls = subprocess.check_output(
@@ -375,17 +381,24 @@ def merge():
          "--limit", "50", "--json", "number,headRefOid,isDraft,isCrossRepository,mergeStateStatus"],
         text=True,
     )
-    candidates = [pr for pr in json.loads(pulls) if pr["mergeStateStatus"] in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}
-                  and not pr["isDraft"] and not pr["isCrossRepository"]]
-    if not candidates:
-        return
-    for pr in candidates:
+    for pr in json.loads(pulls):
+        if pr["isDraft"] or pr["isCrossRepository"]:
+            continue
         number, head = pr["number"], pr["headRefOid"]
+        label = f"PR #{number} at {head}"
+        state = pr["mergeStateStatus"]
+        if state not in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}:
+            print(f"{label}: GitHub merge state {state}")
+            continue
         runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request"
                            f"&head_sha={head}&per_page=10")["workflow_runs"]
         title = f"Dependabot PR {number} at {head} on {base}"
         run = next((run for run in runs if run["display_title"] == title), None)
-        if not run or run["conclusion"] != "success":
+        if not run or not run["conclusion"]:
+            print(f"{label}: waiting for current qualification on {base}")
+            continue
+        if run["conclusion"] != "success":
+            print(f"{label}: qualification {run['conclusion']}")
             continue
         if run["actor"]["id"] != DEPENDABOT_ID or run["head_repository"]["id"] != REPO_ID:
             continue
@@ -402,11 +415,13 @@ def merge():
                 and 0 < len(comparison["files"]) < 300
                 and all(file["status"] == "modified" and file["filename"] in allowed_paths
                         for file in comparison["files"])):
+            print(f"{label}: individual qualification required for the signed diff")
             continue
         jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
         marker = "Android buildscript candidate identified" if gradle else "Eligible dependency update"
         if not any(step["name"] == marker and step["conclusion"] == "success"
                    for job in jobs if job["conclusion"] == "success" for step in job["steps"]):
+            print(f"{label}: automatic qualification marker unavailable")
             continue
         if gradle:
             checks = {
@@ -417,12 +432,12 @@ def merge():
             for workflow, required in checks.items():
                 status = exact_gradle_jobs(workflow, number, base, head, required)
                 if status != "qualified":
-                    print(f"PR #{number} at {head}: {workflow}: {status}")
+                    print(f"{label}: {workflow}: {status}")
                     passed = False
             if not passed:
                 continue
         # gh pr merge can enqueue automatically when a queue is enabled.
-        if any(rule["type"] == "merge_queue" for rule in api(APP_GH, "rules/branches/main")):
+        if main_has_merge_queue():
             raise RuntimeError("The native merge queue needs its own current-base qualification before automatic submission")
         # GitHub enforces strict Product verification and all branch rules.
         if api(APP_GH, "branches/main")["commit"]["sha"] == base:

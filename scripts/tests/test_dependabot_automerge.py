@@ -338,7 +338,7 @@ class MergeTests(unittest.TestCase):
             "head_repository": {"id": REPO_ID},
         }
         self.runs = [self.run]
-        self.rules = []
+        self.has_queue = False
         self.comparison = {
             "status": "ahead",
             "total_commits": 1,
@@ -354,7 +354,9 @@ class MergeTests(unittest.TestCase):
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
             "--merge", "--match-head-commit", HEAD,
         ]
-        self.enterContext(patch.dict(POLICY["merge"].__globals__, {"api": self.api}))
+        self.enterContext(patch.dict(POLICY["merge"].__globals__, {
+            "api": self.api, "main_has_merge_queue": lambda: self.has_queue,
+        }))
         self.enterContext(patch.object(subprocess, "check_output", return_value=json.dumps([self.pull])))
         self.command = self.enterContext(patch.object(subprocess, "run"))
 
@@ -369,8 +371,6 @@ class MergeTests(unittest.TestCase):
             return {"workflow_runs": self.runs}
         if path == f"compare/{BASE}...{HEAD}":
             return self.comparison
-        if path == "rules/branches/main":
-            return self.rules
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
         return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
 
@@ -425,7 +425,7 @@ class MergeTests(unittest.TestCase):
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
     def test_existing_service_cannot_enqueue_a_future_merge(self):
-        self.rules = [{"type": "merge_queue"}]
+        self.has_queue = True
         with self.assertRaisesRegex(RuntimeError, "merge queue"):
             self.invoke_merge()
         self.command.assert_not_called()
