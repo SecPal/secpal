@@ -1,37 +1,27 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
-# Retire these build-stage pins when the pinned Trixie base includes the fixes.
-RUN glibc=2.41-12+deb13u6 shadow=1:4.17.4-2+deb13u1 \
-    && set -- "libc6=$glibc" "libc-bin=$glibc" "login.defs=$shadow" "passwd=$shadow" 'libzstd1=1.5.7+dfsg-1+deb13u1' \
-    && apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
-    && for pin do \
-        test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
-    done \
-    && rm -rf /var/lib/apt/lists/*
-# These tools are unused in the ephemeral frontend build stage.
-RUN rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/bin/mount /usr/bin/nsenter /usr/bin/infocmp \
+FROM docker.io/library/node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS web
+# pnpm is acquired separately. The frontend build needs no root privileges.
+RUN rm -f /usr/local/bin/npm /usr/local/bin/npx \
     && rm -rf /usr/local/lib/node_modules/npm \
-    && for tool in npm npx mount nsenter infocmp; do ! command -v "$tool" || exit 1; done \
-    && test ! -e /usr/local/lib/node_modules/npm
-# Archive extraction and dependency tooling require no elevated privileges.
-RUN find /usr/bin /usr/sbin -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && for tool in npm npx; do ! command -v "$tool" || exit 1; done \
+    && test ! -e /usr/local/lib/node_modules/npm \
+    && find /usr/bin /usr/sbin /bin /sbin -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && install -d -o node -g node /src/web
 USER node
 WORKDIR /src/web
 COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64.tar.gz /tmp/pnpm-linux-x64.tar.gz
-RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json /home/node/.local/pnpm \
-    && rm -- /tmp/pnpm-linux-x64.tar.gz
+COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz /tmp/pnpm-linux-x64-musl.tar.gz
+RUN SECPAL_PNPM_LIBC=musl SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64-musl.tar.gz install-web-pnpm package.json /home/node/.local/pnpm \
+    && rm -- /tmp/pnpm-linux-x64-musl.tar.gz
 ENV PATH=/home/node/.local/pnpm:$PATH
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 COPY web/public/brand/ ./public/brand/
-RUN pnpm run build
+RUN --network=none pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
 # Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.
