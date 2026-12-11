@@ -17,6 +17,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/vulnerabilities.yml'
+      - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/vulnerability-*'
       - 'scripts/tests/test_vulnerability_report.py'
