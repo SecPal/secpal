@@ -39,6 +39,11 @@ jobs:
           fail-on-severity: low
           fail-on-scopes: runtime, development, unknown
           allow-licenses: 0BSD, Apache-2.0, CC0-1.0, ISC, MIT, PostgreSQL
+      - name: Install system YAML reader for the pnpm lockfile
+        if: steps.review.outcome == 'success' && steps.metadata.outputs.package-ecosystem == 'npm_and_yarn'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
       - name: Qualify the exact signed change
         id: policy
         if: steps.review.outcome == 'success'
@@ -51,7 +56,9 @@ jobs:
           set -o pipefail
           gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$BASE_SHA" --jq .content |
             base64 --decode > "$RUNNER_TEMP/dependabot-automerge"
-          python3 "$RUNNER_TEMP/dependabot-automerge" qualify
+          gh api "repos/SecPal/secpal/contents/scripts/secpal_pnpm.py?ref=$BASE_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/secpal_pnpm.py"
+          /usr/bin/python3 "$RUNNER_TEMP/dependabot-automerge" qualify
       - name: Eligible dependency update
         if: steps.policy.outputs.eligible == 'true'
         run: true

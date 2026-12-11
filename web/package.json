@@ -28,7 +28,6 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@capacitor/android": "8.6.3",
     "@capacitor/core": "8.6.3",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
@@ -38,5 +37,6 @@
     "prettier": "3.10.2",
     "typescript": "5.9.3",
     "vite": "8.4.1"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

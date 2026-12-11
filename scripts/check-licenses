@@ -7,7 +7,10 @@
 import json
 from pathlib import Path
 import sys
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
+
+from secpal_pnpm import EDGES, Lock, integrity_bytes, require, tarball
 
 
 APPROVED = {"0BSD", "Apache-2.0", "ISC", "MIT", "PostgreSQL", "(MIT OR CC0-1.0)"}
@@ -18,18 +21,56 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def frontend_packages():
-    web = ROOT / "web"
-    for path, locked in read_json(web / "package-lock.json")["packages"].items():
-        if not path or locked.get("dev"):
-            continue
+def listed_packages(graph):
+    packages = {}
+    while graph:
+        node = graph.pop()
+        for field in ("dependencies", "optionalDependencies", "devDependencies"):
+            for name, dependency in node.get(field, {}).items():
+                if "path" not in dependency:
+                    continue
+                packages.setdefault((dependency.get("from", name), dependency["version"]), set()).add(Path(dependency["path"]))
+                graph.append(dependency)
+    return packages
 
-        installed = read_json(web / path / "package.json")
-        if (installed["version"], installed.get("license")) != (
-            locked["version"], locked.get("license")
-        ):
-            raise ValueError(f"{path}: installed version or license differs from the lockfile")
-        yield f"{installed['name']}@{installed['version']}", installed.get("license")
+
+def frontend_packages(installed, production, sbom):
+    web = ROOT / "web"
+    lock = Lock((web / "pnpm-lock.yaml").read_bytes())
+    require(lock.importer_matches(read_json(web / "package.json")), "pnpm importer differs from the frontend manifest")
+    paths = listed_packages(read_json(installed))
+    prod = listed_packages(read_json(production))
+    runtime = lock.reachable(EDGES)
+    require(prod and prod.keys() <= runtime <= paths.keys() <= lock.packages.keys(),
+            "Installed frontend dependencies disagree with the runtime lock or production inventory")
+
+    licenses = {}
+    for (name, version) in runtime:
+        for path in paths[name, version]:
+            require(path.resolve().is_relative_to(web / "node_modules"), "Frontend dependency escaped node_modules")
+            manifest = read_json(path / "package.json")
+            require((manifest["name"], manifest["version"]) == (name, version), "Installed frontend metadata differs from the lock")
+            license_id = manifest.get("license")
+            require(licenses.setdefault((name, version), license_id) == license_id, "Frontend dependency licenses disagree")
+
+    documented = set()
+    document = read_json(sbom)
+    require(document["bomFormat"] == "CycloneDX", "Expected a CycloneDX frontend SBOM")
+    for component in document["components"]:
+        name, _, version = unquote(component["purl"].removeprefix("pkg:npm/")).rpartition("@")
+        key = name, version
+        require(component["purl"].startswith("pkg:npm/") and key in prod and key not in documented,
+                "Frontend SBOM has an unexpected or duplicate component")
+        documented.add(key)
+        declared = {item.get("expression") or item.get("license", {}).get("id") for item in component["licenses"]}
+        require(declared == {licenses[key]}, f"{name}@{version}: SBOM license differs from the installed metadata")
+        distribution = [ref for ref in component["externalReferences"] if ref["type"] == "distribution"]
+        checksum = integrity_bytes(lock.packages[key]["resolution"]["integrity"]).hex()
+        require(len(distribution) == 1 and distribution[0]["url"] == tarball(name, version)
+                and {item["content"] for item in distribution[0]["hashes"] if item["alg"] == "SHA-512"} == {checksum},
+                f"{name}@{version}: SBOM registry or integrity differs from the lockfile")
+    require(documented == prod.keys(), "Frontend SBOM does not cover the installed production graph")
+    return ((f"{name}@{version}", license_id) for (name, version), license_id in licenses.items())
 
 
 def backend_packages(deps):
@@ -68,7 +109,7 @@ def check(label, packages):
 
 if __name__ == "__main__":
     try:
-        check("Frontend", frontend_packages())
+        check("Frontend", frontend_packages(*map(Path, sys.argv[2:])))
         check("Backend", backend_packages(Path(sys.argv[1])))
     except (ValueError, KeyError, OSError, ET.ParseError) as error:
         sys.exit(f"License check failed: {error}")

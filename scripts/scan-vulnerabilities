@@ -196,7 +196,7 @@ base_images() {
 
 source_dependencies() {
   local repository="$1" lock
-  cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
+  cp "$repository/web/pnpm-lock.yaml" "$repository/src/SecPal/packages.lock.json" \
     "$repository/src/SecPal/packages.work-qualification.lock.json" \
     "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
   scan source fs --offline-scan --include-dev-deps \
@@ -211,6 +211,7 @@ source_dependencies() {
       return 1
     fi
   done
+  python3 "$(dirname "$0")/secpal_pnpm.py" "$report/inputs/pnpm-lock.yaml" "$report/source.json"
   package source react
   package source typescript
   package source opentimestamps

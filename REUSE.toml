@@ -11,7 +11,7 @@ path = [
   "src/SecPal/packages.lock.json",
   "src/SecPal/packages.work-qualification.lock.json",
   "web/package.json",
-  "web/package-lock.json",
+  "web/pnpm-lock.yaml",
   "web/src/api.schema.d.ts",
   "web/tsconfig.json",
   "work/android/app/src/main/assets/capacitor.config.json",

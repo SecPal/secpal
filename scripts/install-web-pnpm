@@ -1,0 +1,46 @@
+#!/usr/bin/env sh
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -eu
+manifest=${1:?Supply the web package.json path}
+destination=${2:?Supply a new pnpm installation directory}
+version=12.29.0
+checksum=a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf
+case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) ;;
+    *) printf '%s\n' 'The pinned pnpm asset requires Linux x86_64.' >&2; exit 1 ;;
+esac
+node --input-type=module - "$manifest" "$version" <<'JS'
+import { readFileSync } from "node:fs";
+const [, , path, version] = process.argv;
+const manifest = JSON.parse(readFileSync(path, "utf8"));
+if (manifest.packageManager !== `pnpm@${version}` || manifest.engines.node !== process.versions.node) {
+  throw new Error("Node or pnpm version differs from the web manifest");
+}
+JS
+test ! -e "$destination"
+mkdir -p "$(dirname "$destination")"
+umask 077
+scratch=$(mktemp -d "$(dirname "$destination")/.pnpm.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
+archive="$scratch/pnpm-linux-x64.tar.gz"
+if [ -n "${SECPAL_PNPM_ARCHIVE:-}" ]; then
+    cp -- "$SECPAL_PNPM_ARCHIVE" "$archive"
+else
+    node --input-type=module - "$version" "$archive" <<'JS'
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+const [, , version, destination] = process.argv;
+const url = `https://github.com/pnpm/pnpm/releases/download/v${version}/pnpm-linux-x64.tar.gz`;
+const response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
+if (!response.ok || !response.body) throw new Error(`pnpm download failed (${response.status})`);
+await pipeline(Readable.fromWeb(response.body), createWriteStream(destination, { flags: "wx" }));
+JS
+fi
+printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
+mkdir "$scratch/install"
+tar --extract --gzip --no-same-owner --file "$archive" --directory "$scratch/install"
+test "$(cd "$scratch" && ./install/pnpm --version)" = "$version"
+mv -T -- "$scratch/install" "$destination"
