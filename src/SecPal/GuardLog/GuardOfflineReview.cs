@@ -71,10 +71,11 @@ internal sealed partial class TenantWork
             evidence.Grant, evidence.Policy, evidence.CaptureEarliest, evidence.CaptureLatest, evidence.PersonalProofAt,
             evidence.CredentialFingerprint, evidence.Authority, evidence.Custody, document[21].Deserialize<GuardContent>(GuardInput.Json)!,
             document[22].Deserialize<GuardForm>(GuardInput.Json)!, decisions,
-            (state is "withheld" or "clarification") && document[8].GetGuid() != actor));
+            (state is "withheld" or "clarification") && document[8].GetGuid() != actor, GuardAttachmentViews(document)));
     }
 
-    internal async Task<IResult> DecideOfflineGuardReviewAsync(Guid site, Guid entry, GuardOfflineReviewInput input)
+    internal async Task<IResult> DecideOfflineGuardReviewAsync(Guid site, Guid entry, GuardOfflineReviewInput input,
+        GuardAttachmentProtection protection, GuardAttachmentStorage storage)
     {
         if (!await BeginOfflineGuardReviewAsync(site) || await OfflineGuardReviewStateAsync(site, entry) is not { } state)
         {
@@ -108,9 +109,22 @@ internal sealed partial class TenantWork
         {
             return GuardUnavailable();
         }
-        if (input.Outcome == "accepted" && !await CanPublishReviewedOfflineEntryAsync(site, stream))
+        if (input.Outcome == "accepted")
         {
-            return Results.Conflict(new TenantDenial("offline_review_logbook"));
+            var original = history[0];
+            var files = ReadGuardManifest(original.Document);
+            if (!await CanPublishReviewedOfflineEntryAsync(site, stream, files.Length != 0))
+            {
+                return Results.Conflict(new TenantDenial("offline_review_logbook"));
+            }
+            foreach (var file in files)
+            {
+                var result = await ReadGuardOriginalAsync(site, new(entry, original.Id, file.Id, OfflineReview: true), protection, storage, checkOnly: true);
+                if (result is not IStatusCodeHttpResult { StatusCode: 204 })
+                {
+                    return GuardLocked();
+                }
+            }
         }
 
         var version = Guid.NewGuid();
@@ -145,10 +159,10 @@ internal sealed partial class TenantWork
         return await query.ExecuteScalarAsync(cancellationToken) as string;
     }
 
-    private async Task<bool> CanPublishReviewedOfflineEntryAsync(Guid site, GuardStream stream)
+    private async Task<bool> CanPublishReviewedOfflineEntryAsync(Guid site, GuardStream stream, bool hasAttachments)
     {
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == stream.Category);
-        if (template is not { Enabled: true, ConfidentialDefault: false } || template.Form.AttachmentsRequired
+        if (template is not { Enabled: true, ConfidentialDefault: false } || template.Form.AttachmentsRequired && !hasAttachments
             || !template.Form.Accepts(stream.Content.Answers))
         {
             return false;

@@ -1365,6 +1365,16 @@ function OfflineReview({
               {t("guardOfflineReceipt", { time: entry.receivedAt })}
             </Text>
             <ContentView form={entry.form} content={entry.content} />
+            {entry.attachments.map((original) => (
+              <GuardOriginalView
+                key={original.id}
+                original={original}
+                entryId={entry.entryId}
+                version={entry.originalVersion}
+                request={request}
+                offlineReview
+              />
+            ))}
             <details>
               <summary>{t("guardOfflineProvenance")}</summary>
               <dl>

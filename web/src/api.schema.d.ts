@@ -5325,6 +5325,8 @@ export interface components {
       version: string;
       /** Format: uuid */
       attachmentId: string;
+      /** @default false */
+      offlineReview: boolean;
     };
     GuardAttachmentView: {
       /** Format: uuid */
@@ -5508,6 +5510,7 @@ export interface components {
       form: components["schemas"]["GuardForm"];
       decisions: components["schemas"]["GuardOfflineReviewDecision"][];
       canDecide: boolean;
+      attachments: components["schemas"]["GuardAttachmentView"][];
     };
     GuardOfflineReviewInput: {
       /** Format: uuid */

@@ -16,7 +16,7 @@ namespace SecPal.Tenants
 {
     internal sealed partial class TenantWork
     {
-        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write)
+        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments)
         {
             if (!read && !write)
             {
@@ -31,7 +31,8 @@ namespace SecPal.Tenants
             var books = await TenantStore.ReadAsync(catalog, row => new GuardBook(row.GetGuid(0), row.GetString(1), row.GetBoolean(2),
                 row.GetBoolean(3)), cancellationToken);
             var templates = write ? (await GuardTemplatesAsync(site)).Where(template => template.Enabled
-                && !template.ConfidentialDefault && !template.Form.AttachmentsRequired && !template.Form.Fields.Any(field => field.Required)).ToArray()
+                && !template.ConfidentialDefault && (attachments || !template.Form.AttachmentsRequired)
+                && !template.Form.Fields.Any(field => field.Required)).ToArray()
                 : [];
             if (!read)
             {

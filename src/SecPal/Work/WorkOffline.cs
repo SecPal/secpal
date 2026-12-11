@@ -29,21 +29,22 @@ internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, 
 
 internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
-    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision);
+    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false);
 
 internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
     byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket);
 internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
-    long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook);
+    long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool Attachments);
 
 internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Membership,
     string CredentialFingerprint, long ProofEarliest, long ProofLatest,
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
-    byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record);
-internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false);
+    byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null);
+internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false,
+    GuardAttachmentInput[]? Attachments = null);
 
 internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
-    IDataProtectionProvider keys, Passkeys passkeys)
+    IDataProtectionProvider keys, Passkeys passkeys, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
 {
     private const int MaxCredentials = 128;
     private const long Write = (long)TenantPermission.CreateGuardEntry;
@@ -59,19 +60,59 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             {
                 return await next(invocation);
             }
-            catch (NpgsqlException)
+            catch (BadHttpRequestException exception)
+            {
+                return Results.StatusCode(exception.StatusCode);
+            }
+            catch (Exception exception) when (exception is NpgsqlException or IOException or UnauthorizedAccessException or CryptographicException)
             {
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        group.MapGet("/grant", (HttpContext http, WorkOffline offline) =>
-            offline.GrantAsync(http.Connection.ClientCertificate, http.RequestAborted)).ExcludeFromDescription();
-        group.MapPost("/submit", (HttpContext http, WorkOffline offline, OfflineSubmission submission) =>
-            offline.SubmitAsync(http.Connection.ClientCertificate, submission, http.RequestAborted))
-            .WithMetadata(new RequestSizeLimitAttribute(131_072)).ExcludeFromDescription();
+        group.MapGet("/grant", (HttpContext http, WorkOffline offline, bool attachments = false) =>
+            offline.GrantAsync(http.Connection.ClientCertificate, attachments, http.RequestAborted)).ExcludeFromDescription();
+        group.MapPost("/submit", async (HttpContext http, WorkOffline offline) =>
+        {
+            // A request without an endpoint certificate cannot allocate an upload body.
+            if (http.Connection.ClientCertificate is not { } certificate)
+            {
+                return Results.Unauthorized();
+            }
+            if (!http.Request.HasJsonContentType())
+            {
+                return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+            }
+            OfflineSubmission? submission;
+            try
+            {
+                submission = await http.Request.ReadFromJsonAsync<OfflineSubmission>(http.RequestAborted);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest();
+            }
+            if (submission is null)
+            {
+                return Results.BadRequest();
+            }
+            try
+            {
+                return await offline.SubmitAsync(certificate, submission, http.RequestAborted);
+            }
+            finally
+            {
+                foreach (var upload in submission.Attachments ?? [])
+                {
+                    if (upload?.Bytes is { } bytes)
+                    {
+                        CryptographicOperations.ZeroMemory(bytes);
+                    }
+                }
+            }
+        }).WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).ExcludeFromDescription();
     }
 
-    private async Task<IResult> GrantAsync(X509Certificate2? certificate, CancellationToken token)
+    private async Task<IResult> GrantAsync(X509Certificate2? certificate, bool attachments, CancellationToken token)
     {
         if (certificate is null)
         {
@@ -104,6 +145,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             return Results.Conflict(new TenantDenial("offline_roster_limit"));
         }
 
+        attachments = attachments && storage.Available && GuardAttachmentValidation.Available;
         var credentials = new List<OfflineCredentialGrant>(people.Length);
         var grantId = Guid.NewGuid();
         foreach (var member in people)
@@ -116,7 +158,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             var expires = member.ExpiresAt < site.ExpiresAt ? member.ExpiresAt : site.ExpiresAt;
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
-                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision);
+                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments);
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
                 member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
                 TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json))));
@@ -124,21 +166,16 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
 
         await SetContextAsync(connection, hash, site, null, token);
         var work = new TenantWork(connection, site.Tenant, Guid.Empty, Guid.Empty, site.IssuedAt, default, false, [], token);
-        var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite));
+        var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite), attachments);
         var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
-            Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot);
+            Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments);
         var encoded = JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
         return encoded.Length <= 524_000 ? Results.Bytes(encoded, "application/json")
             : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
     }
 
-    private async Task<IResult> SubmitAsync(X509Certificate2? certificate, OfflineSubmission submission, CancellationToken token)
+    private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, CancellationToken token)
     {
-        if (certificate is null)
-        {
-            return Results.Unauthorized();
-        }
-
         if (submission.Ticket is not { Length: > 0 and <= 4096 } || submission.Signature is not { Length: >= 8 and <= 72 }
             || submission.Payload is not { Length: > 0 and <= 65_536 })
         {
@@ -163,7 +200,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             return Results.BadRequest();
         }
 
-        if (ticket is null || capture is null || !ValidCapture(ticket, capture))
+        if (ticket is null || capture is null || !ValidCapture(ticket, capture)
+            || (capture.Originals?.Length ?? 0) != (submission.Attachments?.Length ?? 0)
+            || capture.Originals is { Length: > 0 } && !ticket.Attachments)
         {
             return Results.BadRequest();
         }
@@ -223,7 +262,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         {
             WorkEndpoint = ticket.Endpoint,
         };
-        var result = await work.RecordGuardEntryAsync(ticket.Site, capture.Record, offline: provenance);
+        var result = await work.RecordGuardEntryAsync(ticket.Site, capture.Record, submission.Attachments,
+            protection, storage, provenance, capture.Originals);
         if (result is not IStatusCodeHttpResult { StatusCode: >= 400 })
         {
             await transaction.CommitAsync(token);

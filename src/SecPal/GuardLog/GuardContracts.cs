@@ -89,10 +89,17 @@ internal static class GuardAttachmentLimits
     internal const int UploadBytes = (TotalBytes * 8 / 3) + 256 * 1024;
 }
 internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null);
+internal sealed record OfflineGuardOriginal(string Type, string Length, string Sha256, string Source, string? CapturedAt)
+{
+    internal bool Matches(GuardAttachmentOriginal original) =>
+        (Type, Length, Sha256, Source) == (original.Type, original.Length, original.Sha256, original.Source)
+        && (CapturedAt is null && original.CapturedAt is null || GuardInput.Timestamp(CapturedAt, out var time)
+            && GuardInput.Timestamp(original.CapturedAt, out var recorded) && time == recorded);
+}
 internal sealed record GuardRecordAttachments(GuardRecord Record, GuardAttachmentInput[] Attachments);
 internal sealed record GuardSupplementAttachments(Guid EntryId, GuardChange Change, GuardAttachmentInput[] Attachments);
 internal sealed record GuardAttachmentOriginal(Guid Id, string Type, string Length, string Sha256, string Source, string? CapturedAt);
-internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId);
+internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId, bool OfflineReview = false);
 internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version,
@@ -122,7 +129,7 @@ internal sealed record GuardOfflineReviewDetail(Guid EntryId, Guid Version, Guid
     Guid Actor, string Author, Guid Endpoint, string OccurredAt, string CapturedAt, string ReceivedAt, string WithholdingReason,
     string Method, Guid Grant, Guid Policy, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
     string CredentialFingerprint, OfflineGuardAuthority? Authority, OfflineGuardCustody? Custody, GuardContent Content, GuardForm Form,
-    GuardOfflineReviewDecision[] Decisions, bool CanDecide);
+    GuardOfflineReviewDecision[] Decisions, bool CanDecide, GuardAttachmentView[] Attachments);
 internal sealed record GuardOfflineReviewInput(Guid RequestId, Guid ExpectedVersion, string Outcome, string Reason);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);

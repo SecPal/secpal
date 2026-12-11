@@ -30,8 +30,8 @@ internal static partial class TenantEndpoints
             site.MapGet("/offline-review/{entry:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, Guid entry) =>
                 run(http, store, membershipId, scope => scope.ReadOfflineGuardReviewAsync(site, entry))).Produces<GuardOfflineReviewDetail>();
             write.MapPost("/offline-review/{entry:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site,
-                Guid entry, GuardOfflineReviewInput input) =>
-                run(http, store, membershipId, scope => scope.DecideOfflineGuardReviewAsync(site, entry, input))).Produces<GuardReceipt>();
+                Guid entry, GuardOfflineReviewInput input, [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage) =>
+                run(http, store, membershipId, scope => scope.DecideOfflineGuardReviewAsync(site, entry, input, protection, storage))).Produces<GuardReceipt>();
         }
         write.MapPost("/books", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardBookInput input) =>
             run(http, store, membershipId, scope => scope.SaveGuardBookAsync(site, null, input))).Produces(204);
