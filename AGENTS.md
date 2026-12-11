@@ -13,6 +13,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## Git signatures and integration
 
+- For `SecPal/secpal`, follow the active development environment's GitHub CLI and Git HTTPS instructions.
 - Sign every development commit automatically with the environment's registered Ed25519 Git signing key. Keep Git signing separate from GitHub authentication. Verify rewritten commits before pushing.
 - Integrate through GitHub pull requests using merge commits. Verify the source commits and the resulting merge commit. Merge signed Dependabot changes through the same path after the required checks pass. Obtain independent review for changes to critical security invariants.
 - The Product Owner explicitly authorizes each official release. Create and verify annotated, signed release tags from the local administrative workstation. Keep private release-signing keys and Android signing authorities in protected local custody, outside development servers and CI.
