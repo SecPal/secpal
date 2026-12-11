@@ -9,7 +9,7 @@
 !global.json
 !artifacts/
 !artifacts/pnpm-release/
-!artifacts/pnpm-release/pnpm-linux-x64.tar.gz
+!artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz
 !scripts/
 !scripts/build-guard-pdf-validator
 !scripts/install-web-pnpm

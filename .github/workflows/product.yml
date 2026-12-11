@@ -50,7 +50,8 @@ jobs:
           GH_PROMPT_DISABLED: '1'
         run: |
           pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
-          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm \
+            --pattern pnpm-linux-x64.tar.gz --pattern pnpm-linux-x64-musl.tar.gz --dir artifacts/pnpm-release
       - name: Install verified pnpm
         run: |
           SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
