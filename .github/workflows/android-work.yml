@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/android-work.yml'
+      - '.node-version'
+      - 'scripts/install-web-pnpm'
       - 'work/android/**'
       - 'src/SecPal/**'
       - 'tests/android-work-oauth-smoke'
@@ -34,10 +36,22 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+      - name: Install verified pnpm
+        run: |
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Build qualification server and web assets
         run: |
-          npm --prefix web ci --no-fund
-          npm --prefix web run build
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
@@ -51,14 +65,12 @@ jobs:
           tests/guard-validator artifacts/android-work-server/guard-validator
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
-          cd web
-          npx --no-install playwright install --with-deps chromium
-          cd ..
+          pnpm --dir web exec playwright install --with-deps chromium
           tests/android-work-oauth-smoke artifacts/android-work-server
       - name: Check packaged mobile session lifecycle
         run: |
-          npm --prefix web run build:work
-          npm --prefix web test -- work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
+          pnpm --dir web run build:work
+          pnpm --dir web test work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-work-server
@@ -81,10 +93,22 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+      - name: Install verified pnpm
+        run: |
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Build UI
         run: |
-          npm --prefix web ci --no-fund
-          npm --prefix web run build:work
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build:work
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: ''
@@ -186,18 +210,28 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Build upstream-backed verifier
+        id: verifier-build
         run: |
           for attempt in 1 2; do
-            if work/android/build-verifier "$RUNNER_TEMP/work-attestation" > "$RUNNER_TEMP/work-verifier.log" 2>&1; then
+            scratch="$(mktemp -d "$RUNNER_TEMP/work-attestation.XXXXXX")"
+            log="$RUNNER_TEMP/work-verifier-attempt-$attempt.log"
+            if work/android/build-verifier "$scratch" > "$log" 2>&1; then
               exit 0
             fi
-            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$RUNNER_TEMP/work-verifier.log"; then
-              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-verifier.log" | base64 -w0)"
+            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$log"; then
+              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$log" | base64 -w0)"
               exit 1
             fi
             echo 'The dependency repository rate-limited the download. Retrying once.'
             sleep 30
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.verifier-build.outcome == 'failure'
+        with:
+          name: android-work-verifier-diagnostics
+          path: ${{ runner.temp }}/work-verifier-attempt-*.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: Record verifier source revision
         run: git rev-parse HEAD > work/android/verifier/build/install/secpal-verify-android-attestation/source-revision.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

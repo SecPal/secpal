@@ -16,9 +16,8 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 
-type Guard = components["schemas"];
 export type OfflineStatus = {
   ready?: boolean;
   nfcReady?: boolean;
@@ -27,10 +26,10 @@ export type OfflineStatus = {
 export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
-  books: Guard["GuardBook"][];
-  templates: Guard["GuardTemplate"][];
+  books: ApiModels.GuardBook[];
+  templates: ApiModels.GuardTemplate[];
   entries: (Pick<
-    Guard["GuardEntry"],
+    ApiModels.GuardEntry,
     "id" | "bookId" | "occurredAt" | "content"
   > & { pending?: boolean })[];
   pending: {

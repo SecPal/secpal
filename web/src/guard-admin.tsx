@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type * as ApiModels from "./api.schema";
 import {
   Alert,
   Button,
@@ -24,12 +25,11 @@ import {
   guardRetentionMissing,
   guardStatus,
   type GuardRequest,
-  type GuardSchema,
 } from "./guard-client";
 
-type Label = GuardSchema["GuardLabel"];
-type Field = GuardSchema["GuardField"];
-type Template = GuardSchema["GuardTemplate"];
+type Label = ApiModels.GuardLabel;
+type Field = ApiModels.GuardField;
+type Template = ApiModels.GuardTemplate;
 
 export function GuardFeedback({
   error,
@@ -123,11 +123,11 @@ function TemplateEditor({
   pending,
 }: {
   template?: Template;
-  onSave: (value: GuardSchema["GuardTemplateInput"]) => void;
+  onSave: (value: ApiModels.GuardTemplateInput) => void;
   pending: boolean;
 }) {
   const { t } = useTranslation();
-  const [form, setForm] = useState<GuardSchema["GuardForm"]>(
+  const [form, setForm] = useState<ApiModels.GuardForm>(
     template?.form ?? { label: { original: "" }, fields: [] },
   );
   const [enabled, setEnabled] = useState(template?.enabled ?? true);
@@ -364,7 +364,7 @@ function BookManagement({
   books,
   save,
 }: {
-  books: GuardSchema["GuardBook"][];
+  books: ApiModels.GuardBook[];
   save: (operation: string, value: unknown) => void;
 }) {
   const { t } = useTranslation();
@@ -473,7 +473,7 @@ export function GuardSettings({
 }: {
   request: GuardRequest;
   scope: string;
-  setup?: GuardSchema["GuardSetup"];
+  setup?: ApiModels.GuardSetup;
   company?: boolean;
   companyMask?: number | string;
   companyHardware?: boolean;
@@ -492,7 +492,7 @@ export function GuardSettings({
     networkMode: "always",
     queryKey: ["guard", scope, "company-templates"],
     enabled: company && guardCan(access, 34),
-    queryFn: () => request<GuardSchema["GuardCatalog"]>("company-templates"),
+    queryFn: () => request<ApiModels.GuardCatalog>("company-templates"),
     retry: false,
   });
   const routes = useQuery({
@@ -500,7 +500,7 @@ export function GuardSettings({
     networkMode: "always",
     queryKey: ["guard", scope, "admin-routes"],
     enabled: !company && guardCan(access, 38),
-    queryFn: () => request<GuardSchema["GuardRouteDirectory"]>("routes"),
+    queryFn: () => request<ApiModels.GuardRouteDirectory>("routes"),
     retry: false,
   });
   const retention = useQuery({
@@ -508,8 +508,7 @@ export function GuardSettings({
     networkMode: "always",
     queryKey: ["guard", scope, prefix + "retention"],
     enabled: guardCan(access, 37),
-    queryFn: () =>
-      request<GuardSchema["GuardRetentionRules"]>(prefix + "retention"),
+    queryFn: () => request<ApiModels.GuardRetentionRules>(prefix + "retention"),
     retry: false,
   });
   const save = useMutation({

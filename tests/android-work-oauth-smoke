@@ -161,7 +161,7 @@ export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
 reporter=list
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=list,github; fi
-npm --prefix web test -- identity.spec.ts --project desktop \
+pnpm --dir web test identity.spec.ts --project desktop \
   --grep "Android OAuth continuation and shared browser guard provisioning" --reporter="$reporter"
 
 # Exercise the exact same unauthenticated authorization redirect with the

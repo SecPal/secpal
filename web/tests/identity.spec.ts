@@ -25,7 +25,7 @@ import {
 } from "@playwright/test";
 
 import { requestId } from "../src/guard-client";
-import type { components } from "../src/api.schema";
+import type * as ApiModels from "../src/api.schema";
 
 const origin = process.env.SECPAL_TEST_URL!;
 const app = process.env.SECPAL_TEST_APP!;
@@ -5357,7 +5357,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     }
     const roles = JSON.parse(
       (await browserRequest(`${browserWork}/roles`)).body,
-    ) as components["schemas"]["TenantRole"][];
+    ) as ApiModels.TenantRole[];
     const roleId = (name: string) =>
       roles.find((item) => item.name === name)!.id;
     for (const [membershipId, name] of [
@@ -5374,7 +5374,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     }
     const directory = JSON.parse(
       (await browserRequest(`${browserWork}/assignments`)).body,
-    ) as components["schemas"]["TenantAssignmentDirectory"];
+    ) as ApiModels.TenantAssignmentDirectory;
     const revoke = (name: string) => {
       const grant = directory.assignments.find(
         (item) => item.membershipId === member && item.roleId === roleId(name),
@@ -5420,7 +5420,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     expect((await work(`${guard}/routes`, routes)).status).toBe(403);
     const setup = JSON.parse(
       (await work(`${guard}/setup`)).body,
-    ) as components["schemas"]["GuardSetup"];
+    ) as ApiModels.GuardSetup;
     const category = setup.templates.find(
       (item) => item.form.label.en === "Information",
     )!;
@@ -5535,7 +5535,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const history = await work(`${guard}/history`, { entryId });
     expect(history.status).toBe(200);
     const [imageOriginal, pdfOriginal] = (
-      JSON.parse(history.body) as components["schemas"]["GuardHistoryPage"]
+      JSON.parse(history.body) as ApiModels.GuardHistoryPage
     ).changes[0]!.attachments!;
     expect(imageOriginal?.source).toBe("captured");
     expect(pdfOriginal?.source).toBe("imported");
@@ -5764,7 +5764,6 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     "Uses the isolated synthetic WORK artifact",
   );
   test.setTimeout(155_000);
-  type Schema = components["schemas"];
   const fixtureDirectory = process.env.SECPAL_TEST_FIXTURE!;
   const company = "Elbe Security GmbH";
   const a = await signedInOperationsFixture(
@@ -5952,7 +5951,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const setup = (await readOperations(
     staff.page,
     `${root(staffWork)}/setup`,
-  )) as Schema["GuardSetup"];
+  )) as ApiModels.GuardSetup;
   const first = setup.books.find((item) => item.general)!.id;
   const second = setup.books.find((item) => item.name === "Gate control")!.id;
   const technical = setup.templates.find(
@@ -5973,7 +5972,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const record = (
     category = technical,
     bookId = first,
-  ): Schema["GuardRecord"] => ({
+  ): ApiModels.GuardRecord => ({
     requestId: requestId(),
     bookId,
     categoryId: category.categoryId,
@@ -6018,12 +6017,12 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   ]);
   const receipts = await Promise.all(races.map((item) => item.json()));
   expect(receipts[0]).toEqual(receipts[1]);
-  const receipt = receipts[0] as Schema["GuardReceipt"];
+  const receipt = receipts[0] as ApiModels.GuardReceipt;
   writeFileSync(
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-initial.json"),
     sql(`SELECT secpal.guard_custody_snapshot('${tenant}')`),
   );
-  const firstProof = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+  const firstProof = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
     entryId: receipt.entryId,
     version: receipt.version,
   });
@@ -6072,7 +6071,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const current = (await readOperations(
     staff.page,
     `${root(staffWork)}/setup`,
-  )) as Schema["GuardSetup"];
+  )) as ApiModels.GuardSetup;
   expect(
     current.templates.some(
       (item) =>
@@ -6100,8 +6099,8 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const update = (
     kind: string,
     expectedVersion: string,
-    extra?: Partial<Schema["GuardChange"]>,
-  ): Schema["GuardChangeTarget"] => ({
+    extra?: Partial<ApiModels.GuardChange>,
+  ): ApiModels.GuardChangeTarget => ({
     entryId: receipt.entryId,
     change: {
       requestId: requestId(),
@@ -6121,7 +6120,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     },
   });
   await post(primary.page, primaryWork, "change", correction, 404);
-  const corrected = await post<Schema["GuardReceipt"]>(
+  const corrected = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "change",
@@ -6144,7 +6143,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     }),
     attachments: [{ source: "imported", bytes: picture }],
   };
-  const supplemented = await post<Schema["GuardReceipt"]>(
+  const supplemented = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "supplement-with-attachments",
@@ -6158,7 +6157,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       protectedSupplement,
     ),
   ).toEqual(supplemented);
-  const followup = await post<Schema["GuardReceipt"]>(
+  const followup = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries",
@@ -6174,7 +6173,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     },
     201,
   );
-  const closed = await post<Schema["GuardReceipt"]>(
+  const closed = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "change",
@@ -6182,12 +6181,12 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   expect(
     (
-      await post<Schema["GuardPage"]>(staff.page, staffWork, "query", {
+      await post<ApiModels.GuardPage>(staff.page, staffWork, "query", {
         openMatters: true,
       })
     ).entries,
   ).toEqual([]);
-  const reopened = await post<Schema["GuardReceipt"]>(
+  const reopened = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "change",
@@ -6195,12 +6194,12 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   expect(
     (
-      await post<Schema["GuardPage"]>(staff.page, staffWork, "query", {
+      await post<ApiModels.GuardPage>(staff.page, staffWork, "query", {
         matterId: receipt.entryId,
       })
     ).entries.map((item) => item.id),
   ).toEqual([followup.entryId, receipt.entryId]);
-  await post<Schema["GuardReceipt"]>(
+  await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "change",
@@ -6210,13 +6209,13 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     },
     404,
   );
-  const flagged = await post<Schema["GuardReceipt"]>(
+  const flagged = await post<ApiModels.GuardReceipt>(
     a.page,
     aWork,
     "change",
     update("flagged", reopened.version),
   );
-  const held = await post<Schema["GuardReceipt"]>(
+  const held = await post<ApiModels.GuardReceipt>(
     a.page,
     aWork,
     "change",
@@ -6226,7 +6225,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const routeDirectory = (await readOperations(
     staff.page,
     `${root(staffWork)}/routes`,
-  )) as Schema["GuardRouteDirectory"];
+  )) as ApiModels.GuardRouteDirectory;
   expect(routeDirectory.routes.map((item) => item.membershipId)).toEqual([
     primaryMember,
     alternateMember,
@@ -6246,7 +6245,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...confidential, expectedRecipient: primaryMember },
     409,
   );
-  const secret = await post<Schema["GuardReceipt"]>(
+  const secret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries-with-attachments",
@@ -6269,14 +6268,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { entryId: secret.entryId },
     404,
   );
-  const primaryInbox = await post<Schema["GuardPage"]>(
+  const primaryInbox = await post<ApiModels.GuardPage>(
     primary.page,
     primaryWork,
     "query",
     { confidential: true },
   );
   expect(primaryInbox).toEqual({ entries: [], next: null });
-  const privateHistory = await post<Schema["GuardHistoryPage"]>(
+  const privateHistory = await post<ApiModels.GuardHistoryPage>(
     alternate.page,
     alternateWork,
     "history",
@@ -6304,7 +6303,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     join(fixtureDirectory, "guard-purged-original"),
     privateTarget.attachmentId,
   );
-  const general = await post<Schema["GuardPage"]>(
+  const general = await post<ApiModels.GuardPage>(
     alternate.page,
     alternateWork,
     "query",
@@ -6316,20 +6315,20 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   ]);
   expect(
     (
-      await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", {
         search: "protected",
       })
     ).entries,
   ).toEqual([]);
   expect(
     (
-      await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", {
         bookId: second,
       })
     ).entries.map((item) => item.id),
   ).toEqual([followup.entryId]);
 
-  const historical = await post<Schema["GuardHistoryPage"]>(
+  const historical = await post<ApiModels.GuardHistoryPage>(
     staff.page,
     staffWork,
     "history",
@@ -6390,13 +6389,13 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     "flagged",
     "held",
   ]);
-  const proof = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+  const proof = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
     entryId: receipt.entryId,
     version: receipt.version,
   });
   expect(proof.checkpoint.position).toBe("7");
   expect(proof.externalAnchor).toBeUndefined();
-  const attachmentProof = await post<Schema["GuardProof"]>(
+  const attachmentProof = await post<ApiModels.GuardProof>(
     a.page,
     aWork,
     "proof",
@@ -6417,7 +6416,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   writeFileSync(join(fixtureDirectory, "guard-original-id"), original.id);
   publishProofFixture(receipt.entryId);
-  const anchored = await post<Schema["GuardProof"]>(a.page, aWork, "proof", {
+  const anchored = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
     entryId: receipt.entryId,
     version: receipt.version,
   });
@@ -6429,7 +6428,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       proof: anchorProof,
     },
   });
-  const confidentialProof = await post<Schema["GuardProof"]>(
+  const confidentialProof = await post<ApiModels.GuardProof>(
     alternate.page,
     alternateWork,
     "proof",
@@ -6456,13 +6455,13 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge"),
     secret.entryId + "\n",
   );
-  await post<Schema["GuardReceipt"]>(a.page, aWork, "change", {
+  await post<ApiModels.GuardReceipt>(a.page, aWork, "change", {
     entryId: followup.entryId,
     change: update("cancelled", followup.version).change,
   });
   expect(
     (
-      await post<Schema["GuardPage"]>(a.page, aWork, "query", { changed: true })
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", { changed: true })
     ).entries.map((item) => item.change),
   ).toEqual(["cancelled", "held"]);
 
@@ -6550,7 +6549,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await critical(`${root(aWork)}/routes`, routesInput);
   await critical(`${root(aWork)}/change`, update("released", held.version));
   await proveOperationsHardware(a.page);
-  const released = await post<Schema["GuardReceipt"]>(
+  const released = await post<ApiModels.GuardReceipt>(
     a.page,
     aWork,
     "change",
@@ -6558,7 +6557,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   await post(a.page, aWork, "change", update("held", released.version));
   const mobile = (
-    await post<Schema["GuardPage"]>(a.page, aWork, "query", {
+    await post<ApiModels.GuardPage>(a.page, aWork, "query", {
       search: "Mobile Teststörung",
     })
   ).entries[0]!;
@@ -6578,7 +6577,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   await Promise.all(
     Array.from({ length: 25 }, (_, index) =>
-      post<Schema["GuardReceipt"]>(
+      post<ApiModels.GuardReceipt>(
         staff.page,
         staffWork,
         "entries",
@@ -6594,7 +6593,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       ),
     ),
   );
-  const pageOne = await post<Schema["GuardPage"]>(
+  const pageOne = await post<ApiModels.GuardPage>(
     staff.page,
     staffWork,
     "query",
@@ -6602,7 +6601,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   expect(pageOne.entries).toHaveLength(25);
   expect(pageOne.next).toBeTruthy();
-  const pageTwo = await post<Schema["GuardPage"]>(
+  const pageTwo = await post<ApiModels.GuardPage>(
     staff.page,
     staffWork,
     "query",
@@ -6659,7 +6658,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const updated = (await readOperations(
     staff.page,
     `${root(staffWork)}/setup`,
-  )) as Schema["GuardSetup"];
+  )) as ApiModels.GuardSetup;
   const mandatory = updated.templates.find(
     (item) => item.form.label.original === "Evidence required",
   )!;
@@ -6709,7 +6708,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     ),
   ).toBe("0");
 
-  const secondSecret = await post<Schema["GuardReceipt"]>(
+  const secondSecret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries",
@@ -6872,7 +6871,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     decision(owned.version, "accepted"),
     404,
   );
-  const clarified = await post<Schema["GuardReceipt"]>(
+  const clarified = await post<ApiModels.GuardReceipt>(
     a.page,
     aWork,
     `${review}/${heldOffline.entry}`,
@@ -6893,7 +6892,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     404,
   );
   const accept = decision(clarified.version, "accepted");
-  const reviewReceipt = await post<Schema["GuardReceipt"]>(
+  const reviewReceipt = await post<ApiModels.GuardReceipt>(
     a.page,
     aWork,
     `${review}/${heldOffline.entry}`,
@@ -6903,7 +6902,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     await post(a.page, aWork, `${review}/${heldOffline.entry}`, accept),
   ).toEqual(reviewReceipt);
   expect(reviewReceipt.state).toBe("accepted");
-  const originalProof = await post<Schema["GuardProof"]>(
+  const originalProof = await post<ApiModels.GuardProof>(
     a.page,
     aWork,
     "proof",
@@ -6918,7 +6917,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     9: staffMember,
     23: heldOffline.request,
   });
-  const read = await post<Schema["GuardHistoryPage"]>(
+  const read = await post<ApiModels.GuardHistoryPage>(
     staff.page,
     staffWork,
     "history",
@@ -6944,7 +6943,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   });
   expect(
     (
-      await post<Schema["GuardProof"]>(staff.page, staffWork, "proof", {
+      await post<ApiModels.GuardProof>(staff.page, staffWork, "proof", {
         entryId: heldOffline.entry,
         version: heldOffline.version,
       })
@@ -7001,7 +7000,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { endpoint: recoveredEndpoint },
     404,
   );
-  const recovery = await post<Schema["GuardOfflineRecoveryApproval"]>(
+  const recovery = await post<ApiModels.GuardOfflineRecoveryApproval>(
     a.page,
     aWork,
     "offline-recovery",

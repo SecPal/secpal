@@ -17,7 +17,7 @@ import {
 } from "@mantine/core";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   tenantDate,
   TenantFeedback,
@@ -26,8 +26,7 @@ import {
 } from "./tenant-client";
 import styles from "./tenants.module.css";
 
-type Schema = components["schemas"];
-type Address = Schema["OperationsAddress"];
+type Address = ApiModels.OperationsAddress;
 type Access = { tenant: number; hardware: boolean };
 const field = (form: FormData, key: string) =>
   String(form.get(key) ?? "").trim();
@@ -275,7 +274,7 @@ function CustomerForm({
   onCreated,
 }: {
   path: string;
-  detail?: Schema["CustomerDetails"];
+  detail?: ApiModels.CustomerDetails;
   onCreated?: (id: string) => void;
 }) {
   const { t } = useTranslation();
@@ -292,7 +291,7 @@ function CustomerForm({
           onCreated
             ? async (response) => {
                 onCreated(
-                  ((await response.json()) as Schema["TenantReference"]).id,
+                  ((await response.json()) as ApiModels.TenantReference).id,
                 );
               }
             : undefined
@@ -372,7 +371,7 @@ export function Customers({ path, access }: { path: string; access: Access }) {
   const [search, setSearch] = useState("");
   const [includeInactive, setInactive] = useState(false);
   const [offset, setOffset] = useState(0);
-  const directory = useTenantQuery<Schema["CustomerDirectory"]>(
+  const directory = useTenantQuery<ApiModels.CustomerDirectory>(
     `${path}/customers?${new URLSearchParams({ search, includeInactive: String(includeInactive), offset: String(offset) })}`,
     !detail,
     15000,
@@ -447,7 +446,7 @@ function CustomerRecord({
   back: () => void;
 }) {
   const { t } = useTranslation();
-  const data = useTenantQuery<Schema["CustomerDetails"]>(
+  const data = useTenantQuery<ApiModels.CustomerDetails>(
     `${path}/customers/${id}`,
     true,
     15000,
@@ -515,9 +514,9 @@ function SiteForm({
   onCreated,
 }: {
   route: string;
-  detail?: Schema["SiteDetails"];
-  customer?: Schema["CustomerDetails"];
-  options?: Schema["SiteSetupOptions"];
+  detail?: ApiModels.SiteDetails;
+  customer?: ApiModels.CustomerDetails;
+  options?: ApiModels.SiteSetupOptions;
   access: Access;
   onCreated?: (id: string) => void;
 }) {
@@ -535,7 +534,7 @@ function SiteForm({
           onCreated
             ? async (response) => {
                 onCreated(
-                  ((await response.json()) as Schema["TenantReference"]).id,
+                  ((await response.json()) as ApiModels.TenantReference).id,
                 );
               }
             : undefined
@@ -641,7 +640,7 @@ export function Sites({
 }: {
   path: string;
   access: Access;
-  customer?: Schema["CustomerDetails"];
+  customer?: ApiModels.CustomerDetails;
 }) {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<string>();
@@ -653,7 +652,7 @@ export function Sites({
   if (establishment) query.set("establishment", establishment);
   if (state) query.set("state", state);
   if (customer) query.set("customer", customer.id);
-  const directory = useTenantQuery<Schema["SiteDirectory"]>(
+  const directory = useTenantQuery<ApiModels.SiteDirectory>(
     `${path}/sites?${query}`,
     !detail,
     15000,
@@ -662,7 +661,7 @@ export function Sites({
     access.hardware &&
     (access.tenant & (524288 | 65536)) === (524288 | 65536) &&
     (!customer || customer.active);
-  const setup = useTenantQuery<Schema["SiteSetupOptions"]>(
+  const setup = useTenantQuery<ApiModels.SiteSetupOptions>(
     `${path}/sites/setup`,
     canCreate && !detail,
   );
@@ -763,7 +762,7 @@ function History({
   today,
 }: {
   title: string;
-  entries: Schema["OperationalHistory"][];
+  entries: ApiModels.OperationalHistory[];
   today: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -860,11 +859,11 @@ function SiteRecord({
 }) {
   const { t } = useTranslation();
   const route = `${path}/sites/${id}`;
-  const detail = useTenantQuery<Schema["SiteDetails"]>(route, true, 15000);
+  const detail = useTenantQuery<ApiModels.SiteDetails>(route, true, 15000);
   const data = detail.isSuccess ? detail.data : undefined;
   const permissions = Number(data?.permissions ?? 0);
   const canWrite = Boolean(data?.summary.active && access.hardware);
-  const ops = useTenantQuery<Schema["SiteResponsibilityOptions"]>(
+  const ops = useTenantQuery<ApiModels.SiteResponsibilityOptions>(
     `${route}/responsibility-options`,
     canWrite && Boolean(permissions & 4194304),
   );
@@ -973,14 +972,14 @@ function SiteActivities({
 }: {
   path: string;
   route: string;
-  records: Schema["SiteActivity"][];
+  records: ApiModels.SiteActivity[];
   canWrite: boolean;
   canChoose: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const write = useTenantWrite();
   const [search, setSearch] = useState("");
-  const catalog = useTenantQuery<Schema["ActivityDirectory"]>(
+  const catalog = useTenantQuery<ApiModels.ActivityDirectory>(
     `${path}/activities?${new URLSearchParams({ search })}`,
     canWrite && canChoose,
   );
@@ -1085,7 +1084,7 @@ function ActivityForm({
   record,
 }: {
   path: string;
-  record?: Schema["ActivityRecord"];
+  record?: ApiModels.ActivityRecord;
 }) {
   const { t } = useTranslation();
   const title = record ? "operationsEditActivity" : "operationsCreateActivity";
@@ -1137,7 +1136,7 @@ export function Activities({ path, access }: { path: string; access: Access }) {
   const [inactive, setInactive] = useState(false);
   const [offset, setOffset] = useState(0);
   const route = `${path}/activities`;
-  const catalog = useTenantQuery<Schema["ActivityDirectory"]>(
+  const catalog = useTenantQuery<ApiModels.ActivityDirectory>(
     `${route}?${new URLSearchParams({ search, includeInactive: String(inactive), offset: String(offset) })}`,
     true,
     15000,
@@ -1208,7 +1207,7 @@ export function Activities({ path, access }: { path: string; access: Access }) {
 
 export function HomeSite({ path }: { path: string }) {
   const { t } = useTranslation();
-  const data = useTenantQuery<Schema["EmployeeHomeSites"]>(path, true, 15000);
+  const data = useTenantQuery<ApiModels.EmployeeHomeSites>(path, true, 15000);
   return (
     <Stack>
       <Title order={3} size="h4">

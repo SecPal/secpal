@@ -26,11 +26,11 @@ The accepted physical exercise ran against server revision `c02dcd48ff7c6389a922
 
 ## Build and test
 
-Use the Node version from `.node-version`, JDK 21, the checked Android Gradle wrapper and the SDK platform selected in `app/build.gradle`. The standalone verifier uses its own pinned wrapper for both the build and dependency inventory.
+Use the Node and native pnpm setup in the [development instructions](../../README.md#development), JDK 21, the checked Android Gradle wrapper and the SDK platform selected in `app/build.gradle`. The standalone verifier uses its own pinned wrapper for both the build and dependency inventory.
 
 ```sh
-npm --prefix web ci
-npm --prefix web run build:work
+pnpm --dir web install --frozen-lockfile --ignore-scripts
+pnpm --dir web run build:work
 work/android/gradlew -p work/android :app:processReleaseMainManifest :app:assembleDebugAndroidTest
 work/android/gradlew -p work/android :app:connectedDebugAndroidTest
 work/android/build-verifier "$PWD/artifacts/android-attestation"

@@ -9,22 +9,31 @@ SecPal provides locally authorized first-administrator setup and passwordless si
 
 ## Development
 
-Use the .NET SDK in [global.json](global.json), the Node.js version in [.node-version](.node-version), and Podman or Docker. The test script starts an isolated PostgreSQL container with disposable credentials and data. Its default app port is 18080. Set `SECPAL_TEST_PORT` when that port is in use, or `CONTAINER_ENGINE=docker` to use Docker.
+Use the .NET SDK in [global.json](global.json), the Node.js version in [.node-version](.node-version), and Podman or Docker. Download the pinned native pnpm release with your authorized GitHub CLI (`secpal-gh` on `secpal.dev`). The web bootstrap verifies the archive on Linux x86_64. The test script starts an isolated PostgreSQL container with disposable credentials and data. Its default app port is 18080. Set `SECPAL_TEST_PORT` when that port is in use, or `CONTAINER_ENGINE=docker` to use Docker.
+
+For a container build, download `pnpm-linux-x64-musl.tar.gz` from the same pinned release into `artifacts/pnpm-release/`. The Linux amd64 Alpine builder uses that archive for a non-root frozen-lock install and bundles the static frontend with networking disabled. Only the resulting static assets are passed to the backend stage.
+
+Node.js 26.15.0 lists x64 musl as Tier 2 and x64 glibc as Tier 1. The official Docker image documentation still describes amd64 musl as experimental. SecPal qualifies this combination for the frontend build on Linux amd64. [Node.js 26.15.0 platform support](https://github.com/nodejs/node/blob/v26.15.0/BUILDING.md#supported-platforms) · [Node Docker image variants](https://github.com/nodejs/docker-node#nodealpine)
 
 ```sh
-npm --prefix web ci
+pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+  scripts/install-web-pnpm web/package.json "$PWD/artifacts/pnpm"
+export PATH="$PWD/artifacts/pnpm:$PATH"
+pnpm --dir web install --frozen-lockfile --ignore-scripts
 dotnet restore src/SecPal --locked-mode
 dotnet build src/SecPal --no-restore
-npm --prefix web run contract
-npm --prefix web run typecheck
-npm --prefix web run build
+pnpm --dir web run contract
+pnpm --dir web run typecheck
+pnpm --dir web run build
 dotnet publish src/SecPal --no-restore -o artifacts/app
-(cd web && npx --no-install playwright install --with-deps chromium)
+pnpm --dir web exec playwright install --with-deps chromium
 dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
 scripts/integration-test artifacts/app artifacts/synthetic
 ```
 
-OpenAPI 3.1 is generated at build time. After changing an endpoint, regenerate and commit `web/src/api.schema.d.ts`. Check formatting with `dotnet format src/SecPal/SecPal.csproj --no-restore --verify-no-changes` and `npm --prefix web run format`.
+OpenAPI 3.1 is generated at build time. After changing an endpoint, regenerate and commit `web/src/api.schema.d.ts`. Check formatting with `dotnet format src/SecPal/SecPal.csproj --no-restore --verify-no-changes` and `pnpm --dir web run format`.
 
 To retain a development installation, provision a separate PostgreSQL 19 database called `secpal` using [roles.sql](deploy/roles.sql) and set its role credentials as described in [Deployment](deploy/README.md). Run the migration and start the published app using paths to private connection string files.
 

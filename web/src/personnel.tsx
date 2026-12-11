@@ -18,7 +18,7 @@ import {
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   tenantDate,
   TenantFeedback,
@@ -28,12 +28,11 @@ import {
 import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
 
-type Schema = components["schemas"];
-type Unit = Schema["EstablishmentSummary"];
-type Employee = Schema["EmployeeInput"];
-type Employment = Schema["EmploymentSummary"];
-type Terms = Schema["EmploymentTermsVersion"];
-type Qualifications = Schema["QualificationSummary"];
+type Unit = ApiModels.EstablishmentSummary;
+type Employee = ApiModels.EmployeeInput;
+type Employment = ApiModels.EmploymentSummary;
+type Terms = ApiModels.EmploymentTermsVersion;
+type Qualifications = ApiModels.QualificationSummary;
 export type PersonnelAccess = {
   tenant: number;
   organization: number;
@@ -123,7 +122,7 @@ export function CompanyOrganization({
 }: {
   path: string;
   access: PersonnelAccess;
-  scopes: Schema["PersonnelScope"][];
+  scopes: ApiModels.PersonnelScope[];
 }) {
   const { t } = useTranslation();
   const directory = useTenantQuery<Unit[]>(
@@ -215,7 +214,7 @@ export function CompanyOrganization({
 function PersonalPolicy({ path }: { path: string }) {
   const { t } = useTranslation();
   const route = `${path}/personnel-policy`;
-  const policy = useTenantQuery<Schema["PersonalEmploymentPolicy"]>(route);
+  const policy = useTenantQuery<ApiModels.PersonalEmploymentPolicy>(route);
   if (!policy.isSuccess) return <TenantFeedback error={policy.error} />;
   return (
     <PersonnelForm
@@ -317,7 +316,7 @@ export function PersonnelDirectory({
     Object.entries(filters).filter(([, value]) => value),
   );
   query.set("offset", String(offset));
-  const directory = useTenantQuery<Schema["PersonnelDirectory"]>(
+  const directory = useTenantQuery<ApiModels.PersonnelDirectory>(
     `${path}/personnel?${query}`,
     !detail,
     15000,
@@ -501,7 +500,7 @@ function PersonnelDetail({
   const { t } = useTranslation();
   const date = usePersonnelDate();
   const route = `${path}/personnel/${id}`;
-  const profile = useTenantQuery<Schema["EmployeeDetails"]>(route, true, 15000);
+  const profile = useTenantQuery<ApiModels.EmployeeDetails>(route, true, 15000);
   const data = profile.isSuccess ? profile.data : undefined;
   const permitted = (mask: number) =>
     Boolean(access.hardware && data && Number(data.permissions) & mask);
@@ -1080,7 +1079,7 @@ function QualificationHistory({
 export function PersonalEmployment() {
   const { t } = useTranslation();
   const date = usePersonnelDate();
-  const own = useTenantQuery<Schema["PersonalEmployment"][]>(
+  const own = useTenantQuery<ApiModels.PersonalEmployment[]>(
     "/api/identity/tenants/employment",
     true,
     15000,

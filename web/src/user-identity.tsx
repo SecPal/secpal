@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   assertWithKey,
   createWithKey,
@@ -29,12 +29,12 @@ import {
   write,
 } from "./identity-client";
 
-type UserAction = components["schemas"]["UserAction"];
-type UserActionResult = components["schemas"]["UserActionResult"];
-type Enrollment = components["schemas"]["UserEnrollmentProgress"];
-type UserSummary = components["schemas"]["UserIdentitySummary"];
-type PersonalAccountData = components["schemas"]["PersonalAccount"];
-type UserPasskey = components["schemas"]["UserPasskey"];
+type UserAction = ApiModels.UserAction;
+type UserActionResult = ApiModels.UserActionResult;
+type Enrollment = ApiModels.UserEnrollmentProgress;
+type UserSummary = ApiModels.UserIdentitySummary;
+type PersonalAccountData = ApiModels.PersonalAccount;
+type UserPasskey = ApiModels.UserPasskey;
 
 async function perform(path: string, action: UserAction) {
   const credential = await assertWithKey(`${path}/options`, action);

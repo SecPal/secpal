@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type * as ApiModels from "./api.schema";
 import {
   Alert,
   Badge,
@@ -54,15 +55,14 @@ import {
   type Answers,
   type GuardExport,
   type GuardRequest,
-  type GuardSchema,
   type GuardTimeValue,
 } from "./guard-client";
 
-type Entry = GuardSchema["GuardEntry"];
-type Form = GuardSchema["GuardForm"];
-type Content = GuardSchema["GuardContent"];
-type Setup = GuardSchema["GuardSetup"];
-type Query = GuardSchema["GuardQuery"];
+type Entry = ApiModels.GuardEntry;
+type Form = ApiModels.GuardForm;
+type Content = ApiModels.GuardContent;
+type Setup = ApiModels.GuardSetup;
+type Query = ApiModels.GuardQuery;
 type RelatedMatter = { id: string; confidential: boolean };
 
 const actions = {
@@ -92,7 +92,7 @@ const defaultQuery: Query = {
   openMatters: false,
 };
 
-export function saveBrowserProof(proof: GuardSchema["GuardProof"]) {
+export function saveBrowserProof(proof: ApiModels.GuardProof) {
   const blob = new Blob([JSON.stringify(proof, null, 2)], {
     type: "application/json",
   });
@@ -377,7 +377,7 @@ function RecordEntry({
     queryKey: ["guard", scope, "routes"],
     enabled: !unavailable && visibility === "confidential" && !related,
     retry: false,
-    queryFn: () => request<GuardSchema["GuardRouteDirectory"]>("routes"),
+    queryFn: () => request<ApiModels.GuardRouteDirectory>("routes"),
   });
   const write = useMutation({
     gcTime: 0,
@@ -387,7 +387,7 @@ function RecordEntry({
       files,
       authority,
     }: {
-      record: GuardSchema["GuardRecord"];
+      record: ApiModels.GuardRecord;
       files: GuardDraftFile[];
       authority?: AbortSignal;
     }) =>
@@ -399,7 +399,7 @@ function RecordEntry({
             files,
             authority,
           )
-        : request<GuardSchema["GuardReceipt"]>("entries", record),
+        : request<ApiModels.GuardReceipt>("entries", record),
     onSuccess: onRecorded,
     onError: (error, input) => {
       if (input.files.length && guardDenied(error)) {
@@ -657,7 +657,7 @@ function EditEntry({
       files,
       authority,
     }: {
-      value: GuardSchema["GuardChangeTarget"];
+      value: ApiModels.GuardChangeTarget;
       files: GuardDraftFile[];
       authority?: AbortSignal;
     }) =>
@@ -669,7 +669,7 @@ function EditEntry({
             files,
             authority,
           )
-        : request<GuardSchema["GuardReceipt"]>("change", value),
+        : request<ApiModels.GuardReceipt>("change", value),
     onSuccess: onSaved,
     onError: (error, input) => {
       if (input.files.length && guardDenied(error)) {
@@ -815,7 +815,7 @@ function History({
     retry: false,
     refetchInterval: 15000,
     queryFn: () =>
-      request<GuardSchema["GuardHistoryPage"]>("history", {
+      request<ApiModels.GuardHistoryPage>("history", {
         entryId: entry.id,
         version: cursor,
       }),
@@ -958,7 +958,7 @@ function Chronology({
     networkMode: "always",
     queryKey: ["guard", scope, "entries", query, cursors.at(-1), refresh],
     queryFn: () =>
-      request<GuardSchema["GuardPage"]>("query", {
+      request<ApiModels.GuardPage>("query", {
         ...query,
         cursor: cursors.at(-1),
       }),
@@ -1225,7 +1225,7 @@ function OfflineReview({
   const [endpoint, setEndpoint] = useState("");
   const recovery = useMutation({
     mutationFn: (id: string) =>
-      request<GuardSchema["GuardOfflineRecoveryApproval"]>("offline-recovery", {
+      request<ApiModels.GuardOfflineRecoveryApproval>("offline-recovery", {
         endpoint: id,
       }),
   });
@@ -1235,7 +1235,7 @@ function OfflineReview({
     refetchInterval: 15000,
     queryKey: ["guard", scope, "offline-review", resolved, offset],
     queryFn: () =>
-      request<GuardSchema["GuardOfflineReviewPage"]>(
+      request<ApiModels.GuardOfflineReviewPage>(
         `offline-review?resolved=${resolved}&offset=${offset}`,
       ),
   });
@@ -1246,9 +1246,7 @@ function OfflineReview({
     enabled: !!selected && !list.isError,
     queryKey: ["guard", scope, "offline-review", selected],
     queryFn: () =>
-      request<GuardSchema["GuardOfflineReviewDetail"]>(
-        `offline-review/${selected}`,
-      ),
+      request<ApiModels.GuardOfflineReviewDetail>(`offline-review/${selected}`),
   });
   const page = list.isSuccess ? list.data : undefined;
   const entry = detail.isSuccess && !list.isError ? detail.data : undefined;
@@ -1439,7 +1437,7 @@ function OfflineDecision({
   request,
   saved,
 }: {
-  entry: GuardSchema["GuardOfflineReviewDetail"];
+  entry: ApiModels.GuardOfflineReviewDetail;
   request: GuardRequest;
   saved: () => void;
 }) {
@@ -1451,7 +1449,7 @@ function OfflineDecision({
     mutationFn: () => {
       if (last.current?.outcome !== outcome || last.current.reason !== reason)
         last.current = { outcome, reason, id: requestId() };
-      return request<GuardSchema["GuardReceipt"]>(
+      return request<ApiModels.GuardReceipt>(
         `offline-review/${entry.entryId}`,
         {
           requestId: last.current.id,

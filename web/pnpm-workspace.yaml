@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# The native bootstrap enforces the version without a lockfile boot document.
+pmOnFail: ignore
+registry: https://registry.npmjs.org/
+ignoreScripts: true
