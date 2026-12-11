@@ -3,23 +3,42 @@
 
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
 
+from contextlib import nullcontext
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import URLError
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "dependabot-automerge"
+sys.path.insert(0, str(SCRIPT.parent))
 POLICY = runpy.run_path(str(SCRIPT))
 BASE, HEAD, NEXT_BASE = "a" * 40, "b" * 40, "c" * 40
 PR = 42
 REPO_ID = 1484729628
 DEPENDABOT = {"id": 49699333, "login": "dependabot[bot]"}
 MARKER = "Eligible dependency update"
+GRADLE_SOURCE = b"""buildscript {
+    dependencies {
+        constraints {
+            classpath('org.apache.commons:commons-lang3:3.18.0') {
+            }
+            classpath('org.bitbucket.b_c:jose4j:0.9.6') {
+            }
+            classpath('com.google.guava:guava:33.7.2-jre') {
+            }
+        }
+    }
+}
+"""
 
 
 def metadata(name, old, new, ecosystem):
@@ -67,29 +86,22 @@ def npm_fixture():
     versions = ("26.6.10", "26.6.11")
     indirect_versions = ("8.8.0", "8.9.0")
 
-    def record(package, version):
-        archive = package.rsplit("/", 1)[-1]
-        return {
-            "version": version,
-            "resolved": f"https://registry.npmjs.org/{package}/-/{archive}-{version}.tgz",
-            "integrity": "sha512-" + "A" * 86 + "==",
-            "dev": True,
-            "license": "MIT",
-        }
-
-    files = {(".node-version", BASE): b"26.14.0\n"}
+    entry = {"resolution": {"integrity": "sha512-" + "A" * 86 + "=="}}
+    files = {(".node-version", BASE): b"26.15.0\n"}
     for ref, version, indirect_version in zip((BASE, HEAD), versions, indirect_versions):
         root = {"devDependencies": {name: version}, "scripts": {"typecheck": "tsc --noEmit"}}
-        types = record(name, version) | {"dependencies": {indirect: f"~{indirect_version}"}}
         files[manifest, ref] = json.dumps(root).encode()
         files[lock, ref] = json.dumps(
             {
-                "lockfileVersion": 3,
+                "lockfileVersion": "9.0",
+                "settings": {"autoInstallPeers": True},
+                "importers": {".": {"devDependencies": {name: {"specifier": version, "version": version}}}},
                 "packages": {
-                    "": root,
-                    f"node_modules/{name}": types,
-                    f"node_modules/{indirect}": record(indirect, indirect_version),
+                    f"{name}@{version}": entry,
+                    f"{indirect}@{indirect_version}": entry,
                 },
+                "snapshots": {f"{name}@{version}": {"dependencies": {indirect: indirect_version}},
+                              f"{indirect}@{indirect_version}": {}},
             }
         ).encode()
     graph = graph_update(name, *versions, "npm", lock, "https://github.com/DefinitelyTyped/DefinitelyTyped")
@@ -132,9 +144,9 @@ def change_locked_nuget_package(files, name, version):
 
 
 class QualificationTests(unittest.TestCase):
-    def qualify(self, fixture, ecosystem, live_head=HEAD, parent=BASE):
+    def qualify(self, fixture, ecosystem, live_head=HEAD, parent=BASE, registry_scripts=None):
         files, meta, graph = fixture
-        manifest, lock = POLICY["PATHS"][ecosystem]
+        paths = (POLICY["GRADLE_MANIFEST"],) if ecosystem == "gradle" else POLICY["PATHS"][ecosystem]
         responses = {
             f"pulls/{PR}": {
                 "state": "open",
@@ -143,7 +155,7 @@ class QualificationTests(unittest.TestCase):
                 "head": {"repo": {"id": REPO_ID}, "sha": live_head},
                 "base": {"repo": {"id": REPO_ID}, "ref": "main"},
                 "commits": 1,
-                "changed_files": 2,
+                "changed_files": len(paths),
             },
             f"pulls/{PR}/commits": [
                 {
@@ -154,7 +166,7 @@ class QualificationTests(unittest.TestCase):
                 }
             ],
             f"pulls/{PR}/files": [
-                {"filename": path, "status": "modified"} for path in (manifest, lock)
+                {"filename": path, "status": "modified"} for path in paths
             ],
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -168,18 +180,125 @@ class QualificationTests(unittest.TestCase):
                 "DEPENDABOT_METADATA": json.dumps(meta),
                 "DEPENDENCY_CHANGES": json.dumps(graph),
             }
+            def registry(name, version):
+                archive = name.rsplit("/", 1)[-1]
+                return {"name": name, "version": version, "scripts": registry_scripts or {}, "dist": {
+                    "tarball": f"https://registry.npmjs.org/{name}/-/{archive}-{version}.tgz",
+                    "integrity": "sha512-" + "A" * 86 + "==",
+                }}
+
             with patch.dict(os.environ, environment), patch.dict(
                 POLICY["qualify"].__globals__,
-                {"api": lambda _gh, path: responses[path], "read": lambda path, ref: files[path, ref]},
+                {"api": lambda _gh, path: responses[path], "read": lambda path, ref: files[path, ref], "registry_metadata": registry},
             ):
                 POLICY["qualify"]()
-            self.assertEqual(output.read_text(), "eligible=true\n")
+            expected = "qualification=gradle_candidate\n" if ecosystem == "gradle" else "eligible=true\n"
+            self.assertEqual(output.read_text(), expected)
 
     def test_npm_qualifies_direct_patch_and_compatible_transitive_minor(self):
         self.qualify(npm_fixture(), "npm")
 
+    def test_pnpm_registry_hooks_and_unsigned_tarball_sources_require_review(self):
+        with self.assertRaisesRegex(POLICY["ManualReview"], "install hook"):
+            self.qualify(npm_fixture(), "npm", registry_scripts={"postinstall": "fixture"})
+        files, meta, graph = npm_fixture()
+        lock = POLICY["PATHS"]["npm"][1]
+        candidate = json.loads(files[lock, HEAD])
+        next(iter(candidate["packages"].values()))["resolution"]["tarball"] = "https://example.invalid/package.tgz"
+        files[lock, HEAD] = json.dumps(candidate).encode()
+        with self.assertRaisesRegex(POLICY["ManualReview"], "registry or resolution"):
+            self.qualify((files, meta, graph), "npm")
+
+    def test_pnpm_snapshot_change_or_scope_transition_requires_review(self):
+        files, meta, graph = npm_fixture()
+        lock = POLICY["PATHS"]["npm"][1]
+        candidate = json.loads(files[lock, HEAD])
+        direct = candidate["snapshots"]["@types/node@26.6.11"]
+        direct["optionalDependencies"] = direct.pop("dependencies")
+        files[lock, HEAD] = json.dumps(candidate).encode()
+        with self.assertRaisesRegex(POLICY["ManualReview"], "topology changed"):
+            self.qualify((files, meta, graph), "npm")
+        files, meta, graph = npm_fixture()
+        graph[0]["scope"] = "runtime"
+        with self.assertRaises(POLICY["ManualReview"]):
+            self.qualify((files, meta, graph), "npm")
+
     def test_nuget_qualifies_patch_with_unchanged_transitive_packages(self):
         self.qualify(nuget_fixture(), "nuget")
+
+    def test_nuget_missing_graph_source_uses_both_exact_official_manifests(self):
+        files, meta, graph = nuget_fixture()
+        for row in graph:
+            row["source_repository_url"] = None
+
+        def registry(url, *, timeout):
+            name, version, _ = url.split("/")[-3:]
+            response = Mock()
+            response.geturl.return_value = url
+            response.read.return_value = f"""
+                <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                  <metadata>
+                    <id>{name}</id><version>{version}</version>
+                    <repository type="git" url="https://github.com/dotnet/dotnet" />
+                  </metadata>
+                </package>""".strip().encode()
+            self.assertEqual(timeout, 15)
+            return nullcontext(response)
+
+        lookup = Mock(side_effect=registry)
+        with patch.dict(POLICY["qualify"].__globals__, {"urlopen": lookup}):
+            self.qualify((files, meta, graph), "nuget")
+        name = "microsoft.aspnetcore.openapi"
+        self.assertEqual([call.args[0] for call in lookup.call_args_list], [
+            f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.nuspec"
+            for version in ("10.0.0", "10.0.1")
+        ])
+
+    def test_nuget_source_fallback_requires_matching_identity_and_repository(self):
+        files, meta, graph = nuget_fixture()
+        graph[1]["source_repository_url"] = None
+        url = "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.openapi/10.0.1/microsoft.aspnetcore.openapi.nuspec"
+        manifest = b"""<package><metadata>
+          <id>Microsoft.AspNetCore.OpenApi</id><version>10.0.1</version>
+          <repository type="git" url="https://github.com/dotnet/aspnetcore"/>
+        </metadata></package>"""
+        cases = (
+            (manifest.replace(b"OpenApi", b"Other"), url, "locked coordinate"),
+            (manifest.replace(b"10.0.1", b"10.0.2"), url, "locked coordinate"),
+            (manifest.replace(b'type="git"', b'type="svn"'), url, "Git source repository"),
+            (manifest.replace(b"github.com", b"example.invalid"), url, "supported source"),
+            (manifest.replace(b"/aspnetcore", b"/other"), url, "package source changed"),
+            (manifest, url + "/redirect", "manifest redirect"),
+            (b"<package>", url, "manifest unavailable"),
+        )
+        for content, final_url, error in cases:
+            with self.subTest(error=error):
+                response = Mock()
+                response.geturl.return_value = final_url
+                response.read.return_value = content
+                with patch.dict(POLICY["qualify"].__globals__, {"urlopen": Mock(return_value=nullcontext(response))}):
+                    with self.assertRaisesRegex(POLICY["ManualReview"], error):
+                        self.qualify((files, meta, graph), "nuget")
+
+        with patch.dict(POLICY["qualify"].__globals__, {"urlopen": Mock(side_effect=URLError("unavailable"))}):
+            with self.assertRaisesRegex(POLICY["ManualReview"], "manifest unavailable"):
+                self.qualify((files, meta, graph), "nuget")
+
+    def test_nuget_source_fallback_cannot_supply_scope_license_or_vulnerability_evidence(self):
+        for field, value, error in (
+            ("scope", "development", "scope changed"),
+            ("license", None, "unresolved finding"),
+            ("vulnerabilities", None, "unresolved finding"),
+            ("vulnerabilities", [{"severity": "high"}], "unresolved finding"),
+        ):
+            with self.subTest(field=field, value=value):
+                files, meta, graph = nuget_fixture()
+                graph[1].update({"source_repository_url": None, field: value})
+                lookup = Mock()
+                with patch.dict(POLICY["qualify"].__globals__, {"urlopen": lookup}):
+                    with self.assertRaisesRegex(POLICY["ManualReview"], error):
+                        self.qualify((files, meta, graph), "nuget")
+                lookup.assert_not_called()
 
     def test_android_bridge_updates_require_individual_qualification(self):
         for package in ("@capacitor/core", "@capacitor/android"):
@@ -213,6 +332,69 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(POLICY["ManualReview"], "not based on this main revision"):
             self.qualify(npm_fixture(), "npm", parent=NEXT_BASE)
 
+    def test_signed_gradle_pin_is_a_candidate_and_other_ecosystems_need_review(self):
+        path = POLICY["GRADLE_MANIFEST"]
+        meta = metadata("org.bitbucket.b_c:jose4j", "0.9.6", "0.9.7", "gradle") | {
+            "directory": "/work/android", "packageEcosystem": "gradle",
+        }
+        files = {(path, BASE): GRADLE_SOURCE, (path, HEAD): GRADLE_SOURCE.replace(b"jose4j:0.9.6", b"jose4j:0.9.7")}
+        self.qualify((files, [meta], []), "gradle")
+        with self.assertRaisesRegex(POLICY["ManualReview"], "ecosystem"):
+            self.qualify((files, [meta | {"packageEcosystem": "docker"}], []), "gradle")
+        with self.assertRaisesRegex(POLICY["ManualReview"], "version-only"):
+            self.qualify((files | {(path, HEAD): files[path, HEAD] + b"\nrepositories{}\n"}, [meta], []), "gradle")
+
+
+class GradleEvidenceTests(unittest.TestCase):
+    def test_gradle_graph_proves_guava_and_annotation_delta_only(self):
+        name, annotations = "com.google.guava:guava", POLICY["GUAVA_ANNOTATIONS"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, head, candidate = (root / part for part in ("base", "head", "candidate"))
+            manifest = Path(POLICY["GRADLE_MANIFEST"])
+            (base / manifest.parent).mkdir(parents=True)
+            (base / manifest).write_bytes(GRADLE_SOURCE)
+            (head / manifest.parent).mkdir(parents=True)
+            (head / manifest).write_bytes(GRADLE_SOURCE.replace(b"guava:33.7.2-jre", b"guava:33.8.0-jre"))
+            for path, version, annotation_version in ((base / "inventory", "33.7.2-jre", "2.50.0"),
+                                                      (candidate, "33.8.0-jre", "2.52.0")):
+                path.mkdir()
+                (path / "app.gradle.lockfile").write_text("appauth:example:1=releaseRuntimeClasspath\n")
+                (path / "app-build.gradle.lockfile").write_text(f"{name}:{version}=root\n{annotations}:{annotation_version}=root\n")
+                (path / "app-coverage.json").write_text(json.dumps({"graphs": {"app-build": {
+                    "dependency_edges": {"root": [[f"{name}:{version}", f"{annotations}:{annotation_version}"]]},
+                }}}))
+            digest = hashlib.sha256((candidate / "app-build.gradle.lockfile").read_bytes()).hexdigest()
+            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": {"app-build": {"inventory": {"sha256": digest}}}}}}
+            with patch.dict(POLICY["check_gradle_evidence"].__globals__, {"maven_license": lambda *_: None}):
+                POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                assessment["findings"].append({"input": "gradle", "package": annotations, "installed": "2.52.0"})
+                with self.assertRaisesRegex(POLICY["ManualReview"], "Trivy reported"):
+                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                (candidate / "app.gradle.lockfile").write_text("changed:runtime:2=releaseRuntimeClasspath\n")
+                with self.assertRaisesRegex(POLICY["ManualReview"], "app dependency configurations changed"):
+                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+
+    def test_native_ci_evidence_matches_pr_base_head_and_latest_attempt(self):
+        on_main = {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}
+        pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}}, "base": on_main}
+        workflow = "vulnerabilities.yml"
+        run = {"id": 71, "run_attempt": 2, "head_sha": HEAD, "actor": DEPENDABOT, "event": "pull_request",
+               "path": f".github/workflows/{workflow}", "head_repository": {"id": REPO_ID},
+               "repository": {"id": REPO_ID}, "pull_requests": [pr], "status": "completed", "conclusion": "success"}
+        marker = "Android buildscript classpath qualified"
+        job = {"name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
+        endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=10"
+        responses = {endpoint: {"workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs": {"jobs": [job]}}
+        check = POLICY["exact_workflow_jobs"]
+        with patch.dict(check.__globals__, {"api": lambda _gh, path: responses[path]}):
+            self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
+            self.assertEqual(check(workflow, PR, NEXT_BASE, HEAD, {"assess": {marker}}), "waiting for current CI")
+            job["steps"][0]["conclusion"] = "skipped"
+            self.assertIn("individual qualification", check(workflow, PR, BASE, HEAD, {"assess": {marker}}))
+            responses[endpoint]["workflow_runs"].insert(0, run | {"id": 72, "conclusion": "failure"})
+            self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "CI failure")
+
 
 class MergeTests(unittest.TestCase):
     def setUp(self):
@@ -233,6 +415,9 @@ class MergeTests(unittest.TestCase):
             "head_repository": {"id": REPO_ID},
         }
         self.runs = [self.run]
+        self.workflow_runs = {}
+        self.workflow_jobs = {}
+        self.has_queue = False
         self.comparison = {
             "status": "ahead",
             "total_commits": 1,
@@ -241,14 +426,16 @@ class MergeTests(unittest.TestCase):
                 "author": DEPENDABOT,
                 "commit": {"verification": {"verified": True}},
             }],
-            "files": [{"status": "modified", "filename": "web/package-lock.json"}],
+            "files": [{"status": "modified", "filename": "web/pnpm-lock.yaml"}],
         }
         self.step = {"name": MARKER, "conclusion": "success"}
         self.expected_merge = [
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
             "--merge", "--match-head-commit", HEAD,
         ]
-        self.enterContext(patch.dict(POLICY["merge"].__globals__, {"api": self.api}))
+        self.enterContext(patch.dict(POLICY["merge"].__globals__, {
+            "api": self.api, "main_has_merge_queue": lambda: self.has_queue,
+        }))
         self.enterContext(patch.object(subprocess, "check_output", return_value=json.dumps([self.pull])))
         self.command = self.enterContext(patch.object(subprocess, "run"))
 
@@ -260,9 +447,13 @@ class MergeTests(unittest.TestCase):
         if path == "branches/main":
             return {"commit": {"sha": self.base_revisions.pop(0)}}
         if path.startswith("actions/workflows/"):
-            return {"workflow_runs": self.runs}
+            workflow = path.split("/")[2]
+            runs = self.runs if workflow == POLICY["WORKFLOW"] else self.workflow_runs[workflow]
+            return {"workflow_runs": runs}
         if path == f"compare/{BASE}...{HEAD}":
             return self.comparison
+        if path in self.workflow_jobs:
+            return {"jobs": self.workflow_jobs[path]}
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
         return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
 
@@ -315,6 +506,107 @@ class MergeTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_existing_service_cannot_enqueue_a_future_merge(self):
+        self.has_queue = True
+        with self.assertRaisesRegex(RuntimeError, "merge queue"):
+            self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_gradle_current_and_complete_checks_are_required(self):
+        self.step["name"] = "Android buildscript candidate identified"
+        self.comparison["files"] = [{"status": "modified", "filename": POLICY["GRADLE_MANIFEST"]}]
+        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "waiting for current CI"}):
+            self.invoke_merge()
+        self.command.assert_not_called()
+        self.base_revisions = [BASE, BASE]
+        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "qualified"}):
+            self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def set_nuget_workflow_evidence(self):
+        self.comparison["files"] = [{"status": "modified", "filename": file} for file in POLICY["PATHS"]["nuget"]]
+        pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
+              "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}
+        for workflow, run_id, job, steps in (
+            ("android-work.yml", 71, "work-server", ["Build qualification server and web assets"]),
+            ("vulnerabilities.yml", 72, "assess", ["Scan pnpm, NuGet and hashed Python source dependency graphs",
+                                                    "Record complete assessment"]),
+        ):
+            self.workflow_runs[workflow] = [self.run | {
+                "id": run_id, "run_attempt": 2, "head_sha": HEAD, "event": "pull_request", "status": "completed",
+                "repository": {"id": REPO_ID}, "path": f".github/workflows/{workflow}", "pull_requests": [pr],
+            }]
+            self.workflow_jobs[f"actions/runs/{run_id}/attempts/2/jobs"] = [
+                {"name": job, "conclusion": "success", "steps": [{"name": step, "conclusion": "success"} for step in steps]},
+            ]
+
+    def test_nuget_requires_current_work_server_and_assessment(self):
+        for case, reason in (
+            ("missing", "waiting for current CI"),
+            ("stale-head", "waiting for current CI"),
+            ("stale-base", "waiting for current CI"),
+            ("wrong-workflow", "waiting for current CI"),
+            ("skipped-job", "work-server job skipped"),
+            ("failed-job", "work-server job failure"),
+            ("skipped-restore", "work-server missing successful steps: Build qualification server and web assets"),
+            ("failed-assessment", "vulnerabilities.yml (assess): CI failure"),
+            ("skipped-source-scan", "assess missing successful steps: Scan pnpm, NuGet and hashed Python source dependency graphs"),
+        ):
+            with self.subTest(case=case):
+                self.base_revisions = [BASE, BASE]
+                self.set_nuget_workflow_evidence()
+                [work_run] = self.workflow_runs["android-work.yml"]
+                [work_job] = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+                if case == "missing":
+                    self.workflow_runs["android-work.yml"] = []
+                elif case == "stale-head":
+                    work_run["head_sha"] = NEXT_BASE
+                elif case == "stale-base":
+                    work_run["pull_requests"] = [work_run["pull_requests"][0] | {"base": {"sha": NEXT_BASE}}]
+                elif case == "wrong-workflow":
+                    work_run["path"] = ".github/workflows/other.yml"
+                elif case == "skipped-job":
+                    work_job["conclusion"] = "skipped"
+                elif case == "failed-job":
+                    work_run["conclusion"] = work_job["conclusion"] = "failure"
+                elif case == "skipped-restore":
+                    work_job["steps"][0]["conclusion"] = "skipped"
+                elif case == "failed-assessment":
+                    self.workflow_runs["vulnerabilities.yml"][0]["conclusion"] = "failure"
+                else:
+                    self.workflow_jobs["actions/runs/72/attempts/2/jobs"][0]["steps"][0]["conclusion"] = "skipped"
+                with patch.object(sys, "stdout", new_callable=io.StringIO) as stdout:
+                    self.invoke_merge()
+                self.assertIn(reason, stdout.getvalue())
+                self.command.assert_not_called()
+
+    def test_nuget_can_submit_after_required_jobs_pass_even_if_unrelated_android_job_fails(self):
+        self.set_nuget_workflow_evidence()
+        self.workflow_runs["android-work.yml"][0]["conclusion"] = "failure"
+        self.workflow_jobs["actions/runs/71/attempts/2/jobs"].append({
+            "name": "work-attestation-verifier", "conclusion": "failure", "steps": [],
+        })
+        self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_nuget_cannot_add_qualification_lockfile_to_automatic_scope(self):
+        self.set_nuget_workflow_evidence()
+        self.comparison["files"].append({"status": "modified", "filename": "src/SecPal/packages.work-qualification.lock.json"})
+        self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_required_nuget_evidence_matches_the_live_workflow_definitions(self):
+        import yaml
+
+        workflows = SCRIPT.parent.parent / ".github/workflows"
+        android = yaml.safe_load((workflows / "android-work.yml").read_text())
+        [step] = [step for step in android["jobs"]["work-server"]["steps"] if step.get("name") == "Build qualification server and web assets"]
+        self.assertIn("dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification", step["run"])
+        assess = yaml.safe_load((workflows / "vulnerabilities.yml").read_text())
+        steps = {step.get("name"): step for step in assess["jobs"]["assess"]["steps"]}
+        self.assertIn('source "$PWD"', steps["Scan pnpm, NuGet and hashed Python source dependency graphs"]["run"])
+        self.assertIn('complete "$GITHUB_SHA"', steps["Record complete assessment"]["run"])
 
 
 if __name__ == "__main__":

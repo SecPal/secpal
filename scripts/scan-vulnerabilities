@@ -76,8 +76,8 @@ image() {
 }
 
 public_github() {
-  curl --disable --fail --silent --show-error --max-time 25 --max-filesize 33554432 \
-    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/SecPal/secpal/$1"
+  GH_PROMPT_DISABLED=1 /usr/bin/sudo -n -u codex \
+    /usr/local/libexec/secpal-development/secpal-gh api --hostname github.com "repos/SecPal/secpal/$1"
 }
 
 public_bundles() {
@@ -196,7 +196,7 @@ base_images() {
 
 source_dependencies() {
   local repository="$1" lock
-  cp "$repository/web/package-lock.json" "$repository/src/SecPal/packages.lock.json" \
+  cp "$repository/web/pnpm-lock.yaml" "$repository/src/SecPal/packages.lock.json" \
     "$repository/src/SecPal/packages.work-qualification.lock.json" \
     "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
   scan source fs --offline-scan --include-dev-deps \
@@ -211,6 +211,7 @@ source_dependencies() {
       return 1
     fi
   done
+  python3 "$(dirname "$0")/secpal_pnpm.py" "$report/inputs/pnpm-lock.yaml" "$report/source.json"
   package source react
   package source typescript
   package source opentimestamps

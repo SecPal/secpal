@@ -1,24 +1,31 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
-# Retire these build-stage pins when the pinned Node base includes the fixes.
-RUN glibc=2.36-9+deb12u15 util_linux=2.38.1-5+deb12u4 pam=1.5.2-6+deb12u3 \
-    && set -- "libc6=$glibc" "libc-bin=$glibc" 'zlib1g=1:1.2.13.dfsg-1+deb12u1' 'libzstd1=1.5.4+dfsg2-5+deb12u1' \
-        "bsdutils=1:$util_linux" "libblkid1=$util_linux" "libmount1=$util_linux" "libsmartcols1=$util_linux" \
-        "libuuid1=$util_linux" "mount=$util_linux" "util-linux=$util_linux" "util-linux-extra=$util_linux" \
-        "libpam-modules=$pam" "libpam-modules-bin=$pam" "libpam-runtime=$pam" "libpam0g=$pam" \
+FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
+# Retire these build-stage pins when the pinned Trixie base includes the fixes.
+RUN glibc=2.41-12+deb13u6 shadow=1:4.17.4-2+deb13u1 \
+    && set -- "libc6=$glibc" "libc-bin=$glibc" "login.defs=$shadow" "passwd=$shadow" 'libzstd1=1.5.7+dfsg-1+deb13u1' \
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
     && for pin do \
         test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
     && rm -rf /var/lib/apt/lists/*
+# These tools are unused in the ephemeral frontend build stage.
+RUN rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/bin/mount /usr/bin/nsenter /usr/bin/infocmp \
+    && rm -rf /usr/local/lib/node_modules/npm \
+    && for tool in npm npx mount nsenter infocmp; do ! command -v "$tool" || exit 1; done \
+    && test ! -e /usr/local/lib/node_modules/npm
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-fund --no-audit
+COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+COPY artifacts/pnpm-release/pnpm-linux-x64.tar.gz /tmp/pnpm-linux-x64.tar.gz
+RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json /opt/secpal-pnpm \
+    && rm -- /tmp/pnpm-linux-x64.tar.gz
+ENV PATH=/opt/secpal-pnpm:$PATH
+RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
 # Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.
