@@ -3,9 +3,14 @@
 
 pluginManagement {
     repositories {
-        mavenCentral()
+        // The Android application plugin marker is published in Google Maven.
+        mavenCentral {
+            content { excludeModule('com.android.application', 'com.android.application.gradle.plugin') }
+        }
         google()
-        gradlePluginPortal()
+        gradlePluginPortal {
+            content { excludeModule('com.android.application', 'com.android.application.gradle.plugin') }
+        }
     }
 }
 
