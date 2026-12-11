@@ -111,14 +111,19 @@ jobs:
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
             local project="$1" attempt inventory_log snapshot
+            local -a command
             local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$project"
             local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
             snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
             shift 2
             for attempt in 1 2; do
               rm -f "$snapshot"
+              command=("$@")
+              if [[ "$project" == verifier ]]; then
+                command=("$1" "$(mktemp -d "$RUNNER_TEMP/key-attestation.XXXXXX")" "${@:2}")
+              fi
               inventory_log="$RUNNER_TEMP/gradle-$project-attempt-$attempt.log"
-              if "$@" > "$inventory_log" 2>&1; then
+              if "${command[@]}" > "$inventory_log" 2>&1; then
                 return 0
               fi
               mkdir -p "$REPORT/inputs/gradle/diagnostics"
@@ -134,7 +139,7 @@ jobs:
           }
           resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --console=plain --info --no-scan \
             --init-script "$init" secpalVulnerabilityInventory
-          resolve verifier runtimeClasspath work/android/build-verifier "$RUNNER_TEMP/key-attestation" --inventory "$init"
+          resolve verifier runtimeClasspath work/android/build-verifier --inventory "$init"
       - name: Scan resolved Gradle graphs
         run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
       - name: Verify the Android and verifier dependency snapshots
