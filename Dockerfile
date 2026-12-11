@@ -28,7 +28,9 @@ RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json
     && rm -- /tmp/pnpm-linux-x64.tar.gz
 ENV PATH=/home/node/.local/pnpm:$PATH
 RUN pnpm install --frozen-lockfile --ignore-scripts
-COPY web/ ./
+COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/src/ ./src/
+COPY web/public/brand/ ./public/brand/
 RUN pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
