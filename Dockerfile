@@ -16,15 +16,21 @@ RUN rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/bin/mount /usr/bin/nsenter 
     && rm -rf /usr/local/lib/node_modules/npm \
     && for tool in npm npx mount nsenter infocmp; do ! command -v "$tool" || exit 1; done \
     && test ! -e /usr/local/lib/node_modules/npm
+# Archive extraction and dependency tooling require no elevated privileges.
+RUN find /usr/bin /usr/sbin -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && install -d -o node -g node /src/web
+USER node
 WORKDIR /src/web
 COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-COPY artifacts/pnpm-release/pnpm-linux-x64.tar.gz /tmp/pnpm-linux-x64.tar.gz
-RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json /opt/secpal-pnpm \
+COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64.tar.gz /tmp/pnpm-linux-x64.tar.gz
+RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json /home/node/.local/pnpm \
     && rm -- /tmp/pnpm-linux-x64.tar.gz
-ENV PATH=/opt/secpal-pnpm:$PATH
+ENV PATH=/home/node/.local/pnpm:$PATH
 RUN pnpm install --frozen-lockfile --ignore-scripts
-COPY web/ ./
+COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/src/ ./src/
+COPY web/public/brand/ ./public/brand/
 RUN pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
