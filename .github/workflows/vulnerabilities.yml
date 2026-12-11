@@ -134,9 +134,12 @@ jobs:
           SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
             scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
           printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
-      - name: Resolve Android and verifier dependencies without building
+      - name: Assess the installed TypeScript compiler
         run: |
           pnpm --dir web install --frozen-lockfile --ignore-scripts
+          scripts/scan-vulnerabilities "$REPORT" typescript-compiler "$PWD/web"
+      - name: Resolve Android and verifier dependencies without building
+        run: |
           sdkmanager 'platforms;android-37.0'
           init="$PWD/scripts/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
@@ -235,7 +238,7 @@ jobs:
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
-          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle "${bases[@]}"
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}"
       - name: Compare the Android buildscript classpath with the exact base
         id: android-classpath
         if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
