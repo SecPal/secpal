@@ -224,13 +224,16 @@ typescript_compiler() {
   web="$(realpath "$1")"
   node --input-type=commonjs - "$web" <<'JS' |
 const { createRequire } = require("node:module");
+const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The TypeScript compiler assessment requires Linux amd64");
 }
 const frontend = createRequire(join(process.argv[2], "package.json"));
 const wrapper = frontend.resolve("typescript/package.json");
-const native = createRequire(wrapper).resolve("@typescript/typescript-linux-x64/package.json");
+const platform = "@typescript/typescript-linux-x64";
+const manifest = JSON.parse(readFileSync(wrapper, "utf8"));
+const native = manifest.optionalDependencies?.[platform] ? createRequire(wrapper).resolve(platform + "/package.json") : null;
 process.stdout.write(JSON.stringify([wrapper, native]));
 JS
     python3 "$(dirname "$0")/secpal_pnpm.py" typescript-compiler "$web" "$report/inputs"
