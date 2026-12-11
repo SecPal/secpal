@@ -20,7 +20,7 @@ updates:
       react-types:
         patterns: ["@types/react", "@types/react-dom"]
   - package-ecosystem: nuget
-    directory: /
+    directory: /src/SecPal
     schedule:
       interval: weekly
     cooldown:
