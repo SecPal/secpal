@@ -7,9 +7,6 @@ buildscript {
     }
 
     dependencies {
-        classpath('org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0') {
-            because('Use the patched built-in Kotlin plugin for CVE-2026-53914.')
-        }
         constraints {
             classpath('org.apache.commons:commons-lang3:3.18.0') {
                 because('Patch CVE-2025-48924 in the AGP repository tooling.')
@@ -35,4 +32,16 @@ buildscript {
 
 plugins {
     id 'com.android.application' version '9.5.3' apply false
+}
+
+// AGP selects KGP 2.2.10. KT-86604 affects KAPT's incremental cache.
+gradle.projectsEvaluated {
+    def kaptApplied = rootProject.allprojects.any { project ->
+        project.pluginManager.hasPlugin('org.jetbrains.kotlin.kapt') ||
+            project.tasks.names.any { it.startsWith('kapt') } ||
+            project.configurations.names.any { it.startsWith('kapt') }
+    }
+    if (kaptApplied) {
+        throw new GradleException('CVE-2026-53914: qualify a patched Android Kotlin Gradle plugin before enabling KAPT.')
+    }
 }
