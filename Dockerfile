@@ -19,7 +19,9 @@ RUN rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/bin/mount /usr/bin/nsenter 
 WORKDIR /src/web
 COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-RUN install-web-pnpm package.json /opt/secpal-pnpm
+COPY artifacts/pnpm-release/pnpm-linux-x64.tar.gz /tmp/pnpm-linux-x64.tar.gz
+RUN SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64.tar.gz install-web-pnpm package.json /opt/secpal-pnpm \
+    && rm -- /tmp/pnpm-linux-x64.tar.gz
 ENV PATH=/opt/secpal-pnpm:$PATH
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/ ./
