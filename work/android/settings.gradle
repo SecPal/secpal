@@ -3,13 +3,19 @@
 
 pluginManagement {
     repositories {
-        // The Android application plugin marker is published in Google Maven.
+        // Resolve the AGP and Data Binding families from Google Maven.
         mavenCentral {
-            content { excludeModule('com.android.application', 'com.android.application.gradle.plugin') }
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
         }
         google()
         gradlePluginPortal {
-            content { excludeModule('com.android.application', 'com.android.application.gradle.plugin') }
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
         }
     }
 }

@@ -3,9 +3,12 @@
 
 buildscript {
     repositories {
-        // Keep the Android application plugin marker on the Google Maven route in settings.
+        // Follow the Google Maven routing in settings when the root classpath resolves.
         mavenCentral {
-            content { excludeModule('com.android.application', 'com.android.application.gradle.plugin') }
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
         }
     }
 
