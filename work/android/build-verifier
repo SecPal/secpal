@@ -15,6 +15,11 @@ if [[ ! -d "$source/.git" ]]; then
 fi
 [[ $(git -C "$source" rev-parse HEAD) == "$revision" ]]
 [[ -z $(git -C "$source" status --porcelain --untracked-files=normal) ]]
+properties="$root/verifier/gradle.properties"
+kotlin_version=$(sed -n 's/^secpalVerifierKotlinVersion=//p' "$properties")
+[[ "$kotlin_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+alignment=$(mktemp "$output/.keyattestation-kotlin.XXXXXX")
+trap 'rm -f -- "$alignment"' EXIT
 # Use the same pinned Gradle distribution for the verifier build and inventory.
 tasks=(test installDist)
 if [[ "${2:-}" == --inventory ]]; then
@@ -23,5 +28,9 @@ if [[ "${2:-}" == --inventory ]]; then
     printf '%s\n' "$revision" > "$inventory/keyattestation-source.txt"
     tasks=(--init-script "${3:?Supply the dependency inventory init script}" secpalVulnerabilityInventory)
 fi
-"$root/verifier/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
+SECPAL_ATTESTATION_CHECKOUT="$source" SECPAL_ATTESTATION_KOTLIN_VERSION="$kotlin_version" \
+SECPAL_ATTESTATION_VERIFIER_PROPERTIES="$properties" \
+SECPAL_ATTESTATION_KOTLIN_RESULT="$alignment" "$root/verifier/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
+  -PsecpalVerifierKotlinVersion="$kotlin_version" --init-script "$root/verifier/keyattestation-kotlin.init.gradle" \
   --no-daemon --console=plain "${tasks[@]}"
+[[ $(<"$alignment") == "$kotlin_version" ]]
