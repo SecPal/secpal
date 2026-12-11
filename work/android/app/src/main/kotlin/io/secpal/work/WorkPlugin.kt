@@ -145,6 +145,8 @@ class WorkPlugin : Plugin() {
     private val offlineGeneration = AtomicLong()
     private val offlineTransition = Any()
     private val offlineTimer = Handler(Looper.getMainLooper())
+    // Ending a session must leave the watchdog for any blocked provider read active.
+    private val offlineImportTimer = Handler(Looper.getMainLooper())
     // A slow document provider must not block authentication or queue further reads.
     private val offlineImports = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     @Volatile private var offlineSigningIn = false
@@ -340,7 +342,7 @@ class WorkPlugin : Plugin() {
                 require(uri.scheme == "content")
                 val complete = AtomicBoolean()
                 val read = offlineImports.submit { readOfflineDocument(selected, uri, complete) }
-                offlineTimer.postDelayed({
+                offlineImportTimer.postDelayed({
                     if (complete.compareAndSet(false, true)) {
                         read.cancel(true)
                         selected.call.reject("Original could not be read", "work_unavailable")
@@ -695,6 +697,7 @@ class WorkPlugin : Plugin() {
         session.clear()
         pendingExport = null
         offlineGeneration.incrementAndGet()
+        offlineImportTimer.removeCallbacksAndMessages(null)
         offlineImports.shutdownNow()
         if (offlineDocumentPicker.isInitialized()) offlineDocumentPicker.value.unregister()
         if (guardDocument.isInitialized()) guardDocument.value.unregister()

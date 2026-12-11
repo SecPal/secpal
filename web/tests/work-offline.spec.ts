@@ -4,18 +4,31 @@
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-test("offline guard can submit and hand over without transferring a draft", async ({
+test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
   page,
 }) => {
   let session: string | undefined;
   let signIns = 0;
-  let submitted: string | undefined;
+  const original = {
+    type: "application/pdf",
+    bytes: Buffer.from("%PDF-1.4 Synthetic offline original\n%%EOF").toString(
+      "base64",
+    ),
+  };
+  let releaseImport = () => {};
+  const lateImport = new Promise<typeof original>((resolve) => {
+    releaseImport = () => resolve(original);
+  });
+  let imports = 0;
+  let submitted:
+    | { title: string; attachments?: { source: string; bytes: string }[] }
+    | undefined;
   await page.exposeFunction(
     "offlineFixture",
     (
       method: string,
-      input: { sessionId?: string; record?: { title: string } },
+      input: { sessionId?: string; record?: typeof submitted },
     ) => {
       if (method === "localStatus")
         return {
@@ -31,16 +44,22 @@ test("offline guard can submit and hand over without transferring a draft", asyn
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "signOutOffline") session = undefined;
-      if (method === "recordOfflineGuardEntry") submitted = input.record?.title;
+      if (method === "importOfflineGuardOriginal")
+        return ++imports === 1 ? original : lateImport;
+      if (method === "recordOfflineGuardEntry") submitted = input.record;
       if (method === "offlineLogbook")
         return {
           siteName: "Synthetic approved site",
           timeZone: "Europe/Berlin",
+          attachments: true,
           books: [{ id: "general", name: "General" }],
           templates: [
             {
               version: "information",
-              form: { label: { original: "Information" } },
+              form: {
+                label: { original: "Information" },
+                attachmentsRequired: true,
+              },
             },
           ],
           pending:
@@ -52,7 +71,7 @@ test("offline guard can submit and hand over without transferring a draft", asyn
                 {
                   id: "pending",
                   occurredAt: "2026-12-09T12:15:00Z",
-                  content: { title: submitted },
+                  content: { title: submitted.title },
                   pending: true,
                 },
               ]
@@ -68,19 +87,35 @@ test("offline guard can submit and hand over without transferring a draft", asyn
   await signIn.click();
   await expect(page.getByText("Synthetic approved site")).toBeVisible();
   await event.fill("Submitted ordinary entry");
-  await page.getByRole("button", { name: "Save on this device" }).click();
+  const save = page.getByRole("button", { name: "Save on this device" });
+  const choose = page.getByRole("button", { name: "Choose files" });
+  const draftOriginal = page.getByText("Imported PDF original");
+  await expect(save).toBeDisabled();
+  await choose.click();
+  await expect(draftOriginal).toBeVisible();
+  await save.click();
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
   await event.fill("Private unsubmitted draft");
+  await choose.click();
+  await expect.poll(() => imports).toBe(2);
   await page.getByRole("button", { name: "Sign out" }).click();
   await signIn.click();
   await expect(event).toHaveValue("");
+  releaseImport();
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
+  await expect(draftOriginal).toHaveCount(0);
+  await expect(save).toBeDisabled();
   await expect(
     page.getByText("Your entries awaiting confirmation"),
   ).toHaveCount(0);
-  expect(submitted).toBe("Submitted ordinary entry");
+  expect(submitted).toEqual(
+    expect.objectContaining({
+      title: "Submitted ordinary entry",
+      attachments: [{ source: "imported", bytes: original.bytes }],
+    }),
+  );
 });
 
 test("WORK shows unavailable offline authority when Android reports no default network", async ({
@@ -119,6 +154,7 @@ async function openWorkPage(page: Page) {
               "prepareOffline",
               "signInOffline",
               "offlineLogbook",
+              "importOfflineGuardOriginal",
               "recordOfflineGuardEntry",
               "signOutOffline",
               "removeListener",
