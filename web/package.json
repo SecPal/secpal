@@ -36,7 +36,7 @@
     "openapi-typescript": "7.13.0",
     "prettier": "3.10.2",
     "typescript": "5.9.3",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   },
   "packageManager": "pnpm@12.29.0"
 }
