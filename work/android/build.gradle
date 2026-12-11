@@ -14,7 +14,7 @@ buildscript {
             classpath('org.jdom:jdom2:2.0.6.1') {
                 because('Patch CVE-2021-33813 in Jetifier.')
             }
-            classpath('org.bitbucket.b_c:jose4j:0.9.6') {
+            classpath('org.bitbucket.b_c:jose4j:0.9.7') {
                 because('Patch CVE-2024-29371 in Bundletool.')
             }
             classpath('com.google.guava:guava:33.7.2-jre') {
