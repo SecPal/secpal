@@ -219,24 +219,17 @@ source_dependencies() {
 }
 
 gradle_dependencies() {
-  local gradle="$1" lock
+  local gradle="$1" file
   mkdir -p "$report/inputs/gradle"
-  for lock in app verifier app-build verifier-build; do
-    test -s "$gradle/$lock.gradle.lockfile"
-    cp "$gradle/$lock.gradle.lockfile" "$report/inputs/gradle"
+  for file in app.gradle.lockfile verifier.gradle.lockfile app-build.gradle.lockfile verifier-build.gradle.lockfile \
+      keyattestation-build.gradle.lockfile app-coverage.json verifier-coverage.json keyattestation-coverage.json \
+      keyattestation-source.txt; do
+    test -s "$gradle/$file"
+    cp "$gradle/$file" "$report/inputs/gradle"
   done
-  cp "$gradle/keyattestation-source.txt" "$report/inputs/gradle"
   grep -Eq '^[a-f0-9]{40}$' "$report/inputs/gradle/keyattestation-source.txt"
   scan gradle fs --offline-scan --include-dev-deps /inputs/gradle
-  for lock in app verifier app-build verifier-build; do
-    jq -e --arg lock "$lock.gradle.lockfile" 'any(.Results[]?;
-      (.Target | endswith($lock)) and .Type == "gradle" and (.Packages | length > 0)
-    )' "$report/gradle.json" >/dev/null
-  done
-  package gradle net.openid:appauth
-  package gradle com.google.code.gson:gson
-  package gradle co.nstant.in:cbor
-  package gradle com.android.tools.build:gradle
+  python3 "$(dirname "$0")/vulnerability-report.py" gradle-coverage "$report"
 }
 
 deployed() (
