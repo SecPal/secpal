@@ -7,7 +7,7 @@
     "node": "26.15.0"
   },
   "scripts": {
-    "contract": "openapi-typescript ../src/SecPal/obj/SecPal.json -o src/api.schema.d.ts && prettier --write src/api.schema.d.ts",
+    "contract": "orval --config orval.config.mjs && prettier --write src/api.schema.ts src/api.installation.ts",
     "build": "vite build",
     "build:work": "vite build --config vite.work.config.ts",
     "typecheck": "tsc --noEmit",
@@ -20,7 +20,6 @@
     "@tanstack/react-query": "5.108.7",
     "i18next": "27.2.11",
     "lucide-react": "1.89.0",
-    "openapi-fetch": "0.17.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-i18next": "18.0.3",
@@ -33,9 +32,9 @@
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "openapi-typescript": "7.13.0",
+    "orval": "8.52.0",
     "prettier": "3.10.2",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "8.4.2"
   },
   "packageManager": "pnpm@12.29.0"
