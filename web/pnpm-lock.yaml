@@ -40,8 +40,8 @@ importers:
         specifier: 4.14.1
         version: 4.14.1(playwright-core@1.65.2)
       '@capacitor/core':
-        specifier: 8.6.3
-        version: 8.6.3
+        specifier: 9.1.1
+        version: 9.1.1
       '@playwright/test':
         specifier: 1.65.2
         version: 1.65.2
@@ -75,8 +75,8 @@ packages:
     peerDependencies:
       playwright-core: '>= 1.0.0'
 
-  '@capacitor/core@8.6.3':
-    resolution: {integrity: sha512-WJ/DM2OTriEED5sI4jUyJU0NL3QJ/YenS2+SepW/nghMA5ixFJhm8NqGWdqDYYg+eRtJkjD8PcXtIxy4zTP0PA==}
+  '@capacitor/core@9.1.1':
+    resolution: {integrity: sha512-0gHa12oHr3CPG7MzzPY9psCKDJlcyCNNRE3PEJ7ZaiH+TZs9lZM8kve9p/sJM2YPGLSnOzCNUoCoJH2+JtZqzQ==}
 
   '@commander-js/extra-typings@15.1.0':
     resolution: {integrity: sha512-FsI7l5tFON52RyyDKyCkvwFl+peHZuP5TZ7AhxbDFGo/5T6KQd4+KE48aJ8jrDSSAQDvZ8hYKX47fmwZ5bGFNw==}
@@ -1290,7 +1290,7 @@ snapshots:
       axe-core: 4.14.1
       playwright-core: 1.65.2
 
-  '@capacitor/core@8.6.3':
+  '@capacitor/core@9.1.1':
     dependencies:
       tslib: 2.9.1
 
