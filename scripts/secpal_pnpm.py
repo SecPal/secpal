@@ -6,9 +6,11 @@
 
 import base64
 from collections import defaultdict
+import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 
 
@@ -140,8 +142,54 @@ def validate_trivy(lock_path, report):
     require(actual == lock.packages.keys(), "Trivy package inventory differs from pnpm-lock.yaml")
 
 
+def stage_typescript_compiler(web, inputs, resolved):
+    web = web.resolve()
+    lock_data = (web / "pnpm-lock.yaml").read_bytes()
+    lock = Lock(lock_data)
+    wrapper_version = lock.root["devDependencies"]["typescript"]["version"]
+    native_name = "@typescript/typescript-linux-x64"
+    native_version = lock.snapshots[f"typescript@{wrapper_version}"]["optionalDependencies"][native_name]
+    archive = lock.packages[native_name, native_version]["resolution"]["integrity"]
+
+    wrapper, native = (Path(path).resolve(strict=True) for path in resolved)
+    for path, name, version in ((wrapper, "typescript", wrapper_version), (native, native_name, native_version)):
+        require(path.is_relative_to(web / "node_modules"), "Resolved TypeScript package escaped the frozen install")
+        installed = json.loads(path.read_bytes())
+        require((installed["name"], installed["version"]) == (name, version),
+                f"Installed {name} differs from pnpm-lock.yaml")
+
+    compiler = (native.parent / "lib/tsc").resolve(strict=True)
+    require(compiler.is_relative_to(native.parent) and compiler.is_file() and compiler.stat().st_mode & 0o111,
+            "Missing executable in the resolved TypeScript native package")
+    with compiler.open("rb") as binary:
+        header = binary.read(20)
+    require(header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
+            "Expected the Linux amd64 TypeScript ELF")
+
+    rootfs = inputs / "typescript-rootfs"
+    rootfs.mkdir()
+    staged = rootfs / "tsc"
+    shutil.copyfile(compiler, staged)
+    staged.chmod(0o755)
+    with staged.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    evidence = {
+        "typescript_version": wrapper_version,
+        "package": native_name,
+        "version": native_version,
+        "integrity": archive,
+        "path": compiler.relative_to(web).as_posix(),
+        "sha256": digest,
+        "lock_sha256": hashlib.sha256(lock_data).hexdigest(),
+    }
+    (inputs / "typescript-compiler.json").write_text(json.dumps(evidence) + "\n")
+
+
 if __name__ == "__main__":
     try:
-        validate_trivy(Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_bytes()))
+        if sys.argv[1] == "typescript-compiler":
+            stage_typescript_compiler(Path(sys.argv[2]), Path(sys.argv[3]), json.load(sys.stdin))
+        else:
+            validate_trivy(Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_bytes()))
     except (ValueError, KeyError, TypeError, OSError) as exc:
         sys.exit(f"pnpm source inventory failed: {exc}")
