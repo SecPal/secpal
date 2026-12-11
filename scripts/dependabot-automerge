@@ -5,6 +5,7 @@
 """Qualify signed dependency updates and submit eligible heads to GitHub."""
 
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,10 @@ REPO_ID = 1484729628
 DEPENDABOT_ID = 49699333
 APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
 WORKFLOW = "dependabot-qualification.yml"
+GRADLE_MANIFEST = "work/android/build.gradle"
+GRADLE_PINS = {"org.bitbucket.b_c:jose4j": "", "org.apache.commons:commons-lang3": "", "com.google.guava:guava": "-jre"}
+GRADLE_PIN = re.compile(r"(?m)^([ \t]+classpath\('(" + "|".join(map(re.escape, GRADLE_PINS)) + r"):)([^'\n]+)('\) \{)$")
+GUAVA_ANNOTATIONS = "com.google.errorprone:error_prone_annotations"
 PATHS = {
     "npm": ("web/package.json", "web/pnpm-lock.yaml"),
     "nuget": ("src/SecPal/SecPal.csproj", "src/SecPal/packages.lock.json"),
@@ -56,6 +61,94 @@ def release(value):
     match = VERSION.fullmatch(value)
     require(match, "A package is not pinned to a stable version")
     return tuple(int(part or 0) for part in match.groups())
+
+
+def gradle_pin(before, after):
+    prior, proposed = before.decode(), after.decode()
+    old_matches, new_matches = list(GRADLE_PIN.finditer(prior)), list(GRADLE_PIN.finditer(proposed))
+    old = {match[2]: match[3] for match in old_matches}
+    new = {match[2]: match[3] for match in new_matches}
+    updates = [(name, old[name], new[name]) for name in old.keys() & new.keys() if old[name] != new[name]]
+    require(len(old_matches) == len(new_matches) == len(GRADLE_PINS) and old.keys() == new.keys() == GRADLE_PINS.keys()
+            and len(updates) == 1 and GRADLE_PIN.sub(r"\1<version>\4", prior) == GRADLE_PIN.sub(r"\1<version>\4", proposed),
+            "Expected one version-only update to an approved Android buildscript constraint")
+    name, previous, current = updates[0]
+    suffix = GRADLE_PINS[name]
+    require(previous.endswith(suffix) and current.endswith(suffix), "The Gradle variant changed")
+    old_version, new_version = release(previous.removesuffix(suffix)), release(current.removesuffix(suffix))
+    require(new_version > old_version and old_version[0] == new_version[0]
+            and (old_version[0] > 0 or old_version[1] == new_version[1]),
+            "A major, unstable-minor, or non-upgrade Gradle change needs review")
+    return name, previous, current
+
+
+def maven_license(name, version):
+    group, artifact = name.split(":")
+    for _ in range(5):
+        require(all(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", part) for part in (group, artifact, version)),
+                "Unexpected Maven POM coordinate")
+        url = f"https://repo.maven.apache.org/maven2/{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.pom"
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected Maven Central metadata redirect")
+            data = response.read(1024 * 1024 + 1)
+        require(len(data) <= 1024 * 1024, "Unexpected Maven POM size")
+        pom = ET.fromstring(data)
+        identity = tuple(pom.findtext(f"{{*}}{part}") or pom.findtext(f"{{*}}parent/{{*}}{part}")
+                         for part in ("groupId", "artifactId", "version"))
+        require(identity == (group, artifact, version), "Maven Central POM identity differs from the resolved coordinate")
+        licenses = pom.findall("{*}licenses/{*}license")
+        if licenses:
+            urls = {license.findtext("{*}url", "").strip().removeprefix("https://").removeprefix("http://")
+                    for license in licenses}
+            require(urls <= {"www.apache.org/licenses/LICENSE-2.0", "www.apache.org/licenses/LICENSE-2.0.txt",
+                             "apache.org/licenses/LICENSE-2.0", "apache.org/licenses/LICENSE-2.0.txt"},
+                    "An Android buildscript package needs license review")
+            return
+        group, artifact, version = (pom.findtext(f"{{*}}parent/{{*}}{part}", "") for part in ("groupId", "artifactId", "version"))
+    raise ManualReview("Missing Apache-2.0 declaration in Maven Central POM ancestry")
+
+
+def check_gradle_evidence(base, head, candidate, assessment):
+    name, old, new = gradle_pin((base / GRADLE_MANIFEST).read_bytes(), (head / GRADLE_MANIFEST).read_bytes())
+    base_inventory = base / "inventory"
+    require((base_inventory / "app.gradle.lockfile").read_bytes() == (candidate / "app.gradle.lockfile").read_bytes(),
+            "The resolved Android app dependency configurations changed")
+    paths = [path / "app-build.gradle.lockfile" for path in (base_inventory, candidate)]
+    require(hashlib.sha256(paths[1].read_bytes()).hexdigest() ==
+            assessment["targets"]["gradle"]["gradle_graphs"]["app-build"]["inventory"]["sha256"],
+            "The candidate classpath does not match the assessed inventory")
+    previous, current = (set(path.read_text().splitlines()) for path in paths)
+    removed, added = previous - current, current - previous
+    changes = {name: (old, new)}
+    if name == "com.google.guava:guava" and len(removed) == len(added) == 2:
+        # Guava 33.8 updates the existing Error Prone annotations dependency.
+        versions = [{entry.partition("=")[0].removeprefix(f"{GUAVA_ANNOTATIONS}:")
+                     for entry in entries if entry.startswith(f"{GUAVA_ANNOTATIONS}:")} for entries in (removed, added)]
+        require(all(len(items) == 1 for items in versions), "Unexpected resolved Guava dependency change")
+        before, after = (next(iter(items)) for items in versions)
+        require(release(before)[0] == release(after)[0] and release(before) < release(after),
+                "Unexpected Error Prone annotations version change")
+        changes[GUAVA_ANNOTATIONS] = (before, after)
+    require(len(removed) == len(added) == len(changes), "Additional or missing Android buildscript resolution changes")
+    rewrites = {f"{package}:{after}": f"{package}:{before}" for package, (before, after) in changes.items()}
+    entries = dict(entry.split("=", 1) for entry in added)
+    require(entries.keys() == rewrites.keys() and "root" in entries[f"{name}:{new}"].split(",")
+            and removed == {f"{rewrites[coordinate]}={labels}" for coordinate, labels in entries.items()},
+            "The resolved Gradle buildscript version or scope differs from the declared constraint")
+
+    reports = [json.loads((path / "app-coverage.json").read_bytes()) for path in (base_inventory, candidate)]
+    edges = [report["graphs"]["app-build"].pop("dependency_edges") for report in reports]
+    require(GUAVA_ANNOTATIONS not in changes or [f"{name}:{new}", f"{GUAVA_ANNOTATIONS}:{changes[GUAVA_ANNOTATIONS][1]}"] in edges[1]["root"],
+            "The resolved Guava buildscript graph lacks the expected Error Prone annotation dependency")
+    require(reports[0] == reports[1] and edges[0].keys() == edges[1].keys()
+            and all({tuple(edge) for edge in edges[0][label]} ==
+                    {tuple(rewrites.get(node, node) for node in edge) for edge in edges[1][label]}
+                    for label in edges[0]), "The Gradle toolchain, configuration coverage, or classpath topology changed")
+    new_versions = {(package, after) for package, (_, after) in changes.items()}
+    require(not any(finding["input"] == "gradle" and (finding["package"], finding["installed"]) in new_versions
+                    for finding in assessment["findings"]), "Trivy reported a finding on the proposed Gradle version")
+    for package, (_, after) in changes.items():
+        maven_license(package, after)
 
 
 def manifest_state(ecosystem, data):
@@ -206,6 +299,11 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
             "GitHub dependency review lacks lockfile coverage or the package source changed")
 
 
+def output(name, value):
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print(f"{name}={value}", file=out)
+
+
 def qualify():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     base = event["pull_request"]["base"]["sha"]
@@ -224,9 +322,9 @@ def qualify():
 
     metadata = json.loads(os.environ["DEPENDABOT_METADATA"] or "[]")
     require(metadata, "Verified Dependabot metadata is missing")
-    ecosystem = {"npm_and_yarn": "npm", "nuget": "nuget"}.get(metadata[0]["packageEcosystem"])
+    ecosystem = {"npm_and_yarn": "npm", "nuget": "nuget", "gradle": "gradle"}.get(metadata[0]["packageEcosystem"])
     require(ecosystem, "This ecosystem needs individual qualification")
-    directories = {"/web"} if ecosystem == "npm" else {"/", "/src/SecPal"}
+    directories = {"npm": {"/web"}, "nuget": {"/", "/src/SecPal"}, "gradle": {"/work/android"}}[ecosystem]
     settings = {(item["packageEcosystem"], item["targetBranch"]) for item in metadata}
     require(settings == {(metadata[0]["packageEcosystem"], "main")}
             and all(item["directory"] in directories and not item["maintainerChanges"]
@@ -235,13 +333,45 @@ def qualify():
 
     files = api("gh", f"pulls/{number}/files")
     paths = {file["filename"] for file in files if file["status"] == "modified"}
-    require(live["changed_files"] == len(files) == len(paths)
-            and PATHS[ecosystem][1] in paths and paths <= set(PATHS[ecosystem]),
-            "Unexpected files changed")
+    require(live["changed_files"] == len(files) == len(paths), "Unexpected files changed")
+    if ecosystem == "gradle":
+        require(paths == {GRADLE_MANIFEST} and len(metadata) == 1, "This Gradle update needs individual qualification")
+        item = metadata[0]
+        require(gradle_pin(read(GRADLE_MANIFEST, base), read(GRADLE_MANIFEST, head)) ==
+                (item["dependencyName"], item["prevVersion"], item["newVersion"]),
+                "Dependabot metadata differs from the Gradle constraint")
+        output("qualification", "gradle_candidate")
+        return
+    require(PATHS[ecosystem][1] in paths and paths <= set(PATHS[ecosystem]), "Unexpected files changed")
     graph = json.loads(os.environ["DEPENDENCY_CHANGES"] or "[]")
     check_dependencies(base, head, metadata, graph, ecosystem, paths)
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
-        print("eligible=true", file=out)
+    output("eligible", "true")
+
+
+def exact_gradle_jobs(workflow, number, base, head, required):
+    runs = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=10")["workflow_runs"]
+    run = next((item for item in runs if item["head_sha"] == head and item["event"] == "pull_request"
+                and item["path"] == f".github/workflows/{workflow}" and item["actor"]["id"] == DEPENDABOT_ID
+                and item["head_repository"]["id"] == REPO_ID and item["repository"]["id"] == REPO_ID
+                and any(pr["number"] == number and pr["head"]["sha"] == head and pr["base"]["sha"] == base
+                        and pr["head"]["repo"]["id"] == REPO_ID and pr["base"]["repo"]["id"] == REPO_ID
+                        and pr["base"]["ref"] == "main" for pr in item["pull_requests"])), None)
+    if not run or run["status"] != "completed":
+        return "waiting for current CI"
+    if run["conclusion"] != "success":
+        return f"CI {run['conclusion']}"
+    jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
+    passed = {job["name"]: {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+              for job in jobs if job["conclusion"] == "success"}
+    if not all(name in passed and steps <= passed[name] for name, steps in required.items()):
+        return "individual qualification required (missing successful job or policy evidence)"
+    return "qualified"
+
+
+def main_has_merge_queue():
+    query = 'query { repository(owner:"SecPal", name:"secpal") { mergeQueue(branch:"main") { id } } }'
+    response = subprocess.check_output([APP_GH, "api", "graphql", "-f", f"query={query}"], text=True)
+    return json.loads(response)["data"]["repository"]["mergeQueue"] is not None
 
 
 def merge():
@@ -251,24 +381,33 @@ def merge():
          "--limit", "50", "--json", "number,headRefOid,isDraft,isCrossRepository,mergeStateStatus"],
         text=True,
     )
-    candidates = [pr for pr in json.loads(pulls) if pr["mergeStateStatus"] in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}
-                  and not pr["isDraft"] and not pr["isCrossRepository"]]
-    if not candidates:
-        return
-    for pr in candidates:
+    for pr in json.loads(pulls):
+        if pr["isDraft"] or pr["isCrossRepository"]:
+            continue
         number, head = pr["number"], pr["headRefOid"]
+        label = f"PR #{number} at {head}"
+        state = pr["mergeStateStatus"]
+        if state not in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}:
+            print(f"{label}: GitHub merge state {state}")
+            continue
         runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request"
                            f"&head_sha={head}&per_page=10")["workflow_runs"]
         title = f"Dependabot PR {number} at {head} on {base}"
         run = next((run for run in runs if run["display_title"] == title), None)
-        if not run or run["conclusion"] != "success":
+        if not run or not run["conclusion"]:
+            print(f"{label}: waiting for current qualification on {base}")
+            continue
+        if run["conclusion"] != "success":
+            print(f"{label}: qualification {run['conclusion']}")
             continue
         if run["actor"]["id"] != DEPENDABOT_ID or run["head_repository"]["id"] != REPO_ID:
             continue
         # A pull_request workflow can run from a modified workflow definition.
         # Independently constrain the exact signed diff before trusting its result.
         comparison = api(APP_GH, f"compare/{base}...{head}")
-        allowed_paths = {path for paths in PATHS.values() for path in paths}
+        files = comparison["files"]
+        gradle = [file["filename"] for file in files] == [GRADLE_MANIFEST]
+        allowed_paths = {GRADLE_MANIFEST} if gradle else {path for paths in PATHS.values() for path in paths}
         if not (comparison["status"] == "ahead" and comparison["total_commits"] == 1
                 and len(comparison["commits"]) == 1 and comparison["commits"][0]["sha"] == head
                 and comparison["commits"][0]["author"]["id"] == DEPENDABOT_ID
@@ -276,13 +415,31 @@ def merge():
                 and 0 < len(comparison["files"]) < 300
                 and all(file["status"] == "modified" and file["filename"] in allowed_paths
                         for file in comparison["files"])):
+            print(f"{label}: individual qualification required for the signed diff")
             continue
         jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
-        if not any(step["name"] == "Eligible dependency update" and step["conclusion"] == "success"
+        marker = "Android buildscript candidate identified" if gradle else "Eligible dependency update"
+        if not any(step["name"] == marker and step["conclusion"] == "success"
                    for job in jobs if job["conclusion"] == "success" for step in job["steps"]):
+            print(f"{label}: automatic qualification marker unavailable")
             continue
+        if gradle:
+            checks = {
+                "android-work.yml": {name: set() for name in ("work-server", "work-android", "work-attestation-verifier")},
+                "vulnerabilities.yml": {"assess": {"Android buildscript classpath qualified"}},
+            }
+            passed = True
+            for workflow, required in checks.items():
+                status = exact_gradle_jobs(workflow, number, base, head, required)
+                if status != "qualified":
+                    print(f"{label}: {workflow}: {status}")
+                    passed = False
+            if not passed:
+                continue
+        # gh pr merge can enqueue automatically when a queue is enabled.
+        if main_has_merge_queue():
+            raise RuntimeError("The native merge queue needs its own current-base qualification before automatic submission")
         # GitHub enforces strict Product verification and all branch rules.
-        # Queueing a future merge could outlive this exact qualification.
         if api(APP_GH, "branches/main")["commit"]["sha"] == base:
             subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
                             "--merge", "--match-head-commit", head], check=True)
@@ -295,6 +452,14 @@ if __name__ == "__main__":
             qualify()
         except ManualReview as error:
             print(f"Individual qualification required: {error}")
+            output("qualification", "manual_review")
+    elif len(sys.argv) == 5 and sys.argv[1] == "gradle-evidence":
+        try:
+            check_gradle_evidence(Path(sys.argv[2]), Path.cwd(), Path(sys.argv[3]), json.loads(Path(sys.argv[4]).read_bytes()))
+        except ManualReview as error:
+            print(f"Individual qualification required: {error}")
+        else:
+            output("eligible", "true")
     elif sys.argv[1:] == ["merge"]:
         merge()
     else:

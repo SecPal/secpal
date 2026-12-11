@@ -20,6 +20,7 @@ on:
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/vulnerability-*'
+      - 'scripts/dependabot-automerge'
       - 'scripts/tests/test_vulnerability_report.py'
       - 'Dockerfile'
       - 'deploy/quadlet/secpal-db.container'
@@ -74,6 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Install system YAML reader
         run: |
           sudo apt-get update
@@ -234,6 +236,31 @@ jobs:
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
           scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source gradle "${bases[@]}"
+      - name: Compare the Android buildscript classpath with the exact base
+        id: android-classpath
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$(git rev-list --parents -n1 HEAD)" != "$GITHUB_SHA $BASE_SHA $HEAD_SHA" ]]; then
+            echo 'Individual qualification required: assessment checkout differs from the event base and head.'
+            exit 0
+          fi
+          if [[ "$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")" != work/android/build.gradle ]]; then
+            exit 0
+          fi
+          base="$RUNNER_TEMP/gradle-classpath-base"
+          git worktree add --detach "$base" "$BASE_SHA"
+          # Keep the existing app and verifier snapshots bound to the candidate.
+          export GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR=secpal-gradle-classpath-base
+          GRADLE_INVENTORY="$base/inventory" "$base/work/android/gradlew" -p "$base/work/android" \
+            --no-daemon --console=plain --no-scan --init-script "$base/scripts/vulnerability-gradle.init.gradle" \
+            secpalVulnerabilityInventory
+          /usr/bin/python3 scripts/dependabot-automerge gradle-evidence "$base" "$GRADLE_INVENTORY" "$REPORT/complete.json"
+      - name: Android buildscript classpath qualified
+        if: steps.android-classpath.outputs.eligible == 'true'
+        run: echo 'The resolved change is confined to the declared buildscript version.'
       - name: Record the authenticated fallback trigger
         if: github.event_name == 'repository_dispatch'
         run: |

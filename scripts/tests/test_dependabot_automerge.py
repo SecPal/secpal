@@ -3,6 +3,7 @@
 
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,19 @@ PR = 42
 REPO_ID = 1484729628
 DEPENDABOT = {"id": 49699333, "login": "dependabot[bot]"}
 MARKER = "Eligible dependency update"
+GRADLE_SOURCE = b"""buildscript {
+    dependencies {
+        constraints {
+            classpath('org.apache.commons:commons-lang3:3.18.0') {
+            }
+            classpath('org.bitbucket.b_c:jose4j:0.9.6') {
+            }
+            classpath('com.google.guava:guava:33.7.2-jre') {
+            }
+        }
+    }
+}
+"""
 
 
 def metadata(name, old, new, ecosystem):
@@ -129,7 +143,7 @@ def change_locked_nuget_package(files, name, version):
 class QualificationTests(unittest.TestCase):
     def qualify(self, fixture, ecosystem, live_head=HEAD, parent=BASE, registry_scripts=None):
         files, meta, graph = fixture
-        manifest, lock = POLICY["PATHS"][ecosystem]
+        paths = (POLICY["GRADLE_MANIFEST"],) if ecosystem == "gradle" else POLICY["PATHS"][ecosystem]
         responses = {
             f"pulls/{PR}": {
                 "state": "open",
@@ -138,7 +152,7 @@ class QualificationTests(unittest.TestCase):
                 "head": {"repo": {"id": REPO_ID}, "sha": live_head},
                 "base": {"repo": {"id": REPO_ID}, "ref": "main"},
                 "commits": 1,
-                "changed_files": 2,
+                "changed_files": len(paths),
             },
             f"pulls/{PR}/commits": [
                 {
@@ -149,7 +163,7 @@ class QualificationTests(unittest.TestCase):
                 }
             ],
             f"pulls/{PR}/files": [
-                {"filename": path, "status": "modified"} for path in (manifest, lock)
+                {"filename": path, "status": "modified"} for path in paths
             ],
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -175,7 +189,8 @@ class QualificationTests(unittest.TestCase):
                 {"api": lambda _gh, path: responses[path], "read": lambda path, ref: files[path, ref], "registry_metadata": registry},
             ):
                 POLICY["qualify"]()
-            self.assertEqual(output.read_text(), "eligible=true\n")
+            expected = "qualification=gradle_candidate\n" if ecosystem == "gradle" else "eligible=true\n"
+            self.assertEqual(output.read_text(), expected)
 
     def test_npm_qualifies_direct_patch_and_compatible_transitive_minor(self):
         self.qualify(npm_fixture(), "npm")
@@ -240,6 +255,69 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(POLICY["ManualReview"], "not based on this main revision"):
             self.qualify(npm_fixture(), "npm", parent=NEXT_BASE)
 
+    def test_signed_gradle_pin_is_a_candidate_and_other_ecosystems_need_review(self):
+        path = POLICY["GRADLE_MANIFEST"]
+        meta = metadata("org.bitbucket.b_c:jose4j", "0.9.6", "0.9.7", "gradle") | {
+            "directory": "/work/android", "packageEcosystem": "gradle",
+        }
+        files = {(path, BASE): GRADLE_SOURCE, (path, HEAD): GRADLE_SOURCE.replace(b"jose4j:0.9.6", b"jose4j:0.9.7")}
+        self.qualify((files, [meta], []), "gradle")
+        with self.assertRaisesRegex(POLICY["ManualReview"], "ecosystem"):
+            self.qualify((files, [meta | {"packageEcosystem": "docker"}], []), "gradle")
+        with self.assertRaisesRegex(POLICY["ManualReview"], "version-only"):
+            self.qualify((files | {(path, HEAD): files[path, HEAD] + b"\nrepositories{}\n"}, [meta], []), "gradle")
+
+
+class GradleEvidenceTests(unittest.TestCase):
+    def test_gradle_graph_proves_guava_and_annotation_delta_only(self):
+        name, annotations = "com.google.guava:guava", POLICY["GUAVA_ANNOTATIONS"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, head, candidate = (root / part for part in ("base", "head", "candidate"))
+            manifest = Path(POLICY["GRADLE_MANIFEST"])
+            (base / manifest.parent).mkdir(parents=True)
+            (base / manifest).write_bytes(GRADLE_SOURCE)
+            (head / manifest.parent).mkdir(parents=True)
+            (head / manifest).write_bytes(GRADLE_SOURCE.replace(b"guava:33.7.2-jre", b"guava:33.8.0-jre"))
+            for path, version, annotation_version in ((base / "inventory", "33.7.2-jre", "2.50.0"),
+                                                      (candidate, "33.8.0-jre", "2.52.0")):
+                path.mkdir()
+                (path / "app.gradle.lockfile").write_text("appauth:example:1=releaseRuntimeClasspath\n")
+                (path / "app-build.gradle.lockfile").write_text(f"{name}:{version}=root\n{annotations}:{annotation_version}=root\n")
+                (path / "app-coverage.json").write_text(json.dumps({"graphs": {"app-build": {
+                    "dependency_edges": {"root": [[f"{name}:{version}", f"{annotations}:{annotation_version}"]]},
+                }}}))
+            digest = hashlib.sha256((candidate / "app-build.gradle.lockfile").read_bytes()).hexdigest()
+            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": {"app-build": {"inventory": {"sha256": digest}}}}}}
+            with patch.dict(POLICY["check_gradle_evidence"].__globals__, {"maven_license": lambda *_: None}):
+                POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                assessment["findings"].append({"input": "gradle", "package": annotations, "installed": "2.52.0"})
+                with self.assertRaisesRegex(POLICY["ManualReview"], "Trivy reported"):
+                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                (candidate / "app.gradle.lockfile").write_text("changed:runtime:2=releaseRuntimeClasspath\n")
+                with self.assertRaisesRegex(POLICY["ManualReview"], "app dependency configurations changed"):
+                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+
+    def test_native_ci_evidence_matches_pr_base_head_and_latest_attempt(self):
+        on_main = {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}
+        pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}}, "base": on_main}
+        workflow = "vulnerabilities.yml"
+        run = {"id": 71, "run_attempt": 2, "head_sha": HEAD, "actor": DEPENDABOT, "event": "pull_request",
+               "path": f".github/workflows/{workflow}", "head_repository": {"id": REPO_ID},
+               "repository": {"id": REPO_ID}, "pull_requests": [pr], "status": "completed", "conclusion": "success"}
+        marker = "Android buildscript classpath qualified"
+        job = {"name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
+        endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=10"
+        responses = {endpoint: {"workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs": {"jobs": [job]}}
+        check = POLICY["exact_gradle_jobs"]
+        with patch.dict(check.__globals__, {"api": lambda _gh, path: responses[path]}):
+            self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
+            self.assertEqual(check(workflow, PR, NEXT_BASE, HEAD, {"assess": {marker}}), "waiting for current CI")
+            job["steps"][0]["conclusion"] = "skipped"
+            self.assertIn("individual qualification", check(workflow, PR, BASE, HEAD, {"assess": {marker}}))
+            responses[endpoint]["workflow_runs"].insert(0, run | {"id": 72, "conclusion": "failure"})
+            self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "CI failure")
+
 
 class MergeTests(unittest.TestCase):
     def setUp(self):
@@ -260,6 +338,7 @@ class MergeTests(unittest.TestCase):
             "head_repository": {"id": REPO_ID},
         }
         self.runs = [self.run]
+        self.has_queue = False
         self.comparison = {
             "status": "ahead",
             "total_commits": 1,
@@ -275,7 +354,9 @@ class MergeTests(unittest.TestCase):
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
             "--merge", "--match-head-commit", HEAD,
         ]
-        self.enterContext(patch.dict(POLICY["merge"].__globals__, {"api": self.api}))
+        self.enterContext(patch.dict(POLICY["merge"].__globals__, {
+            "api": self.api, "main_has_merge_queue": lambda: self.has_queue,
+        }))
         self.enterContext(patch.object(subprocess, "check_output", return_value=json.dumps([self.pull])))
         self.command = self.enterContext(patch.object(subprocess, "run"))
 
@@ -340,6 +421,23 @@ class MergeTests(unittest.TestCase):
     def test_native_merge_failure_is_reported_as_a_failed_job(self):
         self.command.side_effect = subprocess.CalledProcessError(1, self.expected_merge)
         with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_existing_service_cannot_enqueue_a_future_merge(self):
+        self.has_queue = True
+        with self.assertRaisesRegex(RuntimeError, "merge queue"):
+            self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_gradle_current_and_complete_checks_are_required(self):
+        self.step["name"] = "Android buildscript candidate identified"
+        self.comparison["files"] = [{"status": "modified", "filename": POLICY["GRADLE_MANIFEST"]}]
+        with patch.dict(POLICY["merge"].__globals__, {"exact_gradle_jobs": lambda *_: "waiting for current CI"}):
+            self.invoke_merge()
+        self.command.assert_not_called()
+        self.base_revisions = [BASE, BASE]
+        with patch.dict(POLICY["merge"].__globals__, {"exact_gradle_jobs": lambda *_: "qualified"}):
             self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
