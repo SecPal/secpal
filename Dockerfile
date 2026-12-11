@@ -2,6 +2,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS web
+# Retire these build-stage pins when the pinned Node base includes the fixes.
+RUN glibc=2.36-9+deb12u15 util_linux=2.38.1-5+deb12u4 pam=1.5.2-6+deb12u3 \
+    && set -- "libc6=$glibc" "libc-bin=$glibc" 'zlib1g=1:1.2.13.dfsg-1+deb12u1' 'libzstd1=1.5.4+dfsg2-5+deb12u1' \
+        "bsdutils=1:$util_linux" "libblkid1=$util_linux" "libmount1=$util_linux" "libsmartcols1=$util_linux" \
+        "libuuid1=$util_linux" "mount=$util_linux" "util-linux=$util_linux" "util-linux-extra=$util_linux" \
+        "libpam-modules=$pam" "libpam-modules-bin=$pam" "libpam-runtime=$pam" "libpam0g=$pam" \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
+    && for pin do \
+        test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-fund --no-audit
@@ -9,6 +21,15 @@ COPY web/ ./
 RUN npm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
+# Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.
+RUN glibc=2.43-2ubuntu2.8 \
+    && set -- "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
+    && for pin do \
+        test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
+    done \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 COPY global.json ./

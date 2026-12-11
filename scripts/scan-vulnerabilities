@@ -221,8 +221,9 @@ source_dependencies() {
 gradle_dependencies() {
   local gradle="$1" file
   mkdir -p "$report/inputs/gradle"
-  for file in app.gradle.lockfile verifier.gradle.lockfile app-build.gradle.lockfile verifier-build.gradle.lockfile \
-      keyattestation-build.gradle.lockfile app-coverage.json verifier-coverage.json keyattestation-coverage.json \
+  for file in app.gradle.lockfile verifier.gradle.lockfile keyattestation.gradle.lockfile \
+      app-build.gradle.lockfile verifier-build.gradle.lockfile keyattestation-build.gradle.lockfile \
+      app-coverage.json verifier-coverage.json keyattestation-coverage.json \
       keyattestation-source.txt; do
     test -s "$gradle/$file"
     cp "$gradle/$file" "$report/inputs/gradle"
