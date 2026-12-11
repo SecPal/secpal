@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
+gradle.beforeSettings { settings ->
+    def checkout = new File(System.getenv('SECPAL_ATTESTATION_CHECKOUT')).canonicalFile
+    if (settings.settingsDir.canonicalFile != checkout) {
+        return
+    }
+
+    def version = System.getenv('SECPAL_ATTESTATION_KOTLIN_VERSION')
+    settings.pluginManagement.resolutionStrategy.eachPlugin {
+        if (requested.id.id == 'org.jetbrains.kotlin.jvm' && requested.version == '2.2.0') {
+            useVersion(version)
+        }
+    }
+    settings.gradle.projectsEvaluated { build ->
+        def versions = build.rootProject.buildscript.configurations.getByName('classpath')
+            .incoming.resolutionResult.allComponents.collect { it.id }.findAll {
+                it instanceof ModuleComponentIdentifier && it.group == 'org.jetbrains.kotlin' && it.module == 'kotlin-gradle-plugin'
+            }.collect { it.version }
+        if (versions != [version]) {
+            throw new GradleException("Key Attestation resolved Kotlin Gradle Plugin ${versions}; expected ${version}")
+        }
+        new File(System.getenv('SECPAL_ATTESTATION_KOTLIN_RESULT')).setText(version, 'UTF-8')
+    }
+}

@@ -1,6 +1,47 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+
+    dependencies {
+        constraints {
+            classpath('org.apache.commons:commons-lang3:3.18.0') {
+                because('Patch CVE-2025-48924 in the AGP repository tooling.')
+            }
+            classpath('org.jdom:jdom2:2.0.6.1') {
+                because('Patch CVE-2021-33813 in Jetifier.')
+            }
+            classpath('org.bitbucket.b_c:jose4j:0.9.6') {
+                because('Patch CVE-2024-29371 in Bundletool.')
+            }
+            classpath('com.google.guava:guava:33.7.2-jre') {
+                because('Patch CVE-2026-102554 in the AGP JVM build tools.')
+            }
+            ['bcpkix-jdk18on', 'bcprov-jdk18on', 'bcutil-jdk18on'].each { module ->
+                add('classpath', "org.bouncycastle:${module}") {
+                    version { strictly('1.87') }
+                    because('Align the patched Bouncy Castle family used by the AGP SDK and signing tools.')
+                }
+            }
+        }
+    }
+}
+
 plugins {
     id 'com.android.application' version '9.5.3' apply false
+}
+
+// AGP selects KGP 2.2.10. KT-86604 affects KAPT's incremental cache.
+gradle.projectsEvaluated {
+    def kaptApplied = rootProject.allprojects.any { project ->
+        project.pluginManager.hasPlugin('org.jetbrains.kotlin.kapt') ||
+            project.tasks.names.any { it.startsWith('kapt') } ||
+            project.configurations.names.any { it.startsWith('kapt') }
+    }
+    if (kaptApplied) {
+        throw new GradleException('CVE-2026-53914: qualify a patched Android Kotlin Gradle plugin before enabling KAPT.')
+    }
 }
