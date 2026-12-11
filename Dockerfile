@@ -5,7 +5,7 @@ FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abc
 # Retire these build-stage pins when the pinned Node base includes the fixes.
 RUN glibc=2.36-9+deb12u15 util_linux=2.38.1-5+deb12u4 pam=1.5.2-6+deb12u3 \
     && set -- "libc6=$glibc" "libc-bin=$glibc" 'zlib1g=1:1.2.13.dfsg-1+deb12u1' 'libzstd1=1.5.4+dfsg2-5+deb12u1' \
-        "bsdutils=$util_linux" "libblkid1=$util_linux" "libmount1=$util_linux" "libsmartcols1=$util_linux" \
+        "bsdutils=1:$util_linux" "libblkid1=$util_linux" "libmount1=$util_linux" "libsmartcols1=$util_linux" \
         "libuuid1=$util_linux" "mount=$util_linux" "util-linux=$util_linux" "util-linux-extra=$util_linux" \
         "libpam-modules=$pam" "libpam-modules-bin=$pam" "libpam-runtime=$pam" "libpam0g=$pam" \
     && apt-get -o APT::Update::Error-Mode=any update \
