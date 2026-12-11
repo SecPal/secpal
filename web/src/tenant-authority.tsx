@@ -14,15 +14,14 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import { assertWithKey, write } from "./identity-client";
 import { permissions, tenantDate, TenantFeedback } from "./tenant-client";
 import styles from "./tenants.module.css";
 
-type Schema = components["schemas"];
-type Approval = Schema["TenantAuthorityApproval"];
-type SetRequest = Schema["TenantHardwareSetRequest"];
-type RecoveryRequest = Schema["TenantRecoveryRequest"];
+type Approval = ApiModels.TenantAuthorityApproval;
+type SetRequest = ApiModels.TenantHardwareSetRequest;
+type RecoveryRequest = ApiModels.TenantRecoveryRequest;
 
 async function approve(path: string, request: Approval) {
   const assertion = await assertWithKey(`${path}/options`, request);
@@ -139,14 +138,14 @@ export function TenantHardwareSet({
   keys,
   disabled,
 }: {
-  keys: Schema["TenantHardwareKey"][];
+  keys: ApiModels.TenantHardwareKey[];
   disabled: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const [retained, setRetained] = useState(false);
   const staged = useMutation({
-    mutationFn: async (request: Schema["TenantHardwareSetSelection"]) =>
+    mutationFn: async (request: ApiModels.TenantHardwareSetSelection) =>
       (await (
         await write("tenants/hardware/set", request)
       ).json()) as SetRequest,

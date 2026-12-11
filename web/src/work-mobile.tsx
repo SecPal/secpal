@@ -29,7 +29,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
@@ -141,7 +141,7 @@ const native = registerPlugin<{
       membershipId: string;
       offset: number;
     },
-  ): Promise<components["schemas"]["SiteDirectory"]>;
+  ): Promise<ApiModels.SiteDirectory>;
   guard<T>(
     input: GuardScope & {
       operation: string;
@@ -156,7 +156,7 @@ const native = registerPlugin<{
   ): Promise<void>;
   exportGuardAttachment(
     input: GuardScope &
-      components["schemas"]["GuardAttachmentTarget"] & {
+      ApiModels.GuardAttachmentTarget & {
         type: string;
       },
   ): Promise<void>;
@@ -165,7 +165,7 @@ const native = registerPlugin<{
       membershipId: string;
       siteId: string;
     },
-  ): Promise<components["schemas"]["SiteDetails"]>;
+  ): Promise<ApiModels.SiteDetails>;
 }>("WorkEndpoint");
 
 const queryClient = new QueryClient({

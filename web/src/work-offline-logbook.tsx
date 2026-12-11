@@ -16,7 +16,7 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   encodeGuardDraft,
   GuardFilePicker,
@@ -24,16 +24,15 @@ import {
   type GuardDraftFile,
 } from "./guard-attachments";
 
-type Guard = components["schemas"];
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
 export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
   attachments?: boolean;
-  books: Guard["GuardBook"][];
-  templates: Guard["GuardTemplate"][];
+  books: ApiModels.GuardBook[];
+  templates: ApiModels.GuardTemplate[];
   entries: (Pick<
-    Guard["GuardEntry"],
+    ApiModels.GuardEntry,
     "id" | "bookId" | "occurredAt" | "content"
   > & { pending?: boolean })[];
   pending: {

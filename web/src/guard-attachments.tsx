@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type * as ApiModels from "./api.schema";
 import {
   Alert,
   Button,
@@ -24,11 +25,10 @@ import {
   guardDenied,
   guardTime,
   type GuardRequest,
-  type GuardSchema,
 } from "./guard-client";
 
-type Target = GuardSchema["GuardAttachmentTarget"];
-type Original = GuardSchema["GuardAttachmentView"];
+type Target = ApiModels.GuardAttachmentTarget;
+type Original = ApiModels.GuardAttachmentView;
 export type GuardDraftFile = {
   file: File | Blob;
   source: "captured" | "imported";
@@ -116,7 +116,7 @@ export async function sendGuardAttachments(
   if (!authority) throw new Error("Guard view is unavailable");
   const attachments = await encodeGuardDraft(files, authority);
   authority.throwIfAborted();
-  const receipt = await request<GuardSchema["GuardReceipt"]>(operation, {
+  const receipt = await request<ApiModels.GuardReceipt>(operation, {
     ...payload,
     attachments,
   });
@@ -527,7 +527,7 @@ export function GuardOriginalView({
         await nativeDownload(target, original.type);
         return;
       }
-      const response = await request<GuardSchema["GuardAttachmentContent"]>(
+      const response = await request<ApiModels.GuardAttachmentContent>(
         "attachment",
         target,
       );

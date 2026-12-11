@@ -16,7 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   assertWithKey,
   IdentityFeedback,
@@ -24,10 +24,10 @@ import {
   write,
 } from "./identity-client";
 
-type Inventory = components["schemas"]["AuthenticatorInventory"];
-type Key = components["schemas"]["AuthenticatorSummary"];
-type Change = components["schemas"]["AuthenticatorChange"];
-type Result = components["schemas"]["AuthenticatorChangeResult"];
+type Inventory = ApiModels.AuthenticatorInventory;
+type Key = ApiModels.AuthenticatorSummary;
+type Change = ApiModels.AuthenticatorChange;
+type Result = ApiModels.AuthenticatorChangeResult;
 
 export function AuthenticatorInventory({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();

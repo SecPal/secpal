@@ -16,7 +16,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import { assertWithKey, createWithKey, write } from "./identity-client";
 import {
   states,
@@ -31,9 +31,9 @@ import {
 } from "./tenant-authority";
 import styles from "./tenants.module.css";
 
-type Profile = components["schemas"]["TenantProfile"];
-type PersonalTenant = components["schemas"]["PersonalTenant"];
-type Hardware = components["schemas"]["TenantHardwareStatus"];
+type Profile = ApiModels.TenantProfile;
+type PersonalTenant = ApiModels.PersonalTenant;
+type Hardware = ApiModels.TenantHardwareStatus;
 
 const profileFields = [
   ["legalName", "tenantLegalName", 160, "organization"],
