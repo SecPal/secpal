@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+Cmnd_Alias SECPAL_REFERENCE_GH = /usr/local/libexec/secpal-development/secpal-gh ^api --hostname github[.]com repos/SecPal/secpal/(branches/main|git/trees/[a-f0-9]{40}[?]recursive=1|contents/web/package[.]json[?]ref=[a-f0-9]{40}|actions/workflows/product[.]yml/runs[?]event=push&head_sha=[a-f0-9]{40}&per_page=10|actions/runs/[0-9]+/attempts/[0-9]+(/jobs[?]per_page=100)?|commits/[a-f0-9]{40}/check-runs[?]check_name=Product%20verification|attestations/sha256\:[a-f0-9]{64}[?]per_page=100)$
+Defaults!SECPAL_REFERENCE_GH env_reset, !setenv, always_set_home, env_keep="TERM GH_PROMPT_DISABLED", secure_path="/usr/local/libexec/secpal-reference:/usr/bin"
+secpal ALL=(codex) NOPASSWD: NOSETENV: SECPAL_REFERENCE_GH
