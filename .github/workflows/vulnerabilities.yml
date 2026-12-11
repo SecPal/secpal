@@ -26,6 +26,8 @@ on:
       - 'work/android/gradle/wrapper/gradle-wrapper.properties'
       - 'work/android/build-verifier'
       - 'work/android/verifier/build.gradle.kts'
+      - 'work/android/verifier/gradle.properties'
+      - 'work/android/verifier/*.init.gradle'
       - 'work/android/verifier/settings.gradle.kts'
       - 'work/android/verifier/gradle/wrapper/gradle-wrapper.properties'
 
