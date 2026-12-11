@@ -4,6 +4,7 @@
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -309,7 +310,7 @@ class GradleEvidenceTests(unittest.TestCase):
         job = {"name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
         endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=10"
         responses = {endpoint: {"workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs": {"jobs": [job]}}
-        check = POLICY["exact_gradle_jobs"]
+        check = POLICY["exact_workflow_jobs"]
         with patch.dict(check.__globals__, {"api": lambda _gh, path: responses[path]}):
             self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
             self.assertEqual(check(workflow, PR, NEXT_BASE, HEAD, {"assess": {marker}}), "waiting for current CI")
@@ -338,6 +339,8 @@ class MergeTests(unittest.TestCase):
             "head_repository": {"id": REPO_ID},
         }
         self.runs = [self.run]
+        self.workflow_runs = {}
+        self.workflow_jobs = {}
         self.has_queue = False
         self.comparison = {
             "status": "ahead",
@@ -368,9 +371,13 @@ class MergeTests(unittest.TestCase):
         if path == "branches/main":
             return {"commit": {"sha": self.base_revisions.pop(0)}}
         if path.startswith("actions/workflows/"):
-            return {"workflow_runs": self.runs}
+            workflow = path.split("/")[2]
+            runs = self.runs if workflow == POLICY["WORKFLOW"] else self.workflow_runs[workflow]
+            return {"workflow_runs": runs}
         if path == f"compare/{BASE}...{HEAD}":
             return self.comparison
+        if path in self.workflow_jobs:
+            return {"jobs": self.workflow_jobs[path]}
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
         return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
 
@@ -433,13 +440,97 @@ class MergeTests(unittest.TestCase):
     def test_gradle_current_and_complete_checks_are_required(self):
         self.step["name"] = "Android buildscript candidate identified"
         self.comparison["files"] = [{"status": "modified", "filename": POLICY["GRADLE_MANIFEST"]}]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_gradle_jobs": lambda *_: "waiting for current CI"}):
+        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "waiting for current CI"}):
             self.invoke_merge()
         self.command.assert_not_called()
         self.base_revisions = [BASE, BASE]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_gradle_jobs": lambda *_: "qualified"}):
+        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "qualified"}):
             self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def set_nuget_workflow_evidence(self):
+        self.comparison["files"] = [{"status": "modified", "filename": file} for file in POLICY["PATHS"]["nuget"]]
+        pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
+              "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}
+        for workflow, run_id, job, steps in (
+            ("android-work.yml", 71, "work-server", ["Build qualification server and web assets"]),
+            ("vulnerabilities.yml", 72, "assess", ["Scan pnpm, NuGet and hashed Python source dependency graphs",
+                                                    "Record complete assessment"]),
+        ):
+            self.workflow_runs[workflow] = [self.run | {
+                "id": run_id, "run_attempt": 2, "head_sha": HEAD, "event": "pull_request", "status": "completed",
+                "repository": {"id": REPO_ID}, "path": f".github/workflows/{workflow}", "pull_requests": [pr],
+            }]
+            self.workflow_jobs[f"actions/runs/{run_id}/attempts/2/jobs"] = [
+                {"name": job, "conclusion": "success", "steps": [{"name": step, "conclusion": "success"} for step in steps]},
+            ]
+
+    def test_nuget_requires_current_work_server_and_assessment(self):
+        for case, reason in (
+            ("missing", "waiting for current CI"),
+            ("stale-head", "waiting for current CI"),
+            ("stale-base", "waiting for current CI"),
+            ("wrong-workflow", "waiting for current CI"),
+            ("skipped-job", "work-server job skipped"),
+            ("failed-job", "work-server job failure"),
+            ("skipped-restore", "work-server missing successful steps: Build qualification server and web assets"),
+            ("failed-assessment", "vulnerabilities.yml (assess): CI failure"),
+            ("skipped-source-scan", "assess missing successful steps: Scan pnpm, NuGet and hashed Python source dependency graphs"),
+        ):
+            with self.subTest(case=case):
+                self.base_revisions = [BASE, BASE]
+                self.set_nuget_workflow_evidence()
+                [work_run] = self.workflow_runs["android-work.yml"]
+                [work_job] = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+                if case == "missing":
+                    self.workflow_runs["android-work.yml"] = []
+                elif case == "stale-head":
+                    work_run["head_sha"] = NEXT_BASE
+                elif case == "stale-base":
+                    work_run["pull_requests"] = [work_run["pull_requests"][0] | {"base": {"sha": NEXT_BASE}}]
+                elif case == "wrong-workflow":
+                    work_run["path"] = ".github/workflows/other.yml"
+                elif case == "skipped-job":
+                    work_job["conclusion"] = "skipped"
+                elif case == "failed-job":
+                    work_run["conclusion"] = work_job["conclusion"] = "failure"
+                elif case == "skipped-restore":
+                    work_job["steps"][0]["conclusion"] = "skipped"
+                elif case == "failed-assessment":
+                    self.workflow_runs["vulnerabilities.yml"][0]["conclusion"] = "failure"
+                else:
+                    self.workflow_jobs["actions/runs/72/attempts/2/jobs"][0]["steps"][0]["conclusion"] = "skipped"
+                with patch.object(sys, "stdout", new_callable=io.StringIO) as stdout:
+                    self.invoke_merge()
+                self.assertIn(reason, stdout.getvalue())
+                self.command.assert_not_called()
+
+    def test_nuget_can_submit_after_required_jobs_pass_even_if_unrelated_android_job_fails(self):
+        self.set_nuget_workflow_evidence()
+        self.workflow_runs["android-work.yml"][0]["conclusion"] = "failure"
+        self.workflow_jobs["actions/runs/71/attempts/2/jobs"].append({
+            "name": "work-attestation-verifier", "conclusion": "failure", "steps": [],
+        })
+        self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_nuget_cannot_add_qualification_lockfile_to_automatic_scope(self):
+        self.set_nuget_workflow_evidence()
+        self.comparison["files"].append({"status": "modified", "filename": "src/SecPal/packages.work-qualification.lock.json"})
+        self.invoke_merge()
+        self.command.assert_not_called()
+
+    def test_required_nuget_evidence_matches_the_live_workflow_definitions(self):
+        import yaml
+
+        workflows = SCRIPT.parent.parent / ".github/workflows"
+        android = yaml.safe_load((workflows / "android-work.yml").read_text())
+        [step] = [step for step in android["jobs"]["work-server"]["steps"] if step.get("name") == "Build qualification server and web assets"]
+        self.assertIn("dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification", step["run"])
+        assess = yaml.safe_load((workflows / "vulnerabilities.yml").read_text())
+        steps = {step.get("name"): step for step in assess["jobs"]["assess"]["steps"]}
+        self.assertIn('source "$PWD"', steps["Scan pnpm, NuGet and hashed Python source dependency graphs"]["run"])
+        self.assertIn('complete "$GITHUB_SHA"', steps["Record complete assessment"]["run"])
 
 
 if __name__ == "__main__":
