@@ -7,6 +7,9 @@ buildscript {
     }
 
     dependencies {
+        classpath('org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0') {
+            because('Use the patched built-in Kotlin plugin for CVE-2026-53914.')
+        }
         constraints {
             classpath('org.apache.commons:commons-lang3:3.18.0') {
                 because('Patch CVE-2025-48924 in the AGP repository tooling.')
