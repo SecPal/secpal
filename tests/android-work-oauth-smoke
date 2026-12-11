@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+app=$(realpath "${1:?Supply the Android qualification publish output}")
+umask 077
+scratch=$(mktemp -d)
+pid=
+db="secpal-android-oauth-${scratch##*/}"
+engine=${CONTAINER_ENGINE:-docker}
+stop_server() {
+  if [[ -n $pid ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=
+    rm -f -- "$SECPAL_HTTP_SOCKET"
+  fi
+}
+cleanup() {
+  # Raw fixture logs can contain credential-shaped values, especially in the
+  # sensitivity control. Keep them out of CI diagnostics.
+  stop_server
+  "$engine" rm -fv "$db" > /dev/null 2>&1 || true
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'printf "::error file=tests/android-work-oauth-smoke,line=%s::OAuth smoke assertion failed.\n" "$LINENO" >&2' ERR
+
+host=android.product.preview.secpal.dev
+export SECPAL_IDENTITY_ORIGIN="https://$host" SECPAL_IDENTITY_RP_ID="$host"
+export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1 SECPAL_HTTP_SOCKET="$scratch/listener"
+export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/identity" SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/identity.pfx"
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/attachments"
+export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/migration"
+export SECPAL_ANDROID_WORK_ENABLED=1 SECPAL_ANDROID_WORK_VERIFIER=/bin/false
+export SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
+export SECPAL_ANDROID_WORK_PROFILE=samsung-xcover7-tee
+export SECPAL_ANDROID_WORK_APP_VERSION=2026120803 SECPAL_ANDROID_WORK_MIN_OS_VERSION=170000
+export SECPAL_ANDROID_WORK_MIN_PATCH_MONTH=202611
+export SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH=20261105 SECPAL_ANDROID_WORK_MIN_BOOT_PATCH=20261105
+export SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE="$scratch/oauth.pfx"
+export SECPAL_ANDROID_WORK_OAUTH_SIGNING_PASSWORD_FILE="$scratch/oauth-password"
+export SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE="$scratch/oauth-encryption"
+mkdir "$SECPAL_IDENTITY_KEY_DIRECTORY" "$SECPAL_GUARD_ATTACHMENT_DIRECTORY"
+openssl rand -hex 24 > "$scratch/oauth-password"
+openssl rand 32 > "$scratch/oauth-encryption"
+for purpose in identity oauth; do
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=SecPal test $purpose" \
+    -keyout "$scratch/$purpose.key" -out "$scratch/$purpose.crt" 2>"$scratch/openssl.log"
+done
+for purpose in endpoint wrong-endpoint; do
+  openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -subj "/CN=SecPal test $purpose" -keyout "$scratch/$purpose.key" -out "$scratch/$purpose.crt" 2>>"$scratch/openssl.log"
+done
+openssl pkcs12 -export -in "$scratch/identity.crt" -inkey "$scratch/identity.key" -passout pass: -out "$scratch/identity.pfx"
+openssl pkcs12 -export -in "$scratch/oauth.crt" -inkey "$scratch/oauth.key" \
+  -passout "file:$scratch/oauth-password" -out "$scratch/oauth.pfx"
+image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
+export POSTGRES_PASSWORD
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+"$engine" run -d --name "$db" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" > /dev/null
+unset POSTGRES_PASSWORD
+db_port=$("$engine" port "$db" 5432/tcp)
+db_port=${db_port##*:}
+pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal "$@"; }
+for attempt in {1..30}; do
+  if "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal > /dev/null; then break; fi
+  sleep 1
+done
+[[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
+pg < deploy/roles.sql > /dev/null
+for role in runtime migration; do
+  password=$(openssl rand -hex 24)
+  pg -c "ALTER ROLE secpal_$role WITH PASSWORD '$password'" > /dev/null
+  printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
+    "$db_port" "$role" "$password" > "$scratch/$role"
+done
+dotnet "$app/SecPal.dll" --migrate
+
+request() { curl --silent --show-error --unix-socket "$SECPAL_HTTP_SOCKET" "$@"; }
+redirect_category=Microsoft.AspNetCore.Http.Result.RedirectResult
+start_server() {
+  local log=$1
+  shift
+  (cd "$app" && exec env \
+    -u "Logging__LogLevel__$redirect_category" \
+    -u "Logging__Console__LogLevel__$redirect_category" \
+    -u "Logging:LogLevel:$redirect_category" \
+    -u "Logging:Console:LogLevel:$redirect_category" \
+    "$@" dotnet SecPal.dll) > "$log" 2>&1 &
+  pid=$!
+  for attempt in {1..20}; do
+    if request --fail "http://$host/health/live" > /dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  echo 'The Android qualification server did not start.' >&2
+  return 1
+}
+start_server "$scratch/server.log"
+request --fail "http://$host/.well-known/openid-configuration" | jq -e --arg origin "$SECPAL_IDENTITY_ORIGIN" '
+  .issuer == ($origin + "/") and .authorization_endpoint == ($origin + "/work/oauth/authorize")
+  and .token_endpoint == ($origin + "/work/oauth/token")
+  and .grant_types_supported == ["authorization_code"]
+  and .code_challenge_methods_supported == ["S256"]
+  and .tls_client_certificate_bound_access_tokens == true'
+request --fail "http://$host/.well-known/assetlinks.json" | jq -e '.[0].target.package_name == "io.secpal"'
+
+redirect=$(
+  request --output /dev/null --write-out '%{http_code}|%{redirect_url}' --get \
+    --data-urlencode client_id=secpal-android --data-urlencode response_type=code \
+    --data-urlencode redirect_uri=https://forbidden.invalid/callback --data-urlencode scope=work.android \
+    --data-urlencode state=fixture --data-urlencode code_challenge_method=S256 \
+    --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+    --data-urlencode endpoint=6deb47b3-781e-4936-86f3-fcca7aa55c32 "http://$host/work/oauth/authorize"
+)
+if [[ $redirect != '400|' ]]; then
+  printf 'Unexpected response to an invalid OAuth redirect registration: %s\n' "$redirect" >&2
+  exit 1
+fi
+[[ $(request --output /dev/null --write-out '%{http_code}' -H 'Authorization: Bearer copied' "http://$host/api/work/android/status") == 401 ]]
+[[ $(request --output /dev/null --write-out '%{http_code}' -H 'SecPal-Work-Client-Cert: invalid' \
+  --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token") == 400 ]]
+echo 'The qualification runtime advertises its fixed issuer and native redirect association, rejects external redirects and denies unbound requests.'
+
+callback="http://$host/work/android/callback"
+issuer="iss=https%3A%2F%2F$host%2F"
+callback_code=$(openssl rand -hex 16)
+callback_state=$(openssl rand -hex 16)
+valid="code=$callback_code&state=$callback_state&$issuer"
+[[ $(request --output "$scratch/callback.html" --dump-header "$scratch/callback.headers" --write-out '%{http_code}' \
+  "$callback?$valid") == 200 ]]
+grep -qi '^cache-control: no-store' "$scratch/callback.headers"
+grep -qi '^referrer-policy: no-referrer' "$scratch/callback.headers"
+grep -qi "^content-security-policy: default-src 'none'" "$scratch/callback.headers"
+grep -Fq "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end" "$scratch/callback.html"
+
+for query in '' "code=x&$issuer" "code=x&state=y" "code=x&state=y&iss=https://another.invalid/" \
+  "$valid&redirect_uri=https://another.invalid/" "$valid&state=z" "$valid&%73tate=z" "$valid&CODE=z" \
+  "$valid&iss=https://another.invalid/" "code=%3Cscript%3E&state=y&$issuer" \
+  "code=x&state=y%23Intent%3Bpackage%3Dother%3Bend&$issuer" "error=access_denied&state=y&$issuer"; do
+  [[ $(request --output "$scratch/rejected.html" --write-out '%{http_code}' "$callback?$query") == 400 ]]
+  ! grep -Fq 'href=' "$scratch/rejected.html"
+done
+
+sign_in_probe=$(openssl rand -hex 16)
+token_query_probe=$(openssl rand -hex 16)
+token_form_probe=$(openssl rand -hex 24)
+[[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/work/sign-in?probe=$sign_in_probe") == 200 ]]
+[[ $(request --output /dev/null --write-out '%{http_code}' --data-urlencode "code_verifier=$token_form_probe" \
+  --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token?probe=$token_query_probe") == 400 ]]
+
+dotnet build tests/IdentityFixture --nologo
+export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
+export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
+export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
+reporter=list
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=list,github; fi
+pnpm --dir web test identity.spec.ts --project desktop \
+  --grep "Android OAuth continuation and shared browser guard provisioning" --reporter="$reporter"
+
+# Exercise the exact same unauthenticated authorization redirect with the
+# normal product filter and with a provider override in the isolated control.
+endpoint=$(pg -Atc 'SELECT id FROM secpal.work_endpoint')
+redirect_state=$(openssl rand -hex 16)
+probe_redirect() {
+  [[ $(request --output /dev/null --dump-header "$scratch/redirect.headers" --write-out '%{http_code}' --get \
+    --data-urlencode client_id=secpal-android --data-urlencode response_type=code \
+    --data-urlencode "redirect_uri=$SECPAL_IDENTITY_ORIGIN/work/android/callback" --data-urlencode scope=work.android \
+    --data-urlencode "state=$redirect_state" --data-urlencode code_challenge_method=S256 \
+    --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+    --data-urlencode "endpoint=$endpoint" "http://$host/work/oauth/authorize") == 302 ]]
+  grep -i '^location: /work/sign-in?request=' "$scratch/redirect.headers" | grep -Fq -- "$redirect_state"
+}
+probe_redirect
+stop_server
+for value in "$redirect_state" "$callback_code" "$callback_state" "$sign_in_probe" "$token_query_probe" "$token_form_probe"; do
+  if grep -Fq -- "$value" "$scratch/server.log"; then
+    echo 'Unexpected OAuth probe value in the application log.' >&2
+    exit 1
+  fi
+done
+grep -Fq "Executing endpoint 'HTTP: GET /work/oauth/authorize" "$scratch/server.log"
+
+start_server "$scratch/redirect-control.log" "Logging__Console__LogLevel__$redirect_category=Information"
+probe_redirect
+stop_server
+if ! grep -F 'Executing RedirectResult, redirecting to ' "$scratch/redirect-control.log" | grep -Fq -- "$redirect_state"; then
+  echo 'The sensitivity control failed to detect the informational redirect leak.' >&2
+  exit 1
+fi
+echo 'OAuth probe values stayed out of product logs. The sensitivity control detected the prior RedirectResult behavior.'

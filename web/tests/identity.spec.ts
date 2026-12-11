@@ -1,12 +1,31 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  X509Certificate,
+} from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { createServer, request as httpsRequest } from "node:https";
+import { join } from "node:path";
+import { TLSSocket } from "node:tls";
+import {
+  chromium,
   expect,
   test,
   type APIRequestContext,
+  type Browser,
+  type BrowserContext,
   type Page,
 } from "@playwright/test";
+
+import { requestId } from "../src/guard-client";
+import type * as ApiModels from "../src/api.schema";
 
 const origin = process.env.SECPAL_TEST_URL!;
 const app = process.env.SECPAL_TEST_APP!;
@@ -31,11 +50,11 @@ function sql(query: string) {
     "-U",
     "postgres",
     "-d",
-    "secpal",
+    process.env.SECPAL_TEST_DATABASE ?? "secpal",
     "-Atc",
     query,
   ]);
-  expect(result.status).toBe(0);
+  expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
 
@@ -273,20 +292,14 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
       await route.continue({ postData: JSON.stringify(body) });
     });
     const checked = page.waitForResponse("**/api/identity/login/verify");
-    await page
-      .getByRole("button", { name: "Sign in with a security key" })
-      .click();
+    await page.getByRole("button", { name: "Sign in with a passkey" }).click();
     expect((await checked).status()).toBe(401);
-    await expect(page.getByRole("alert")).toContainText(
-      "could not sign you in",
-    );
+    await expect(page.getByRole("alert")).toContainText("Sign-in failed");
     await page.unroute("**/api/identity/login/verify");
   }
 
   const signedIn = page.waitForResponse("**/api/identity/login/verify");
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   const assertion = await signedIn;
   expect(assertion.status()).toBe(204);
   await expect(
@@ -326,14 +339,17 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
       "DELETE FROM secpal.installation_identity_authority; " +
       "CREATE TABLE secpal.test_saved_authority AS SELECT * FROM saved_authority",
   );
-  expect((await other.request.get(admin)).status()).toBe(403);
+  expect((await other.request.get(admin)).status()).toBe(401);
   sql(
-    "INSERT INTO secpal.installation_identity_authority SELECT * FROM secpal.test_saved_authority; DROP TABLE secpal.test_saved_authority",
+    "INSERT INTO secpal.installation_identity_authority " +
+      "(installation_id, account_id, independent_authenticators_confirmed_at, generation) " +
+      "SELECT installation_id, account_id, independent_authenticators_confirmed_at, generation " +
+      "FROM secpal.test_saved_authority; DROP TABLE secpal.test_saved_authority",
   );
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(
-    page.getByRole("button", { name: "Sign in with a security key" }),
+    page.getByRole("button", { name: "Sign in with a passkey" }),
   ).toBeVisible();
   expect((await other.request.get(admin)).status()).toBe(401);
   await other.close();
@@ -362,9 +378,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
     authenticatorId: replacement.authenticatorId,
     credential: firstCredentials.credentials[0]!,
   });
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(
     page.getByRole("heading", { name: "Installation administration" }),
   ).toBeVisible();
@@ -373,9 +387,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   );
   expect((await client.get(admin)).status()).toBe(401);
   await page.goto("/");
-  await page
-    .getByRole("button", { name: "Sign in with a security key" })
-    .click();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   const active = (await page.context().cookies()).find(
     ({ name }) => name === "__Host-secpal-session",
@@ -406,7 +418,7 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   });
   await revokedPage.goto("/");
   await revokedPage
-    .getByRole("button", { name: "Sign in with a security key" })
+    .getByRole("button", { name: "Sign in with a passkey" })
     .click();
   await expect(
     revokedPage.getByRole("button", { name: "Sign out" }),
@@ -436,15 +448,6607 @@ test("locally authorized setup, verified passkeys and revocable browser sessions
   });
   const rejected = revokedPage.waitForResponse("**/api/identity/login/verify");
   await revokedPage
-    .getByRole("button", { name: "Sign in with a security key" })
+    .getByRole("button", { name: "Sign in with a passkey" })
     .click();
   expect((await rejected).status()).toBe(401);
   await revokedBrowser.close();
 
   sql("DELETE FROM secpal.identity_credential WHERE id = decode('abcd','hex')");
   expect((await client.get(admin)).status()).toBe(403);
-  expect((await write(client, "login/options")).status()).toBe(503);
+  expect((await write(client, "login/options")).status()).toBe(403);
   expect(bootstrap("begin").status).toBe(1);
   sql(insertReserve);
   expect((await client.get(admin)).status()).toBe(200);
+  const remaining = await connection.send("WebAuthn.getCredentials", {
+    authenticatorId: replacement.authenticatorId,
+  });
+  saveCredential("bootstrap-key", remaining.credentials[0]);
+});
+
+function saveCredential(name: string, credential: unknown) {
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, name),
+    JSON.stringify(credential),
+    { mode: 0o600 },
+  );
+}
+
+function recovery(...args: string[]) {
+  return run("dotnet", [app, "--recovery", ...args]);
+}
+
+function target() {
+  const installation = sql("SELECT id FROM secpal.installation");
+  const account = sql(
+    "SELECT account_id FROM secpal.installation_identity_authority",
+  );
+  return { installation, account };
+}
+
+function beginRecovery(purpose: string) {
+  const { installation, account } = target();
+  const result = recovery(
+    "begin",
+    purpose,
+    installation,
+    account,
+    "--confirm-identity",
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const [notice, code] = result.stdout.trim().split("\n");
+  const id = notice!.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)![0];
+  return { id, code: code! };
+}
+
+function activateRecovery(id: string, approval: string, policy = "current") {
+  return run("dotnet", [fixture, "recover-activate", id, approval, policy]);
+}
+
+async function approvalFor(page: Page) {
+  await expect(
+    page.getByRole("button", { name: "Copy approval fingerprint" }),
+  ).toBeVisible();
+  const progress = await (
+    await page.request.get("/api/identity/recovery/progress")
+  ).json();
+  return {
+    id: progress.transactionId as string,
+    approval: progress.approval as string,
+  };
+}
+
+async function attachFixtureAttestation(page: Page) {
+  await page.route("**/api/identity/recovery/register", async (route) => {
+    const signed = run(
+      "dotnet",
+      [fixture, "attest"],
+      route.request().postData()!,
+    );
+    expect(signed.status).toBe(0);
+    await route.continue({ postData: signed.stdout.trim() });
+  });
+}
+
+async function signIn(page: Page, expected: number) {
+  await page.goto("/");
+  const result = page.waitForResponse("**/api/identity/login/verify");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  expect((await result).status()).toBe(expected);
+  if (expected === 204) {
+    await expect(
+      page.getByRole("heading", { name: "Security keys" }),
+    ).toBeVisible();
+  }
+}
+
+async function registerRecoveryKey(page: Page) {
+  const result = page.waitForResponse("**/api/identity/recovery/register");
+  await page.getByRole("button", { name: "Register new security key" }).click();
+  expect((await result).status()).toBe(204);
+}
+
+async function redeemInUi(page: Page, code: string) {
+  await page.goto("/recovery");
+  await page.getByLabel("One-time recovery code").fill(code);
+  await page.getByRole("button", { name: "Start recovery" }).click();
+}
+
+const adminPath = "/api/identity/administration";
+const virtualOptions = {
+  protocol: "ctap2",
+  transport: "usb",
+  hasResidentKey: true,
+  hasUserVerification: true,
+  isUserVerified: true,
+  automaticPresenceSimulation: true,
+} as const;
+
+test("administrator recovery lifecycle with fresh proof, quorum repair and complete key loss", async ({
+  page,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated PostgreSQL and virtual authenticator fixture",
+  );
+  test.setTimeout(150_000);
+  const { installation, account } = target();
+
+  expect(
+    (await page.request.get("/api/identity/authenticators")).status(),
+  ).toBe(401);
+  expect((await write(page.request, "recovery/options")).status()).toBe(401);
+  expect(
+    (
+      await write(page.request, "recovery/redeem", { code: "x".repeat(43) })
+    ).status(),
+  ).toBe(401);
+  expect(recovery("begin", "full", installation, account).status).toBe(1);
+  expect(
+    recovery("begin", "full", installation, installation, "--confirm-identity")
+      .status,
+  ).toBe(1);
+  expect(
+    recovery("begin", "full", account, account, "--confirm-identity").status,
+  ).toBe(1);
+  expect(
+    recovery("begin", "restore", installation, account, "--confirm-identity")
+      .status,
+  ).toBe(1);
+
+  const first = await addVirtualKey(page);
+  const { connection } = first;
+  const bootstrapKey = JSON.parse(
+    readFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "bootstrap-key"),
+      "utf8",
+    ),
+  );
+  await connection.send("WebAuthn.addCredential", {
+    authenticatorId: first.authenticatorId,
+    credential: bootstrapKey,
+  });
+  await signIn(page, 204);
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByLabel("Language").selectOption("de");
+  await expect(
+    page.getByRole("heading", { name: "Installationsverwaltung" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  await page.getByLabel("Sprache").selectOption("en");
+  await page.setViewportSize(viewport);
+  const currentCard = page
+    .locator("section,article,.mantine-Paper-root")
+    .filter({ hasText: "Used for this sign-in" })
+    .last();
+  await expect(
+    currentCard.getByText("Eligible", { exact: true }),
+  ).toBeVisible();
+
+  const inventory = await (
+    await page.request.get("/api/identity/authenticators")
+  ).json();
+  const acting = inventory.authenticators.find(
+    (key: { currentSession: boolean }) => key.currentSession,
+  ).reference as string;
+  expect(
+    (await write(page.request, "authenticators/verify", {})).status(),
+  ).toBe(403);
+  expect(
+    (
+      await write(page.request, "authenticators/options", {
+        action: "rename",
+        target: acting,
+        label: "Expired",
+      })
+    ).status(),
+  ).toBe(200);
+  sql(
+    "UPDATE secpal.identity_management_challenge SET expires_at = clock_timestamp() - interval '1 second'",
+  );
+  expect(
+    (await write(page.request, "authenticators/verify", {})).status(),
+  ).toBe(403);
+
+  await currentCard.getByRole("button", { name: "Rename key" }).click();
+  await page.getByLabel("Security key name").fill("Emergency spare");
+  await page.getByRole("button", { name: "Verify with security key" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Emergency spare" }),
+  ).toBeVisible();
+
+  const oldBrowser = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  await oldBrowser.addCookies(await page.context().cookies());
+  expect((await oldBrowser.request.get(adminPath)).status()).toBe(200);
+  await page.getByRole("button", { name: "Add security key" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Administrator recovery" }),
+  ).toBeVisible();
+  await attachFixtureAttestation(page);
+  const liveFirst = (
+    await connection.send("WebAuthn.getCredentials", {
+      authenticatorId: first.authenticatorId,
+    })
+  ).credentials[0]!;
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: first.authenticatorId,
+  });
+  const third = await connection.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualOptions,
+  });
+  await registerRecoveryKey(page);
+  const addition = await approvalFor(page);
+  expect(recovery("inspect", addition.id).stdout).toContain(addition.approval);
+  expect(recovery("activate", addition.id, addition.approval).status).toBe(1);
+  const beforeAddition = sql("SELECT count(*) FROM secpal.identity_credential");
+  await signIn(page, 401);
+  expect((await oldBrowser.request.get(adminPath)).status()).toBe(200);
+  expect(activateRecovery(addition.id, "0".repeat(64), "stale").status).toBe(1);
+  expect(
+    activateRecovery(addition.id, addition.approval, "software").status,
+  ).toBe(1);
+  expect(sql("SELECT count(*) FROM secpal.identity_credential")).toBe(
+    beforeAddition,
+  );
+  const added = activateRecovery(addition.id, addition.approval);
+  expect(added.status, added.stderr).toBe(0);
+  expect((await oldBrowser.request.get(adminPath)).status()).toBe(401);
+  await oldBrowser.close();
+  await page.goto("/recovery");
+  await expect(
+    page.getByText("The administrator's new security keys are active."),
+  ).toBeVisible();
+  await signIn(page, 204);
+  const newKey = (
+    await (await page.request.get("/api/identity/authenticators")).json()
+  ).authenticators.find(
+    (key: { currentSession: boolean }) => key.currentSession,
+  ).reference as string;
+
+  // A planned replacement revokes the old key while preserving two eligible devices.
+  await page
+    .getByRole("heading", { name: "Emergency spare" })
+    .locator("..")
+    .locator("..")
+    .getByRole("button", { name: "Revoke key" })
+    .click();
+  await page.getByRole("button", { name: "Verify with security key" }).click();
+  await expect(
+    page.getByText(
+      "The key was revoked and all administrator sessions were closed.",
+    ),
+  ).toBeVisible();
+  await signIn(page, 204);
+
+  // The key being revoked cannot authorize its own revocation.
+  const challenge = await write(page.request, "authenticators/options", {
+    action: "revoke",
+    target: newKey,
+  });
+  const options = await challenge.json();
+  const proof = await page.evaluate(async (options) => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, options);
+  expect(
+    (await write(page.request, "authenticators/verify", proof)).status(),
+  ).toBe(403);
+  expect(sql("SELECT count(*) FROM secpal.administrator_assurance")).toBe("1");
+
+  // Revoke the unavailable reserve key with the surviving hardware credential.
+  const reserve = sql(
+    "SELECT reference FROM secpal.identity_credential WHERE id = decode('abcd', 'hex')",
+  );
+  expect(
+    (
+      await write(page.request, "authenticators/options", {
+        action: "revoke",
+        target: reserve,
+      })
+    ).status(),
+  ).toBe(200);
+  const revokeOptions = await (
+    await write(page.request, "authenticators/options", {
+      action: "revoke",
+      target: reserve,
+    })
+  ).json();
+  const revokeProof = await page.evaluate(async (options) => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, revokeOptions);
+  expect(
+    (await write(page.request, "authenticators/verify", revokeProof)).status(),
+  ).toBe(200);
+  expect((await page.request.get(adminPath)).status()).toBe(401);
+  expect((await write(page.request, "login/options")).status()).toBe(403);
+
+  const expired = beginRecovery("quorum");
+  sql(
+    "UPDATE secpal.identity_recovery SET issued_at = clock_timestamp() - interval '2 minutes', expires_at = clock_timestamp() - interval '1 minute'",
+  );
+  expect(
+    (
+      await write(page.request, "recovery/redeem", { code: expired.code })
+    ).status(),
+  ).toBe(401);
+  const scoped = beginRecovery("quorum");
+  expect(
+    recovery("begin", "full", installation, account, "--confirm-identity")
+      .status,
+  ).toBe(1);
+  await redeemInUi(page, scoped.code);
+  await expect(
+    page.getByRole("button", { name: "Verify remaining security key" }),
+  ).toBeVisible();
+  expect(
+    (
+      await write(page.request, "recovery/redeem", { code: scoped.code })
+    ).status(),
+  ).toBe(401);
+  expect((await write(page.request, "recovery/options")).status()).toBe(401);
+
+  // The revoked key has a browser-valid signature but cannot prove the surviving factor.
+  const surviving = (
+    await connection.send("WebAuthn.getCredentials", {
+      authenticatorId: third.authenticatorId,
+    })
+  ).credentials[0]!;
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: third.authenticatorId,
+  });
+  const wrong = await connection.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualOptions,
+  });
+  await connection.send("WebAuthn.addCredential", {
+    authenticatorId: wrong.authenticatorId,
+    credential: liveFirst,
+  });
+  const rejected = page.waitForResponse(
+    "**/api/identity/recovery/proof/verify",
+  );
+  await page
+    .getByRole("button", { name: "Verify remaining security key" })
+    .click();
+  expect((await rejected).status()).toBe(401);
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: wrong.authenticatorId,
+  });
+  const survivor = await connection.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualOptions,
+  });
+  await connection.send("WebAuthn.addCredential", {
+    authenticatorId: survivor.authenticatorId,
+    credential: surviving,
+  });
+  await page
+    .getByRole("button", { name: "Verify remaining security key" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Register new security key" }),
+  ).toBeVisible();
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: survivor.authenticatorId,
+  });
+  const quorumNew = await connection.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualOptions,
+  });
+  await registerRecoveryKey(page);
+  const quorum = await approvalFor(page);
+  const repaired = activateRecovery(quorum.id, quorum.approval);
+  expect(repaired.status, repaired.stderr).toBe(0);
+  expect(activateRecovery(quorum.id, quorum.approval, "stale").status).toBe(1);
+  await signIn(page, 204);
+
+  // Starting or discarding a locally authorized request leaves existing authority in place.
+  const abandoned = beginRecovery("full");
+  expect(recovery("target").stdout).toContain(abandoned.id);
+  expect((await page.request.get(adminPath)).status()).toBe(200);
+  const contenders = await Promise.all([
+    browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true }),
+    browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true }),
+  ]);
+  const redemption = await Promise.all(
+    contenders.map(({ request }) =>
+      write(request, "recovery/redeem", { code: abandoned.code }),
+    ),
+  );
+  expect(redemption.map((response) => response.status()).sort()).toEqual([
+    200, 401,
+  ]);
+  await Promise.all(contenders.map((context) => context.close()));
+  expect(recovery("discard", abandoned.id).status).toBe(0);
+  expect(
+    (
+      await write(page.request, "recovery/redeem", { code: abandoned.code })
+    ).status(),
+  ).toBe(401);
+  const full = beginRecovery("full");
+  expect((await page.request.get(adminPath)).status()).toBe(200);
+  const oldKey = (
+    await connection.send("WebAuthn.getCredentials", {
+      authenticatorId: quorumNew.authenticatorId,
+    })
+  ).credentials[0]!;
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: quorumNew.authenticatorId,
+  });
+  await redeemInUi(page, full.code);
+  const replacementOne = await connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    { options: virtualOptions },
+  );
+  await registerRecoveryKey(page);
+  await expect(
+    page.getByText("1 of 2 new security keys awaiting activation"),
+  ).toBeVisible();
+  const firstReplacement = (
+    await connection.send("WebAuthn.getCredentials", {
+      authenticatorId: replacementOne.authenticatorId,
+    })
+  ).credentials[0]!;
+  await connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: replacementOne.authenticatorId,
+  });
+  const replacementTwo = await connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    { options: virtualOptions },
+  );
+  await registerRecoveryKey(page);
+  const staged = await approvalFor(page);
+  const secondId = sql(
+    "SELECT encode(id, 'hex') FROM secpal.identity_recovery_credential WHERE slot = 2",
+  );
+  const previousGeneration = sql(
+    "SELECT generation FROM secpal.installation_identity_authority",
+  );
+  sql(
+    `ALTER TABLE secpal.identity_credential ADD CONSTRAINT fixture_reject_second CHECK (id <> decode('${secondId}', 'hex')) NOT VALID`,
+  );
+  try {
+    expect(activateRecovery(staged.id, staged.approval).status).toBe(1);
+    expect(
+      sql("SELECT generation FROM secpal.installation_identity_authority"),
+    ).toBe(previousGeneration);
+    expect(
+      sql(
+        "SELECT count(*) FROM secpal.identity_credential WHERE revoked_at IS NULL",
+      ),
+    ).toBe("2");
+    expect((await page.request.get(adminPath)).status()).toBe(200);
+  } finally {
+    sql(
+      "ALTER TABLE secpal.identity_credential DROP CONSTRAINT fixture_reject_second",
+    );
+  }
+  const recovered = activateRecovery(staged.id, staged.approval);
+  expect(recovered.status, recovered.stderr).toBe(0);
+  expect((await page.request.get(adminPath)).status()).toBe(401);
+  expect(
+    sql(
+      "SELECT count(*) FROM secpal.identity_credential WHERE revoked_at IS NULL",
+    ),
+  ).toBe("2");
+  expect(
+    sql(
+      "SELECT count(*) FROM secpal.identity_security_event WHERE event = 'activated'",
+    ),
+  ).toBe("3");
+  expect(bootstrap("begin").status).toBe(1);
+  await signIn(page, 204);
+  const active = (await page.context().cookies()).find(
+    ({ name }) => name === "__Host-secpal-session",
+  )!;
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "active-session-header"),
+    `Cookie: ${active.name}=${active.value}\n`,
+    { mode: 0o600 },
+  );
+  saveCredential("pre-restore-key", firstReplacement);
+  saveCredential("replaced-key", oldKey);
+});
+
+test("post-restore recovery renews only the existing installation administrator", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" ||
+      process.env.SECPAL_TEST_DATABASE !== "secpal_recovery",
+    "Uses the isolated logical restore",
+  );
+  test.setTimeout(90_000);
+  const { installation, account } = target();
+  expect((await page.request.get(adminPath)).status()).toBe(401);
+  expect((await write(page.request, "login/options")).status()).toBe(503);
+  expect(
+    recovery("begin", "full", installation, account, "--confirm-identity")
+      .status,
+  ).toBe(1);
+  const flow = beginRecovery("restore");
+  await redeemInUi(page, flow.code);
+  await attachFixtureAttestation(page);
+  const one = await addVirtualKey(page);
+  await registerRecoveryKey(page);
+  await expect(
+    page.getByText("1 of 2 new security keys awaiting activation"),
+  ).toBeVisible();
+  await one.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: one.authenticatorId,
+  });
+  const two = await one.connection.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualOptions,
+  });
+  await registerRecoveryKey(page);
+  const staged = await approvalFor(page);
+  expect(activateRecovery(staged.id, staged.approval, "stale").status).toBe(1);
+  expect((await write(page.request, "login/options")).status()).toBe(503);
+  const restored = activateRecovery(staged.id, staged.approval);
+  expect(restored.status, restored.stderr).toBe(0);
+  expect(target()).toEqual({ installation, account });
+  expect(
+    sql(
+      "SELECT count(*) FROM secpal.identity_credential WHERE revoked_at IS NULL",
+    ),
+  ).toBe("2");
+  expect(bootstrap("begin").status).toBe(1);
+  await signIn(page, 204);
+  const restoredCredentials = await one.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: two.authenticatorId },
+  );
+  saveCredential(
+    "restored-administrator-key",
+    restoredCredentials.credentials[0],
+  );
+
+  await one.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: two.authenticatorId,
+  });
+  const historical = await one.connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    { options: virtualOptions },
+  );
+  for (const name of ["pre-restore-key", "replaced-key"]) {
+    const credential = JSON.parse(
+      readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, name), "utf8"),
+    );
+    await one.connection.send("WebAuthn.clearCredentials", {
+      authenticatorId: historical.authenticatorId,
+    });
+    await one.connection.send("WebAuthn.addCredential", {
+      authenticatorId: historical.authenticatorId,
+      credential,
+    });
+    await signIn(page, 401);
+  }
+});
+
+function localStatus(
+  address: string,
+  method: "GET" | "POST",
+  path: string,
+  headers?: Record<string, string>,
+  body?: string,
+): Promise<number> {
+  const { port } = new URL(origin);
+  const socketPath = process.env.SECPAL_TEST_SOCKET;
+  const send = socketPath ? httpRequest : httpsRequest;
+  const connection = socketPath
+    ? { socketPath }
+    : {
+        hostname: "127.0.0.1",
+        port,
+        servername: "localhost",
+        rejectUnauthorized: false,
+        localAddress: address,
+      };
+  return new Promise((resolve, reject) => {
+    const probe = send(
+      {
+        ...connection,
+        method,
+        path: `/api/identity/${path}`,
+        headers,
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode!);
+      },
+    );
+    probe.setTimeout(5000, () =>
+      probe.destroy(new Error("Local identity probe timed out")),
+    );
+    probe.on("error", reject);
+    probe.end(body);
+  });
+}
+
+async function reachLimit(
+  probe: () => Promise<number>,
+  allowed: number,
+  expectedStatus: number,
+) {
+  for (let attempt = 0; attempt <= allowed; attempt++) {
+    const status = await probe();
+    if (status === 429) return;
+    expect(status).toBe(expectedStatus);
+  }
+  throw new Error("Identity policy did not enforce its request allowance");
+}
+
+test("identity rate limits isolate unrelated callers and credential management", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated PostgreSQL and virtual authenticator fixture",
+  );
+  const key = await addVirtualKey(page);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(page, 204);
+  const { credentials } = await key.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: key.authenticatorId,
+  });
+  saveCredential("pre-restore-key", credentials[0]);
+
+  const first = "127.0.0.2";
+  const second = "127.0.0.3";
+  const policies = [
+    { method: "GET", path: "recovery/progress", limit: 90, expected: 401 },
+    { method: "GET", path: "setup/progress", limit: 45, expected: 401 },
+    { method: "POST", path: "login/options", limit: 90, expected: 403 },
+  ] as const;
+  for (const { method, path, limit, expected } of policies) {
+    await reachLimit(() => localStatus(first, method, path), limit, expected);
+    expect(
+      await localStatus(first, method, path, {
+        "X-Forwarded-For": "192.0.2.9",
+      }),
+      path,
+    ).toBe(429);
+    expect.soft(await localStatus(second, method, path), path).toBe(expected);
+  }
+
+  const token = await csrf(page.request);
+  const cookies = await page.context().cookies(origin);
+  expect(
+    await localStatus(
+      first,
+      "POST",
+      "authenticators/options",
+      {
+        Origin: origin,
+        Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+        "X-CSRF-Token": token,
+        "Content-Type": "application/json",
+      },
+      JSON.stringify({ action: "add" }),
+    ),
+  ).toBe(200);
+});
+
+test("trusted proxy preserves independent recovery allowances", async ({}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated product listener",
+  );
+  const trusted = "127.0.0.3";
+  const progress = "recovery/progress";
+  const first = "2001:db8:1::1";
+  const viaProxy = (forwardedFor: string) =>
+    localStatus(trusted, "GET", progress, { "X-Forwarded-For": forwardedFor });
+  await reachLimit(() => viaProxy(first), 90, 401);
+  expect(await viaProxy("2001:db8:1::2")).toBe(429);
+  expect(await viaProxy(`192.0.2.9, ${first}`)).toBe(429);
+  expect(await viaProxy("2001:db8:2::1")).toBe(401);
+
+  if (!process.env.SECPAL_TEST_SOCKET) {
+    // This loopback peer is outside the configured, exact proxy address.
+    expect(
+      await localStatus("127.0.0.1", "GET", progress, {
+        "X-Forwarded-For": first,
+      }),
+    ).toBe(401);
+  }
+});
+
+test("ordinary account lifecycle isolates invitations, passkeys, suspension and exact recovery", async ({
+  page: administrator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated PostgreSQL and virtual authenticator fixture",
+  );
+  test.setTimeout(110_000);
+
+  const adminKey = await addVirtualKey(administrator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(administrator, 204);
+  const admin = administrator.request;
+  const firstContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const secondContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+    viewport: { width: 360, height: 800 },
+    locale: "de-DE",
+  });
+  const replacementContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const first = await firstContext.newPage();
+  const second = await secondContext.newPage();
+  const replacement = await replacementContext.newPage();
+  const firstKey = await addVirtualKey(first);
+  await firstKey.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: firstKey.authenticatorId,
+  });
+  const synchronized = await firstKey.connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        ...virtualOptions,
+        transport: "internal",
+        defaultBackupEligibility: true,
+        defaultBackupState: true,
+      },
+    },
+  );
+  const secondKey = await addVirtualKey(second);
+  const recoveryKey = await addVirtualKey(replacement);
+
+  async function assertion(
+    page: Page,
+    options: PublicKeyCredentialRequestOptionsJSON,
+  ) {
+    return page.evaluate(async (options) => {
+      const credential = await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+      return (credential as PublicKeyCredential).toJSON();
+    }, options);
+  }
+
+  async function verifyAction(
+    page: Page,
+    path: string,
+    action: object,
+    status = 200,
+  ) {
+    const options = await write(page.request, `${path}/options`, action);
+    expect(options.status()).toBe(200);
+    const proof = await assertion(page, await options.json());
+    const changed = await write(page.request, `${path}/verify`, proof);
+    expect(changed.status()).toBe(status);
+    return changed;
+  }
+
+  async function authenticate(page: Page, status: number) {
+    const options = await write(page.request, "login/options");
+    expect(options.status()).toBe(200);
+    const proof = await assertion(page, await options.json());
+    expect((await write(page.request, "login/verify", proof)).status()).toBe(
+      status,
+    );
+  }
+
+  async function stage(
+    page: Page,
+    purpose: "invite" | "recover",
+    code: string,
+    inUi = false,
+  ) {
+    const path = `user-enrollment/${purpose}`;
+    if (inUi) {
+      await page.goto(purpose === "invite" ? "/invite" : "/account/recovery");
+      await page.getByLabel("One-time code").fill(code);
+      await page.getByRole("button", { name: "Continue with code" }).click();
+      const saved = page.waitForResponse(`**/api/identity/${path}/register`);
+      await page.getByRole("button", { name: "Create a passkey" }).click();
+      expect((await saved).status()).toBe(204);
+      const replay = (await saved).request().postDataJSON();
+      expect(
+        (await write(page.request, `${path}/register`, replay)).status(),
+      ).toBe(422);
+    } else {
+      expect(
+        (await write(page.request, `${path}/redeem`, { code })).status(),
+      ).toBe(200);
+      const options = await (
+        await write(page.request, `${path}/options`)
+      ).json();
+      const credential = await page.evaluate(async (options) => {
+        const created = await navigator.credentials.create({
+          publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+        });
+        return (created as PublicKeyCredential).toJSON();
+      }, options);
+      expect(
+        (await write(page.request, `${path}/register`, credential)).status(),
+      ).toBe(204);
+    }
+    const progress = await (
+      await page.request.get(`/api/identity/${path}/progress`)
+    ).json();
+    expect(progress.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    return progress as { requestId: string; fingerprint: string };
+  }
+
+  async function accounts() {
+    return (await (await admin.get("/api/identity/users")).json()) as {
+      accountId: string;
+      displayName: string;
+      state: string;
+    }[];
+  }
+
+  async function identity(name: string) {
+    return (await accounts()).find((account) => account.displayName === name)!
+      .accountId;
+  }
+
+  async function codeFor(action: string, target: string) {
+    const issued = await verifyAction(administrator, "users", {
+      action,
+      target,
+      identityVerified: true,
+    });
+    return (await issued.json()).authorization.code as string;
+  }
+
+  async function personal(page: Page) {
+    const account = await page.request.get("/api/identity/account");
+    expect(account.status()).toBe(200);
+    return (await account.json()) as {
+      accountId: string;
+      passkeys: {
+        reference: string;
+        syncEligible: boolean;
+        label: string | null;
+      }[];
+    };
+  }
+
+  await first.goto("/invite");
+  await second.goto("/invite");
+  await replacement.goto("/account/recovery");
+  expect((await first.request.get("/api/identity/users")).status()).toBe(401);
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect(
+    (
+      await admin.post("/api/identity/users/options", {
+        data: {
+          action: "invite",
+          name: "Missing CSRF",
+          identityVerified: true,
+        },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await write(admin, "users/options", {
+        action: "invite",
+        name: "Unverified",
+      })
+    ).status(),
+  ).toBe(400);
+
+  await administrator
+    .getByRole("link", { name: "User identity administration" })
+    .click();
+  await administrator.getByRole("button", { name: "Invite a user" }).click();
+  await administrator.getByLabel("User display name").fill("Alex Example");
+  await administrator
+    .getByRole("checkbox", {
+      name: "I independently verified this person's identity.",
+    })
+    .check();
+  const issuance = administrator.waitForResponse(
+    "**/api/identity/users/verify",
+  );
+  await administrator
+    .getByRole("button", { name: "Verify and confirm" })
+    .click();
+  const initialCode = (await (await issuance).json()).authorization.code;
+  const alex = await identity("Alex Example");
+  sql(
+    "UPDATE secpal.user_enrollment SET expires_at = clock_timestamp() - interval '1 second'",
+  );
+  expect(
+    (
+      await write(first.request, "user-enrollment/invite/redeem", {
+        code: initialCode,
+      })
+    ).status(),
+  ).toBe(401);
+
+  const alexCode = await codeFor("invite", alex);
+  expect(
+    (
+      await write(first.request, "user-enrollment/recover/redeem", {
+        code: alexCode,
+      })
+    ).status(),
+  ).toBe(401);
+  expect(
+    (await write(first.request, "setup/redeem", { code: alexCode })).status(),
+  ).toBe(401);
+  expect(
+    (
+      await write(first.request, "recovery/redeem", { code: alexCode })
+    ).status(),
+  ).toBe(401);
+  const stagedAlex = await stage(first, "invite", alexCode, true);
+  expect(
+    (
+      await write(second.request, "user-enrollment/invite/redeem", {
+        code: alexCode,
+      })
+    ).status(),
+  ).toBe(401);
+  await authenticate(first, 401);
+
+  const issued = await verifyAction(administrator, "users", {
+    action: "invite",
+    name: "Kim Example",
+    identityVerified: true,
+  });
+  const kim = await identity("Kim Example");
+  const stagedKim = await stage(
+    second,
+    "invite",
+    (await issued.json()).authorization.code,
+  );
+  await verifyAction(
+    administrator,
+    "users",
+    { action: "approve", target: kim, ...stagedAlex, identityVerified: true },
+    403,
+  );
+  await verifyAction(
+    administrator,
+    "users",
+    {
+      action: "approve",
+      target: alex,
+      ...stagedAlex,
+      fingerprint: "0".repeat(64),
+      identityVerified: true,
+    },
+    403,
+  );
+  await verifyAction(administrator, "users", {
+    action: "approve",
+    target: kim,
+    ...stagedKim,
+    identityVerified: true,
+  });
+
+  await administrator.getByRole("button", { name: "Refresh list" }).click();
+  const alexPanel = administrator.locator(".mantine-Paper-root").filter({
+    has: administrator.getByRole("heading", { name: "Alex Example" }),
+  });
+  await alexPanel.getByRole("button", { name: "Approve passkey" }).click();
+  await administrator
+    .getByLabel("Passkey fingerprint")
+    .fill(stagedAlex.fingerprint);
+  await administrator
+    .getByRole("checkbox", {
+      name: "I verified the person and observed them create this passkey for this exact request.",
+    })
+    .check();
+  await administrator
+    .getByRole("button", { name: "Verify and confirm" })
+    .click();
+  await expect(first.getByText("Your passkey is active.")).toBeVisible();
+
+  await first.getByRole("link", { name: "Go to sign-in" }).click();
+  await first.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(
+    first.getByRole("heading", { name: "My account" }),
+  ).toBeVisible();
+  expect(await personal(first)).toMatchObject({
+    accountId: alex,
+    passkeys: [{ syncEligible: true }],
+  });
+  await authenticate(second, 204);
+  await second.goto("/account");
+  await expect(
+    second.getByRole("heading", { name: "Mein Konto" }),
+  ).toBeVisible();
+  const accountLogo = second
+    .getByRole("link", { name: "SecPal" })
+    .locator("img");
+  for (const scheme of ["light", "dark"] as const) {
+    await second.getByLabel("Darstellung").selectOption(scheme);
+    await expect(accountLogo).toHaveAttribute(
+      "src",
+      `/brand/logo-${scheme}.svg`,
+    );
+    expect(
+      (
+        await new AxeBuilder({ page: second })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+  expect(
+    await second.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  const kimAccount = await personal(second);
+  expect(kimAccount).toMatchObject({
+    accountId: kim,
+    passkeys: [{ syncEligible: false }],
+  });
+  expect((await first.request.get(adminPath)).status()).toBe(403);
+  expect((await first.request.get("/api/identity/users")).status()).toBe(403);
+  expect(
+    (await first.request.get("/api/identity/authenticators")).status(),
+  ).toBe(401);
+  expect(
+    (
+      await write(first.request, "users/options", {
+        action: "suspend",
+        target: kim,
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await write(first.request, "account/options", {
+        action: "rename",
+        target: kimAccount.passkeys[0]!.reference,
+        name: "Wrong account",
+      })
+    ).status(),
+  ).toBe(403);
+  expect((await write(first.request, "account/verify", {})).status()).toBe(403);
+  expect((await write(first.request, "account/enroll/options")).status()).toBe(
+    401,
+  );
+  expect(
+    (await write(admin, "account/options", { action: "add" })).status(),
+  ).toBe(403);
+  expect(
+    sql(`
+    DO \$\$ BEGIN
+      UPDATE secpal.installation_identity_authority SET account_id = '${alex}';
+      RAISE EXCEPTION 'User acquired installation authority';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END \$\$
+  `),
+  ).toBe("DO");
+
+  const firstReference = (await personal(first)).passkeys[0]!.reference;
+  const rename = await write(first.request, "account/options", {
+    action: "rename",
+    target: firstReference,
+    name: "Primary provider",
+  });
+  expect(rename.status()).toBe(200);
+  expect(
+    (
+      await write(
+        first.request,
+        "account/verify",
+        await assertion(second, await rename.json()),
+      )
+    ).status(),
+  ).toBe(403);
+  expect((await personal(first)).passkeys[0]!.label).toBeNull();
+  await verifyAction(first, "account", {
+    action: "rename",
+    target: firstReference,
+    name: "Primary provider",
+  });
+  expect((await personal(first)).passkeys[0]!.label).toBe("Primary provider");
+  await verifyAction(
+    first,
+    "account",
+    { action: "revoke", target: firstReference },
+    403,
+  );
+
+  await first.reload();
+  await first.getByRole("button", { name: "Add a passkey" }).click();
+  await expect(
+    first.getByRole("button", { name: "Create a passkey" }),
+  ).toBeVisible();
+  const copied = (
+    await firstKey.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: synchronized.authenticatorId,
+    })
+  ).credentials[0]!;
+  await firstKey.connection.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: synchronized.authenticatorId,
+  });
+  const reserve = await firstKey.connection.send(
+    "WebAuthn.addVirtualAuthenticator",
+    { options: virtualOptions },
+  );
+  await first.getByRole("button", { name: "Create a passkey" }).click();
+  await expect(first.getByText("Your passkey is active.")).toBeVisible();
+  await expect(first.getByText("Passkey 2", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => (await personal(first)).passkeys.length)
+    .toBe(2);
+  await verifyAction(first, "account", {
+    action: "revoke",
+    target: firstReference,
+  });
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect((await personal(second)).accountId).toBe(kim);
+  await authenticate(first, 204);
+  const reserveCredential = (
+    await firstKey.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: reserve.authenticatorId,
+    })
+  ).credentials[0]!;
+
+  const staleOptions = await (
+    await write(first.request, "login/options")
+  ).json();
+  const staleLogin = await assertion(first, staleOptions);
+  await verifyAction(administrator, "users", {
+    action: "suspend",
+    target: alex,
+  });
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  expect((await personal(second)).accountId).toBe(kim);
+  // A different browser preserves the stale challenge while a fresh login is tried.
+  await recoveryKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: recoveryKey.authenticatorId,
+    credential: reserveCredential,
+  });
+  await authenticate(replacement, 401);
+  await recoveryKey.connection.send("WebAuthn.clearCredentials", {
+    authenticatorId: recoveryKey.authenticatorId,
+  });
+  await verifyAction(administrator, "users", {
+    action: "reactivate",
+    target: alex,
+  });
+  expect(
+    (await write(first.request, "login/verify", staleLogin)).status(),
+  ).toBe(401);
+  await authenticate(first, 204);
+
+  const recoveryCode = await codeFor("recover", alex);
+  expect(
+    (
+      await write(replacement.request, "user-enrollment/invite/redeem", {
+        code: recoveryCode,
+      })
+    ).status(),
+  ).toBe(401);
+  const staged = await stage(replacement, "recover", recoveryCode, true);
+  await authenticate(replacement, 401);
+  expect((await personal(first)).accountId).toBe(alex);
+  const decision = {
+    action: "approve",
+    target: alex,
+    ...staged,
+    identityVerified: true,
+  };
+  sql(`
+    CREATE FUNCTION secpal.reject_user_recovery() RETURNS trigger LANGUAGE plpgsql AS \$\$
+    BEGIN IF NEW.purpose = 'recover' AND NEW.event = 'activated' THEN RAISE EXCEPTION 'Injected failure'; END IF;
+    RETURN NEW; END \$\$;
+    CREATE TRIGGER reject_user_recovery BEFORE INSERT ON secpal.identity_security_event
+      FOR EACH ROW EXECUTE FUNCTION secpal.reject_user_recovery()
+  `);
+  try {
+    await verifyAction(administrator, "users", decision, 503);
+    expect((await personal(first)).accountId).toBe(alex);
+    await authenticate(replacement, 401);
+  } finally {
+    sql(
+      "DROP TRIGGER reject_user_recovery ON secpal.identity_security_event; DROP FUNCTION secpal.reject_user_recovery()",
+    );
+  }
+  await verifyAction(administrator, "users", decision);
+  expect((await first.request.get("/api/identity/account")).status()).toBe(401);
+  await authenticate(first, 401);
+  await firstKey.connection.send("WebAuthn.clearCredentials", {
+    authenticatorId: reserve.authenticatorId,
+  });
+  await firstKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: reserve.authenticatorId,
+    credential: copied,
+  });
+  await authenticate(first, 401);
+  await verifyAction(administrator, "users", decision, 403);
+  await authenticate(replacement, 204);
+  expect(await personal(replacement)).toMatchObject({
+    accountId: alex,
+    passkeys: [{ syncEligible: false }],
+  });
+  expect(await personal(second)).toEqual(kimAccount);
+  expect((await admin.get(adminPath)).status()).toBe(200);
+  expect(sql("SELECT count(*) FROM secpal.administrator_assurance")).toBe("1");
+  const { credentials } = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials[0]);
+});
+
+async function fixtureTenantKey(
+  page: Page,
+  id: string,
+  name: string,
+  kind: "passkey" | "hardware",
+) {
+  const model =
+    kind === "hardware"
+      ? sql("SELECT known_models[1] FROM secpal.fido_metadata")
+      : null;
+  if (kind === "hardware") expect(model).toMatch(/^[a-f0-9-]{36}$/);
+  const fixtureOptions = run("dotnet", [
+    fixture,
+    "tenant-key-options",
+    id,
+    kind,
+    name,
+  ]);
+  expect(fixtureOptions.status, fixtureOptions.stderr).toBe(0);
+  const options = JSON.parse(fixtureOptions.stdout);
+  if (kind === "passkey") {
+    // Keep the single personal credential discoverable, and attest hardware separately.
+    options.authenticatorSelection.residentKey = "required";
+  }
+  const raw = await page.evaluate(async (options) => {
+    const created = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+    });
+    return (created as PublicKeyCredential).toJSON();
+  }, options);
+  const parsed = run(
+    "dotnet",
+    [fixture, "tenant-key-material"],
+    JSON.stringify(raw),
+  );
+  expect(parsed.status, parsed.stderr).toBe(0);
+  const credential = JSON.parse(parsed.stdout) as {
+    id: string;
+    key: string;
+  };
+  expect(credential.id).toMatch(/^[A-F0-9]+$/);
+  expect(credential.key).toMatch(/^[A-F0-9]+$/);
+  // The fixture uses synthetic devices only. Production qualification requires
+  // verified attestation; the fixture seeds the resulting evidence directly.
+  return sql(`WITH added AS (INSERT INTO secpal.identity_credential
+      (id, account_id, account_kind, public_key, signature_counter, aaguid, metadata_serial, attestation_batch_key, attestation_chain_keys)
+      VALUES (decode('${credential.id}', 'hex'), '${id}', 'user', decode('${credential.key}', 'hex'), 0,
+      ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata), repeat('a',64), ARRAY[repeat('a',64)]` : "NULL, NULL, NULL, NULL"}) RETURNING reference) SELECT reference FROM added;`);
+}
+
+async function fixtureAssertion(
+  page: Page,
+  options: PublicKeyCredentialRequestOptionsJSON,
+) {
+  return page.evaluate(async (options) => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, options);
+}
+
+async function tenantPost(
+  request: APIRequestContext,
+  path: string,
+  data?: unknown,
+  status: number | number[] = 204,
+) {
+  const response = await request.post(path, {
+    headers: { Origin: origin, "X-CSRF-Token": await csrf(request) },
+    data,
+  });
+  expect(
+    Array.isArray(status) ? status : [status],
+    `${path}: ${await response.text()}`,
+  ).toContain(response.status());
+  return response;
+}
+
+type AuthorityEvidence = {
+  requestId: string;
+  fingerprint: string;
+  purpose?: string;
+};
+async function tenantApproval(
+  page: Page,
+  path: string,
+  evidence: AuthorityEvidence,
+  status = 204,
+  changed?: AuthorityEvidence,
+) {
+  const request = {
+    requestId: evidence.requestId,
+    fingerprint: evidence.fingerprint,
+    confirmed: true,
+  };
+  const assertion = await fixtureAssertion(
+    page,
+    await (
+      await tenantPost(page.request, `${path}/options`, request, 200)
+    ).json(),
+  );
+  return tenantPost(
+    page.request,
+    `${path}/verify`,
+    {
+      request: changed ? { ...changed, confirmed: true } : request,
+      assertion,
+    },
+    status,
+  );
+}
+
+async function recoverFixturePersonalIdentity(
+  operator: Page,
+  page: Page,
+  account: string,
+  wasSuspended = false,
+) {
+  const act = async (action: object) => {
+    const options = await write(operator.request, "users/options", action);
+    expect(options.status()).toBe(200);
+    const changed = await write(
+      operator.request,
+      "users/verify",
+      await fixtureAssertion(operator, await options.json()),
+    );
+    expect(changed.status()).toBe(200);
+    return changed.json();
+  };
+  const issued = await act({
+    action: "recover",
+    target: account,
+    identityVerified: true,
+  });
+  await page.goto("/account/recovery");
+  const enroll = "user-enrollment/recover";
+  expect(
+    (
+      await write(page.request, `${enroll}/redeem`, {
+        code: issued.authorization.code,
+      })
+    ).status(),
+  ).toBe(200);
+  const options = await (await write(page.request, `${enroll}/options`)).json();
+  const passkey = await page.evaluate(async (options) => {
+    const credential = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, options);
+  expect(
+    (await write(page.request, `${enroll}/register`, passkey)).status(),
+  ).toBe(204);
+  const progress = await (
+    await page.request.get(`/api/identity/${enroll}/progress`)
+  ).json();
+  await act({
+    action: "approve",
+    target: account,
+    requestId: progress.requestId,
+    fingerprint: progress.fingerprint,
+    identityVerified: true,
+  });
+  if (wasSuspended) {
+    await act({ action: "reactivate", target: account });
+  }
+  const login = await (await write(page.request, "login/options")).json();
+  expect(
+    (
+      await write(
+        page.request,
+        "login/verify",
+        await fixtureAssertion(page, login),
+      )
+    ).status(),
+  ).toBe(204);
+}
+
+test("tenant WORK isolates real memberships, scopes, delegation and temporal access", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const adminKey = await addVirtualKey(operator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(operator, 204);
+  const operatorRequest = operator.request;
+  const site = process.env.SECPAL_IDENTITY_ORIGIN!;
+  async function browserUser(name: string, hardware: boolean, german = false) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale: german ? "de-DE" : "en-US",
+      viewport: german
+        ? { width: 360, height: 800 }
+        : { width: 1280, height: 900 },
+      colorScheme: german ? "dark" : "light",
+    });
+    const page = await context.newPage();
+    await page.goto("/");
+    const virtual = await addVirtualKey(page);
+    const id = sql("SELECT gen_random_uuid()");
+    sql(`INSERT INTO secpal.identity_account (id, kind, activated_at) VALUES ('${id}', 'user', now());
+      INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT '${id}', id, '${name}', 'active' FROM secpal.installation;`);
+
+    await fixtureTenantKey(page, id, name, "passkey");
+    const keys = hardware
+      ? [
+          await fixtureTenantKey(page, id, name, "hardware"),
+          await fixtureTenantKey(page, id, name, "hardware"),
+          await fixtureTenantKey(page, id, name, "hardware"),
+        ]
+      : [];
+    const result = page.waitForResponse("**/api/identity/login/verify");
+    await page
+      .getByRole("button", {
+        name: german ? "Mit Passkey anmelden" : "Sign in with a passkey",
+      })
+      .click();
+    expect((await result).status()).toBe(204);
+    const credentials = await virtual.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: virtual.authenticatorId },
+    );
+    saveCredential(
+      `tenant-${name}-key`,
+      credentials.credentials.find((key) => key.isResidentCredential),
+    );
+    return { context, page, request: page.request, id, keys, virtual };
+  }
+
+  type User = Awaited<ReturnType<typeof browserUser>>;
+  const leadA = await browserUser("Tenant A lead", true);
+  const leadB = await browserUser("Tenant B lead", true, true);
+  const userA = await browserUser("Tenant A only", false);
+  const userB = await browserUser("Tenant B only", false);
+  const dual = await browserUser("Dual", true);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.tenant_hardware_assurance WHERE account_id IN ('${leadA.id}', '${leadB.id}', '${dual.id}')`,
+    ),
+  ).toBe("0");
+
+  async function read<T>(
+    request: APIRequestContext,
+    path: string,
+    status = 200,
+  ) {
+    const response = await request.get(path);
+    expect(response.status(), path).toBe(status);
+    return response.json() as Promise<T>;
+  }
+
+  const post = tenantPost;
+
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const sample = {
+    legalForm: "GmbH",
+    street: "Hafenstraße 1",
+    city: "Hamburg",
+    postalCode: "20457",
+    country: "DE",
+  };
+  expect(await read(operatorRequest, personal)).toEqual([]);
+  const unproven = {
+    profile: { ...sample, legalName: "Unproven GbR" },
+    firstAdministrator: leadA.id,
+    administratorRole: "Lead",
+  };
+  expect(
+    (
+      await write(operatorRequest, "tenant-establishment", {
+        request: unproven,
+        assertion: {},
+      })
+    ).status(),
+  ).toBe(403);
+  const challenge = await (
+    await post(operatorRequest, `${establish}/options`, unproven, 200)
+  ).json();
+  const proofForUnproven = await operator.evaluate(async (options) => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, challenge);
+  await post(
+    operatorRequest,
+    establish,
+    {
+      request: { ...unproven, firstAdministrator: leadB.id },
+      assertion: proofForUnproven,
+    },
+    403,
+  );
+  await post(
+    operatorRequest,
+    establish,
+    { request: unproven, assertion: proofForUnproven },
+    403,
+  );
+  expect((await leadA.request.get(`${establish}/hardware`)).status()).toBe(403);
+
+  await post(
+    leadA.request,
+    `${personal}/hardware/proof/options`,
+    undefined,
+    403,
+  );
+  const hardwareApproval = `${establish}/approval/hardware`;
+  const replacement = `${personal}/hardware/replace`;
+  const stageSet = async (user: User, first: string, second: string) =>
+    (await (
+      await post(
+        user.request,
+        `${personal}/hardware/set`,
+        {
+          first,
+          second,
+          independenceConfirmed: true,
+        },
+        200,
+      )
+    ).json()) as AuthorityEvidence;
+
+  await post(
+    leadA.request,
+    `${personal}/hardware/set`,
+    {
+      first: leadA.keys[0],
+      second: leadB.keys[0],
+      independenceConfirmed: true,
+    },
+    403,
+  );
+  for (const user of [leadA, leadB, dual]) {
+    const pending = await stageSet(user, user.keys[0]!, user.keys[1]!);
+    expect(pending.purpose).toBe("initial");
+    expect(pending).toMatchObject({
+      identityId: user.id,
+      firstReference: user.keys[0],
+      secondReference: user.keys[1],
+    });
+    if (user === leadA) {
+      await post(
+        leadA.request,
+        `${hardwareApproval}/options`,
+        { ...pending, confirmed: true },
+        403,
+      );
+      await tenantApproval(operator, hardwareApproval, pending, 403, {
+        ...pending,
+        fingerprint: "0".repeat(64),
+      });
+      await post(
+        leadA.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        403,
+      );
+    }
+    await tenantApproval(operator, hardwareApproval, pending);
+  }
+
+  for (const [lead, label] of [
+    [leadA, "Elbe Security GmbH"],
+    [leadB, "Rhine Services GmbH"],
+  ] as const) {
+    await operator.goto("/administration/tenants");
+    await operator.getByLabel("Legal name").fill(label);
+    await operator.getByLabel("Legal form").fill(sample.legalForm);
+    await operator.getByLabel("Street and building number").fill(sample.street);
+    await operator.getByLabel("City").fill(sample.city);
+    await operator.getByLabel("Postal code").fill(sample.postalCode);
+    await operator
+      .getByLabel("Country code (two letters)")
+      .fill(sample.country);
+    await operator
+      .getByLabel("First administrator’s identity reference")
+      .fill(lead.id);
+    await operator.getByRole("button", { name: "Establish a tenant" }).click();
+    await expect(operator.getByRole("status")).toContainText(
+      "Tenant established",
+    );
+  }
+
+  type Membership = { id: string; accountId: string; state: string };
+  type Personal = {
+    membershipId: string;
+    legalName: string;
+    state: string;
+    selected: boolean;
+  };
+  type Role = { id: string; name: string };
+  type Effective = { permissions: number; hardwareVerified: boolean };
+
+  const memberships = (user: User) => read<Personal[]>(user.request, personal);
+  async function select(user: User, membershipId: string, status = 204) {
+    await post(user.request, `${personal}/select`, { membershipId }, status);
+    return `/api/work/tenants/${membershipId}`;
+  }
+  async function prove(user: User) {
+    const options = await (
+      await post(
+        user.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    const proof = await user.page.evaluate(async (options) => {
+      const credential = await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+      return (credential as PublicKeyCredential).toJSON();
+    }, options);
+    await post(user.request, `${personal}/hardware/proof/verify`, proof);
+    await post(user.request, `${personal}/hardware/proof/verify`, proof, 403);
+  }
+
+  const aMember = (await memberships(leadA))[0]!.membershipId;
+  const bMember = (await memberships(leadB))[0]!.membershipId;
+  const workA = await select(leadA, aMember);
+  const workB = await select(leadB, bMember);
+  const effective = (user: User, work: string) =>
+    read<Effective>(user.request, `${work}/effective`);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  await read(leadA.request, `${workA}/roles`, 403);
+  await post(
+    operatorRequest,
+    `${personal}/select`,
+    { membershipId: aMember },
+    403,
+  );
+  await read(operatorRequest, `${workA}/effective`, 403);
+  await post(
+    userA.request,
+    `${personal}/hardware/proof/options`,
+    undefined,
+    403,
+  );
+  await prove(leadA);
+  const target = { membershipId: aMember };
+  const stillLive = await fixtureAssertion(
+    leadA.page,
+    await (
+      await post(leadA.request, `${personal}/recovery/options`, target, 200)
+    ).json(),
+  );
+  await post(
+    leadA.request,
+    `${personal}/recovery/request`,
+    { request: target, assertion: stillLive },
+    403,
+  );
+
+  await prove(leadB);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: true,
+  });
+
+  await leadA.page.goto(`/work/${aMember}`);
+  const effectiveTab = leadA.page.getByRole("tab", {
+    name: "Your effective permissions",
+  });
+  await expect(effectiveTab).toBeVisible();
+  await effectiveTab.focus();
+  await leadA.page.keyboard.press("ArrowRight");
+  await expect(
+    leadA.page.getByRole("tab", { name: "Legal entity profile" }),
+  ).toBeFocused();
+  await leadA.page.keyboard.press("Enter");
+  await leadA.page.getByLabel("Trading name (optional)").fill("Elbe");
+  await leadA.page.getByRole("button", { name: "Save changes" }).click();
+  await expect(leadA.page.getByRole("status")).toContainText("Changes saved");
+  await leadA.page.getByRole("tab", { name: "Roles" }).click();
+  const definition = leadA.page
+    .locator("form")
+    .filter({ has: leadA.page.getByRole("button", { name: "Define a role" }) });
+  await definition.getByLabel("Role name").fill("Read legal profile");
+  await definition
+    .getByRole("checkbox", { name: "View legal entity profile" })
+    .check();
+  await definition.getByRole("button", { name: "Define a role" }).click();
+  await expect(
+    leadA.page.getByRole("heading", { name: "Read legal profile" }),
+  ).toBeVisible();
+
+  await leadB.page.goto(`/work/${bMember}`);
+  await leadB.page.getByRole("tab", { name: "Mitgliedschaften" }).click();
+  await expect(
+    leadB.page.getByRole("heading", { name: "Mitgliedschaften" }),
+  ).toBeVisible();
+  for (const mode of ["auto", "light", "dark"]) {
+    await leadB.page.getByLabel("Darstellung").selectOption(mode);
+    expect(
+      await leadB.page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: leadB.page })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  const membersAt = (user: User, work: string) =>
+    read<Membership[]>(user.request, `${work}/memberships`);
+  await leadB.page.getByLabel("Persönliche Identitätsreferenz").fill(userB.id);
+  await leadB.page
+    .getByRole("button", { name: "Mitgliedschaft hinzufügen" })
+    .click();
+  await expect(
+    leadB.page.getByRole("heading", { name: "Tenant B only" }),
+  ).toBeVisible();
+  for (const [lead, work, targets] of [
+    [leadA, workA, [userA, dual]],
+    [leadB, workB, [dual]],
+  ] as const) {
+    for (const user of targets)
+      await post(lead.request, `${work}/memberships`, { accountId: user.id });
+  }
+  await post(
+    leadA.request,
+    `${workA}/memberships`,
+    { accountId: leadA.id },
+    403,
+  );
+  await post(
+    leadA.request,
+    `${workA}/memberships/${aMember}`,
+    { state: "revoked" },
+    403,
+  );
+  await post(
+    leadA.request,
+    `${workA}/memberships/${bMember}`,
+    { state: "revoked" },
+    403,
+  );
+  expect(
+    (await membersAt(leadA, workA)).map(({ accountId }) => accountId).sort(),
+  ).toEqual([leadA.id, userA.id, dual.id].sort());
+  expect(
+    (await membersAt(leadB, workB)).map(({ accountId }) => accountId).sort(),
+  ).toEqual([leadB.id, userB.id, dual.id].sort());
+
+  const role = async (lead: User, work: string, name: string) =>
+    (await read<Role[]>(lead.request, `${work}/roles`)).find(
+      (candidate) => candidate.name === name,
+    )!.id;
+  await post(leadA.request, `${workA}/roles`, {
+    name: "Assignment manager",
+    permissions: 16,
+  });
+  await post(leadB.request, `${workB}/roles`, {
+    name: "Profile editor",
+    permissions: 2,
+  });
+  const reader = await role(leadA, workA, "Read legal profile");
+  const manager = await role(leadA, workA, "Assignment manager");
+  const editor = await role(leadB, workB, "Profile editor");
+  const ownerA = await role(leadA, workA, "Tenant administrator");
+  const aOnly = (await memberships(userA))[0]!.membershipId;
+  const bOnly = (await memberships(userB))[0]!.membershipId;
+  const dualA = (await memberships(dual)).find(({ legalName }) =>
+    legalName.includes("Elbe"),
+  )!.membershipId;
+  const dualB = (await memberships(dual)).find(({ legalName }) =>
+    legalName.includes("Rhine"),
+  )!.membershipId;
+  const assign = (
+    lead: User,
+    work: string,
+    member: string,
+    targetRole: string,
+    status = 204,
+    validFrom?: string,
+    validUntil?: string,
+  ) =>
+    post(
+      lead.request,
+      `${work}/assignments`,
+      { membershipId: member, roleId: targetRole, validFrom, validUntil },
+      status,
+    );
+  await assign(leadA, workA, dualA, editor, 403);
+  await assign(leadA, workA, bOnly, reader, 403);
+  await assign(leadA, workA, aMember, ownerA, 403);
+  await leadA.page.getByRole("tab", { name: "Access assignments" }).click();
+  await leadA.page
+    .getByRole("combobox", { name: "Membership", exact: true })
+    .selectOption(aOnly);
+  await leadA.page
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(reader);
+  await leadA.page.getByRole("button", { name: "Assign access" }).click();
+  await expect(
+    leadA.page.getByRole("heading", { name: "Tenant A only" }),
+  ).toBeVisible();
+  await assign(leadA, workA, dualA, reader);
+  await assign(leadA, workA, dualA, manager);
+  await assign(leadB, workB, dualB, editor);
+  const workOnlyA = await select(userA, aOnly);
+  await select(userA, bOnly, 403);
+  const workOnlyB = await select(userB, bOnly);
+  await select(userB, aOnly, 403);
+  const workDualA = await select(dual, dualA);
+  expect((await effective(userA, workOnlyA)).permissions).toBe(1);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  expect((await effective(dual, workDualA)).permissions).toBe(17);
+  await prove(dual);
+  const delegated = await post(
+    dual.request,
+    `${workDualA}/assignments`,
+    { membershipId: aOnly, roleId: reader },
+    403,
+  );
+  expect(await delegated.json()).toEqual({ reason: "delegation" });
+  const workDualB = await select(dual, dualB);
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+  await read(dual.request, `${workDualB}/profile`, 403);
+  await read(dual.request, `${workDualA}/profile`, 403);
+  await read(userA.request, `${workOnlyB}/profile`, 403);
+  expect(await read(userA.request, `${workOnlyA}/profile`)).toMatchObject({
+    legalName: "Elbe Security GmbH",
+    tradingName: "Elbe",
+  });
+
+  // Ordinary passkey revocation closes sessions and proofs while leaving the
+  // sole tenant administrator and the dual member's assignments intact.
+  for (const user of [leadA, dual]) {
+    const passkey = sql(`WITH added AS (INSERT INTO secpal.identity_credential
+      (id, account_id, account_kind, public_key, signature_counter)
+      VALUES (uuid_send(gen_random_uuid()), '${user.id}', 'user', uuid_send(gen_random_uuid()), 0)
+      RETURNING reference) SELECT reference FROM added`);
+    const before = sql(
+      `SELECT generation || '|' || authority_epoch FROM secpal.user_identity WHERE account_id = '${user.id}'`,
+    );
+    const proof = await fixtureAssertion(
+      user.page,
+      await (
+        await write(user.request, "account/options", {
+          action: "revoke",
+          target: passkey,
+          identityVerified: false,
+        })
+      ).json(),
+    );
+    expect((await write(user.request, "account/verify", proof)).status()).toBe(
+      200,
+    );
+    expect((await user.request.get(personal)).status()).toBe(401);
+    const after = sql(
+      `SELECT generation || '|' || authority_epoch FROM secpal.user_identity WHERE account_id = '${user.id}'`,
+    );
+    expect(after.split("|")[0]).not.toBe(before.split("|")[0]);
+    expect(after.split("|")[1]).toBe(before.split("|")[1]);
+    const options = await (await write(user.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          user.request,
+          "login/verify",
+          await fixtureAssertion(user.page, options),
+        )
+      ).status(),
+    ).toBe(204);
+  }
+  await select(leadA, aMember);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  await prove(leadA);
+  await select(dual, dualA);
+  expect(await effective(dual, workDualA)).toMatchObject({
+    permissions: 17,
+    hardwareVerified: false,
+  });
+  await prove(dual);
+  await select(dual, dualB);
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+
+  const revised = await stageSet(leadA, leadA.keys[0]!, leadA.keys[2]!);
+  expect(revised.purpose).toBe("replacement");
+  await tenantApproval(leadA.page, replacement, revised, 403);
+  await tenantApproval(leadA.page, `${replacement}/retain`, revised);
+  await tenantApproval(leadA.page, replacement, revised);
+  expect(await effective(leadA, workA)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  expect(
+    sql(
+      `SELECT revoked_at IS NOT NULL FROM secpal.identity_credential WHERE reference = '${leadA.keys[1]}'`,
+    ),
+  ).toBe("t");
+  await prove(leadA);
+
+  const tenantA = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const tenantB = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${bMember}'`,
+  );
+  const binding =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection t ON t.session_hash = s.hash WHERE t.membership_id = '${aMember}'`).split(
+      "|",
+    );
+  const context = `SET LOCAL secpal.tenant = '${tenantA}'; SET LOCAL secpal.session = '${binding[0]}';
+    SET LOCAL secpal.process = '${binding[1]}'; SET LOCAL secpal.origin = '${site}';`;
+  // Send statements separately in one connection so ROLLBACK checks the
+  // transaction-local settings without rolling back SET ROLE itself.
+  const isolation = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT current_user;
+    SELECT count(*) FROM secpal.tenant;
+    BEGIN;
+    ${context}
+    SET LOCAL secpal.tenant = 'invalid';
+    SELECT count(*) FROM secpal.tenant;
+    SET LOCAL secpal.tenant = '${tenantB}';
+    SELECT count(*) FROM secpal.tenant;
+    ROLLBACK;
+    BEGIN;
+    ${context}
+    SELECT count(*) FROM secpal.tenant;
+    SELECT count(*) FROM secpal.tenant WHERE id = '${tenantB}';
+    SELECT count(*) FROM secpal.tenant_membership;
+    UPDATE secpal.tenant SET trading_name = 'Blocked' WHERE id = '${tenantB}' RETURNING id;
+    SAVEPOINT invalid_assignment;
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+        VALUES ('${tenantA}', '${aOnly}', '${editor}', '${tenantA}', gen_random_uuid(), gen_random_uuid(), now());
+    ROLLBACK TO invalid_assignment;
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+        VALUES ('${tenantA}', '${aOnly}', '${reader}', '${tenantB}', gen_random_uuid(), gen_random_uuid(), now());
+    ROLLBACK;
+    SELECT current_user;
+    SELECT count(*) FROM secpal.tenant;
+  `,
+  );
+  expect(isolation.status, isolation.stderr).toBe(0);
+  expect(isolation.stderr).toContain("violates foreign key constraint");
+  expect(isolation.stderr).toContain("violates check constraint");
+  expect(isolation.stdout.trim().split("\n")).toEqual([
+    "secpal_runtime",
+    "0",
+    "0",
+    "0",
+    "1",
+    "0",
+    "3",
+    "secpal_runtime",
+    "0",
+  ]);
+
+  await post(leadA.request, `${workA}/roles`, {
+    name: "Time-limited delegate",
+    permissions: 17,
+  });
+  const limited = await role(leadA, workA, "Time-limited delegate");
+  const twoMinutes = new Date(Date.now() + 120000).toISOString();
+  const fiveMinutes = new Date(Date.now() + 300000).toISOString();
+  await assign(leadA, workA, dualA, limited, 204, undefined, twoMinutes);
+  await select(dual, dualA);
+  await assign(dual, workDualA, aOnly, reader, 403);
+  await assign(dual, workDualA, aOnly, reader, 403, undefined, fiveMinutes);
+  await assign(dual, workDualA, aOnly, reader, 204, undefined, twoMinutes);
+  await select(dual, dualB);
+
+  const directory = await read<{
+    assignments: { id: string; membershipId: string; roleId: string }[];
+  }>(leadA.request, `${workA}/assignments`);
+  const revoked = directory.assignments.filter(
+    ({ membershipId, roleId }) =>
+      membershipId === dualA && [manager, limited].includes(roleId),
+  );
+  expect(revoked).toHaveLength(2);
+  for (const grant of revoked)
+    await post(leadA.request, `${workA}/assignments/${grant.id}/revoke`);
+  await select(dual, dualA);
+  expect((await effective(dual, workDualA)).permissions).toBe(1);
+  await select(dual, dualB);
+
+  const future = new Date(Date.now() + 3600000).toISOString();
+  await assign(leadB, workB, bOnly, editor, 204, future);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 seconds', valid_until = now() - interval '1 second'
+    WHERE membership_id = '${bOnly}'`);
+  expect((await effective(userB, workOnlyB)).permissions).toBe(0);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "suspended",
+  });
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+  await select(dual, dualA, 403);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "active",
+  });
+  await select(dual, dualA);
+  expect((await effective(dual, workDualA)).permissions).toBe(0);
+  await post(leadA.request, `${workA}/memberships/${dualA}`, {
+    state: "revoked",
+  });
+  await read(dual.request, `${workDualA}/effective`, 403);
+  await select(dual, dualB);
+  expect((await effective(dual, workDualB)).permissions).toBe(2);
+
+  sql(
+    `UPDATE secpal.identity_credential SET revoked_at = now() WHERE reference = '${leadB.keys[1]}'`,
+  );
+  expect(await effective(leadB, workB)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: false,
+  });
+  await read(leadB.request, `${workB}/roles`, 403);
+  expect((await memberships(leadB))[0]).toMatchObject({
+    state: "active",
+    selected: true,
+  });
+  const recovery = await stageSet(leadB, leadB.keys[0]!, leadB.keys[2]!);
+  expect(recovery.purpose).toBe("recovery");
+  await post(
+    leadB.request,
+    `${replacement}/options`,
+    { ...recovery, confirmed: true },
+    403,
+  );
+  await tenantApproval(operator, hardwareApproval, recovery);
+  await prove(leadB);
+
+  const authenticators = await dual.virtual.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: dual.virtual.authenticatorId },
+  );
+  saveCredential(
+    "tenant-Dual-key",
+    authenticators.credentials.find((key) => key.isResidentCredential),
+  );
+
+  for (const [label, lead] of [
+    ["A", leadA],
+    ["B", leadB],
+  ] as const) {
+    const { credentials } = await lead.virtual.connection.send(
+      "WebAuthn.getCredentials",
+      {
+        authenticatorId: lead.virtual.authenticatorId,
+      },
+    );
+    saveCredential(`tenant-recovery-${label}-keys`, credentials);
+  }
+
+  const operatorCredentials = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", operatorCredentials.credentials[0]);
+  for (const user of [leadA, leadB, userA, userB, dual])
+    await user.context.close();
+});
+
+test("live tenant recovery checks for usable full delegation", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the tenant fixtures in an independent synthetic WORK process",
+  );
+  test.setTimeout(60_000);
+
+  const admin = await addVirtualKey(operator);
+  await admin.connection.send("WebAuthn.addCredential", {
+    authenticatorId: admin.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(operator, 204);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const tenantA = sql(
+    "SELECT id FROM secpal.tenant WHERE legal_name = 'Elbe Security GmbH'",
+  );
+  const aAccount = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Tenant A lead'",
+  );
+  const bAccount = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Tenant B lead'",
+  );
+  const aMember = sql(
+    `SELECT id FROM secpal.tenant_membership WHERE tenant_id = '${tenantA}' AND account_id = '${aAccount}'`,
+  );
+  const ownerA = sql(
+    `SELECT id FROM secpal.tenant_role WHERE tenant_id = '${tenantA}' AND permissions = 31`,
+  );
+  const manager = sql(
+    `SELECT id FROM secpal.tenant_role WHERE tenant_id = '${tenantA}' AND permissions = 16`,
+  );
+  const bHardware = sql(`SELECT c.reference FROM secpal.identity_credential c
+    JOIN secpal.approved_tenant_hardware_key h ON h.id = c.id WHERE h.account_id = '${bAccount}' LIMIT 1`);
+  const workA = `/api/work/tenants/${aMember}`;
+
+  async function signInMember(label: "A" | "B") {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+    });
+    const page = await context.newPage();
+    const device = await addVirtualKey(page);
+    for (const credential of JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, `tenant-recovery-${label}-keys`),
+        "utf8",
+      ),
+    )) {
+      await device.connection.send("WebAuthn.addCredential", {
+        authenticatorId: device.authenticatorId,
+        credential,
+      });
+    }
+    await page.goto("/");
+    const options = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, options),
+        )
+      ).status(),
+    ).toBe(204);
+    return { page, device };
+  }
+  async function prove(page: Page) {
+    const options = await (
+      await post(
+        page.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    await post(
+      page.request,
+      `${personal}/hardware/proof/verify`,
+      await fixtureAssertion(page, options),
+    );
+  }
+  async function memberships(page: Page) {
+    const response = await page.request.get(personal);
+    expect(response.status()).toBe(200);
+    return response.json() as Promise<
+      { membershipId: string; legalName: string; recoveryAvailable: boolean }[]
+    >;
+  }
+  async function effective(page: Page, work: string) {
+    const response = await page.request.get(`${work}/effective`);
+    expect(response.status()).toBe(200);
+    return response.json();
+  }
+  const assign = (
+    page: Page,
+    work: string,
+    membershipId: string,
+    roleId: string,
+    status = 204,
+  ) =>
+    post(page.request, `${work}/assignments`, { membershipId, roleId }, status);
+
+  const { page: previous } = await signInMember("A");
+  const { page: delegate, device: delegateKey } = await signInMember("B");
+  await post(previous.request, `${personal}/select`, { membershipId: aMember });
+  await prove(previous);
+  await post(previous.request, `${workA}/memberships`, { accountId: bAccount });
+  const bMember = (await memberships(delegate)).find(
+    ({ legalName }) => legalName === "Elbe Security GmbH",
+  )!.membershipId;
+  const workB = `/api/work/tenants/${bMember}`;
+  await assign(previous, workA, bMember, manager);
+
+  const context = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const page = await context.newPage();
+  const recoveredKey = await addVirtualKey(page);
+  const previousEpoch = sql(
+    `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${aAccount}'`,
+  );
+  await recoverFixturePersonalIdentity(operator, page, aAccount);
+  expect(
+    sql(
+      `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${aAccount}'`,
+    ),
+  ).not.toBe(previousEpoch);
+  expect((await previous.request.get(personal)).status()).toBe(401);
+
+  const first = await fixtureTenantKey(
+    page,
+    aAccount,
+    "Tenant A lead",
+    "hardware",
+  );
+  const second = await fixtureTenantKey(
+    page,
+    aAccount,
+    "Tenant A lead",
+    "hardware",
+  );
+  const hardware = await (
+    await post(
+      page.request,
+      `${personal}/hardware/set`,
+      {
+        first,
+        second,
+        independenceConfirmed: true,
+      },
+      200,
+    )
+  ).json();
+  expect(hardware.purpose).toBe("recovery");
+  await tenantApproval(operator, `${establish}/approval/hardware`, hardware);
+  await post(page.request, `${personal}/select`, { membershipId: aMember });
+  expect((await effective(page, workA)).permissions).toBe(0);
+  await post(delegate.request, `${personal}/select`, { membershipId: bMember });
+  await prove(delegate);
+  expect((await effective(delegate, workB)).permissions).toBe(16);
+  const denied = await assign(delegate, workB, aMember, ownerA, 403);
+  expect(await denied.json()).toEqual({ reason: "delegation" });
+
+  const recoveryAvailable = async () =>
+    (await memberships(page)).find(
+      ({ membershipId }) => membershipId === aMember,
+    )!.recoveryAvailable;
+  const requestRecovery = async (status: number) => {
+    const request = { membershipId: aMember };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, request, 200)
+    ).json();
+    return post(
+      page.request,
+      `${personal}/recovery/request`,
+      { request, assertion: await fixtureAssertion(page, options) },
+      status,
+    );
+  };
+  const pending = await (await requestRecovery(200)).json();
+  expect(pending).toMatchObject({
+    tenantId: tenantA,
+    roleName: "Tenant administrator",
+  });
+  expect(await recoveryAvailable()).toBe(true);
+
+  // Advance one synthetic grant through the eligibility cases with PostgreSQL
+  // timestamps. It remains scoped to the same active member and tenant.
+  const extra = sql(`WITH added AS (
+    INSERT INTO secpal.tenant_assignment (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    SELECT t.id, '${bMember}', '${ownerA}', t.id, u.authority_epoch, t.authority_epoch, now() + interval '1 hour'
+    FROM secpal.tenant t JOIN secpal.user_identity u ON u.account_id = '${bAccount}' WHERE t.id = '${tenantA}'
+    RETURNING id
+  ) SELECT id FROM added`);
+  expect(await recoveryAvailable(), "scheduled full grant").toBe(true);
+  sql(`UPDATE secpal.tenant_assignment SET valid_from = now() - interval '2 hours',
+    valid_until = now() - interval '1 hour' WHERE id = '${extra}'`);
+  expect(await recoveryAvailable(), "expired full grant").toBe(true);
+  sql(
+    `UPDATE secpal.tenant_assignment SET valid_until = now() + interval '1 hour' WHERE id = '${extra}'`,
+  );
+  expect(
+    await recoveryAvailable(),
+    "current full grant with a finite delegation window",
+  ).toBe(true);
+  await assign(delegate, workB, aMember, ownerA, 403);
+
+  sql(
+    `UPDATE secpal.tenant_assignment SET valid_until = NULL WHERE id = '${extra}'`,
+  );
+  sql(
+    `UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = '${bMember}'`,
+  );
+  expect(await recoveryAvailable(), "suspended membership").toBe(true);
+  sql(
+    `UPDATE secpal.tenant_membership SET state = 'active' WHERE id = '${bMember}'`,
+  );
+  sql(
+    `UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = '${bAccount}'`,
+  );
+  expect(await recoveryAvailable(), "suspended identity").toBe(true);
+  sql(
+    `UPDATE secpal.user_identity SET state = 'active' WHERE account_id = '${bAccount}'`,
+  );
+  sql(
+    `UPDATE secpal.identity_credential SET revoked_at = now() WHERE reference = '${bHardware}'`,
+  );
+  expect(await recoveryAvailable(), "missing hardware quorum").toBe(true);
+  sql(
+    `UPDATE secpal.identity_credential SET revoked_at = NULL WHERE reference = '${bHardware}'`,
+  );
+
+  expect(await effective(delegate, workB)).toMatchObject({
+    permissions: 31,
+    hardwareVerified: true,
+  });
+  expect(await recoveryAvailable(), "usable current full grant").toBe(false);
+  await requestRecovery(403);
+  const approval = `${establish}/approval/recovery`;
+  await tenantApproval(operator, approval, pending, 403);
+
+  sql(`DELETE FROM secpal.tenant_assignment WHERE id = '${extra}'`);
+  await tenantApproval(operator, approval, pending);
+  expect((await effective(page, workA)).permissions).toBe(31);
+  await prove(page);
+
+  const { credentials } = await admin.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: admin.authenticatorId },
+  );
+  saveCredential("pre-restore-key", credentials[0]);
+  const recovered = await recoveredKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: recoveredKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-personnel-A-keys", recovered.credentials);
+  const retained = await delegateKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: delegateKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-personnel-B-keys", retained.credentials);
+  for (const member of [previous, delegate, page])
+    await member.context().close();
+});
+
+test("personnel WORK enforces scoped organization, employment and published personal access", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const approval = "/api/identity/tenant-establishment/approval/recovery";
+  const operatorKey = await addVirtualKey(operator);
+  await operatorKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: operatorKey.authenticatorId,
+    credential: fixtureCredential("pre-restore-key"),
+  });
+  await signIn(operator, 204);
+  const contexts: BrowserContext[] = [];
+  async function signedIn(file: string, mobile = false) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale: mobile ? "de-DE" : "en-US",
+      viewport: mobile
+        ? { width: 360, height: 800 }
+        : { width: 1280, height: 900 },
+      colorScheme: mobile ? "dark" : "light",
+      timezoneId: "Pacific/Honolulu",
+    });
+    contexts.push(context);
+    const page = await context.newPage();
+    const device = await addVirtualKey(page);
+    const saved = fixtureCredential(file);
+    for (const credential of Array.isArray(saved) ? saved : [saved]) {
+      await device.connection.send("WebAuthn.addCredential", {
+        authenticatorId: device.authenticatorId,
+        credential,
+      });
+    }
+    await page.goto("/");
+    const options = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, options),
+        )
+      ).status(),
+    ).toBe(204);
+    return { page, device };
+  }
+  function fixtureCredential(file: string) {
+    return JSON.parse(
+      readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, file), "utf8"),
+    );
+  }
+  async function read(page: Page, path: string, status = 200) {
+    const response = await page.request.get(path);
+    expect(response.status(), `${path}: ${await response.text()}`).toBe(status);
+    return response.json();
+  }
+  async function select(page: Page, company: string) {
+    const members = await read(page, personal);
+    const member = members.find(
+      (item: { legalName: string; state: string }) =>
+        item.legalName === company && item.state === "active",
+    );
+    expect(member).toBeTruthy();
+    await post(page.request, `${personal}/select`, {
+      membershipId: member.membershipId,
+    });
+    return `/api/work/tenants/${member.membershipId}`;
+  }
+  async function proof(page: Page) {
+    const options = await (
+      await post(
+        page.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json();
+    await post(
+      page.request,
+      `${personal}/hardware/proof/verify`,
+      await fixtureAssertion(page, options),
+    );
+  }
+  async function enable(page: Page, work: string) {
+    expect((await read(page, `${work}/effective`)).permissions).toBe(31);
+    await read(page, `${work}/personnel`, 403);
+    const request = {
+      membershipId: work.split("/").at(-1),
+      enablePersonnel: true,
+    };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, request, 200)
+    ).json();
+    const staged = await (
+      await post(
+        page.request,
+        `${personal}/recovery/request`,
+        {
+          request,
+          assertion: await fixtureAssertion(page, options),
+        },
+        200,
+      )
+    ).json();
+    expect(staged.permissions).toBe(65535);
+    await tenantApproval(operator, approval, staged, 403, {
+      requestId: staged.requestId,
+      fingerprint: "0".repeat(64),
+    });
+    await read(page, `${work}/personnel`, 403);
+    await tenantApproval(operator, approval, staged);
+    await tenantApproval(operator, approval, staged, 403);
+    await proof(page);
+    expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
+  }
+  const { page: a, device: aKey } = await signedIn("tenant-personnel-A-keys");
+  const { page: b, device: bKey } = await signedIn(
+    "tenant-personnel-B-keys",
+    true,
+  );
+  const { page: dual, device: dualKey } = await signedIn("tenant-Dual-key");
+  const workA = await select(a, "Elbe Security GmbH");
+  const workB = await select(b, "Rhine Services GmbH");
+  await enable(a, workA);
+  await enable(b, workB);
+  const { businessDate } = await read(a, `${workA}/personnel`);
+  const date = (delta: number) =>
+    new Date(Date.parse(`${businessDate}T00:00:00Z`) + delta * 86400000)
+      .toISOString()
+      .slice(0, 10);
+
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Company organization" }).focus();
+  await a.keyboard.press("Enter");
+  await a.getByLabel("Unit name").fill("East branch");
+  await a.getByLabel("Location or function").fill("Hamburg");
+  await a.getByRole("button", { name: "Create record" }).click();
+  await expect(
+    a.getByRole("paragraph").filter({ hasText: /^East branch$/ }),
+  ).toBeVisible();
+  await post(a.request, `${workA}/organization`, { name: "West branch" });
+  const units = (await read(a, `${workA}/organization`)) as Array<{
+    id: string;
+    name: string;
+    isDefault: boolean;
+  }>;
+  expect(units.filter((unit) => unit.isDefault)).toHaveLength(1);
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  const bUnit = (await read(b, `${workB}/organization`))[0].id;
+
+  async function create(
+    page: Page,
+    work: string,
+    establishmentId: string,
+    reference: string,
+    givenName: string,
+  ) {
+    return (
+      await (
+        await post(
+          page.request,
+          `${work}/personnel`,
+          {
+            employee: {
+              reference,
+              givenName,
+              familyName: "Synthetic",
+              email: null,
+              phone: null,
+            },
+            establishmentId,
+            placementStartsOn: date(-280),
+          },
+          201,
+        )
+      ).json()
+    ).id as string;
+  }
+  const alice = await create(a, workA, east, "E-100", "Alice Transfer");
+  const other = await create(a, workA, west, "W-200", "Hidden Branch");
+  const otherTenant = await create(b, workB, bUnit, "B-100", "Hidden Tenant");
+  const alicePath = `${workA}/personnel/${alice}`;
+  await read(a, `${workA}/personnel/${otherTenant}`, 403);
+  const search = await read(a, `${workA}/personnel?search=Hidden%20Tenant`);
+  expect(search.employees).toEqual([]);
+
+  await b.goto(`/work/${workB.split("/").at(-1)}`);
+  await b.getByRole("tab", { name: "Personalverzeichnis" }).click();
+  await expect(b.locator('input[name="startsOn"]')).toHaveValue(businessDate);
+  await expect(
+    b.getByRole("heading", { name: "Hidden Tenant Synthetic" }),
+  ).toBeVisible();
+  await b
+    .getByRole("button", { name: "Akte für Hidden Tenant Synthetic öffnen" })
+    .click();
+  await expect(
+    b.getByRole("heading", { name: "Beschäftigungsverlauf" }),
+  ).toBeVisible();
+  for (const mode of ["dark", "light", "auto"]) {
+    await b.getByLabel("Darstellung").selectOption(mode, { timeout: 5000 });
+    expect(
+      await b.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: b })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  const aMember = workA.split("/").at(-1);
+  const bMember = workB.split("/").at(-1);
+  const tenantA = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const tenantB = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${bMember}'`,
+  );
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}'
+    ORDER BY s.expires_at DESC LIMIT 1`).split("|");
+  expect(processId).toMatch(/^[a-f0-9]{32}$/);
+  const isolated = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT count(*) FROM secpal.employee;
+    BEGIN;
+    SET LOCAL secpal.tenant = '${tenantA}'; SET LOCAL secpal.session = '${session}';
+    SET LOCAL secpal.process = '${processId}'; SET LOCAL secpal.origin = '${process.env.SECPAL_IDENTITY_ORIGIN}';
+    SELECT count(*) FROM secpal.employee;
+    SELECT count(*) FROM secpal.employee WHERE id = '${otherTenant}';
+    SAVEPOINT bad_link;
+    INSERT INTO secpal.employee_membership (tenant_id, employee_id, membership_id, linked_by)
+    VALUES ('${tenantA}', '${alice}', '${bMember}', '${aMember}');
+    ROLLBACK TO bad_link;
+    SET LOCAL secpal.tenant = '${tenantB}';
+    SELECT count(*) FROM secpal.employee;
+    ROLLBACK;
+    SELECT count(*) FROM secpal.employee;
+  `,
+  );
+  expect(isolated.status, isolated.stderr).toBe(0);
+  expect(isolated.stderr).toContain("violates foreign key constraint");
+  expect(isolated.stdout.trim().split("\n")).toEqual(["0", "2", "0", "0", "0"]);
+
+  const account = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Dual'",
+  );
+  await post(a.request, `${workA}/memberships`, { accountId: account });
+  const dualB = await select(dual, "Rhine Services GmbH");
+  expect((await read(dual, `${dualB}/effective`)).permissions).toBe(2);
+  const dualA = await select(dual, "Elbe Security GmbH");
+  const dualMember = dualA.split("/").at(-1);
+  const foreignMember = dualB.split("/").at(-1);
+  await post(
+    a.request,
+    `${alicePath}/membership`,
+    { membershipId: foreignMember },
+    403,
+  );
+  await post(a.request, `${alicePath}/membership`, {
+    membershipId: dualMember,
+  });
+  await post(
+    a.request,
+    `${workA}/personnel/${other}/membership`,
+    { membershipId: dualMember },
+    409,
+  );
+
+  async function period(start: number, end?: number, status = 201) {
+    return post(
+      a.request,
+      `${alicePath}/employment`,
+      {
+        startsOn: date(start),
+        endsBefore: end === undefined ? null : date(end),
+        terms: {
+          effectiveOn: date(start),
+          position: "Field role",
+          workingTimeBasis: "fixed_weekly",
+          weeklyMinutes: 2400,
+        },
+      },
+      status,
+    );
+  }
+  const past = (await (await period(-260, -230)).json()).id;
+  const current = (await (await period(-20)).json()).id;
+  await period(-5, 5, 409);
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${past}/personal-access`, {
+    enabled: true,
+  });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${past}/personal-access`, {
+    enabled: true,
+    until: date(45),
+  });
+  await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
+    enabled: true,
+  });
+  let own = await read(dual, `${personal}/employment`);
+  expect(own).toHaveLength(2);
+  expect(await read(a, `${personal}/employment`)).toEqual([]);
+  expect(own[0]).toMatchObject({
+    personnelReference: "E-100",
+    legalName: "Elbe Security GmbH",
+  });
+  await post(a.request, `${workA}/personnel-policy`, { months: 0 });
+
+  await post(a.request, `${alicePath}/employment/${current}/terms`, {
+    effectiveOn: date(4),
+    position: "Future role",
+    workingTimeBasis: "variable",
+    weeklyMinutes: null,
+  });
+  const scheduled = (await read(a, alicePath)).employment[0];
+  expect(scheduled.applicableTermsOn).toBe(date(-20));
+  expect(
+    scheduled.terms.map((term: { position: string }) => term.position),
+  ).toEqual(["Future role", "Field role"]);
+
+  await post(a.request, `${workA}/roles`, {
+    name: "East employment reader",
+    permissions: 32 | 128 | 512,
+  });
+  const roles = (await read(a, `${workA}/roles`)) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const scopedRole = roles.find(
+    (role) => role.name === "East employment reader",
+  )!.id;
+  await post(
+    a.request,
+    `${workA}/assignments`,
+    { membershipId: dualMember, roleId: scopedRole, establishmentId: bUnit },
+    403,
+  );
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+    employmentPeriodId: current,
+  });
+  expect(await read(dual, `${dualA}/effective`)).toMatchObject({
+    permissions: 0,
+    establishments: [{ id: east, permissions: 672 }],
+  });
+  const scopedDirectory = await read(dual, `${dualA}/personnel`);
+  expect(
+    scopedDirectory.employees.map((employee: { id: string }) => employee.id),
+  ).toEqual([alice]);
+  expect(scopedDirectory.hasMore).toBe(false);
+  expect(
+    (await read(dual, `${dualA}/personnel?search=W-200&establishment=${west}`))
+      .employees,
+  ).toEqual([]);
+  expect(await read(dual, `${dualA}/personnel/${other}`, 403)).toEqual({
+    reason: "target",
+  });
+  await post(
+    dual.request,
+    `${dualA}/assignments`,
+    { membershipId: dualMember, roleId: scopedRole, establishmentId: east },
+    403,
+  );
+
+  await post(a.request, `${alicePath}/employment/${current}/end`, {
+    endsBefore: date(0),
+  });
+  expect((await read(dual, `${dualA}/effective`)).establishments).toEqual([]);
+  await read(dual, `${dualA}/personnel/${alice}`, 403);
+  own = await read(dual, `${personal}/employment`);
+  expect(own[0].endsBefore).toBe(date(0));
+  expect(own[0].personalAccessUntil > date(160)).toBe(true);
+  expect(
+    own[0].terms.map((term: { position: string }) => term.position),
+  ).toEqual(["Field role"]);
+  const future = (await (await period(2)).json()).id;
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+    employmentPeriodId: future,
+  });
+  expect((await read(dual, `${dualA}/effective`)).establishments).toEqual([]);
+  expect(
+    (await read(dual, `${await select(dual, "Rhine Services GmbH")}/effective`))
+      .permissions,
+  ).toBe(2);
+
+  await select(dual, "Elbe Security GmbH");
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: dualMember,
+    roleId: scopedRole,
+    establishmentId: east,
+  });
+  await read(dual, `${dualA}/personnel/${alice}`);
+  await post(a.request, `${alicePath}/transfer`, {
+    establishmentId: west,
+    startsOn: date(0),
+  });
+  await read(dual, `${dualA}/personnel/${alice}`, 403);
+  const after = await read(a, alicePath);
+  expect(
+    after.placements.map(
+      (row: { establishmentId: string }) => row.establishmentId,
+    ),
+  ).toEqual([west, east]);
+  expect(after.placements[1].endsBefore).toBe(date(0));
+  expect(after.employment.map((item: { state: string }) => item.state)).toEqual(
+    ["planned", "completed", "completed"],
+  );
+
+  await post(a.request, `${alicePath}/qualifications`, {
+    title: "Synthetic course",
+    issuer: "Example issuer",
+  });
+  let qualification = (await read(a, alicePath)).qualifications[0];
+  expect(qualification.state).toBe("claimed");
+  const record = `${alicePath}/qualifications/${qualification.id}`;
+  await post(a.request, `${record}/verify`, {}, 400);
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: qualification.evidenceVersion },
+    409,
+  );
+
+  const editorWork = await select(b, "Elbe Security GmbH");
+  await post(a.request, `${workA}/roles`, {
+    name: "West qualification evidence editor",
+    permissions: 128 | 2048 | 4096,
+  });
+  const evidenceRole = (await read(a, `${workA}/roles`)).find(
+    (entry: { name: string }) =>
+      entry.name === "West qualification evidence editor",
+  ).id;
+  await post(a.request, `${workA}/assignments`, {
+    membershipId: editorWork.split("/").at(-1),
+    roleId: evidenceRole,
+    establishmentId: west,
+  });
+  await proof(b);
+  const editorRecord = `${editorWork}/personnel/${alice}/qualifications/${qualification.id}`;
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-A",
+  });
+  const reviewed = (await read(a, alicePath)).qualifications[0];
+  expect(reviewed).toMatchObject({
+    state: "evidence",
+    qualification: { evidenceReference: "EVIDENCE-A" },
+  });
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-B",
+  });
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: reviewed.evidenceVersion },
+    409,
+  );
+  const replaced = (await read(a, alicePath)).qualifications[0];
+  expect(replaced).toMatchObject({
+    state: "evidence",
+    qualification: { evidenceReference: "EVIDENCE-B" },
+    verifiedAt: null,
+  });
+
+  await post(b.request, `${editorRecord}/evidence`, {
+    evidenceReference: "EVIDENCE-A",
+  });
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: reviewed.evidenceVersion },
+    409,
+  );
+  const rereviewed = (await read(a, alicePath)).qualifications[0];
+  expect(rereviewed.evidenceVersion).not.toBe(reviewed.evidenceVersion);
+  await post(
+    b.request,
+    `${editorRecord}/verify`,
+    { evidenceVersion: rereviewed.evidenceVersion },
+    403,
+  );
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Personnel directory" }).click();
+  await a
+    .getByRole("button", { name: "Open record for Alice Transfer Synthetic" })
+    .click();
+  await a
+    .locator("summary")
+    .filter({ hasText: /^Verify qualification$/ })
+    .click();
+  const verification = a.locator("form").filter({
+    has: a.getByRole("heading", { name: "Verify qualification" }),
+  });
+  await expect(verification.getByText(/EVIDENCE-A/)).toBeVisible();
+  await verification.getByRole("checkbox").check();
+  const submitted = a.waitForResponse(`**${record}/verify`);
+  await verification
+    .getByRole("button", { name: "Verify qualification" })
+    .click();
+  const approvalResponse = await submitted;
+  expect(approvalResponse.status()).toBe(204);
+  expect(approvalResponse.request().postDataJSON()).toEqual({
+    evidenceVersion: rereviewed.evidenceVersion,
+  });
+  qualification = (await read(a, alicePath)).qualifications[0];
+  expect(qualification).toMatchObject({
+    state: "verified",
+    verifiedBy: "Tenant A lead",
+    qualification: { evidenceReference: "EVIDENCE-A" },
+  });
+  expect(qualification.verifiedAt).toBeTruthy();
+  await post(a.request, `${record}/invalidate`);
+  expect((await read(a, alicePath)).qualifications[0].state).toBe("invalid");
+  await post(
+    a.request,
+    `${record}/verify`,
+    { evidenceVersion: rereviewed.evidenceVersion },
+    409,
+  );
+
+  await dual.goto("/account/employment");
+  await expect(
+    dual.getByRole("heading", { name: "My employment information" }),
+  ).toBeVisible();
+  await expect(dual.getByText(/E-100/).first()).toBeVisible();
+  await post(a.request, `${alicePath}/membership`, { membershipId: null });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/membership`, {
+    membershipId: dualMember,
+  });
+  expect(await read(dual, `${personal}/employment`)).toEqual([]);
+  await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
+    enabled: true,
+    until: date(45),
+  });
+  expect(await read(dual, `${personal}/employment`)).toHaveLength(1);
+
+  const credentials = await operatorKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: operatorKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials.credentials[0]);
+  const updatedDual = await dualKey.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: dualKey.authenticatorId,
+  });
+  saveCredential("tenant-Dual-key", updatedDual.credentials[0]);
+  for (const [label, device] of [
+    ["A", aKey],
+    ["B", bKey],
+  ] as const) {
+    const keys = await device.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: device.authenticatorId,
+    });
+    saveCredential(`tenant-operations-${label}-keys`, keys.credentials);
+  }
+  for (const context of contexts) await context.close();
+});
+
+function savedOperationsCredential(file: string) {
+  return JSON.parse(
+    readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, file), "utf8"),
+  );
+}
+async function signedInOperationsFixture(
+  browser: Browser,
+  file: string,
+  mobile = false,
+) {
+  const context = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+    locale: mobile ? "de-DE" : "en-US",
+    viewport: mobile
+      ? { width: 360, height: 800 }
+      : { width: 1280, height: 900 },
+    colorScheme: mobile ? "dark" : "light",
+  });
+  const page = await context.newPage();
+  const device = await addVirtualKey(page);
+  const credentials = savedOperationsCredential(file);
+  for (const credential of Array.isArray(credentials)
+    ? credentials
+    : [credentials]) {
+    await device.connection.send("WebAuthn.addCredential", {
+      authenticatorId: device.authenticatorId,
+      credential,
+    });
+  }
+  await page.goto("/");
+  const options = await (await write(page.request, "login/options")).json();
+  expect(
+    (
+      await write(
+        page.request,
+        "login/verify",
+        await fixtureAssertion(page, options),
+      )
+    ).status(),
+  ).toBe(204);
+  return { context, page, device };
+}
+async function readOperations(page: Page, path: string, expected = 200) {
+  const response = await page.request.get(path);
+  expect(response.status(), `${path}: ${await response.text()}`).toBe(expected);
+  return response.json();
+}
+async function selectOperationsTenant(page: Page, legalName: string) {
+  const member = (await readOperations(page, "/api/identity/tenants")).find(
+    (item: { legalName: string; state: string }) =>
+      item.legalName === legalName && item.state === "active",
+  );
+  expect(member).toBeTruthy();
+  await tenantPost(page.request, `/api/identity/tenants/select`, {
+    membershipId: member.membershipId,
+  });
+  return `/api/work/tenants/${member.membershipId}`;
+}
+async function proveOperationsHardware(page: Page) {
+  const options = await (
+    await tenantPost(
+      page.request,
+      `/api/identity/tenants/hardware/proof/options`,
+      undefined,
+      200,
+    )
+  ).json();
+  await tenantPost(
+    page.request,
+    `/api/identity/tenants/hardware/proof/verify`,
+    await fixtureAssertion(page, options),
+  );
+}
+
+test("customer operations isolate sites, scope changes and employment-dependent authority", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const post = tenantPost;
+  const personal = "/api/identity/tenants";
+  const approval = "/api/identity/tenant-establishment/approval/recovery";
+  const key = await addVirtualKey(operator);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: savedOperationsCredential("pre-restore-key"),
+  });
+  await signIn(operator, 204);
+  const contexts: BrowserContext[] = [];
+  const read = readOperations;
+  const select = selectOperationsTenant;
+  const prove = proveOperationsHardware;
+  async function signedIn(file: string, mobile = false) {
+    const session = await signedInOperationsFixture(browser, file, mobile);
+    contexts.push(session.context);
+    return session;
+  }
+  async function enable(page: Page, work: string) {
+    expect((await read(page, `${work}/effective`)).permissions).toBe(65535);
+    await read(page, `${work}/customers`, 403);
+    const target = {
+      membershipId: work.split("/").at(-1),
+      enableOperations: true,
+    };
+    const options = await (
+      await post(page.request, `${personal}/recovery/options`, target, 200)
+    ).json();
+    const request = await (
+      await post(
+        page.request,
+        `${personal}/recovery/request`,
+        {
+          request: target,
+          assertion: await fixtureAssertion(page, options),
+        },
+        200,
+      )
+    ).json();
+    expect(request.permissions).toBe(16777215);
+    await tenantApproval(operator, approval, request, 403, {
+      requestId: request.requestId,
+      fingerprint: "0".repeat(64),
+    });
+    await read(page, `${work}/customers`, 403);
+    await tenantApproval(operator, approval, request);
+    await tenantApproval(operator, approval, request, 403);
+    await prove(page);
+    expect((await read(page, `${work}/effective`)).permissions).toBe(16777215);
+  }
+
+  const { page: a, device: aKey } = await signedIn("tenant-operations-A-keys");
+  const { page: b, device: bKey } = await signedIn(
+    "tenant-operations-B-keys",
+    true,
+  );
+  const { page: dual, device: dualKey } = await signedIn("tenant-Dual-key");
+  const { page: staff, device: staffKey } = await signedIn(
+    "tenant-Tenant A only-key",
+  );
+  const workA = await select(a, "Elbe Security GmbH");
+  const workB = await select(b, "Rhine Services GmbH");
+  await enable(a, workA);
+  await enable(b, workB);
+  const { businessDate } = await read(a, `${workA}/sites`);
+  const date = (delta: number) =>
+    new Date(Date.parse(`${businessDate}T00:00:00Z`) + delta * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  const address = {
+    street: "Kai 7",
+    postalCode: "20457",
+    city: "Hamburg",
+    country: "DE",
+  };
+
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  const customerTab = a.getByRole("tab", { name: "Customers", exact: true });
+  await customerTab.focus();
+  await a.keyboard.press("Enter");
+  await a
+    .locator("summary")
+    .filter({ hasText: /^Create customer$/ })
+    .click();
+  const customerForm = a
+    .locator("form")
+    .filter({ has: a.getByRole("heading", { name: "Create customer" }) });
+  await customerForm.getByLabel("Customer reference").fill("C-100");
+  await customerForm.getByLabel("Legal name").fill("Harbor Contract GmbH");
+  await customerForm.locator('input[name="street"]').fill(address.street);
+  await customerForm
+    .locator('input[name="postalCode"]')
+    .fill(address.postalCode);
+  await customerForm.locator('input[name="city"]').fill(address.city);
+  await customerForm
+    .getByLabel("Business contact")
+    .fill("Private company contact");
+  await customerForm.getByRole("button", { name: "Create customer" }).click();
+  await expect(
+    a.getByRole("heading", { name: "Harbor Contract GmbH" }),
+  ).toBeVisible();
+
+  const customer = (await read(a, `${workA}/customers?search=C-100`))
+    .customers[0].id;
+  const customerPath = `${workA}/customers/${customer}`;
+  const customerRecord = (await read(a, customerPath)).customer;
+  await post(
+    a.request,
+    customerPath,
+    { ...customerRecord, legalName: "Different contracting party" },
+    400,
+  );
+  await post(a.request, customerPath, {
+    ...customerRecord,
+    sameContractingParty: true,
+    tradingName: "Harbor services",
+  });
+  expect((await read(a, customerPath)).customer.tradingName).toBe(
+    "Harbor services",
+  );
+  const foreignCustomer = (
+    await (
+      await post(
+        b.request,
+        `${workB}/customers`,
+        {
+          ...customerRecord,
+          reference: "C-100",
+          legalName: "Foreign Contract GmbH",
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  await read(a, `${workA}/customers/${foreignCustomer}`, 403);
+  expect(
+    (await read(a, `${workA}/customers?search=Foreign`)).customers,
+  ).toEqual([]);
+
+  const units = (await read(a, `${workA}/organization`)) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  const site = (reference: string, name: string) => ({
+    reference,
+    name,
+    address,
+  });
+  async function createSite(
+    page: Page,
+    work: string,
+    body: Record<string, unknown>,
+  ) {
+    return (await (await post(page.request, `${work}/sites`, body, 201)).json())
+      .id as string;
+  }
+  const harbor = await createSite(a, workA, {
+    customerId: customer,
+    site: site("S-100", "Harbor gate"),
+    establishmentId: east,
+    startsOn: date(-3),
+    establishmentAccess: true,
+  });
+  const warehouse = await createSite(a, workA, {
+    customerId: customer,
+    site: site("S-101", "Warehouse gate"),
+    establishmentId: west,
+    startsOn: date(-3),
+  });
+  const foreignSite = await createSite(b, workB, {
+    customerId: foreignCustomer,
+    site: site("S-100", "Remote post"),
+  });
+  const harborPath = `${workA}/sites/${harbor}`;
+  const warehousePath = `${workA}/sites/${warehouse}`;
+  const aMember = workA.split("/").at(-1);
+  const aTenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}' ORDER BY s.expires_at DESC LIMIT 1`).split(
+      "|",
+    );
+  const isolated = run(
+    process.env.SECPAL_TEST_ENGINE!,
+    [
+      "exec",
+      "-i",
+      process.env.SECPAL_TEST_DB!,
+      "psql",
+      "-X",
+      "-U",
+      "postgres",
+      "-d",
+      "secpal",
+      "-Atq",
+    ],
+    `
+    SET ROLE secpal_runtime;
+    SELECT count(*) FROM secpal.customer_site;
+    BEGIN;
+    SET LOCAL secpal.tenant = '${aTenant}'; SET LOCAL secpal.session = '${session}';
+    SET LOCAL secpal.process = '${processId}'; SET LOCAL secpal.origin = '${process.env.SECPAL_IDENTITY_ORIGIN}';
+    SELECT count(*) FROM secpal.customer_site;
+    SELECT count(*) FROM secpal.customer_site WHERE id = '${foreignSite}';
+    SAVEPOINT cross_customer;
+    INSERT INTO secpal.customer_site (tenant_id,customer_id,reference,name,street,postal_code,city,country)
+    VALUES ('${aTenant}','${foreignCustomer}','FK','Boundary','Test 1','10115','Berlin','DE');
+    ROLLBACK TO cross_customer;
+    ROLLBACK;
+    SELECT count(*) FROM secpal.customer_site;
+  `,
+  );
+  expect(isolated.status, isolated.stderr).toBe(0);
+  expect(isolated.stderr).toContain("violates foreign key constraint");
+  expect(isolated.stdout.trim().split("\n")).toEqual(["0", "2", "0", "0"]);
+
+  await read(a, `${workA}/sites/${foreignSite}`, 403);
+  await post(
+    a.request,
+    harborPath,
+    { ...site("S-100", "Harbor gate"), customerId: foreignCustomer },
+    400,
+  );
+  expect((await read(a, harborPath)).customerId).toBe(customer);
+  await post(a.request, `${customerPath}/deactivate`, undefined, 409);
+
+  await b.goto(`/work/${workB.split("/").at(-1)}`);
+  await b.getByRole("tab", { name: "Objekte", exact: true }).click();
+  await b
+    .getByRole("button", { name: "Details für Remote post öffnen" })
+    .click();
+  await expect(b.getByRole("heading", { name: "Remote post" })).toBeVisible();
+  for (const mode of ["auto", "light", "dark"]) {
+    await b.getByLabel("Darstellung").selectOption(mode, { timeout: 5000 });
+    expect(
+      await b.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(360);
+    expect(
+      (
+        await new AxeBuilder({ page: b })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+  }
+
+  await post(a.request, `${workA}/activities`, {
+    reference: "ACT-1",
+    name: "Harbor patrol",
+  });
+  const activity = (await read(a, `${workA}/activities?search=ACT-1`))
+    .activities[0].id;
+  await post(a.request, `${harborPath}/activities/${activity}`, {
+    available: true,
+  });
+  expect((await read(a, harborPath)).activities[0]).toMatchObject({
+    activityId: activity,
+    disabledAt: null,
+  });
+  expect((await read(a, warehousePath)).activities).toEqual([]);
+
+  const dualWork = await select(dual, "Elbe Security GmbH");
+  const staffWork = await select(staff, "Elbe Security GmbH");
+  const dualMember = dualWork.split("/").at(-1);
+  const staffMember = staffWork.split("/").at(-1);
+  const foreignMember = workB.split("/").at(-1);
+  await post(
+    a.request,
+    `${warehousePath}/responsibility`,
+    { targetId: foreignMember, startsOn: date(0) },
+    403,
+  );
+  await post(a.request, `${warehousePath}/responsibility`, {
+    targetId: dualMember,
+    startsOn: date(0),
+  });
+  const dualEmployee = (await read(a, `${workA}/personnel?search=E-100`))
+    .employees[0].id;
+  await post(a.request, `${workA}/personnel/${dualEmployee}/home-site`, {
+    targetId: warehouse,
+    startsOn: date(0),
+  });
+  expect(
+    (await read(a, `${workA}/personnel/${dualEmployee}/home-site`)).history[0]
+      .targetId,
+  ).toBe(warehouse);
+  await read(dual, `${dualWork}/sites/${warehouse}`, 403);
+
+  await post(a.request, `${workA}/roles`, {
+    name: "Scoped site reader",
+    permissions: 262144,
+  });
+  const role = (await read(a, `${workA}/roles`)).find(
+    (entry: { name: string }) => entry.name === "Scoped site reader",
+  ).id;
+  const assign = (
+    membershipId: string | undefined,
+    scope: Record<string, unknown>,
+    expected = 204,
+  ) =>
+    post(
+      a.request,
+      `${workA}/assignments`,
+      { membershipId, roleId: role, ...scope },
+      expected,
+    );
+  await assign(dualMember, { siteId: foreignSite }, 403);
+  await assign(dualMember, { siteId: harbor, establishmentId: east }, 400);
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Access assignments" }).click();
+  await a
+    .getByRole("combobox", { name: "Membership", exact: true })
+    .selectOption(dualMember!, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(role, { timeout: 5000 });
+  await a
+    .getByRole("combobox", { name: "Scope", exact: true })
+    .selectOption(`site:${harbor}`, { timeout: 5000 });
+  const created = a.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().endsWith(`${workA}/assignments`),
+    { timeout: 5000 },
+  );
+  await a.getByRole("button", { name: "Assign access" }).click();
+  const response = await created;
+  expect(response.status()).toBe(204);
+  expect(response.request().postDataJSON().siteId).toBe(harbor);
+  await assign(dualMember, {
+    siteId: warehouse,
+    validFrom: new Date(Date.now() + 3600000).toISOString(),
+  });
+  await assign(staffMember, { establishmentId: east });
+  await assign(staffMember, { establishmentId: west });
+  expect((await read(dual, `${dualWork}/effective`)).sites).toMatchObject([
+    { id: harbor, permissions: 262144 },
+  ]);
+
+  const scoped = await read(dual, `${dualWork}/sites?search=Harbor`);
+  expect(scoped.sites.map((row: { id: string }) => row.id)).toEqual([harbor]);
+  expect(scoped.establishments).toEqual([{ id: east, name: "East branch" }]);
+  expect(scoped.hasMore).toBe(false);
+  await read(dual, `${dualWork}/sites?customer=${customer}`, 403);
+  await read(dual, `${dualWork}/customers/${customer}`, 403);
+  expect(await read(dual, `${dualWork}/sites/${warehouse}`, 403)).toEqual({
+    reason: "target",
+  });
+  expect(await read(dual, `${dualWork}/sites/${foreignSite}`, 403)).toEqual({
+    reason: "target",
+  });
+  const ownSite = await read(dual, `${dualWork}/sites/${harbor}`);
+  expect(ownSite).toMatchObject({
+    customerId: null,
+    summary: { customerName: "Harbor Contract GmbH" },
+  });
+  expect(JSON.stringify(ownSite)).not.toContain("Private company contact");
+  await post(
+    dual.request,
+    `${dualWork}/assignments`,
+    { membershipId: dualMember, roleId: role, siteId: warehouse },
+    403,
+  );
+  await read(staff, `${staffWork}/sites/${harbor}`);
+  await read(staff, `${staffWork}/sites/${warehouse}`, 403);
+
+  const staffEmployee = (
+    await (
+      await post(
+        a.request,
+        `${workA}/personnel`,
+        {
+          employee: {
+            reference: "SITE-STAFF",
+            givenName: "Synthetic",
+            familyName: "Site staff",
+          },
+          establishmentId: east,
+          placementStartsOn: date(-2),
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  const employment = `${workA}/personnel/${staffEmployee}/employment`;
+  await post(a.request, `${workA}/personnel/${staffEmployee}/membership`, {
+    membershipId: staffMember,
+  });
+  const period = (
+    await (
+      await post(
+        a.request,
+        employment,
+        {
+          startsOn: date(-1),
+          terms: {
+            effectiveOn: date(-1),
+            position: "Synthetic staff",
+            workingTimeBasis: "variable",
+          },
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  await assign(staffMember, { siteId: warehouse, employmentPeriodId: period });
+  await read(staff, `${staffWork}/sites/${warehouse}`);
+  await post(a.request, `${employment}/${period}/end`, { endsBefore: date(0) });
+  await read(staff, `${staffWork}/sites/${warehouse}`, 403);
+  await read(staff, `${staffWork}/sites/${harbor}`);
+
+  await post(a.request, `${harborPath}/establishment`, {
+    targetId: west,
+    startsOn: date(0),
+  });
+  const transferred = await read(a, harborPath);
+  expect(transferred.summary.establishmentName).toBe("West branch");
+  expect(
+    transferred.establishments.map((entry: { name: string }) => entry.name),
+  ).toEqual(["West branch", "East branch"]);
+  expect(transferred.establishments[1].endsBefore).toBe(date(0));
+  await read(staff, `${staffWork}/sites/${harbor}`, 403);
+  await read(dual, `${dualWork}/sites/${harbor}`);
+
+  await post(a.request, `${harborPath}/deactivate`);
+  await read(dual, `${dualWork}/sites/${harbor}`, 403);
+  expect((await read(dual, `${dualWork}/effective`)).sites).toEqual([]);
+  const archived = await read(a, harborPath);
+  expect(archived.summary).toMatchObject({ reference: "S-100", active: false });
+  expect(archived.activities[0].disabledAt).toBeTruthy();
+  await post(
+    a.request,
+    `${harborPath}/activities/${activity}`,
+    { available: true },
+    403,
+  );
+  await post(a.request, `${customerPath}/deactivate`, undefined, 409);
+  await post(a.request, `${warehousePath}/deactivate`);
+  await post(a.request, `${customerPath}/deactivate`);
+  expect((await read(a, customerPath)).active).toBe(false);
+  expect(
+    (await read(a, `${workA}/sites?customer=${customer}&state=inactive`)).sites,
+  ).toHaveLength(2);
+  expect(
+    (await read(dual, `${await select(dual, "Rhine Services GmbH")}/effective`))
+      .permissions,
+  ).toBe(2);
+
+  const operatorCredentials = await key.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: key.authenticatorId },
+  );
+  saveCredential("pre-restore-key", operatorCredentials.credentials[0]);
+  const dualCredentials = await dualKey.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: dualKey.authenticatorId },
+  );
+  saveCredential("tenant-Dual-key", dualCredentials.credentials[0]);
+  for (const [label, device] of [
+    ["A", aKey],
+    ["B", bKey],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      {
+        authenticatorId: device.authenticatorId,
+      },
+    );
+    saveCredential(`tenant-operations-${label}-keys`, credentials);
+  }
+  const staffCredentials = await staffKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: staffKey.authenticatorId,
+    },
+  );
+  saveCredential("tenant-Tenant A only-key", staffCredentials.credentials[0]);
+  for (const context of contexts) await context.close();
+});
+
+test("assignment administration and immediate establishment access withdrawal respect site scope", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic WORK fixture",
+  );
+  test.setTimeout(75_000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const staff = await signedInOperationsFixture(
+    browser,
+    "tenant-Tenant A only-key",
+  );
+  const company = "Elbe Security GmbH";
+  const work = await selectOperationsTenant(a.page, company);
+  const staffWork = await selectOperationsTenant(staff.page, company);
+  const staffMember = staffWork.split("/").at(-1);
+  const adminMember = work.split("/").at(-1);
+  await proveOperationsHardware(a.page);
+
+  const delegated = await selectOperationsTenant(b.page, company);
+  const delegatedMember = delegated.split("/").at(-1);
+  await proveOperationsHardware(b.page);
+  const roleNames = {
+    reader: "Review site reader",
+    editor: "Review establishment site editor",
+  };
+  for (const [name, permissions] of [
+    [roleNames.reader, 262144],
+    [roleNames.editor, 262144 | 524288],
+  ]) {
+    await tenantPost(a.page.request, `${work}/roles`, { name, permissions });
+  }
+  const roles: { id: string; name: string; permissions: number }[] =
+    await readOperations(a.page, `${work}/roles`);
+  const legacy = roles.find((role) => role.permissions === 31)!.id;
+  const manager = roles.find((role) => role.permissions === 16)!.id;
+  const reader = roles.find((role) => role.name === roleNames.reader)!.id;
+  const editor = roles.find((role) => role.name === roleNames.editor)!.id;
+  async function assign(
+    membershipId: string | undefined,
+    roleId: string,
+    scope?: { siteId: string } | { establishmentId: string },
+  ) {
+    await tenantPost(a.page.request, `${work}/assignments`, {
+      membershipId,
+      roleId,
+      ...scope,
+    });
+  }
+  type Assignment = {
+    id: string;
+    membershipId: string;
+    roleId: string;
+    siteId: string | null;
+    status: string;
+  };
+  async function assignments() {
+    return (await readOperations(a.page, `${work}/assignments`))
+      .assignments as Assignment[];
+  }
+  async function revoke(grant: Assignment) {
+    await tenantPost(a.page.request, `${work}/assignments/${grant.id}/revoke`);
+  }
+  const address = {
+    street: "Kai 7",
+    postalCode: "20457",
+    city: "Hamburg",
+    country: "DE",
+  };
+  const customer = (
+    await (
+      await tenantPost(
+        a.page.request,
+        `${work}/customers`,
+        {
+          reference: "REVIEW-CUSTOMER",
+          legalName: "Synthetic Access Review GmbH",
+          address,
+        },
+        201,
+      )
+    ).json()
+  ).id;
+  const today = (await readOperations(a.page, `${work}/sites`))
+    .businessDate as string;
+  const future = new Date(Date.parse(`${today}T00:00:00Z`) + 2 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const units: { id: string; name: string }[] = await readOperations(
+    a.page,
+    `${work}/organization`,
+  );
+  const east = units.find((unit) => unit.name === "East branch")!.id;
+  const west = units.find((unit) => unit.name === "West branch")!.id;
+  async function site(reference: string, name: string, startsOn: string) {
+    const input = { reference, name, address };
+    const { id } = await (
+      await tenantPost(
+        a.page.request,
+        `${work}/sites`,
+        {
+          customerId: customer,
+          site: input,
+          establishmentId: east,
+          startsOn,
+          establishmentAccess: true,
+        },
+        201,
+      )
+    ).json();
+    return { id: id as string, input };
+  }
+  const firstSite = await site("REVIEW-TODAY", "Same-day access review", today);
+  const futureSite = await site(
+    "REVIEW-FUTURE",
+    "Future access review",
+    future,
+  );
+  const otherSite = await site(
+    "REVIEW-OTHER",
+    "Independent access review",
+    today,
+  );
+  const sitePath = (root: string, id: string) => `${root}/sites/${id}`;
+  const withdrawal = (root: string, id: string) =>
+    `${sitePath(root, id)}/establishment/access/withdraw`;
+  await assign(staffMember, reader, { siteId: firstSite.id });
+  await assign(staffMember, reader, { siteId: futureSite.id });
+  const active = (await assignments()).find(
+    (grant) => grant.siteId === firstSite.id,
+  )!;
+  const historical = (await assignments()).find(
+    (grant) => grant.siteId === futureSite.id,
+  )!;
+  await revoke(historical);
+  expect(
+    (await assignments()).find((grant) => grant.id === historical.id)?.status,
+  ).toBe("revoked");
+
+  const scopedIds = [
+    firstSite.id,
+    futureSite.id,
+    otherSite.id,
+    active.id,
+    historical.id,
+  ];
+  async function expectLimitedDirectory(mask: number) {
+    expect(
+      (await readOperations(b.page, `${delegated}/effective`)).permissions,
+    ).toBe(mask);
+    const directory = await readOperations(b.page, `${delegated}/assignments`);
+    expect(directory.sites).toEqual([]);
+    expect(
+      directory.roles.map((role: { id: string }) => role.id),
+    ).not.toContain(reader);
+    expect(
+      directory.assignments.every((grant: Assignment) => grant.siteId === null),
+    ).toBe(true);
+    for (const value of [
+      ...scopedIds,
+      "REVIEW-TODAY",
+      "REVIEW-FUTURE",
+      "REVIEW-OTHER",
+    ])
+      expect(JSON.stringify(directory)).not.toContain(value);
+    await b.page.goto(`/work/${delegatedMember}`);
+    await b.page.getByRole("tab", { name: "Access assignments" }).click();
+    const browserRoles = b.page.getByRole("combobox", {
+      name: "Role",
+      exact: true,
+    });
+    await browserRoles.selectOption(mask === 31 ? legacy : manager);
+    await expect(browserRoles.locator(`option[value="${reader}"]`)).toHaveCount(
+      0,
+    );
+    await expect(b.page.locator('option[value^="site:"]')).toHaveCount(0);
+  }
+  await assign(delegatedMember, legacy);
+  await readOperations(b.page, `${delegated}/sites`, 403);
+  await expectLimitedDirectory(31);
+  expect(
+    await (
+      await tenantPost(
+        b.page.request,
+        `${delegated}/assignments/${active.id}/revoke`,
+        undefined,
+        403,
+      )
+    ).json(),
+  ).toEqual({ reason: "target" });
+  await revoke(
+    (await assignments()).find(
+      (grant) =>
+        grant.membershipId === delegatedMember && grant.roleId === legacy,
+    )!,
+  );
+  await readOperations(b.page, `${delegated}/sites`, 403);
+  await expectLimitedDirectory(16);
+  await assign(delegatedMember, reader, { siteId: firstSite.id });
+  expect(
+    (await readOperations(b.page, `${delegated}/sites`)).sites.map(
+      (site: { id: string }) => site.id,
+    ),
+  ).toEqual([firstSite.id]);
+  await expectLimitedDirectory(16);
+  await tenantPost(
+    b.page.request,
+    `${delegated}/assignments`,
+    {
+      membershipId: staffMember,
+      roleId: reader,
+      siteId: firstSite.id,
+    },
+    403,
+  );
+  await tenantPost(
+    b.page.request,
+    withdrawal(delegated, firstSite.id),
+    undefined,
+    403,
+  );
+
+  const administratorDirectory = await readOperations(
+    a.page,
+    `${work}/assignments`,
+  );
+  expect(
+    administratorDirectory.sites.map((site: { id: string }) => site.id),
+  ).toEqual(expect.arrayContaining(scopedIds.slice(0, 3)));
+  expect(administratorDirectory.assignments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: active.id, siteId: firstSite.id }),
+      expect.objectContaining({
+        id: historical.id,
+        siteId: futureSite.id,
+        status: "revoked",
+      }),
+    ]),
+  );
+  const archived = administratorDirectory.sites.find(
+    (site: { name: string; active: boolean }) =>
+      !site.active && site.name === "Harbor gate",
+  );
+  const archivedGrant = administratorDirectory.assignments.find(
+    (grant: Assignment) =>
+      grant.siteId === archived.id && grant.status === "inactive",
+  );
+  await revoke(archivedGrant);
+  expect(
+    (await assignments()).find((grant) => grant.id === archivedGrant.id)
+      ?.status,
+  ).toBe("revoked");
+  await a.page.goto(`/work/${adminMember}`);
+  await a.page.getByRole("tab", { name: "Access assignments" }).click();
+  await a.page
+    .getByRole("combobox", { name: "Role", exact: true })
+    .selectOption(reader);
+  const scope = a.page.getByRole("combobox", { name: "Scope", exact: true });
+  await expect(
+    scope.locator(`option[value="site:${firstSite.id}"]`),
+  ).toHaveText(/Same-day access review/);
+  await expect(
+    scope.locator(`option[value="site:${futureSite.id}"]`),
+  ).toHaveText(/Future access review/);
+
+  await revoke(
+    (await assignments()).find(
+      (grant) =>
+        grant.membershipId === delegatedMember && grant.siteId === firstSite.id,
+    )!,
+  );
+  await assign(delegatedMember, editor, { establishmentId: east });
+  await tenantPost(
+    b.page.request,
+    sitePath(delegated, firstSite.id),
+    firstSite.input,
+  );
+  await readOperations(b.page, sitePath(delegated, futureSite.id), 403);
+  const prior = await readOperations(a.page, sitePath(work, firstSite.id));
+  const planned = await readOperations(a.page, sitePath(work, futureSite.id));
+  expect(prior.canWithdrawEstablishmentAccess).toBe(true);
+  expect(planned.canWithdrawEstablishmentAccess).toBe(true);
+  for (const target of [firstSite, futureSite]) {
+    await tenantPost(
+      a.page.request,
+      `${sitePath(work, target.id)}/establishment`,
+      {
+        targetId: west,
+        startsOn: today,
+      },
+      409,
+    );
+  }
+  const activity = (
+    await readOperations(a.page, `${work}/activities?search=ACT-1`)
+  ).activities[0].id;
+  await tenantPost(
+    a.page.request,
+    `${sitePath(work, firstSite.id)}/activities/${activity}`,
+    { available: true },
+  );
+
+  await a.page.getByRole("tab", { name: "Sites", exact: true }).click();
+  await a.page
+    .getByRole("button", { name: "Open details for Same-day access review" })
+    .click();
+  const withdrawLabel = "Withdraw access through the internal unit";
+  await a.page.locator("summary").filter({ hasText: withdrawLabel }).click();
+  await a.page
+    .getByRole("checkbox", {
+      name: "I confirm the withdrawal of access through this unit.",
+    })
+    .check();
+  const withdrawn = a.page.waitForResponse(
+    `**${withdrawal(work, firstSite.id)}`,
+  );
+  await a.page.getByRole("button", { name: withdrawLabel }).click();
+  expect((await withdrawn).status()).toBe(204);
+  await expect(
+    a.page.locator("summary").filter({ hasText: withdrawLabel }),
+  ).toHaveCount(0);
+  await tenantPost(a.page.request, withdrawal(work, futureSite.id));
+  const foreignSite = sql(
+    "SELECT id FROM secpal.customer_site WHERE name = 'Remote post'",
+  );
+  await tenantPost(
+    a.page.request,
+    withdrawal(work, foreignSite),
+    undefined,
+    403,
+  );
+  await tenantPost(
+    a.page.request,
+    withdrawal(work, firstSite.id),
+    undefined,
+    403,
+  );
+  await readOperations(b.page, sitePath(delegated, firstSite.id), 403);
+  await tenantPost(
+    b.page.request,
+    sitePath(delegated, firstSite.id),
+    firstSite.input,
+    403,
+  );
+  await readOperations(staff.page, sitePath(staffWork, firstSite.id));
+  await readOperations(b.page, sitePath(delegated, otherSite.id));
+  const remaining = await readOperations(a.page, sitePath(work, firstSite.id));
+  expect(remaining).toMatchObject({
+    summary: { active: true, establishmentId: east },
+    canWithdrawEstablishmentAccess: false,
+    establishments: prior.establishments,
+    activities: [
+      expect.objectContaining({ activityId: activity, disabledAt: null }),
+    ],
+  });
+  const futureDetail = await readOperations(
+    a.page,
+    sitePath(work, futureSite.id),
+  );
+  expect(futureDetail.establishments).toEqual(planned.establishments);
+  expect(futureDetail.canWithdrawEstablishmentAccess).toBe(false);
+  expect(
+    sql(`
+    SELECT count(*) FROM secpal.site_establishment
+    WHERE site_id IN ('${firstSite.id}', '${futureSite.id}') AND initial_access_boundary
+      AND access_withdrawn_at IS NOT NULL AND access_withdrawn_by = '${adminMember}'
+  `),
+  ).toBe("2");
+
+  const businessDate = sql(
+    "SELECT pg_get_functiondef('secpal.business_date(text,timestamptz)'::regprocedure)",
+  );
+  const advanced = businessDate.replace(
+    "instant AT TIME ZONE zone",
+    "(instant + interval '2 days') AT TIME ZONE zone",
+  );
+  expect(advanced).not.toBe(businessDate);
+  sql(advanced);
+  try {
+    const directory = await readOperations(
+      b.page,
+      `${delegated}/sites?search=access+review`,
+    );
+    expect(directory.businessDate).toBe(future);
+    expect(directory.sites.map((site: { id: string }) => site.id)).toEqual([
+      otherSite.id,
+    ]);
+    await readOperations(b.page, sitePath(delegated, futureSite.id), 403);
+    await tenantPost(
+      b.page.request,
+      sitePath(delegated, futureSite.id),
+      futureSite.input,
+      403,
+    );
+    expect(
+      (await readOperations(a.page, sitePath(work, futureSite.id))).summary
+        .establishmentId,
+    ).toBe(east);
+  } finally {
+    sql(businessDate);
+  }
+
+  for (const [file, { device, context }] of [
+    ["tenant-operations-A-keys", a],
+    ["tenant-operations-B-keys", b],
+    ["tenant-Tenant A only-key", staff],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential(file, credentials);
+    await context.close();
+  }
+});
+
+test("production WORK rejects caller qualification even with an authorized membership", async ({
+  page,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses a user from the synthetic integration fixture",
+  );
+  const key = await addVirtualKey(page);
+  await key.connection.send("WebAuthn.addCredential", {
+    authenticatorId: key.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "tenant-Dual-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await page.goto("/");
+  const result = page.waitForResponse("**/api/identity/login/verify");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  expect((await result).status()).toBe(204);
+  const list = await (await page.request.get("/api/identity/tenants")).json();
+  const membershipId = list.find(
+    (entry: { state: string }) => entry.state === "active",
+  ).membershipId;
+  expect(
+    (await write(page.request, "tenants/select", { membershipId })).status(),
+  ).toBe(204);
+  for (const endpoint of [
+    "effective",
+    "organization",
+    "personnel",
+    "customers",
+    "sites",
+    "activities",
+    `sites/${membershipId}/guard-log/setup`,
+  ]) {
+    const work = await page.request.get(
+      `/api/work/tenants/${membershipId}/${endpoint}`,
+      {
+        headers: { "X-Work-Endpoint": "qualified", "X-Tenant": membershipId },
+      },
+    );
+    expect(work.status()).toBe(403);
+    expect(await work.json()).toEqual({ reason: "work_endpoint" });
+  }
+  const android = await page.request.get("/api/work/android/status", {
+    headers: {
+      Authorization: "Bearer copied-token",
+      "SecPal-Work-Client-Cert": "caller-supplied-certificate",
+    },
+  });
+  expect(android.status()).toBe(404);
+  expect(
+    (
+      await page.request.get(
+        `/api/work/android/tenants/${membershipId}/sites/${membershipId}/guard-log/setup`,
+      )
+    ).status(),
+  ).toBe(404);
+  expect((await page.request.get("/api/identity/account")).status()).toBe(200);
+  const withdrawal = await page.request.post(
+    `/api/work/tenants/${membershipId}/sites/${membershipId}/establishment/access/withdraw`,
+    {
+      headers: {
+        Origin: origin,
+        "X-CSRF-Token": await csrf(page.request),
+        "X-Work-Endpoint": "qualified",
+      },
+    },
+  );
+  expect(withdrawal.status()).toBe(403);
+  expect(await withdrawal.json()).toEqual({ reason: "work_endpoint" });
+  const adminContext = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const administrator = await adminContext.newPage();
+  const adminKey = await addVirtualKey(administrator);
+  await adminKey.connection.send("WebAuthn.addCredential", {
+    authenticatorId: adminKey.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "pre-restore-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(administrator, 204);
+  const cookie = (await adminContext.cookies()).find(
+    ({ name }) => name === "__Host-secpal-session",
+  )!;
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "active-session-header"),
+    `Cookie: ${cookie.name}=${cookie.value}\n`,
+    { mode: 0o600 },
+  );
+  const credentials = await adminKey.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: adminKey.authenticatorId,
+    },
+  );
+  saveCredential("pre-restore-key", credentials.credentials[0]);
+  await adminContext.close();
+});
+
+test("tenant authority recovers one initialized tenant after logical restore", async ({
+  page: operator,
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" ||
+      process.env.SECPAL_TEST_DATABASE !== "secpal_recovery",
+    "Uses the separately restored PostgreSQL database and synthetic WORK artifact",
+  );
+  test.setTimeout(100_000);
+  const admin = await addVirtualKey(operator);
+  await admin.connection.send("WebAuthn.addCredential", {
+    authenticatorId: admin.authenticatorId,
+    credential: JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "restored-administrator-key"),
+        "utf8",
+      ),
+    ),
+  });
+  await signIn(operator, 204);
+  const operatorRequest = operator.request;
+  const tenant = sql(
+    "SELECT id FROM secpal.tenant WHERE legal_name = 'Elbe Security GmbH'",
+  );
+  const account = sql(
+    "SELECT account_id FROM secpal.user_identity WHERE display_name = 'Tenant A lead'",
+  );
+  const epoch = sql(
+    `SELECT authority_epoch FROM secpal.tenant WHERE id = '${tenant}'`,
+  );
+  const personalEpoch = sql(
+    `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${account}'`,
+  );
+  const previous = sql(
+    `SELECT id FROM secpal.tenant_assignment WHERE tenant_id = '${tenant}' ORDER BY id`,
+  ).split("\n");
+  const revocations = sql(
+    `SELECT id FROM secpal.tenant_assignment WHERE tenant_id = '${tenant}' AND revoked_at IS NOT NULL ORDER BY id`,
+  );
+  const membership = sql(
+    `SELECT id FROM secpal.tenant_membership WHERE tenant_id = '${tenant}' AND account_id = '${account}'`,
+  );
+  const work = `/api/work/tenants/${membership}`;
+
+  const context = await browser.newContext({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  const page = await context.newPage();
+  await addVirtualKey(page);
+  await recoverFixturePersonalIdentity(operator, page, account, true);
+  expect(
+    sql(
+      `SELECT authority_epoch FROM secpal.user_identity WHERE account_id = '${account}'`,
+    ),
+  ).not.toBe(personalEpoch);
+
+  const first = await fixtureTenantKey(
+    page,
+    account,
+    "Tenant A lead",
+    "hardware",
+  );
+  const second = await fixtureTenantKey(
+    page,
+    account,
+    "Tenant A lead",
+    "hardware",
+  );
+  const personal = "/api/identity/tenants";
+  await tenantPost(
+    page.request,
+    `${personal}/select`,
+    { membershipId: membership },
+    403,
+  );
+  await tenantPost(
+    page.request,
+    `${personal}/recovery/options`,
+    { membershipId: membership },
+    403,
+  );
+  const staged = await (
+    await tenantPost(
+      page.request,
+      `${personal}/hardware/set`,
+      {
+        first,
+        second,
+        independenceConfirmed: true,
+      },
+      200,
+    )
+  ).json();
+  expect(staged.purpose).toBe("recovery");
+  await tenantApproval(
+    operator,
+    "/api/identity/tenant-establishment/approval/hardware",
+    staged,
+  );
+
+  await page.goto("/account/tenants");
+  await expect(page.getByText("Tenant authority locked")).toBeVisible();
+  const issuedRecovery = page.waitForResponse(
+    "**/api/identity/tenants/recovery/request",
+  );
+  await page
+    .getByRole("button", { name: "Request tenant authority recovery" })
+    .click();
+  const response = await issuedRecovery;
+  expect(response.status(), await response.text()).toBe(200);
+  const request = await response.json();
+  expect(request).toMatchObject({
+    tenantId: tenant,
+    roleName: expect.stringMatching(/^Company operations administration /),
+    identityId: account,
+    permissions: 16777215,
+  });
+  await expect(page.getByText(request.fingerprint)).toBeVisible();
+
+  const approval = "/api/identity/tenant-establishment/approval/recovery";
+  await tenantApproval(operator, approval, request, 403, {
+    requestId: request.requestId,
+    fingerprint: "0".repeat(64),
+  });
+  await tenantPost(
+    page.request,
+    `${personal}/select`,
+    { membershipId: membership },
+    403,
+  );
+  await operator.goto("/administration/tenants");
+  const panel = operator.locator("form").filter({
+    has: operator.getByRole("heading", {
+      name: "Approve tenant authority recovery",
+    }),
+  });
+  await panel.getByLabel("Approval request reference").fill(request.requestId);
+  await panel.getByLabel("Approval fingerprint").fill(request.fingerprint);
+  await panel.getByRole("checkbox").check();
+  await panel.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(panel.getByRole("status")).toContainText("Changes saved");
+  await tenantApproval(operator, approval, request, 403);
+
+  expect(sql("SELECT tenant_id FROM secpal.tenant_continuity")).toBe(tenant);
+  expect(
+    sql(`SELECT authority_epoch FROM secpal.tenant WHERE id = '${tenant}'`),
+  ).not.toBe(epoch);
+  expect(
+    sql(
+      `SELECT id FROM secpal.tenant_assignment WHERE tenant_id = '${tenant}' AND revoked_at IS NOT NULL ORDER BY id`,
+    ),
+  ).toBe(revocations);
+  const retained = sql(
+    `SELECT id FROM secpal.tenant_assignment WHERE tenant_id = '${tenant}' ORDER BY id`,
+  ).split("\n");
+  expect(retained).toEqual(expect.arrayContaining(previous));
+  expect(retained).toHaveLength(previous.length + 1);
+  expect(
+    sql(`SELECT count(*) FROM secpal.tenant_assignment a JOIN secpal.tenant t ON a.tenant_epoch = t.authority_epoch
+    WHERE a.tenant_id = '${tenant}' AND t.id = a.tenant_id`),
+  ).toBe("1");
+  await tenantPost(
+    operatorRequest,
+    `${personal}/select`,
+    { membershipId: membership },
+    403,
+  );
+  expect((await operatorRequest.get(`${work}/profile`)).status()).toBe(403);
+  await tenantPost(page.request, `${personal}/select`, {
+    membershipId: membership,
+  });
+  const profile = await page.request.get(`${work}/profile`);
+  expect(profile.status()).toBe(200);
+  expect(await profile.json()).toMatchObject({
+    legalName: "Elbe Security GmbH",
+    tradingName: "Elbe",
+  });
+  const sites = await page.request.get(`${work}/sites?state=inactive`);
+  expect(sites.status()).toBe(200);
+  const recoveredSites = (await sites.json()).sites;
+  expect(
+    recoveredSites.map((site: { reference: string }) => site.reference).sort(),
+  ).toEqual(["S-100", "S-101"]);
+  const harbor = recoveredSites.find(
+    (site: { reference: string }) => site.reference === "S-100",
+  );
+  const site = await (
+    await page.request.get(`${work}/sites/${harbor.id}`)
+  ).json();
+  expect(site.establishments).toHaveLength(2);
+  expect(site.activities[0].disabledAt).toBeTruthy();
+  const people = await page.request.get(`${work}/personnel`);
+  expect(people.status()).toBe(200);
+  const restoredEmployee = (await people.json()).employees.find(
+    (employee: { reference: string }) => employee.reference === "E-100",
+  );
+  expect(restoredEmployee).toMatchObject({
+    establishmentName: "West branch",
+    givenName: "Alice Transfer",
+  });
+  const detail = await (
+    await page.request.get(`${work}/personnel/${restoredEmployee.id}`)
+  ).json();
+  expect(detail.placements).toHaveLength(2);
+  expect(detail.employment).toHaveLength(3);
+  expect(detail.qualifications[0]).toMatchObject({ state: "invalid" });
+  expect(
+    sql(`SELECT count(*) FROM secpal.employment_period p JOIN secpal.tenant t ON t.id = p.tenant_id
+    WHERE p.employee_id = '${restoredEmployee.id}' AND p.personal_access AND p.personal_access_epoch <> t.authority_epoch`),
+  ).toBe("1");
+
+  const proof = await fixtureAssertion(
+    page,
+    await (
+      await tenantPost(
+        page.request,
+        `${personal}/hardware/proof/options`,
+        undefined,
+        200,
+      )
+    ).json(),
+  );
+  await tenantPost(page.request, `${personal}/hardware/proof/verify`, proof);
+  const directory = await (
+    await page.request.get(`${work}/memberships`)
+  ).json();
+  expect(directory).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        displayName: "Tenant A only",
+        state: "review",
+      }),
+      expect.objectContaining({ displayName: "Dual", state: "revoked" }),
+    ]),
+  );
+  await tenantPost(page.request, `${work}/profile`, {
+    ...(await profile.json()),
+    tradingName: "Elbe restored",
+  });
+  expect(
+    await (await page.request.get(`${work}/profile`)).json(),
+  ).toMatchObject({ tradingName: "Elbe restored" });
+  await context.close();
+});
+
+test("Android OAuth continuation and shared browser guard provisioning", async ({}, info) => {
+  const socketPath = process.env.SECPAL_TEST_ANDROID_OAUTH_SOCKET;
+  test.skip(
+    info.project.name !== "desktop" || !socketPath,
+    "Uses the isolated Android qualification fixture",
+  );
+  test.setTimeout(220_000);
+
+  const scratch = process.env.SECPAL_TEST_FIXTURE!;
+  const host = new URL(origin).hostname;
+  const certificate = (name: string) => ({
+    cert: readFileSync(join(scratch, `${name}.crt`)),
+    key: readFileSync(join(scratch, `${name}.key`)),
+  });
+  const sha256 = (data: Buffer | string) => createHash("sha256").update(data);
+  const endpointCert = certificate("endpoint");
+  const parsed = new X509Certificate(endpointCert.cert);
+  const certHash = sha256(parsed.raw).digest("hex");
+  const endpointKeyHash = sha256(
+    parsed.publicKey.export({ type: "spki", format: "der" }),
+  ).digest("hex");
+  const account = randomUUID();
+  const administrator = randomUUID();
+  const participant = "Android OAuth fixture";
+
+  sql(`UPDATE secpal.installation SET identity_setup_required = false;
+    INSERT INTO secpal.installation_identity_continuity
+      SELECT id, '${origin}', (SELECT oid FROM pg_database WHERE datname = current_database()) FROM secpal.installation;
+    INSERT INTO secpal.identity_account (id, kind, activated_at)
+      VALUES ('${account}', 'user', now()), ('${administrator}', 'administrator', now());
+    INSERT INTO secpal.installation_identity_authority (installation_id, account_id)
+      SELECT id, '${administrator}' FROM secpal.installation;
+    INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT '${account}', id, '${participant}', 'active' FROM secpal.installation;`);
+  const serials = Array.from(
+    { length: 3 },
+    () => `'${randomBytes(16).toString("hex")}'`,
+  ).join(", ");
+  const endpoint =
+    sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
+      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120803,
+      decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
+      170000, 202611, 20261105, 20261105, ARRAY[${serials}],
+      now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
+    FROM secpal.live_installation_identity;`);
+  expect(endpoint).toMatch(/^[a-f0-9-]{36}$/);
+
+  // The fixture uses a real TLS handshake and an isolated Unix listener. Only
+  // the peer certificate from that handshake is forwarded over the socket.
+  const proxy = createServer(
+    {
+      ...certificate("identity"),
+      requestCert: true,
+      rejectUnauthorized: false,
+    },
+    (incoming, outgoing) => {
+      const headers = { ...incoming.headers };
+      delete headers["secpal-work-client-cert"];
+      const peer = (incoming.socket as TLSSocket).getPeerCertificate().raw;
+      if (peer) headers["secpal-work-client-cert"] = peer.toString("base64");
+      const upstream = httpRequest(
+        { socketPath, path: incoming.url, method: incoming.method, headers },
+        (response) => {
+          outgoing.writeHead(response.statusCode!, response.headers);
+          response.pipe(outgoing);
+        },
+      );
+      upstream.on("error", () => outgoing.writeHead(502).end());
+      incoming.pipe(upstream);
+    },
+  );
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const address = proxy.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing test proxy address");
+  const { port } = address;
+
+  const browser = await chromium.launch({
+    args: [
+      `--host-resolver-rules=MAP ${host} 127.0.0.1:${port}`,
+      "--no-proxy-server",
+    ],
+  });
+  try {
+    const guardContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await guardContext.newPage();
+    const signInButton = page.getByRole("button", {
+      name: "Sign in with a passkey",
+      exact: true,
+    });
+    const continuation = page.getByRole("link", {
+      name: "Continue to SecPal WORK",
+    });
+    const browserAccount = async () => {
+      const accountTab = await guardContext.newPage();
+      try {
+        const response = await accountTab.goto(
+          `${origin}/api/identity/account`,
+        );
+        return response?.ok()
+          ? ((await response.json()).accountId as string)
+          : null;
+      } finally {
+        await accountTab.close();
+      }
+    };
+    await page.goto(origin);
+    const participantKey = await addVirtualKey(page);
+    await fixtureTenantKey(page, account, participant, "passkey");
+    await signInButton.click();
+    await expect.poll(browserAccount).toBe(account);
+    const callback = `${origin}/work/android/callback`;
+    const newRequest = () => {
+      const verifier = randomBytes(32).toString("base64url");
+      const state = randomBytes(16).toString("base64url");
+      const hint = `oauth-log-probe-${randomUUID()}`;
+      const challenge = sha256(verifier).digest("base64url");
+      const query = new URLSearchParams({
+        client_id: "secpal-android",
+        redirect_uri: callback,
+        response_type: "code",
+        scope: "work.android",
+        state,
+        endpoint,
+        code_challenge_method: "S256",
+        code_challenge: challenge,
+        login_hint: hint,
+      });
+      return {
+        verifier,
+        state,
+        hint,
+        challenge,
+        url: `${origin}/work/oauth/authorize?${query}`,
+      };
+    };
+    const authorizeResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().isNavigationRequest() &&
+          new URL(response.url()).pathname === "/work/oauth/authorize",
+      );
+    const first = newRequest();
+    const signInRedirect = authorizeResponse();
+    await page.goto(first.url);
+    const signInResponse = await signInRedirect;
+    expect(signInResponse.status()).toBe(302);
+    const signIn = new URL(
+      (await signInResponse.headerValue("location"))!,
+      origin,
+    );
+    expect(signIn.pathname).toBe("/work/sign-in");
+    const forwarded = new URLSearchParams(signIn.searchParams.get("request")!);
+    expect(
+      forwarded.get("state") === first.state &&
+        forwarded.get("login_hint") === first.hint &&
+        forwarded.get("code_challenge") === first.challenge,
+    ).toBe(true);
+    await signInButton.click();
+    await expect(continuation).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("0");
+    const otherTransaction = await page.context().newPage();
+    await otherTransaction.goto(newRequest().url);
+    expect(new URL(otherTransaction.url()).pathname).toBe("/work/sign-in");
+    const callbackRedirect = authorizeResponse();
+    await continuation.click();
+
+    const responseCode = async (
+      redirect: Awaited<ReturnType<typeof authorizeResponse>>,
+      state: string,
+    ) => {
+      expect(redirect.status()).toBe(302);
+      const location = new URL(
+        (await redirect.headerValue("location"))!,
+        origin,
+      );
+      expect(`${location.origin}${location.pathname}`).toBe(callback);
+      const landed = new URL(page.url());
+      expect(`${landed.origin}${landed.pathname}`).toBe(callback);
+      const code = landed.searchParams.get("code");
+      expect(
+        Boolean(code) &&
+          location.searchParams.get("code") === code &&
+          location.searchParams.get("state") === state &&
+          landed.searchParams.get("state") === state,
+      ).toBe(true);
+      return code!;
+    };
+    const code = await responseCode(await callbackRedirect, first.state);
+    await otherTransaction.goto(first.url);
+    expect(new URL(otherTransaction.url()).pathname).toBe("/work/sign-in");
+    await otherTransaction.close();
+    expect(await browserAccount()).toBe(account);
+    const openApp = page.getByRole("link", { name: "Return to SecPal WORK" });
+    const intent = await openApp.getAttribute("href");
+    const expected = new URL(page.url());
+    const encoded = intent?.replace(/^intent:/, "https:").split("#Intent;")[0];
+    const actual = new URL(encoded!);
+    expect(actual.origin).toBe(expected.origin);
+    expect(actual.pathname).toBe(expected.pathname);
+    expect(
+      actual.searchParams.get("code") === code &&
+        actual.searchParams.get("state") === first.state,
+    ).toBe(true);
+    expect(
+      intent?.endsWith(
+        "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end",
+      ),
+    ).toBe(true);
+
+    // Desktop Chromium exercises the trusted gesture. Android dispatch is
+    // tested separately and still needs the two physical browsers.
+    await openApp.evaluate((element) => {
+      element.addEventListener(
+        "click",
+        (event) => {
+          event.preventDefault();
+          element.setAttribute("data-test-gesture", String(event.isTrusted));
+        },
+        { once: true },
+      );
+    });
+    await openApp.click();
+    await expect(openApp).toHaveAttribute("data-test-gesture", "true");
+
+    const waiting = newRequest();
+    await page.goto(waiting.url);
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    await signInButton.click();
+    await expect(continuation).toBeVisible();
+    const expiringRedirect = authorizeResponse();
+    await continuation.click();
+    const expiredCode = await responseCode(
+      await expiringRedirect,
+      waiting.state,
+    );
+    const expires = performance.now() + 121_000;
+
+    const send = (
+      path: string,
+      key?: ReturnType<typeof certificate>,
+      form?: URLSearchParams | Record<string, unknown>,
+      token?: string,
+      method = form ? "POST" : "GET",
+    ) =>
+      new Promise<{ status: number; accessToken?: string; body: string }>(
+        (resolve, reject) => {
+          const headers: Record<string, string> = { Host: host };
+          if (form)
+            headers["Content-Type"] =
+              form instanceof URLSearchParams
+                ? "application/x-www-form-urlencoded"
+                : "application/json";
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const request = httpsRequest(
+            {
+              host: "127.0.0.1",
+              servername: host,
+              port,
+              path,
+              method,
+              headers,
+              rejectUnauthorized: false,
+              ...key,
+              agent: false,
+            },
+            (response) => {
+              const status = response.statusCode!;
+              let body = "";
+              response.setEncoding("utf8").on("data", (chunk: string) => {
+                body += chunk;
+              });
+              response.on("end", () =>
+                resolve({
+                  status,
+                  body,
+                  accessToken:
+                    status === 200 && form instanceof URLSearchParams
+                      ? JSON.parse(body).access_token
+                      : undefined,
+                }),
+              );
+            },
+          );
+          request.on("error", reject);
+          request.end(
+            form instanceof URLSearchParams
+              ? form.toString()
+              : form
+                ? JSON.stringify(form)
+                : undefined,
+          );
+        },
+      );
+    const form = (value: string, verifier: string, redirect = callback) =>
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: "secpal-android",
+        redirect_uri: redirect,
+        code: value,
+        code_verifier: verifier,
+      });
+    const exchange = (
+      key?: ReturnType<typeof certificate>,
+      body = form(code, first.verifier),
+    ) => send("/work/oauth/token", key, body);
+
+    expect((await exchange()).status).toBe(400);
+    expect((await exchange(certificate("wrong-endpoint"))).status).toBe(400);
+    expect(
+      (await exchange(endpointCert, form(code, waiting.verifier))).status,
+    ).toBe(400);
+    expect(
+      (
+        await exchange(
+          endpointCert,
+          form(code, first.verifier, "https://invalid.example/callback"),
+        )
+      ).status,
+    ).toBe(400);
+    const redeemed = await exchange(endpointCert);
+    expect(redeemed.status).toBe(200);
+    expect(Boolean(redeemed.accessToken)).toBe(true);
+    expect((await exchange(endpointCert)).status).toBe(400);
+    const nativeStatus = (key?: ReturnType<typeof certificate>) =>
+      send("/api/work/android/status", key, undefined, redeemed.accessToken);
+    expect((await nativeStatus(endpointCert)).status).toBe(200);
+    expect((await nativeStatus()).status).toBe(401);
+    expect((await nativeStatus(certificate("wrong-endpoint"))).status).toBe(
+      401,
+    );
+    expect(sql("SELECT count(*) FROM secpal.work_session")).toBe("1");
+
+    const tenant = randomUUID();
+    const member = randomUUID();
+    const operator = randomUUID();
+    const operatorMember = randomUUID();
+    const alternate = randomUUID();
+    const alternateMember = randomUUID();
+    const otherTenant = randomUUID();
+    const otherMember = randomUUID();
+    const customer = randomUUID();
+    const site = randomUUID();
+    const otherSite = randomUUID();
+    const role = randomUUID();
+    sql(`INSERT INTO secpal.identity_account (id, kind, activated_at)
+      VALUES ('${operator}', 'user', now()), ('${alternate}', 'user', now());
+      INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+      SELECT u.id, i.id, u.label, 'active' FROM secpal.installation i CROSS JOIN
+        (VALUES ('${operator}'::uuid, 'Guard operator'), ('${alternate}'::uuid, 'Alternate recipient')) u(id, label);
+      INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
+      SELECT t.id, i.id, t.label, 'GmbH', 'Test 1', '12345', 'Berlin', 'DE' FROM secpal.installation i CROSS JOIN
+        (VALUES ('${tenant}'::uuid, 'Synthetic Android'), ('${otherTenant}'::uuid, 'Other tenant')) t(id, label);
+      INSERT INTO secpal.tenant_continuity VALUES ('${tenant}'), ('${otherTenant}');
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_membership (installation_id, tenant_id, id, account_id, tenant_epoch)
+      SELECT t.installation_id, t.id, m.id, m.account, t.authority_epoch FROM secpal.tenant t JOIN
+        (VALUES ('${tenant}'::uuid, '${member}'::uuid, '${account}'::uuid),
+          ('${tenant}', '${operatorMember}', '${operator}'), ('${tenant}', '${alternateMember}', '${alternate}'),
+          ('${otherTenant}', '${otherMember}', '${alternate}')) m(tenant, id, account) ON m.tenant = t.id;
+      INSERT INTO secpal.customer (tenant_id, id, reference, legal_name, street, postal_code, city, country)
+      VALUES ('${tenant}', '${customer}', 'C', 'Synthetic client', 'Test 1', '12345', 'Berlin', 'DE');
+      INSERT INTO secpal.customer_site (tenant_id, id, customer_id, reference, name, street, postal_code, city, country)
+      VALUES ('${tenant}', '${site}', '${customer}', 'S', 'Synthetic gate', 'Test 1', '12345', 'Berlin', 'DE'),
+        ('${tenant}', '${otherSite}', '${customer}', 'O', 'Other gate', 'Test 1', '12345', 'Berlin', 'DE');
+      INSERT INTO secpal.tenant_role (tenant_id, id, name, permissions)
+      VALUES ('${tenant}', '${role}', 'Synthetic guard delegation', 549755813887);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+      SELECT t.id, '${operatorMember}', '${role}', t.id, u.authority_epoch, t.authority_epoch, now()
+      FROM secpal.tenant t CROSS JOIN secpal.user_identity u WHERE t.id = '${tenant}' AND u.account_id = '${operator}';
+      INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+      SELECT installation_id, id, '${member}', '${endpoint}', 'approved', '${administrator}' FROM secpal.tenant WHERE id = '${tenant}';`);
+
+    const adminPage = await browser.newPage({ ignoreHTTPSErrors: true });
+    const browserWork = `/api/work/tenants/${operatorMember}`;
+    const browserGuard = `${browserWork}/sites/${site}/guard-log`;
+    const personal = "/api/identity/tenants";
+    // Chromium uses the real qualification origin through the local TLS proxy.
+    // APIRequestContext would resolve the actual remote hostname instead.
+    const browserRequest = (
+      path: string,
+      options?: { data?: unknown; csrf?: boolean },
+    ) =>
+      adminPage.evaluate(
+        async ({ path, options }) => {
+          const headers = new Headers();
+          if (options && options.csrf !== false) {
+            const response = await fetch("/api/identity/csrf");
+            headers.set("X-CSRF-Token", (await response.json()).token);
+          }
+          if (options?.data !== undefined)
+            headers.set("Content-Type", "application/json");
+          const response = await fetch(path, {
+            method: options ? "POST" : "GET",
+            headers,
+            body: JSON.stringify(options?.data),
+          });
+          return { status: response.status, body: await response.text() };
+        },
+        { path, options },
+      );
+    const provision = async (path: string, data?: unknown, status = 204) => {
+      const response = await browserRequest(path, { data });
+      expect(response.status, `${path}: ${response.body}`).toBe(status);
+      return response.body;
+    };
+    await adminPage.goto(origin);
+    expect((await browserRequest(`${browserWork}/effective`)).status).toBe(401);
+    await addVirtualKey(adminPage);
+    await fixtureTenantKey(adminPage, operator, "Guard operator", "passkey");
+    await adminPage
+      .getByRole("button", { name: "Sign in with a passkey" })
+      .click();
+    await expect
+      .poll(async () => (await browserRequest("/api/identity/account")).status)
+      .toBe(200);
+    await provision(`${personal}/select`, { membershipId: operatorMember });
+    const effective = await browserRequest(`${browserWork}/effective`);
+    expect(effective.status, effective.body).toBe(200);
+    expect(
+      (await browserRequest(`/api/work/tenants/${otherMember}/effective`))
+        .status,
+    ).toBe(403);
+
+    const retention = { categoryId: null, days: 30 };
+    const routes = { primary: member, alternate: alternateMember };
+    expect(
+      JSON.parse(await provision(`${browserGuard}/retention`, retention, 403)),
+    ).toEqual({ reason: "hardware" });
+    expect(
+      JSON.parse(await provision(`${browserGuard}/routes`, routes, 403)),
+    ).toEqual({ reason: "hardware" });
+
+    // Seed only synthetic authenticator eligibility. The proof itself is a
+    // fresh, signed WebAuthn assertion accepted by the qualification server.
+    const model = randomUUID();
+    sql(`SELECT secpal.accept_fido_metadata(1, 'fixture', decode(repeat('00', 32), 'hex'),
+      current_date + 1, ARRAY['${model}'::uuid], '[]', 'accepted')`);
+    const firstKey = await fixtureTenantKey(
+      adminPage,
+      operator,
+      "Operator hardware A",
+      "hardware",
+    );
+    const secondKey = await fixtureTenantKey(
+      adminPage,
+      operator,
+      "Operator hardware B",
+      "hardware",
+    );
+    sql(`INSERT INTO secpal.tenant_hardware_set (account_id, id, first_key, second_key)
+      SELECT '${operator}', gen_random_uuid(), a.id, b.id FROM secpal.identity_credential a, secpal.identity_credential b
+      WHERE a.reference = '${firstKey}' AND b.reference = '${secondKey}'`);
+    const proofOptions = `${personal}/hardware/proof/options`;
+    const proofVerify = `${personal}/hardware/proof/verify`;
+    const invalidProof = await fixtureAssertion(
+      adminPage,
+      JSON.parse(await provision(proofOptions, undefined, 200)),
+    );
+    await provision(
+      proofVerify,
+      {
+        ...invalidProof,
+        response: { ...invalidProof.response, signature: "AA" },
+      },
+      403,
+    );
+    await provision(`${browserGuard}/retention`, retention, 403);
+    const assertion = await fixtureAssertion(
+      adminPage,
+      JSON.parse(await provision(proofOptions, undefined, 200)),
+    );
+    await provision(proofVerify, assertion);
+    const offlineApproval = {
+      endpointId: endpoint,
+      fingerprint: endpointKeyHash,
+      actorMembershipId: operatorMember,
+      siteId: site,
+      seconds: 86400,
+    };
+    const offlineAuthority = `${personal}/work-endpoints/offline`;
+    const offlineOptions = JSON.parse(
+      await provision(`${offlineAuthority}/options`, offlineApproval, 200),
+    );
+    expect(sql("SELECT count(*) FROM secpal.work_offline_site_approval")).toBe(
+      "0",
+    );
+    const offlineProof = {
+      request: offlineApproval,
+      assertion: await fixtureAssertion(adminPage, offlineOptions),
+    };
+    await provision(`${offlineAuthority}/verify`, offlineProof);
+    expect(
+      sql(`SELECT tenant_id, site_id, endpoint_id, decided_by, method, seconds
+        FROM secpal.work_offline_site_approval WHERE endpoint_id = '${endpoint}'`),
+    ).toBe(`${tenant}|${site}|${endpoint}|${operatorMember}|fido2-uv|86400`);
+    await provision(`${offlineAuthority}/verify`, offlineProof, 403);
+    expect(
+      (
+        await browserRequest(`${browserGuard}/retention`, {
+          data: retention,
+          csrf: false,
+        })
+      ).status,
+    ).toBe(403);
+
+    const readSites = 2 ** 18;
+    const readGuard = 2 ** 24;
+    const worker =
+      readSites +
+      readGuard +
+      2 ** 25 +
+      2 ** 31 +
+      2 ** 33 +
+      2 ** 35 +
+      2 ** 37 +
+      2 ** 38;
+    const recipient = readSites + readGuard + 2 ** 32;
+    const exporter = 2 ** 36;
+    for (const [name, permissions] of [
+      ["Guard worker", worker],
+      ["Guard recipient", recipient],
+      ["Guard exporter", exporter],
+    ] as const) {
+      await provision(`${browserWork}/roles`, { name, permissions });
+    }
+    const roles = JSON.parse(
+      (await browserRequest(`${browserWork}/roles`)).body,
+    ) as ApiModels.TenantRole[];
+    const roleId = (name: string) =>
+      roles.find((item) => item.name === name)!.id;
+    for (const [membershipId, name] of [
+      [member, "Guard worker"],
+      [member, "Guard recipient"],
+      [member, "Guard exporter"],
+      [alternateMember, "Guard recipient"],
+    ] as const) {
+      await provision(`${browserWork}/assignments`, {
+        membershipId,
+        roleId: roleId(name),
+        siteId: site,
+      });
+    }
+    const directory = JSON.parse(
+      (await browserRequest(`${browserWork}/assignments`)).body,
+    ) as ApiModels.TenantAssignmentDirectory;
+    const revoke = (name: string) => {
+      const grant = directory.assignments.find(
+        (item) => item.membershipId === member && item.roleId === roleId(name),
+      )!;
+      return provision(`${browserWork}/assignments/${grant.id}/revoke`);
+    };
+    const scope = `/api/work/android/tenants/${member}`;
+    const guard = `${scope}/sites/${site}/guard-log`;
+    const work = (
+      path: string,
+      value?: Record<string, unknown>,
+      method?: string,
+    ) => send(path, endpointCert, value, redeemed.accessToken, method);
+    expect(
+      (await send(`${guard}/setup`, undefined, undefined, redeemed.accessToken))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await send(
+          `${guard}/setup`,
+          certificate("wrong-endpoint"),
+          undefined,
+          redeemed.accessToken,
+        )
+      ).status,
+    ).toBe(401);
+    expect((await work(`${scope}/select`, undefined, "POST")).status).toBe(204);
+    expect(
+      (
+        await work(
+          `/api/work/android/tenants/${otherMember}/select`,
+          undefined,
+          "POST",
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await work(`${scope}/sites/${otherSite}/guard-log/setup`)).status,
+    ).toBe(404);
+    expect((await work(`${guard}/books`, { name: null })).status).toBe(204);
+    expect((await work(`${guard}/retention`, retention)).status).toBe(403);
+    expect((await work(`${guard}/routes`, routes)).status).toBe(403);
+    const setup = JSON.parse(
+      (await work(`${guard}/setup`)).body,
+    ) as ApiModels.GuardSetup;
+    const category = setup.templates.find(
+      (item) => item.form.label.en === "Information",
+    )!;
+    const event = {
+      requestId: requestId(),
+      bookId: setup.books[0]?.id,
+      categoryId: category.categoryId,
+      templateVersion: category.version,
+      occurredAt: "2026-12-01T04:05:06.123456Z",
+      content: { title: "Android synthetic operation", answers: {} },
+      confidential: false,
+    };
+    const missingPolicy = await work(`${guard}/entries`, event);
+    expect(missingPolicy.status).toBe(409);
+    expect(JSON.parse(missingPolicy.body)).toEqual({
+      reason: "guard_retention",
+    });
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_evidence WHERE tenant_id = '${tenant}'`,
+      ),
+    ).toBe("0");
+    await adminPage.goto(`${origin}/work/${operatorMember}`);
+    await adminPage.getByRole("tab", { name: "Guard logbook" }).click();
+    await adminPage.getByLabel("Site", { exact: true }).selectOption(site);
+    await adminPage.getByRole("tab", { name: "Record an event" }).click();
+    await adminPage
+      .getByLabel("Event category")
+      .selectOption(category.categoryId);
+    await adminPage.getByRole("button", { name: "Use current time" }).click();
+    const draft = adminPage.getByLabel("Short description");
+    await draft.fill("Browser draft without retention");
+    await adminPage
+      .getByRole("radio", {
+        name: "Colleagues authorized for the site logbook",
+      })
+      .check();
+    await adminPage.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      adminPage.getByRole("alert").filter({
+        hasText: "No effective retention policy is configured for this entry.",
+      }),
+    ).toBeVisible();
+    await expect(draft).toHaveValue("Browser draft without retention");
+    await expect(
+      adminPage.getByText("The server confirmed the save."),
+    ).toHaveCount(0);
+
+    await provision(`${browserWork}/guard-log/retention`, retention);
+    await provision(`${browserGuard}/routes`, routes);
+    expect(
+      JSON.parse((await browserRequest(`${browserGuard}/routes`)).body).routes,
+    ).toEqual([
+      expect.objectContaining({ route: "primary", membershipId: member }),
+      expect.objectContaining({
+        route: "alternate",
+        membershipId: alternateMember,
+      }),
+    ]);
+    expect(JSON.parse((await work(`${guard}/routes`)).body).routes).toEqual([
+      expect.objectContaining({
+        route: "alternate",
+        membershipId: alternateMember,
+      }),
+    ]);
+
+    const originals = await browser.newPage();
+    await originals.setContent("<p>Synthetic Android guard attachment</p>");
+    const pdf = (await originals.pdf()).toString("base64");
+    const photo = await originals.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 24;
+      const context = canvas.getContext("2d", { colorSpace: "srgb" })!;
+      context.fillStyle = "#55aadd";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg").split(",")[1]!;
+    });
+    await originals.close();
+    const accepted = await work(`${guard}/entries-with-attachments`, {
+      record: event,
+      attachments: [
+        { source: "captured", capturedAt: event.occurredAt, bytes: photo },
+        { source: "imported", bytes: pdf },
+      ],
+    });
+    expect(accepted.status, accepted.body).toBe(201);
+    const changedProfile = Buffer.from(photo, "base64");
+    const profile = changedProfile.indexOf("ICC_PROFILE\0");
+    expect(profile).toBeGreaterThan(0);
+    changedProfile[profile + 14] = changedProfile[profile + 14]! ^ 1;
+    const rejected = await work(`${guard}/entries-with-attachments`, {
+      record: { ...event, requestId: requestId() },
+      attachments: [
+        {
+          source: "captured",
+          capturedAt: event.occurredAt,
+          bytes: changedProfile.toString("base64"),
+        },
+      ],
+    });
+    expect(rejected.status, rejected.body).toBe(422);
+    expect(JSON.parse(rejected.body)).toEqual({
+      reason: "guard_attachment_invalid",
+    });
+    const entryId = JSON.parse(accepted.body).entryId;
+    expect(
+      sql(
+        `SELECT (document->>10) || '|' || (document->>11) FROM secpal.guard_evidence WHERE entry_id = '${entryId}'`,
+      ),
+    ).toBe(`${endpoint}|android-work`);
+    const version = JSON.parse(accepted.body).version as string;
+    const history = await work(`${guard}/history`, { entryId });
+    expect(history.status).toBe(200);
+    const [imageOriginal, pdfOriginal] = (
+      JSON.parse(history.body) as ApiModels.GuardHistoryPage
+    ).changes[0]!.attachments!;
+    expect(imageOriginal?.source).toBe("captured");
+    expect(pdfOriginal?.source).toBe("imported");
+    for (const [original, bytes] of [
+      [imageOriginal!, photo],
+      [pdfOriginal!, pdf],
+    ] as const) {
+      const download = await work(`${guard}/attachment`, {
+        entryId,
+        version,
+        attachmentId: original.id,
+      });
+      expect(download.status).toBe(200);
+      expect(JSON.parse(download.body)).toEqual({ type: original.type, bytes });
+    }
+
+    const held = await work(`${guard}/change`, {
+      entryId,
+      change: {
+        requestId: requestId(),
+        expectedVersion: version,
+        kind: "held",
+        reason: "Synthetic evidence preservation",
+      },
+    });
+    expect(held.status).toBe(200);
+    expect(
+      (
+        await work(`${guard}/change`, {
+          entryId,
+          change: {
+            requestId: requestId(),
+            expectedVersion: JSON.parse(held.body).version,
+            kind: "released",
+            reason: "Synthetic release",
+          },
+        })
+      ).status,
+    ).toBe(403);
+    await provision(
+      `${browserGuard}/change`,
+      {
+        entryId,
+        change: {
+          requestId: requestId(),
+          expectedVersion: JSON.parse(held.body).version,
+          kind: "released",
+          reason: "Hardware-authorized release",
+        },
+      },
+      200,
+    );
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(204);
+    expect((await work(`${guard}/proof`, { entryId, version })).status).toBe(
+      200,
+    );
+    const confidential = JSON.parse(
+      await provision(
+        `${browserGuard}/entries`,
+        {
+          ...event,
+          requestId: requestId(),
+          confidential: true,
+          route: "primary",
+          expectedRecipient: member,
+        },
+        201,
+      ),
+    );
+    const proofTarget = {
+      entryId: confidential.entryId,
+      version: confidential.version,
+    };
+    expect((await work(`${guard}/proof-access`, proofTarget)).status).toBe(204);
+    await revoke("Guard recipient");
+    expect((await work(`${guard}/proof-access`, proofTarget)).status).toBe(404);
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(204);
+    await revoke("Guard exporter");
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(404);
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(200);
+    await revoke("Guard worker");
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(404);
+    sql(
+      `UPDATE secpal.work_endpoint_approval SET state = 'revoked' WHERE membership_id = '${member}'`,
+    );
+    expect((await work(`${guard}/history`, { entryId })).status).toBe(403);
+    expect((await work(`${guard}/proof`, { entryId, version })).status).toBe(
+      403,
+    );
+    expect(
+      (await work(`${guard}/proof-access`, { entryId, version })).status,
+    ).toBe(403);
+    expect((await work(`${guard}/entries`, event)).status).toBe(403);
+
+    expect(
+      (
+        await send(
+          "/api/work/android/logout",
+          endpointCert,
+          {},
+          redeemed.accessToken,
+        )
+      ).status,
+    ).toBe(204);
+    expect((await nativeStatus(endpointCert)).status).toBe(401);
+    expect(await browserAccount()).toBe(account);
+
+    await participantKey.connection.send(
+      "WebAuthn.removeVirtualAuthenticator",
+      {
+        authenticatorId: participantKey.authenticatorId,
+      },
+    );
+    await addVirtualKey(page);
+    await fixtureTenantKey(page, operator, "Incoming guard", "passkey");
+    sql(`INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+      SELECT installation_id, id, '${operatorMember}', '${endpoint}', 'approved', '${administrator}'
+      FROM secpal.tenant WHERE id = '${tenant}';`);
+
+    const handover = newRequest();
+    await page.goto(handover.url);
+    expect(new URL(page.url()).pathname).toBe("/work/sign-in");
+    await signInButton.click();
+    await expect(continuation).toBeVisible();
+    const handoverRedirect = authorizeResponse();
+    await continuation.click();
+    const handoverCode = await responseCode(
+      await handoverRedirect,
+      handover.state,
+    );
+    const incoming = await exchange(
+      endpointCert,
+      form(handoverCode, handover.verifier),
+    );
+    expect(incoming.status).toBe(200);
+    const incomingStatus = await send(
+      "/api/work/android/status",
+      endpointCert,
+      undefined,
+      incoming.accessToken,
+    );
+    expect(incomingStatus.status).toBe(200);
+    expect(JSON.parse(incomingStatus.body).tenants).toEqual([
+      expect.objectContaining({
+        membershipId: operatorMember,
+        approval: "approved",
+      }),
+    ]);
+    expect(
+      sql(`SELECT count(*) FROM secpal.work_session w
+      JOIN secpal.live_user_session s ON s.hash = w.session_hash
+      WHERE s.account_id = '${operator}' AND w.endpoint_id = '${endpoint}'
+        AND NOT EXISTS (SELECT 1 FROM secpal.tenant_selection t WHERE t.session_hash = w.session_hash)`),
+    ).toBe("1");
+    expect(
+      (
+        await send(
+          "/api/work/android/status",
+          certificate("wrong-endpoint"),
+          undefined,
+          incoming.accessToken,
+        )
+      ).status,
+    ).toBe(401);
+    expect(await browserAccount()).toBe(account);
+
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.max(0, expires - performance.now())),
+    );
+    expect(
+      (await exchange(endpointCert, form(expiredCode, waiting.verifier)))
+        .status,
+    ).toBe(400);
+    expect(sql("SELECT count(*) FROM secpal.work_oauth_code_use")).toBe("2");
+    // Wait for the console logger to drain the earlier token request entries.
+    const applicationLog = () =>
+      readFileSync(join(scratch, "server.log"), "utf8");
+    expect((await send("/health/ready")).status).toBe(204);
+    await expect
+      .poll(() =>
+        applicationLog().includes(
+          "Executed endpoint 'HTTP: GET /health/ready'",
+        ),
+      )
+      .toBe(true);
+    const log = applicationLog();
+    expect(
+      [
+        first.state,
+        first.hint,
+        first.challenge,
+        waiting.state,
+        waiting.hint,
+        waiting.challenge,
+        handover.state,
+        handover.hint,
+        handover.challenge,
+        code,
+        expiredCode,
+        handoverCode,
+        first.verifier,
+        waiting.verifier,
+        handover.verifier,
+        redeemed.accessToken!,
+        incoming.accessToken!,
+      ].some((value) => log.includes(value)),
+      "OAuth redirect parameters, codes, PKCE verifiers and tokens must stay out of application logs",
+    ).toBe(false);
+  } finally {
+    await browser.close();
+    proxy.close();
+  }
+});
+
+test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(155_000);
+  const fixtureDirectory = process.env.SECPAL_TEST_FIXTURE!;
+  const company = "Elbe Security GmbH";
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const alternate = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const primary = await signedInOperationsFixture(browser, "tenant-Dual-key");
+  const staff = await signedInOperationsFixture(
+    browser,
+    "tenant-Tenant A only-key",
+    true,
+  );
+  const aWork = await selectOperationsTenant(a.page, company);
+  const primaryWork = await selectOperationsTenant(primary.page, company);
+  const alternateWork = await selectOperationsTenant(alternate.page, company);
+  const staffWork = await selectOperationsTenant(staff.page, company);
+  const aMember = aWork.split("/").at(-1)!;
+  const primaryMember = primaryWork.split("/").at(-1)!;
+  const alternateMember = alternateWork.split("/").at(-1)!;
+  const staffMember = staffWork.split("/").at(-1)!;
+  const sites = (await readOperations(a.page, `${aWork}/sites`)).sites as {
+    id: string;
+    name: string;
+  }[];
+  const site = sites.find((item) => item.name === "Same-day access review")!.id;
+  const other = sites.find(
+    (item) => item.name !== "Same-day access review",
+  )!.id;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id = '${aMember}'`,
+  );
+  const root = (work: string, selected = site) =>
+    `${work}/sites/${selected}/guard-log`;
+  const post = <T>(
+    page: Page,
+    work: string,
+    path: string,
+    body: unknown,
+    status = 200,
+  ) =>
+    tenantPost(page.request, `${root(work)}/${path}`, body, status).then(
+      async (response) =>
+        status === 200 || status === 201
+          ? ((await response.json()) as T)
+          : (undefined as T),
+    );
+
+  const picture = await staff.page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 20;
+    canvas.height = 20;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#55aadd";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg").split(",")[1]!;
+  });
+  const pdfPage = await staff.context.newPage();
+  await pdfPage.setContent("<p>Synthetic guard attachment</p>");
+  const pdfPath = join(fixtureDirectory, "guard-import.pdf");
+  const pdf = (await pdfPage.pdf({ path: pdfPath })).toString("base64");
+  await pdfPage.close();
+  const pdfCheck = run("/opt/secpal/qpdf/bin/qpdf", [
+    "--suppress-recovery",
+    "--check",
+    pdfPath,
+  ]);
+  expect(pdfCheck.status, pdfCheck.stderr).toBe(0);
+
+  // The byte fixture exercises transport and authorization. The independent
+  // OTS test exercises real proof serialization and the Bitcoin trust policy.
+  const anchorProof = Buffer.alloc(96, 42).toString("base64");
+  function publishProofFixture(entryId: string) {
+    const data = JSON.parse(
+      sql(`SELECT jsonb_build_array(
+      secpal.guard_custody_authority(tenant_id),
+      jsonb_build_array(jsonb_build_array(site_id, entry_id, id, encode(checkpoint, 'hex'),
+        repeat('ab', 32), '${anchorProof}')))
+      FROM secpal.guard_evidence WHERE tenant_id = '${tenant}' AND entry_id = '${entryId}'
+      ORDER BY position DESC LIMIT 1`),
+    ) as unknown[];
+    expect(
+      sql(`SET ROLE secpal_guard_ots_publisher;
+      SELECT secpal.guard_publish_ots('${tenant}', '${JSON.stringify(data[0])}', '${JSON.stringify(data[1])}');`)
+        .split("\n")
+        .at(-1),
+    ).toBe("t");
+  }
+
+  expect((await a.page.request.get(`${root(aWork)}/setup`)).status()).toBe(404);
+  sql(`SET ROLE secpal_migration;
+    INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES ('${tenant}', 'Synthetic logbook administrator', 1099511627775)
+      RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    SELECT t.id, m.id, role.id, t.id, u.authority_epoch, t.authority_epoch, statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id = m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id = m.account_id CROSS JOIN role WHERE m.id = '${aMember}'`);
+  const critical = (path: string, value: unknown) =>
+    tenantPost(a.page.request, path, value, 403);
+  const routesInput = { primary: primaryMember, alternate: alternateMember };
+  await critical(`${root(aWork)}/routes`, routesInput);
+  const claimedProof = await a.page.request.post(`${root(aWork)}/routes`, {
+    headers: {
+      Origin: origin,
+      "X-CSRF-Token": await csrf(a.page.request),
+      "X-Hardware-Verified": "true",
+      "X-Work-Endpoint": "qualified",
+    },
+    data: routesInput,
+  });
+  expect(claimedProof.status()).toBe(403);
+  expect(await claimedProof.json()).toEqual({ reason: "hardware" });
+  await critical(`${aWork}/guard-log/retention`, {
+    categoryId: null,
+    days: 30,
+  });
+  const aSession =
+    sql(`SELECT encode(s.hash, 'hex') FROM secpal.identity_session s
+    JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${aMember}' ORDER BY s.expires_at DESC LIMIT 1`);
+  expect(
+    (await a.page.request.get(`${root(aWork)}/offline-review`)).status(),
+  ).toBe(404);
+  await proveOperationsHardware(a.page);
+  const siteRead = 262144;
+  const ordinary =
+    siteRead +
+    2 ** 24 +
+    2 ** 25 +
+    2 ** 26 +
+    2 ** 29 +
+    2 ** 30 +
+    2 ** 31 +
+    2 ** 35;
+  const recipient = siteRead + 2 ** 24 + 2 ** 32 + 2 ** 35 + 2 ** 36;
+  for (const [name, permissions] of [
+    ["Guard worker", ordinary],
+    ["Confidential guard recipient", recipient],
+  ]) {
+    await tenantPost(a.page.request, `${aWork}/roles`, { name, permissions });
+  }
+  const roles = (await readOperations(a.page, `${aWork}/roles`)) as {
+    id: string;
+    name: string;
+  }[];
+  const workerRole = roles.find((item) => item.name === "Guard worker")!.id;
+  const receiverRole = roles.find(
+    (item) => item.name === "Confidential guard recipient",
+  )!.id;
+  for (const [membershipId, roleId] of [
+    [staffMember, workerRole],
+    [primaryMember, receiverRole],
+    [alternateMember, receiverRole],
+    [alternateMember, workerRole],
+  ]) {
+    await tenantPost(a.page.request, `${aWork}/assignments`, {
+      membershipId,
+      roleId,
+      siteId: site,
+    });
+  }
+  expect(
+    (await staff.page.request.get(`${root(staffWork, other)}/setup`)).status(),
+  ).toBe(404);
+  await post(a.page, aWork, "books", { name: null }, 204);
+  await post(a.page, aWork, "books", { name: "Gate control" }, 204);
+  await post(
+    a.page,
+    aWork,
+    "routes",
+    { primary: primaryMember, alternate: alternateMember },
+    204,
+  );
+  await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
+    categoryId: null,
+    days: 30,
+  });
+  const setup = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/setup`,
+  )) as ApiModels.GuardSetup;
+  const first = setup.books.find((item) => item.general)!.id;
+  const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  const technical = setup.templates.find(
+    (item) => item.form.label.en === "Technical fault",
+  )!;
+  const infoCategory = setup.templates.find(
+    (item) => item.form.label.en === "Information",
+  )!;
+  const labels = (original: string, de?: string) => ({ original, de });
+  const additional = {
+    key: "fault_kind",
+    kind: "single",
+    required: false,
+    label: labels("Fault type", "Störungsart"),
+    choices: [{ key: "sensor", label: labels("Sensor") }],
+  };
+
+  const record = (
+    category = technical,
+    bookId = first,
+  ): ApiModels.GuardRecord => ({
+    requestId: requestId(),
+    bookId,
+    categoryId: category.categoryId,
+    templateVersion: category.version,
+    occurredAt: "2026-10-25T02:25:00+02:00",
+    capturedAt: "2026-12-01T04:05:06.123456Z",
+    content: {
+      title: "Gate stuck",
+      notes: null,
+      answers:
+        category.categoryId === technical.categoryId
+          ? { affected: "Gate 2" }
+          : {},
+    },
+    confidential: false,
+    route: null,
+    expectedRecipient: null,
+    openMatter: false,
+    matterId: null,
+  });
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...record(), content: { title: "Missing field", answers: {} } },
+    400,
+  );
+  const input = { ...record(), openMatter: true };
+  const races = await Promise.all([
+    tenantPost(
+      staff.page.request,
+      `${root(staffWork)}/entries`,
+      input,
+      [200, 201],
+    ),
+    tenantPost(
+      staff.page.request,
+      `${root(staffWork)}/entries`,
+      input,
+      [200, 201],
+    ),
+  ]);
+  const receipts = await Promise.all(races.map((item) => item.json()));
+  expect(receipts[0]).toEqual(receipts[1]);
+  const receipt = receipts[0] as ApiModels.GuardReceipt;
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-initial.json"),
+    sql(`SELECT secpal.guard_custody_snapshot('${tenant}')`),
+  );
+  const firstProof = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-first-proof.json"),
+    JSON.stringify(firstProof),
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...input, occurredAt: "2026-10-25T02:25:00+01:00" },
+    409,
+  );
+
+  await post(
+    a.page,
+    aWork,
+    "templates",
+    {
+      categoryId: technical.categoryId,
+      previousVersion: technical.version,
+      enabled: true,
+      confidentialDefault: false,
+      form: {
+        ...technical.form,
+        fields: [...technical.form.fields, additional],
+      },
+    },
+    201,
+  );
+  await post(staff.page, staffWork, "entries", record(), 409);
+  await post(
+    a.page,
+    aWork,
+    "templates",
+    {
+      categoryId: null,
+      previousVersion: null,
+      enabled: true,
+      confidentialDefault: false,
+      form: { label: labels("Gate briefing"), fields: [] },
+    },
+    201,
+  );
+  const current = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/setup`,
+  )) as ApiModels.GuardSetup;
+  expect(
+    current.templates.some(
+      (item) =>
+        item.siteId === site && item.form.label.original === "Gate briefing",
+    ),
+  ).toBe(true);
+  const revised = current.templates.find(
+    (item) => item.categoryId === technical.categoryId,
+  )!;
+  expect(revised.version).not.toBe(technical.version);
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    {
+      ...record(revised),
+      content: {
+        title: "Invalid selection",
+        answers: { affected: "Gate 2", fault_kind: "invalid" },
+      },
+    },
+    400,
+  );
+
+  const update = (
+    kind: string,
+    expectedVersion: string,
+    extra?: Partial<ApiModels.GuardChange>,
+  ): ApiModels.GuardChangeTarget => ({
+    entryId: receipt.entryId,
+    change: {
+      requestId: requestId(),
+      expectedVersion,
+      kind,
+      reason: "Synthetic evidence",
+      occurredAt: null,
+      content: null,
+      ...extra,
+    },
+  });
+  const correction = update("corrected", receipt.version, {
+    content: {
+      title: "Gate jammed",
+      notes: null,
+      answers: { affected: "Gate 2" },
+    },
+  });
+  await post(primary.page, primaryWork, "change", correction, 404);
+  const corrected = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    correction,
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    update("supplemented", receipt.version, { content: input.content }),
+    409,
+  );
+  const protectedSupplement = {
+    ...update("supplemented", corrected.version, {
+      content: {
+        title: "Gate jammed",
+        notes: "Follow-up detail",
+        answers: { persists: "unknown" },
+      },
+    }),
+    attachments: [{ source: "imported", bytes: picture }],
+  };
+  const supplemented = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "supplement-with-attachments",
+    protectedSupplement,
+  );
+  expect(
+    await post(
+      staff.page,
+      staffWork,
+      "supplement-with-attachments",
+      protectedSupplement,
+    ),
+  ).toEqual(supplemented);
+  const followup = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "entries",
+    {
+      ...record(infoCategory, second),
+      occurredAt: "2026-10-25T02:25:00+01:00",
+      matterId: receipt.entryId,
+      content: {
+        title: "Alternate entrance checked",
+        notes: "Use gate 1",
+        answers: {},
+      },
+    },
+    201,
+  );
+  const closed = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    update("closed", supplemented.version),
+  );
+  expect(
+    (
+      await post<ApiModels.GuardPage>(staff.page, staffWork, "query", {
+        openMatters: true,
+      })
+    ).entries,
+  ).toEqual([]);
+  const reopened = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    update("reopened", closed.version),
+  );
+  expect(
+    (
+      await post<ApiModels.GuardPage>(staff.page, staffWork, "query", {
+        matterId: receipt.entryId,
+      })
+    ).entries.map((item) => item.id),
+  ).toEqual([followup.entryId, receipt.entryId]);
+  await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    {
+      entryId: followup.entryId,
+      change: { ...update("flagged", followup.version).change },
+    },
+    404,
+  );
+  const flagged = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    "change",
+    update("flagged", reopened.version),
+  );
+  const held = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    "change",
+    update("held", flagged.version),
+  );
+
+  const routeDirectory = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/routes`,
+  )) as ApiModels.GuardRouteDirectory;
+  expect(routeDirectory.routes.map((item) => item.membershipId)).toEqual([
+    primaryMember,
+    alternateMember,
+  ]);
+  const confidential = {
+    ...record(infoCategory),
+    openMatter: true,
+    confidential: true,
+    route: "alternate",
+    expectedRecipient: alternateMember,
+    content: { title: "Synthetic protected report", notes: null, answers: {} },
+  };
+  await post(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...confidential, expectedRecipient: primaryMember },
+    409,
+  );
+  const secret = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    { record: confidential, attachments: [{ source: "imported", bytes: pdf }] },
+    201,
+  );
+  publishProofFixture(secret.entryId);
+  await post(
+    primary.page,
+    primaryWork,
+    "history",
+    { entryId: secret.entryId },
+    404,
+  );
+  await post(a.page, aWork, "history", { entryId: secret.entryId }, 404);
+  await post(
+    primary.page,
+    primaryWork,
+    "proof",
+    { entryId: secret.entryId },
+    404,
+  );
+  const primaryInbox = await post<ApiModels.GuardPage>(
+    primary.page,
+    primaryWork,
+    "query",
+    { confidential: true },
+  );
+  expect(primaryInbox).toEqual({ entries: [], next: null });
+  const privateHistory = await post<ApiModels.GuardHistoryPage>(
+    alternate.page,
+    alternateWork,
+    "history",
+    { entryId: secret.entryId },
+  );
+  expect(privateHistory.changes[0]?.content?.title).toBe(
+    "Synthetic protected report",
+  );
+  const privateTarget = {
+    ...secret,
+    attachmentId: privateHistory.changes[0]!.attachments![0]!.id,
+  };
+  expect(
+    await post(alternate.page, alternateWork, "attachment", privateTarget),
+  ).toEqual({ type: "application/pdf", bytes: pdf });
+  for (const [page, work] of [
+    [a.page, aWork],
+    [primary.page, primaryWork],
+    [staff.page, staffWork],
+  ] as const) {
+    await post(page, work, "attachment", privateTarget, 404);
+    await post(page, work, "attachment-access", privateTarget, 404);
+  }
+  writeFileSync(
+    join(fixtureDirectory, "guard-purged-original"),
+    privateTarget.attachmentId,
+  );
+  const general = await post<ApiModels.GuardPage>(
+    alternate.page,
+    alternateWork,
+    "query",
+    {},
+  );
+  expect(general.entries.map((item) => item.id)).toEqual([
+    followup.entryId,
+    receipt.entryId,
+  ]);
+  expect(
+    (
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", {
+        search: "protected",
+      })
+    ).entries,
+  ).toEqual([]);
+  expect(
+    (
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", {
+        bookId: second,
+      })
+    ).entries.map((item) => item.id),
+  ).toEqual([followup.entryId]);
+
+  const historical = await post<ApiModels.GuardHistoryPage>(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: receipt.entryId },
+  );
+  expect(historical.changes[0]?.content?.answers).toEqual({
+    affected: "Gate 2",
+  });
+  expect(historical.changes[1]?.content?.answers).toEqual({
+    affected: "Gate 2",
+  });
+  expect(historical.changes[2]?.content?.answers).toEqual({
+    affected: "Gate 2",
+    persists: "unknown",
+  });
+  const original = historical.changes[2]!.attachments![0]!;
+  const target = { ...supplemented, attachmentId: original.id };
+  expect(await post(staff.page, staffWork, "attachment", target)).toEqual({
+    type: "image/jpeg",
+    bytes: picture,
+  });
+  await post(
+    staff.page,
+    staffWork,
+    "attachment",
+    { ...target, version: receipt.version },
+    404,
+  );
+  await tenantPost(
+    staff.page.request,
+    `${root(staffWork, other)}/attachment`,
+    target,
+    404,
+  );
+  const objectPath = join(
+    process.env.SECPAL_GUARD_ATTACHMENT_DIRECTORY!,
+    tenant.replaceAll("-", ""),
+    `${original.id.replaceAll("-", "")}.bin`,
+  );
+  const stored = readFileSync(objectPath);
+  expect(stored.includes(Buffer.from(picture, "base64"))).toBe(false);
+  try {
+    const changed = Buffer.from(stored);
+    changed[changed.length - 1] = changed[changed.length - 1]! ^ 1;
+    writeFileSync(objectPath, changed);
+    await post(staff.page, staffWork, "attachment", target, 503);
+    writeFileSync(objectPath, stored.subarray(0, 12));
+    await post(staff.page, staffWork, "attachment", target, 503);
+  } finally {
+    writeFileSync(objectPath, stored);
+  }
+  expect(historical.changes.map((item) => item.kind)).toEqual([
+    "recorded",
+    "corrected",
+    "supplemented",
+    "closed",
+    "reopened",
+    "flagged",
+    "held",
+  ]);
+  const proof = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  expect(proof.checkpoint.position).toBe("7");
+  expect(proof.externalAnchor).toBeUndefined();
+  const attachmentProof = await post<ApiModels.GuardProof>(
+    a.page,
+    aWork,
+    "proof",
+    supplemented,
+  );
+  expect(attachmentProof.format).toBe("secpal-guard-evidence-v2");
+  expect(attachmentProof.checkpoint.digest).toBe(proof.checkpoint.digest);
+  expect(JSON.stringify(attachmentProof.document)).toContain(
+    createHash("sha256").update(Buffer.from(picture, "base64")).digest("hex"),
+  );
+  writeFileSync(
+    join(fixtureDirectory, "guard-attachment-proof.json"),
+    JSON.stringify(attachmentProof),
+  );
+  writeFileSync(
+    join(fixtureDirectory, "guard-original.jpg"),
+    Buffer.from(picture, "base64"),
+  );
+  writeFileSync(join(fixtureDirectory, "guard-original-id"), original.id);
+  publishProofFixture(receipt.entryId);
+  const anchored = await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
+    entryId: receipt.entryId,
+    version: receipt.version,
+  });
+  expect(anchored).toEqual({
+    ...proof,
+    externalAnchor: {
+      format: "secpal-guard-opentimestamps-v1",
+      nonce: "ab".repeat(32),
+      proof: anchorProof,
+    },
+  });
+  const confidentialProof = await post<ApiModels.GuardProof>(
+    alternate.page,
+    alternateWork,
+    "proof",
+    { entryId: secret.entryId },
+  );
+  expect(confidentialProof.externalAnchor?.proof).toBe(anchorProof);
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-proof.json"),
+    JSON.stringify(proof),
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-proof-head"),
+    proof.checkpoint.digest + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-tenant"),
+    tenant + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-held"),
+    receipt.entryId + "\n",
+  );
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge"),
+    secret.entryId + "\n",
+  );
+  await post<ApiModels.GuardReceipt>(a.page, aWork, "change", {
+    entryId: followup.entryId,
+    change: update("cancelled", followup.version).change,
+  });
+  expect(
+    (
+      await post<ApiModels.GuardPage>(a.page, aWork, "query", { changed: true })
+    ).entries.map((item) => item.change),
+  ).toEqual(["cancelled", "held"]);
+
+  await staff.page.goto(`/work/${staffMember}`);
+  await staff.page.getByRole("tab", { name: "Wachbuch", exact: true }).click();
+  await staff.page.getByLabel("Objekt", { exact: true }).selectOption(site);
+  await staff.page.getByRole("tab", { name: "Ereignis erfassen" }).click();
+  await staff.page
+    .getByLabel("Ereigniskategorie")
+    .selectOption(technical.categoryId);
+  await staff.page
+    .getByRole("button", { name: "Aktuelle Zeit übernehmen" })
+    .click();
+  await staff.page.getByLabel("Kurzbeschreibung").fill("Mobile Teststörung");
+  await staff.page
+    .getByLabel("Betroffene Anlage oder Bereich")
+    .fill("Anlage 7");
+  await staff.page.getByLabel("Besteht die Störung fort?").selectOption("no");
+  await staff.page
+    .getByText("Für das Objektwachbuch berechtigte Kollegen", { exact: true })
+    .click();
+  await staff.context.setOffline(true);
+  await expect(staff.page.getByLabel("Kurzbeschreibung")).toHaveCount(0);
+  await expect(staff.page.getByText(/Zugang erneut geprüft/)).toBeVisible();
+  await staff.context.setOffline(false);
+  await expect(staff.page.getByLabel("Kurzbeschreibung")).toHaveValue(
+    "Mobile Teststörung",
+  );
+
+  await staff.page.locator('input[type="file"]').setInputFiles({
+    name: "synthetic-camera-detail.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from(picture, "base64"),
+  });
+  const entryRoute = `**${root(staffWork)}/entries-with-attachments`;
+  await staff.page.route(entryRoute, (route) => route.abort());
+  await staff.page
+    .getByRole("button", { name: "Speichern", exact: true })
+    .click();
+  await expect(
+    staff.page.getByText(/Speicherung ist unbestätigt/),
+  ).toBeVisible();
+  await expect(
+    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
+  ).toHaveCount(0);
+  await staff.page.unroute(entryRoute);
+  await staff.page
+    .getByRole("button", { name: "Denselben Vorgang erneut senden" })
+    .click();
+  await expect(
+    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
+  ).toBeVisible();
+  await staff.page.getByRole("tab", { name: "Chronologie" }).click();
+  await expect(
+    staff.page.getByRole("heading", { name: "Mobile Teststörung" }),
+  ).toBeVisible();
+  await expect(
+    staff.page.getByText(/Besteht die Störung fort\?.*Nein/),
+  ).toBeVisible();
+
+  await post(a.page, aWork, "retention", { categoryId: null, days: 20 }, 204);
+  await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
+    categoryId: technical.categoryId,
+    days: 40,
+  });
+  await post(staff.page, staffWork, "entries", record(revised), 409);
+  await post(
+    a.page,
+    aWork,
+    "retention",
+    { categoryId: technical.categoryId, days: 25 },
+    204,
+  );
+  sql(`UPDATE secpal.tenant_hardware_proof SET expires_at = now() - interval '1 minute'
+    WHERE session_hash = decode('${aSession}', 'hex')`);
+  await critical(`${root(aWork)}/change`, update("released", held.version));
+  await critical(`${root(aWork)}/retention`, { categoryId: null, days: 21 });
+  await proveOperationsHardware(a.page);
+  const setId = sql(
+    `SELECT set_id FROM secpal.tenant_hardware_proof WHERE session_hash = decode('${aSession}', 'hex')`,
+  );
+  sql(
+    `UPDATE secpal.tenant_hardware_set SET id = gen_random_uuid() WHERE id = '${setId}'`,
+  );
+  await critical(`${root(aWork)}/routes`, routesInput);
+  await critical(`${root(aWork)}/change`, update("released", held.version));
+  await proveOperationsHardware(a.page);
+  const released = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    "change",
+    update("released", held.version),
+  );
+  await post(a.page, aWork, "change", update("held", released.version));
+  const mobile = (
+    await post<ApiModels.GuardPage>(a.page, aWork, "query", {
+      search: "Mobile Teststörung",
+    })
+  ).entries[0]!;
+  await post(a.page, aWork, "change", {
+    entryId: mobile.id,
+    change: update("held", mobile.version).change,
+  });
+  const briefing = current.templates.find(
+    (item) => item.form.label.original === "Gate briefing",
+  )!;
+  await post(
+    a.page,
+    aWork,
+    "retention",
+    { categoryId: briefing.categoryId, days: 1000 },
+    204,
+  );
+  await Promise.all(
+    Array.from({ length: 25 }, (_, index) =>
+      post<ApiModels.GuardReceipt>(
+        staff.page,
+        staffWork,
+        "entries",
+        {
+          ...record(briefing),
+          content: {
+            title: `Cursor fixture ${index}`,
+            notes: null,
+            answers: {},
+          },
+        },
+        201,
+      ),
+    ),
+  );
+  const pageOne = await post<ApiModels.GuardPage>(
+    staff.page,
+    staffWork,
+    "query",
+    {},
+  );
+  expect(pageOne.entries).toHaveLength(25);
+  expect(pageOne.next).toBeTruthy();
+  const pageTwo = await post<ApiModels.GuardPage>(
+    staff.page,
+    staffWork,
+    "query",
+    { cursor: pageOne.next },
+  );
+  const allVisible = [...pageOne.entries, ...pageTwo.entries].map(
+    (item) => item.id,
+  );
+  expect(new Set(allVisible).size).toBe(28);
+  expect(allVisible).not.toContain(secret.entryId);
+  expect(pageTwo.next).toBeNull();
+
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${staffMember}' ORDER BY s.expires_at DESC LIMIT 1`).split(
+      "|",
+    );
+  const checked = sql(`BEGIN; SET LOCAL ROLE secpal_runtime;
+    SET LOCAL secpal.session TO '${session}';
+    SET LOCAL secpal.process TO '${processId}';
+    SET LOCAL secpal.origin TO '${origin}';
+    SET LOCAL secpal.tenant TO '${tenant}';
+    SELECT count(*) FROM secpal.guard_entry;
+    SELECT count(*) FROM secpal.guard_attachment;
+    SET LOCAL secpal.tenant TO '${randomUUID()}';
+    SELECT count(*) FROM secpal.guard_entry;
+    SELECT count(*) FROM secpal.guard_attachment;
+    ROLLBACK;`);
+  expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
+    "28",
+    "2",
+    "0",
+    "0",
+  ]);
+
+  await post(
+    a.page,
+    aWork,
+    "templates",
+    {
+      categoryId: null,
+      previousVersion: null,
+      enabled: true,
+      confidentialDefault: false,
+      form: {
+        label: { original: "Evidence required" },
+        fields: [],
+        attachmentsRequired: true,
+      },
+    },
+    201,
+  );
+  const updated = (await readOperations(
+    staff.page,
+    `${root(staffWork)}/setup`,
+  )) as ApiModels.GuardSetup;
+  const mandatory = updated.templates.find(
+    (item) => item.form.label.original === "Evidence required",
+  )!;
+  const attempted = {
+    ...record(mandatory),
+    content: {
+      title: "Incomplete attachment submission",
+      notes: null,
+      answers: {},
+    },
+  };
+  await post(staff.page, staffWork, "entries", attempted, 422);
+  for (const attachment of [
+    {
+      source: "imported",
+      bytes: Buffer.from("%PDF-1.4 Synthetic invalid PDF").toString("base64"),
+    },
+    {
+      source: "imported",
+      bytes: Buffer.from("unsupported text").toString("base64"),
+    },
+    {
+      source: "imported",
+      bytes: Buffer.alloc(4 * 1024 ** 2 + 1).toString("base64"),
+    },
+    { source: "captured", bytes: picture },
+  ]) {
+    await post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      { record: attempted, attachments: [attachment] },
+      422,
+    );
+  }
+  const duplicate = { source: "imported", bytes: picture };
+  await post(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    { record: attempted, attachments: [duplicate, duplicate] },
+    422,
+  );
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_request WHERE request_id = '${attempted.requestId}'`,
+    ),
+  ).toBe("0");
+
+  const secondSecret = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "entries",
+    { ...confidential, openMatter: false, requestId: requestId() },
+    201,
+  );
+  publishProofFixture(secondSecret.entryId);
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "guard-purge-second"),
+    secondSecret.entryId + "\n",
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "matter-access",
+    { entryId: secret.entryId, confidential: true },
+    204,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof-access",
+    { entryId: secret.entryId, version: secret.version },
+    204,
+  );
+  await alternate.page.goto(`/work/${alternateMember}`);
+  await alternate.page
+    .getByRole("tab", { name: "Guard logbook", exact: true })
+    .click();
+  await alternate.page.getByLabel("Site", { exact: true }).selectOption(site);
+  await alternate.page
+    .getByRole("tab", { name: "Confidential reports addressed to you" })
+    .click();
+  await expect(
+    alternate.page
+      .getByRole("heading", { name: "Synthetic protected report" })
+      .first(),
+  ).toBeVisible();
+  await alternate.page
+    .getByRole("button", { name: "Add a follow-up event", exact: true })
+    .click();
+  await expect(
+    alternate.page.getByRole("heading", { name: "Synthetic protected report" }),
+  ).toHaveCount(0);
+  await expect(alternate.page.getByLabel("Short description")).toBeVisible();
+  await alternate.context.setOffline(true);
+  await expect(alternate.page.getByLabel("Short description")).toHaveCount(0);
+
+  const assignments = (await readOperations(a.page, `${aWork}/assignments`))
+    .assignments as { id: string; membershipId: string; roleId: string }[];
+  const receiver = assignments.find(
+    (item) =>
+      item.membershipId === alternateMember && item.roleId === receiverRole,
+  )!;
+  await tenantPost(
+    a.page.request,
+    `${aWork}/assignments/${receiver.id}/revoke`,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "history",
+    { entryId: secret.entryId },
+    404,
+  );
+  await alternate.context.setOffline(false);
+  await post(alternate.page, alternateWork, "attachment", privateTarget, 404);
+  await expect(
+    alternate.page.getByText(
+      "Access to the linked matter could not be confirmed.",
+    ),
+  ).toBeVisible();
+  await expect(alternate.page.getByLabel("Short description")).toHaveCount(0);
+  await post(
+    alternate.page,
+    alternateWork,
+    "matter-access",
+    { entryId: secret.entryId, confidential: true },
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof-access",
+    { entryId: secret.entryId, version: secret.version },
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof",
+    { entryId: secret.entryId, version: secret.version },
+    404,
+  );
+  await proveOperationsHardware(a.page);
+  const seedWithheld = (title: string, author = staffMember) => {
+    const data = {
+      tenant,
+      site,
+      book: first,
+      entry: randomUUID(),
+      version: randomUUID(),
+      request: randomUUID(),
+      actor: sql(
+        `SELECT account_id FROM secpal.tenant_membership WHERE id = '${author}'`,
+      ),
+      author,
+      category: infoCategory.categoryId,
+      template: infoCategory.version,
+      form: infoCategory.form,
+      title,
+    };
+    const seed = run(
+      "python3",
+      ["-B", "../tests/guard-custody-fixture.py", "seed-offline-review"],
+      JSON.stringify(data),
+    );
+    expect(seed.status, seed.stderr).toBe(0);
+    sql(seed.stdout);
+    return data;
+  };
+  const heldOffline = seedWithheld("Synthetic late ordinary capture");
+  const owned = seedWithheld("Synthetic reviewer-authored capture", aMember);
+  const declined = seedWithheld("Synthetic withheld capture to decline");
+  const review = "offline-review";
+  expect(
+    (await staff.page.request.get(`${root(staffWork)}/${review}`)).status(),
+  ).toBe(404);
+  expect(
+    (
+      await a.page.request.get(
+        `${root(aWork, other)}/${review}/${heldOffline.entry}`,
+      )
+    ).status(),
+  ).toBe(404);
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+    404,
+  );
+  await post(
+    a.page,
+    aWork,
+    "proof",
+    { entryId: heldOffline.entry, version: heldOffline.version },
+    404,
+  );
+  const decision = (expectedVersion: string, outcome: string) => ({
+    requestId: requestId(),
+    expectedVersion,
+    outcome,
+    reason: "Synthetic evidence reviewed against the site record",
+  });
+  await post(
+    a.page,
+    aWork,
+    `${review}/${owned.entry}`,
+    decision(owned.version, "accepted"),
+    404,
+  );
+  const clarified = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    decision(heldOffline.version, "clarification"),
+  );
+  await post(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    decision(heldOffline.version, "accepted"),
+    409,
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+    404,
+  );
+  const accept = decision(clarified.version, "accepted");
+  const reviewReceipt = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    `${review}/${heldOffline.entry}`,
+    accept,
+  );
+  expect(
+    await post(a.page, aWork, `${review}/${heldOffline.entry}`, accept),
+  ).toEqual(reviewReceipt);
+  expect(reviewReceipt.state).toBe("accepted");
+  const originalProof = await post<ApiModels.GuardProof>(
+    a.page,
+    aWork,
+    "proof",
+    {
+      entryId: heldOffline.entry,
+      version: heldOffline.version,
+    },
+  );
+  expect(originalProof.format).toBe("secpal-guard-evidence-v3");
+  expect(originalProof.document).toMatchObject({
+    8: heldOffline.actor,
+    9: staffMember,
+    23: heldOffline.request,
+  });
+  const read = await post<ApiModels.GuardHistoryPage>(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: heldOffline.entry },
+  );
+  expect(read.changes.map((item) => item.kind)).toEqual([
+    "recorded",
+    "offline-clarification",
+    "offline-accepted",
+  ]);
+  expect(read.changes.every((item) => !item.reason)).toBe(true);
+  await tenantPost(a.page.request, `${aWork}/roles`, {
+    name: "Synthetic ordinary proof export",
+    permissions: siteRead + 2 ** 36,
+  });
+  const proofRole = (
+    (await readOperations(a.page, `${aWork}/roles`)) as typeof roles
+  ).find((role) => role.name === "Synthetic ordinary proof export")!;
+  await tenantPost(a.page.request, `${aWork}/assignments`, {
+    membershipId: staffMember,
+    roleId: proofRole.id,
+    siteId: site,
+  });
+  expect(
+    (
+      await post<ApiModels.GuardProof>(staff.page, staffWork, "proof", {
+        entryId: heldOffline.entry,
+        version: heldOffline.version,
+      })
+    ).format,
+  ).toBe("secpal-guard-evidence-v3");
+  await post(
+    staff.page,
+    staffWork,
+    "proof",
+    {
+      entryId: heldOffline.entry,
+      version: reviewReceipt.version,
+    },
+    404,
+  );
+  const recoveredEndpoint = randomUUID();
+  sql(`SET ROLE secpal_migration;
+    WITH endpoint AS (
+      INSERT INTO secpal.work_endpoint (id, installation_id, public_key_hash, certificate_hash, application_signer,
+        application_version, boot_key, os_version, os_patch, vendor_patch, boot_patch, attestation_serials,
+        evidence_expires_at)
+      SELECT '${recoveredEndpoint}', installation_id, sha256(uuid_send('${recoveredEndpoint}')), sha256(uuid_send('${recoveredEndpoint}')),
+        sha256(uuid_send('${recoveredEndpoint}')), 1, sha256(uuid_send('${recoveredEndpoint}')), 170000, 202612, 20261201, 20261201,
+        ARRAY['1','2','3'], statement_timestamp() + interval '1 day'
+      FROM secpal.tenant_membership WHERE id = '${aMember}' RETURNING installation_id, id
+    ), live AS (
+      INSERT INTO secpal.work_endpoint_live (endpoint_id) SELECT id FROM endpoint RETURNING endpoint_id
+    )
+    INSERT INTO secpal.work_offline_site_approval (endpoint_id, installation_id, tenant_id, tenant_epoch, site_id, policy_id, method, seconds, decided_by)
+    SELECT e.id, e.installation_id, t.id, t.authority_epoch, '${site}', gen_random_uuid(), 'fido2-uv', 60, '${aMember}'
+    FROM endpoint e JOIN live l ON l.endpoint_id = e.id JOIN secpal.tenant t ON t.id = '${tenant}';`);
+  await post(
+    a.page,
+    aWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  sql(`SET ROLE secpal_migration;
+    UPDATE secpal.work_offline_site_approval SET seconds = 0 WHERE endpoint_id = '${recoveredEndpoint}';
+    UPDATE secpal.work_endpoint SET revoked_at = statement_timestamp(),
+      revoked_by = (SELECT account_id FROM secpal.tenant_membership WHERE id = '${aMember}')
+    WHERE id = '${recoveredEndpoint}';`);
+  await post(
+    staff.page,
+    staffWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  await tenantPost(
+    a.page.request,
+    `${root(aWork, other)}/offline-recovery`,
+    { endpoint: recoveredEndpoint },
+    404,
+  );
+  const recovery = await post<ApiModels.GuardOfflineRecoveryApproval>(
+    a.page,
+    aWork,
+    "offline-recovery",
+    { endpoint: recoveredEndpoint },
+  );
+  expect(
+    sql(
+      `SELECT reviewer FROM secpal.guard_offline_custody_approval WHERE id = '${recovery.approval}'`,
+    ),
+  ).toBe(aMember);
+  await a.page.goto(`/work/${aMember}`);
+  await a.page.getByRole("tab", { name: "Guard logbook", exact: true }).click();
+  await a.page.getByLabel("Site", { exact: true }).selectOption(site);
+  await a.page.getByRole("tab", { name: "Review offline entries" }).click();
+  await a.page.getByRole("button", { name: declined.title }).click();
+  await expect(a.page.getByText("Original synthetic capture")).toBeVisible();
+  const decisionControl = a.page.getByRole("combobox", {
+    name: "Decision",
+    exact: true,
+  });
+  await expect(decisionControl).toBeVisible();
+  await decisionControl.selectOption("declined");
+  await a.page
+    .getByRole("textbox", { name: "Reason for the decision", exact: true })
+    .fill("Duplicate of the confirmed site record");
+  await a.page.getByRole("button", { name: "Record decision" }).click();
+  await expect(a.page.getByText("Declined after review").first()).toBeVisible();
+  await post(
+    staff.page,
+    staffWork,
+    "history",
+    { entryId: declined.entry },
+    404,
+  );
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '${declined.entry}'`,
+    ),
+  ).toBe("2");
+  const { credentials } = await primary.device.connection.send(
+    "WebAuthn.getCredentials",
+    {
+      authenticatorId: primary.device.authenticatorId,
+    },
+  );
+  saveCredential("tenant-Dual-key", credentials[0]);
+  await a.context.close();
+  await alternate.context.close();
+  await primary.context.close();
+  await staff.context.close();
 });

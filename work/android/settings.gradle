@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+pluginManagement {
+    repositories {
+        // Resolve the AGP and Data Binding families from Google Maven.
+        mavenCentral {
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
+        }
+        google()
+        gradlePluginPortal {
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
+        }
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'SecPalWork'
+include ':app'

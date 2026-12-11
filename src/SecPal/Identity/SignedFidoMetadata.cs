@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -14,17 +17,27 @@ internal static class SignedFidoMetadata
     internal const string IssuerHost = "mds.fidoalliance.org";
     internal const int MaximumBlobSize = 16 * 1024 * 1024;
 
-    internal static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, CancellationToken cancellationToken)
+    internal static Task<VerifiedFidoMetadata> VerifyAsync(string blob, CancellationToken cancellationToken) =>
+        VerifyWithPinnedRootAsync(blob, null, cancellationToken);
+
+    // The isolated web process can only consume a current snapshot from the
+    // trusted updater. Its published digest binds the payload already checked
+    // for signer revocation. Verification here requires no network access.
+    internal static Task<VerifiedFidoMetadata> VerifyAcceptedSnapshotAsync(string blob, byte[] acceptedDigest,
+        CancellationToken cancellationToken) => VerifyWithPinnedRootAsync(blob, acceptedDigest, cancellationToken);
+
+    private static async Task<VerifiedFidoMetadata> VerifyWithPinnedRootAsync(string blob, byte[]? acceptedDigest,
+        CancellationToken cancellationToken)
     {
         // FIDO publishes R46 as its signing trust anchor. The current blob carries an R3
         // cross-certificate, which some platforms prefer and Fido2 4.3.3 cannot validate reliably.
         using var rootResource = typeof(SignedFidoMetadata).Assembly.GetManifestResourceStream("SecPal.Identity.GlobalSignRootR46.pem")!;
         using var reader = new StreamReader(rootResource);
         using var root = X509Certificate2.CreateFromPem(await reader.ReadToEndAsync(cancellationToken));
-        return await VerifyAsync(blob, root);
+        return await VerifyAsync(blob, root, acceptedDigest);
     }
 
-    internal static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, X509Certificate2 root)
+    internal static async Task<VerifiedFidoMetadata> VerifyAsync(string blob, X509Certificate2 root, byte[]? acceptedDigest = null)
     {
         var handler = new JsonWebTokenHandler { MaximumTokenSizeInBytes = MaximumBlobSize };
         var jwt = handler.ReadJsonWebToken(blob);
@@ -75,18 +88,26 @@ internal static class SignedFidoMetadata
                 throw new Fido2MetadataException("The FIDO metadata signature is invalid.");
             }
 
-            // Only the already authenticated chain can cause a network revocation check.
-            chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
-            chain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(10);
-            if (!chain.Build(signer))
+            var payload = Base64Url.DecodeFromChars(jwt.EncodedPayload);
+            var digest = SHA256.HashData(payload);
+            if (acceptedDigest is null)
             {
-                throw new Fido2MetadataException("The FIDO metadata signing chain has no verified revocation status.");
+                // Only the already authenticated chain can cause a network revocation check.
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
+                chain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(10);
+                if (!chain.Build(signer))
+                {
+                    throw new Fido2MetadataException("The FIDO metadata signing chain has no verified revocation status.");
+                }
+            }
+            else if (!CryptographicOperations.FixedTimeEquals(acceptedDigest, digest))
+            {
+                throw new Fido2MetadataException("The FIDO metadata does not match the accepted snapshot.");
             }
 
-            var payload = Base64Url.DecodeFromChars(jwt.EncodedPayload);
             var metadata = JsonSerializer.Deserialize(payload, FidoModelSerializerContext.Default.MetadataBLOBPayload)
                 ?? throw new Fido2MetadataException("The FIDO metadata payload is invalid.");
-            return new VerifiedFidoMetadata(new HardwareMetadata(metadata), SHA256.HashData(payload));
+            return new VerifiedFidoMetadata(new HardwareMetadata(metadata), digest);
         }
         finally
         {

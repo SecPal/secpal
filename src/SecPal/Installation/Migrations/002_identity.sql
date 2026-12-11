@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+
 ALTER TABLE secpal.installation ADD COLUMN id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
 
 CREATE TABLE secpal.identity_account (

@@ -1,0 +1,519 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  },
+});
+
+declare global {
+  interface Window {
+    attachmentFixture: {
+      holdPhoto: boolean;
+      holdUpload: boolean;
+      photoEncoded?: () => void;
+      uploadEncoded?: () => void;
+      revoked: string[];
+      foreground: (visible: boolean) => void;
+    };
+  }
+}
+
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, resolve: release };
+}
+
+test("native WORK discards tenant and site state when the session changes", async ({
+  page,
+}) => {
+  const tenant = {
+    membershipId: "member-a",
+    legalName: "First company",
+    approval: "approved",
+  };
+  const other = {
+    membershipId: "member-b",
+    legalName: "Second company",
+    approval: "approved",
+  };
+  let sessionId: string | null = "original";
+  let nextSession = "renewed";
+  let selected = "";
+  let activeView: string | undefined;
+  let uploads = 0;
+  let failure: "401" | "work_unavailable" | undefined;
+  let delaySelection = false;
+  let delaySite = false;
+  const delayed = deferred();
+  const handled = deferred();
+  const delayedSite = deferred();
+  const siteStarted = deferred();
+  const guardPermissions = 2 ** 24 + 2 ** 25 + 2 ** 35;
+  const previewStarted = deferred();
+  const previewResponse = deferred();
+  const content = { title: "Synthetic evidence", answers: {} };
+  const time = "2026-12-01T04:05:06Z";
+  const entry = {
+    id: "fixture-entry",
+    bookId: "general",
+    version: "fixture-event",
+    edition: "recorded",
+    change: "recorded",
+    occurredAt: time,
+    receivedAt: time,
+    creatorMembership: tenant.membershipId,
+    content,
+    form: { label: { original: "Synthetic category" }, fields: [] },
+  };
+  const calls: {
+    method: string;
+    session?: string;
+    membership?: string;
+    offset?: number;
+  }[] = [];
+
+  // Only the native bridge boundary is substituted. Playwright loads the
+  // packaged UI and exercises its real React and TanStack Query state.
+  await page.exposeFunction(
+    "workFixture",
+    async (
+      method: string,
+      input?: {
+        sessionId: string;
+        membershipId?: string;
+        offset?: number;
+        operation?: string;
+        viewId?: string;
+      },
+    ) => {
+      calls.push({
+        method,
+        session: input?.sessionId,
+        membership: input?.membershipId,
+        offset: input?.offset,
+      });
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          fingerprint: "fingerprint",
+          signedIn: sessionId !== null,
+          sessionId,
+        };
+      if (method === "signIn") {
+        sessionId = nextSession;
+        selected = "";
+        return;
+      }
+      if (sessionId === null || input?.sessionId !== sessionId)
+        return { error: "401" };
+      if (method === "status") {
+        if (failure === "401") sessionId = null;
+        if (failure) return { error: failure };
+        return {
+          tenants:
+            sessionId === "different-employee" ? [other] : [tenant, other],
+        };
+      }
+      if (method === "signOut") {
+        sessionId = null;
+        selected = "";
+        return;
+      }
+      if (method === "closeGuardView") {
+        if (input?.viewId === activeView) activeView = undefined;
+        return;
+      }
+      if (method === "selectTenant") {
+        activeView = undefined;
+        if (delaySelection) {
+          handled.resolve();
+          await delayed.promise;
+        } else {
+          selected = input?.membershipId ?? "";
+        }
+        return;
+      }
+      if (input?.membershipId !== selected) return { error: "403" };
+      if (method === "openGuardView") {
+        activeView = input?.viewId;
+        return;
+      }
+      if (method === "guard" && (!activeView || input?.viewId !== activeView))
+        return { error: "403" };
+      if (
+        method === "guard" &&
+        input?.operation === "entries-with-attachments"
+      ) {
+        ++uploads;
+        return { error: "work_unavailable" };
+      }
+      const name =
+        selected === tenant.membershipId ? "First site" : "Second site";
+      if (method === "sites")
+        return {
+          sites: [{ id: `${selected}-site`, name, city: "Berlin" }],
+          hasMore: !input?.offset,
+        };
+      if (method === "site") {
+        if (delaySite) {
+          siteStarted.resolve();
+          await delayedSite.promise;
+        }
+        return {
+          site: {
+            name,
+            address: {
+              street: "Fixture street",
+              postalCode: "12345",
+              city: "Berlin",
+            },
+          },
+          summary: { customerName: "Synthetic customer" },
+          permissions: guardPermissions,
+        };
+      }
+      if (method === "guard" && input?.operation === "setup")
+        return {
+          permissions: guardPermissions,
+          companyPermissions: 0,
+          membershipId: selected,
+          books: [{ id: "general", general: true, archived: false }],
+          templates: [
+            {
+              categoryId: "fixture-category",
+              version: "fixture-template",
+              enabled: true,
+              confidentialDefault: false,
+              form: { label: { original: "Synthetic category" }, fields: [] },
+            },
+          ],
+        };
+      if (method === "guard" && input?.operation === "query")
+        return { entries: [entry], next: null };
+      if (method === "guard" && input?.operation === "history")
+        return {
+          changes: [
+            {
+              version: entry.version,
+              kind: "recorded",
+              actor: "Synthetic guard",
+              occurredAt: time,
+              receivedAt: time,
+              content,
+              attachments: [
+                {
+                  id: "fixture-original",
+                  type: "image/jpeg",
+                  source: "imported",
+                },
+              ],
+            },
+          ],
+          next: null,
+        };
+      if (method === "guard" && input?.operation === "attachment") {
+        previewStarted.resolve();
+        await previewResponse.promise;
+        return { type: "image/jpeg", bytes: "AA==" };
+      }
+      throw new Error(`Unexpected operation ${method}`);
+    },
+  );
+  await page.addInitScript(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    const encode = FileReader.prototype.readAsDataURL;
+    const revoke = URL.revokeObjectURL;
+    const attachmentFixture = {
+      holdPhoto: false,
+      holdUpload: false,
+      photoEncoded: undefined as (() => void) | undefined,
+      uploadEncoded: undefined as (() => void) | undefined,
+      revoked: [] as string[],
+      foreground(visible: boolean) {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          value: !visible,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+    };
+    window.attachmentFixture = attachmentFixture;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      toBlob.call(
+        this,
+        (blob) => {
+          if (attachmentFixture.holdPhoto)
+            attachmentFixture.photoEncoded = () => callback(blob);
+          else callback(blob);
+        },
+        type,
+        quality,
+      );
+    };
+    FileReader.prototype.readAsDataURL = function (blob) {
+      if (attachmentFixture.holdUpload)
+        attachmentFixture.uploadEncoded = () => encode.call(this, blob);
+      else encode.call(this, blob);
+    };
+    URL.revokeObjectURL = (url) => {
+      attachmentFixture.revoked.push(url);
+      revoke(url);
+    };
+    Object.assign(window, {
+      androidBridge: {},
+      Capacitor: {
+        PluginHeaders: [
+          {
+            name: "WorkEndpoint",
+            methods: [
+              { name: "addListener", rtype: "callback" },
+              ...[
+                "localStatus",
+                "signIn",
+                "signOut",
+                "status",
+                "selectTenant",
+                "sites",
+                "site",
+                "guard",
+                "openGuardView",
+                "closeGuardView",
+                "exportGuardAttachment",
+                "removeListener",
+              ].map((name) => ({ name, rtype: "promise" })),
+            ],
+          },
+        ],
+        nativeCallback() {
+          return "work-offline-listener";
+        },
+        async nativePromise(_plugin: string, method: string, input: unknown) {
+          const workFixture = (
+            window as unknown as {
+              workFixture: (
+                method: string,
+                input: unknown,
+              ) => Promise<{ error?: string } | undefined>;
+            }
+          ).workFixture;
+          const result = await workFixture(method, input);
+          if (result?.error)
+            throw Object.assign(new Error("Native request denied"), {
+              code: result.error,
+            });
+          return result;
+        },
+      },
+    });
+  });
+  await page.route("https://work-mobile.test/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({
+      path: resolve("dist-work", path === "/" ? "index.html" : `.${path}`),
+    });
+  });
+  await page.clock.install();
+  await page.goto("https://work-mobile.test/");
+  const company = page.getByLabel("Organization");
+  const firstSite = page.getByRole("button", { name: "First site · Berlin" });
+  await company.selectOption("member-a");
+  await page.getByRole("button", { name: "More sites" }).click();
+  await firstSite.click();
+  await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
+  const record = page.getByRole("tab", { name: "Record an event" });
+  const draft = page.getByLabel("Short description");
+  await record.click();
+  await draft.fill("Unsent original draft");
+  const category = page.getByLabel("Event category");
+  const original = page.getByText("prior-session-original.pdf", {
+    exact: true,
+  });
+  await category.selectOption("fixture-category");
+
+  const openCamera = page.getByRole("button", { name: "Open camera" });
+  const takePhoto = page.getByRole("button", { name: "Take photo" });
+  const captured = page.getByRole("img", { name: "Captured photo original" });
+  await openCamera.click();
+  await takePhoto.click();
+  await expect(captured).toBeVisible();
+  await expect
+    .poll(() =>
+      captured.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+    )
+    .toBeGreaterThan(0);
+  const objectUrl = await captured.getAttribute("src");
+  await page.getByRole("button", { name: "Remove attachment 1" }).click();
+  await expect(captured).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
+      objectUrl,
+    ),
+  ).toBe(true);
+
+  await page.evaluate(() => {
+    window.attachmentFixture.holdPhoto = true;
+  });
+  await openCamera.click();
+  await takePhoto.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean(window.attachmentFixture.photoEncoded)),
+    )
+    .toBe(true);
+  await page.evaluate(() => {
+    const fixture = window.attachmentFixture;
+    fixture.foreground(false);
+    fixture.foreground(true);
+    fixture.photoEncoded?.();
+    fixture.holdPhoto = false;
+  });
+  await expect(openCamera).toBeEnabled();
+  await expect(captured).toHaveCount(0);
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "prior-session-original.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
+  });
+  await expect(original).toBeVisible();
+
+  await page.getByRole("button", { name: "Use current time" }).click();
+  await page
+    .getByRole("radio", { name: "Colleagues authorized for the site logbook" })
+    .check();
+  await page.evaluate(() => {
+    window.attachmentFixture.holdUpload = true;
+  });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean(window.attachmentFixture.uploadEncoded)),
+    )
+    .toBe(true);
+  failure = "work_unavailable";
+  await page.getByRole("button", { name: "Refresh approval status" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await expect(original).toHaveCount(0);
+  failure = undefined;
+  await page.getByRole("button", { name: "Refresh approval status" }).click();
+  await expect(company).toHaveValue("member-a");
+  await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
+  await expect(draft).toHaveValue("Unsent original draft");
+  await expect(original).toBeVisible();
+  await page.evaluate(() => {
+    window.attachmentFixture.uploadEncoded?.();
+    window.attachmentFixture.holdUpload = false;
+  });
+  expect(uploads).toBe(0);
+  await save.click();
+  await expect.poll(() => uploads).toBe(1);
+
+  await page.getByRole("tab", { name: "Chronology" }).click();
+  await page.getByRole("button", { name: "History" }).click();
+  const review = page.getByRole("button", { name: "View photo" });
+  await review.click();
+  await previewStarted.promise;
+  await page.evaluate(() => {
+    window.attachmentFixture.foreground(false);
+    window.attachmentFixture.foreground(true);
+  });
+  await expect(review).toBeEnabled();
+  previewResponse.resolve();
+  await expect(
+    page.getByRole("img", { name: "Imported photo original" }),
+  ).toHaveCount(0);
+  await review.click();
+  const preview = page.getByRole("img", { name: "Imported photo original" });
+  await expect(preview).toBeVisible();
+  const previewUrl = await preview.getAttribute("src");
+  await page.evaluate(() => window.attachmentFixture.foreground(false));
+  await expect(preview).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
+      previewUrl,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.attachmentFixture.foreground(true));
+
+  failure = "401";
+  await page.clock.fastForward(16_000);
+  const signIn = page.getByRole("button", { name: "Sign in with a passkey" });
+  await expect(signIn).toBeVisible();
+  await expect(original).toHaveCount(0);
+  await expect(page.getByText("Fixture street", { exact: false })).toHaveCount(
+    0,
+  );
+  failure = undefined;
+  await signIn.click();
+  await expect(company).toHaveValue("");
+  expect(
+    calls.some(
+      ({ session, method }) => session === "renewed" && method === "sites",
+    ),
+  ).toBe(false);
+  await company.selectOption("member-a");
+  await expect(firstSite).toBeVisible();
+  expect(calls).toContainEqual({
+    method: "sites",
+    session: "renewed",
+    membership: "member-a",
+    offset: 0,
+  });
+  await firstSite.click();
+  await record.click();
+  await expect(draft).toHaveValue("");
+  await category.selectOption("fixture-category");
+  await expect(original).toHaveCount(0);
+  await company.selectOption("member-b");
+  await expect(
+    page.getByRole("button", { name: "Second site · Berlin" }),
+  ).toBeVisible();
+  await company.selectOption("member-a");
+  await expect(firstSite).toBeVisible();
+
+  delaySite = true;
+  await firstSite.click();
+  await siteStarted.promise;
+  delaySelection = true;
+  await company.selectOption("member-b");
+  await handled.promise;
+  await page.getByRole("button", { name: "Sign out" }).click();
+  nextSession = "different-employee";
+  await signIn.click();
+  await expect(company).toHaveValue("");
+  await expect(company.locator("option")).toHaveCount(2);
+  delayed.resolve();
+  delayedSite.resolve();
+  await expect(company).toHaveValue("");
+  await expect(page.getByRole("heading", { name: "First site" })).toHaveCount(
+    0,
+  );
+  await expect(firstSite).toHaveCount(0);
+  expect(
+    calls.some(
+      ({ session, method }) =>
+        session === "different-employee" && method === "sites",
+    ),
+  ).toBe(false);
+  delaySelection = false;
+  delaySite = false;
+  await company.selectOption("member-b");
+  await expect(
+    page.getByRole("button", { name: "Second site · Berlin" }),
+  ).toBeVisible();
+});

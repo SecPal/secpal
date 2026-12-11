@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+revision=621149c4ebaeeea844d6f43098687c73c4d370a3
+output=$(realpath -m "${1:?Supply a scratch output directory}")
+source="$output/keyattestation-$revision"
+mkdir -p "$output"
+if [[ ! -d "$source/.git" ]]; then
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --depth=1 https://github.com/android/keyattestation.git "$revision"
+  git -C "$source" checkout --quiet --detach FETCH_HEAD
+fi
+[[ $(git -C "$source" rev-parse HEAD) == "$revision" ]]
+[[ -z $(git -C "$source" status --porcelain --untracked-files=normal) ]]
+properties="$root/verifier/gradle.properties"
+kotlin_version=$(sed -n 's/^secpalVerifierKotlinVersion=//p' "$properties")
+[[ "$kotlin_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+alignment=$(mktemp "$output/.keyattestation-kotlin.XXXXXX")
+trap 'rm -f -- "$alignment"' EXIT
+# Use the same pinned Gradle distribution for the verifier build and inventory.
+tasks=(test installDist)
+if [[ "${2:-}" == --inventory ]]; then
+    inventory="${GRADLE_INVENTORY:?Set the dependency inventory directory}"
+    mkdir -p "$inventory"
+    printf '%s\n' "$revision" > "$inventory/keyattestation-source.txt"
+    tasks=(--init-script "${3:?Supply the dependency inventory init script}" secpalVulnerabilityInventory)
+fi
+SECPAL_ATTESTATION_CHECKOUT="$source" SECPAL_ATTESTATION_KOTLIN_VERSION="$kotlin_version" \
+SECPAL_ATTESTATION_VERIFIER_PROPERTIES="$properties" \
+SECPAL_ATTESTATION_KOTLIN_RESULT="$alignment" "$root/verifier/gradlew" -p "$root/verifier" -PkeyAttestationSource="$source" \
+  -PsecpalVerifierKotlinVersion="$kotlin_version" --init-script "$root/verifier/keyattestation-kotlin.init.gradle" \
+  --no-daemon --console=plain "${tasks[@]}"
+[[ $(<"$alignment") == "$kotlin_version" ]]

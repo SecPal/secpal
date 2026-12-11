@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'io.secpal.work'
+    compileSdk = 37
+    defaultConfig {
+        applicationId = 'io.secpal'
+        minSdk = 35
+        targetSdk = 36
+        versionCode = 2026121002
+        versionName = 'Android WORK qualification'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets').get().asFile)
+}
+
+def copyWorkUi = tasks.register('copyWorkUi', Sync) {
+    def webOutput = rootProject.file('../../web/dist-work')
+    from webOutput
+    into layout.buildDirectory.dir('workAssets/public')
+    doFirst {
+        if (!new File(webOutput, 'index.html').isFile()) {
+            throw new GradleException('Build the Android WORK UI with pnpm --dir web run build:work first.')
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn(copyWorkUi) }
+
+dependencies {
+    implementation 'com.capacitorjs:core:8.6.3'
+    implementation 'androidx.activity:activity:1.11.0'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'net.openid:appauth:0.11.1'
+    implementation 'com.yubico.yubikit:android:3.4.0'
+    implementation 'com.yubico.yubikit:fido:3.4.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+}

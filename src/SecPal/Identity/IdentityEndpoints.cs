@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Security.Claims;
 using System.Text.Json;
 using Fido2NetLib;
@@ -8,7 +11,7 @@ using Npgsql;
 
 namespace SecPal.Identity;
 
-internal static class IdentityEndpoints
+internal static partial class IdentityEndpoints
 {
     private const string BootstrapCookie = "__Host-secpal-setup";
     private const string LoginCookie = "__Host-secpal-login";
@@ -42,13 +45,16 @@ internal static class IdentityEndpoints
         login.MapPost("/options", LoginOptionsAsync).Produces<JsonElement>();
         login.MapPost("/verify", LoginAsync).Produces(StatusCodes.Status204NoContent);
 
+        MapLifecycleEndpoints(identity, settings);
+        MapUserEndpoints(identity, settings);
+
         identity.MapGet("/administration", () => TypedResults.Ok(new InstallationAccess("installation.identity.setup")))
             .RequireAuthorization(IdentityWeb.SetupPolicy);
         ProtectWrites(identity.MapGroup("").RequireAuthorization(), settings)
             .MapPost("/logout", LogoutAsync).Produces(StatusCodes.Status204NoContent);
     }
 
-    private static RouteGroupBuilder ProtectWrites(RouteGroupBuilder group, IdentitySettings? settings)
+    internal static RouteGroupBuilder ProtectWrites(RouteGroupBuilder group, IdentitySettings? settings)
     {
         group.WithMetadata(new RequestSizeLimitAttribute(65536));
         group.AddEndpointFilter(async (invocation, next) =>
@@ -131,13 +137,19 @@ internal static class IdentityEndpoints
         return progress is null ? Results.Conflict() : Results.Ok(progress);
     }
 
-    private static async Task<IResult> LoginOptionsAsync(HttpContext context, [FromServices] SessionStore store, [FromServices] Passkeys passkeys)
+    private static async Task<IResult> LoginOptionsAsync(HttpContext context, [FromServices] SessionStore store,
+        [FromServices] Passkeys passkeys, [FromServices] IdentityKeyBinding binding)
     {
         var challenge = IdentitySecrets.Create();
         var options = passkeys.CreateLogin();
-        if (!await store.StartLoginAsync(IdentitySecrets.Hash(challenge)!, options, context.RequestAborted))
+        if (!await binding.IsLiveAsync(context.RequestAborted))
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!await store.StartLoginAsync(IdentitySecrets.Hash(challenge)!, options, context.RequestAborted))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
         context.Response.Cookies.Append(LoginCookie, challenge, SecureCookie(TimeSpan.FromMinutes(2)));
@@ -170,6 +182,8 @@ internal static class IdentityEndpoints
         await context.SignInAsync(IdentityWeb.Scheme, new ClaimsPrincipal(identity),
             new AuthenticationProperties { ExpiresUtc = session.ExpiresAt, AllowRefresh = false });
         context.Response.Cookies.Delete(BootstrapCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(UserEnrollmentCookie, SecureCookie(null));
         return Results.NoContent();
     }
 
@@ -181,12 +195,19 @@ internal static class IdentityEndpoints
         }
 
         await store.RevokeAsync(secret, context.RequestAborted);
+        context.Response.Cookies.Delete(RecoveryCookie, SecureCookie(null));
+        context.Response.Cookies.Delete(UserEnrollmentCookie, SecureCookie(null));
         await context.SignOutAsync(IdentityWeb.Scheme);
         return Results.NoContent();
     }
 
-    private static T? ReadCredential<T>(JsonElement body) where T : class
+    internal static T? ReadCredential<T>(JsonElement body) where T : class
     {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
         try
         {
             return body.Deserialize<T>();
@@ -197,7 +218,7 @@ internal static class IdentityEndpoints
         }
     }
 
-    private static IResult JsonOptions(string options) => Results.Text(options, "application/json");
+    internal static IResult JsonOptions(string options) => Results.Text(options, "application/json");
 
     private static byte[]? ReadCookie(HttpContext context, string cookie) =>
         IdentitySecrets.Hash(context.Request.Cookies[cookie]);

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<resources>
+    <string name="offline_key_pin">Security key PIN</string>
+    <string name="offline_pin_length">Enter the PIN for your security key.</string>
+    <string name="offline_key_title">Connect your security key</string>
+    <string name="offline_key_connect">Hold the key against the NFC reader or insert it into USB-C and touch it when prompted.</string>
+</resources>

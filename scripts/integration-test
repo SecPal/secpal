@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
+synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
 engine=${CONTAINER_ENGINE:-podman}
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
@@ -19,6 +23,9 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  trap 'printf "::error file=scripts/integration-test,line=%s::Integration test failed at this command.\n" "$LINENO" >&2' ERR
+fi
 
 wait_for() {
   for ((attempt=0; attempt<60; attempt++)); do
@@ -40,11 +47,11 @@ pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal 
 wait_for "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql
-for authority in migration runtime backup fido_updater; do
+for authority in migration runtime backup fido_updater guard_retention; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | pg -c "\\password secpal_$authority"
-  if [[ $authority == backup ]]; then
-    printf '%s\n' "$password" > "$scratch/backup-password"
+  if [[ $authority == backup || $authority == guard_retention ]]; then
+    printf '%s\n' "$password" > "$scratch/$authority-password"
   fi
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$authority" "$password" > "$scratch/$authority"
@@ -56,8 +63,10 @@ export SECPAL_IDENTITY_ORIGIN="$base"
 export SECPAL_IDENTITY_RP_ID=localhost
 export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
 export SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/protection.pfx"
+export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard-objects"
 export ASPNETCORE_Kestrel__Certificates__Default__Path="$scratch/tls.pfx"
 mkdir "$SECPAL_IDENTITY_KEY_DIRECTORY"
+mkdir -m 700 "$SECPAL_GUARD_ATTACHMENT_DIRECTORY"
 for purpose in tls protection; do
   openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
     -addext 'subjectAltName=DNS:localhost' \
@@ -98,7 +107,7 @@ SQL
 { printf 'SET ROLE secpal_migration;\n'; cat src/SecPal/Installation/Migrations/001_installation.sql; } | pg
 dotnet "$app_dir/SecPal.dll" --migrate
 dotnet "$app_dir/SecPal.dll" --migrate
-[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 5 ]]
+[[ $(pg -Atc 'SELECT count(*) FROM secpal.schema_migrations') == 25 ]]
 [[ $(pg -Atc "SELECT count(*) FROM pg_roles WHERE rolname IN
   ('secpal_runtime', 'secpal_migration', 'secpal_backup', 'secpal_fido_updater')
   AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)") == 4 ]]
@@ -113,6 +122,23 @@ for sql in \
   'SET ROLE secpal_runtime; CREATE ROLE disallowed' \
   'SET ROLE secpal_runtime; SELECT * FROM secpal.schema_migrations' \
   'SET ROLE secpal_runtime; INSERT INTO secpal.identity_account VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_runtime; UPDATE secpal.installation_identity_authority SET generation = gen_random_uuid()' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.installation_identity_continuity SELECT id, $$https://localhost$$, 1 FROM secpal.installation' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_credential SET revoked_at = now()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_recovery SET generation = gen_random_uuid()' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_recovery SET code_hash = NULL' \
+  'SET ROLE secpal_runtime; SELECT code_hash FROM secpal.identity_recovery' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.identity_recovery DEFAULT VALUES' \
+  'SET ROLE secpal_runtime; DELETE FROM secpal.identity_security_event' \
+  'SET ROLE secpal_runtime; UPDATE secpal.user_identity SET state = $$active$$' \
+  'SET ROLE secpal_runtime; UPDATE secpal.identity_account SET kind = $$administrator$$' \
+  'SET ROLE secpal_runtime; SELECT code_hash FROM secpal.user_enrollment' \
+  'SET ROLE secpal_runtime; UPDATE secpal.user_enrollment SET approval = NULL' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.user_enrollment DEFAULT VALUES' \
+  'SET ROLE secpal_backup; SELECT secpal.change_user_state(gen_random_uuid(), $$active$$, $$https://localhost$$, gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; SELECT secpal.approve_user_enrollment(gen_random_uuid(), gen_random_uuid(), $$invalid$$, $$https://localhost$$, gen_random_uuid())' \
+  'SET ROLE secpal_backup; SELECT secpal.prune_identity_recovery()' \
+  'SET ROLE secpal_fido_updater; UPDATE secpal.installation_identity_authority SET generation = gen_random_uuid()' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.identity_bootstrap' \
   'SET ROLE secpal_runtime; DELETE FROM secpal.fido_metadata' \
   'SET ROLE secpal_runtime; UPDATE secpal.fido_metadata SET serial = 1' \
@@ -125,6 +151,11 @@ for sql in \
   'SET ROLE secpal_fido_updater; UPDATE secpal.fido_metadata SET serial = 1' \
   'SET ROLE secpal_backup; UPDATE secpal.fido_metadata SET refresh_failed = false' \
   'SET ROLE secpal_backup; DELETE FROM secpal.installation' \
+  'SET ROLE secpal_runtime; SELECT * FROM secpal.tenant_selection' \
+  'SET ROLE secpal_runtime; UPDATE secpal.tenant SET business_time_zone = $$Etc/UTC$$' \
+  'SET ROLE secpal_runtime; INSERT INTO secpal.tenant_continuity VALUES (gen_random_uuid())' \
+  'SET ROLE secpal_fido_updater; SELECT * FROM secpal.tenant' \
+  'SET ROLE secpal_backup; UPDATE secpal.tenant_role SET permissions = 31' \
   'INSERT INTO secpal.installation (singleton) VALUES (false)' \
   "INSERT INTO secpal.identity_session VALUES (decode(repeat('00',32),'hex'), gen_random_uuid(), gen_random_uuid(), now(), decode('00','hex'))"; do
   if pg -c "$sql" >"$scratch/rejected" 2>&1; then
@@ -138,7 +169,15 @@ done
    OR EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
        WHERE p.oid = 'secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)'::regprocedure
            AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')") == f ]]
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname IN ('establishment', 'employee', 'employee_placement', 'employee_membership', 'employment_period',
+    'employment_terms', 'employee_qualification') AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT (SELECT count(*) FROM secpal.employee) +
+  (SELECT count(*) FROM secpal.employment_period) + (SELECT count(*) FROM secpal.employee_qualification)') == $'SET
+0' ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
+pg < tests/personnel-civil-dates.sql
+echo 'German winter and summer midnight boundaries passed for employment, transfers, personal access and qualification validity.'
 
 # Keep the published port stable across container engines while PostgreSQL
 # closes existing sessions and rejects all connections to the application DB.
@@ -161,27 +200,120 @@ dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 export SECPAL_TEST_DB="$db"
 export SECPAL_TEST_ENGINE="$engine"
-SECPAL_TEST_URL="$base" npm --prefix web test -- installation.spec.ts
-SECPAL_TEST_URL="$base" npm --prefix web test -- identity.spec.ts --project desktop
+browser_test() {
+  local reporter=()
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
+  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
+}
+browser_test installation.spec.ts
+browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
+browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
+browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"
+browser_test identity.spec.ts --project desktop --grep "ordinary account lifecycle"
+
+# Only the separately compiled test artifact accepts synthetic WORK over loopback.
+production_dir=$app_dir
+stop_app
+app_dir=$synthetic_dir
+# Force sequential requests from different callers to reuse the same connector.
+sed 's/$/;Maximum Pool Size=1/' "$scratch/runtime" > "$scratch/tenant-runtime"
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/tenant-runtime"
+start_app
+browser_test identity.spec.ts --project desktop --grep "tenant WORK isolates"
+stop_app
+# Exercise live recovery independently from the access suite's rate budget.
+start_app
+browser_test identity.spec.ts --project desktop --grep "live tenant recovery checks"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "personnel WORK enforces scoped"
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
+0' ]]
+[[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.employee') == $'SET
+3' ]]
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "customer operations isolate sites"
+[[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.customer_site') == $'SET
+0' ]]
+[[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.customer_site') == $'SET
+3' ]]
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "assignment administration and immediate establishment access withdrawal"
+if pg -c 'UPDATE secpal.site_establishment SET access_withdrawn_at = NULL, access_withdrawn_by = NULL WHERE access_withdrawn_at IS NOT NULL'; then
+  echo 'PostgreSQL accepted rewriting a recorded site access withdrawal' >&2
+  exit 1
+fi
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+source tests/guard-logbook-integration
+guard_check_after_work
+stop_app
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+app_dir=$production_dir
+start_app
+browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
+pg < tests/work-endpoint-authority.sql
+pg < tests/work-offline-authority.sql
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 8 ]]
+if pg -c 'SET ROLE secpal_runtime; SELECT * FROM secpal.work_endpoint_approval'; then
+  echo 'Runtime role unexpectedly read unrestricted endpoint approvals' >&2
+  exit 1
+fi
+echo 'Endpoint approval, suspension, revocation, session binding, tenant consistency and least privilege passed.'
 
 [[ $(pg -Atc 'SELECT identity_setup_required FROM secpal.installation') == f ]]
 grep -rq 'encryptedSecret' "$SECPAL_IDENTITY_KEY_DIRECTORY"
 
-# Back up active identity and exclude every transient setup, challenge and session.
+# Back up active identity and exclude every transient authorization and session.
+source_credentials=$(pg -Atc 'SELECT count(*) FROM secpal.identity_credential')
+source_generation=$(pg -Atc 'SELECT generation FROM secpal.installation_identity_authority')
+source_active_users=$(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'")
+source_revocations=$(pg -Atc 'SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL')
+[[ $source_revocations -ge 2 ]]
 PGPASSWORD=$(<"$scratch/backup-password") "$engine" exec -e PGPASSWORD "$db" \
   pg_dump -h 127.0.0.1 -U secpal_backup -d secpal --schema=secpal --format=custom \
-  --no-unlogged-table-data > "$scratch/backup.dump"
+  --enable-row-security --no-unlogged-table-data > "$scratch/backup.dump"
 pg -c 'CREATE DATABASE secpal_recovery OWNER secpal_migration'
+pg -c 'REVOKE ALL ON DATABASE secpal_recovery FROM PUBLIC'
+pg -c 'GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime, secpal_fido_updater, secpal_backup, secpal_guard_retention'
 "$engine" exec -i "$db" pg_restore -U postgres --role=secpal_migration -d secpal_recovery \
   --exit-on-error --single-transaction --no-owner < "$scratch/backup.dump"
+guard_check_restore
+guard_check_attachment_restore
 recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.identity_credential),
   (SELECT count(*) FROM secpal.installation_identity_authority),
   (SELECT count(*) FROM secpal.identity_bootstrap),
   (SELECT count(*) FROM secpal.identity_login_challenge),
   (SELECT count(*) FROM secpal.identity_session),
-  (SELECT count(*) FROM secpal.installation_identity_continuity) FROM secpal.installation")
-[[ $recovered == 'f|3|1|0|0|0|0' ]]
+  (SELECT count(*) FROM secpal.installation_identity_continuity),
+  (SELECT count(*) FROM secpal.identity_key_binding),
+  (SELECT count(*) FROM secpal.identity_recovery),
+  (SELECT count(*) FROM secpal.identity_recovery_completion),
+  (SELECT count(*) FROM secpal.user_enrollment),
+  (SELECT count(*) FROM secpal.user_action_challenge) FROM secpal.installation")
+[[ $recovered == "f|$source_credentials|1|0|0|0|0|1|0|0|0|0" ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT
+  (SELECT count(*) FROM secpal.tenant),
+  (SELECT count(*) FROM secpal.tenant_assignment WHERE revoked_at IS NOT NULL),
+  (SELECT count(*) FROM secpal.tenant_continuity),
+  (SELECT count(*) FROM secpal.tenant_selection),
+  (SELECT count(*) FROM secpal.tenant_hardware_proof)") == "2|$source_revocations|0|0|0" ]]
+
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT
+  (SELECT count(*) FROM secpal.work_endpoint),
+  (SELECT count(*) FROM secpal.work_endpoint_approval WHERE state = 'revoked'),
+  (SELECT count(*) FROM secpal.work_endpoint WHERE revoked_at IS NOT NULL),
+  (SELECT count(*) FROM secpal.work_endpoint_live),
+  (SELECT count(*) FROM secpal.work_oauth_code_use),
+  (SELECT count(*) FROM secpal.work_session),
+  (SELECT count(*) FROM secpal.guard_offline_custody_approval)") == '4|1|2|0|0|0|0' ]]
+echo 'Logical restore retained endpoint history and excluded live enrollment, code/session state and custody windows.'
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.
 [[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 200 ]]
@@ -225,3 +357,70 @@ if dotnet "$app_dir/SecPal.dll" --bootstrap begin; then
   exit 1
 fi
 echo 'Identity backup, transient data exclusion, recovered encrypted key ring and closed setup after restart passed.'
+
+
+# Qualify the restored installation at its original origin, after stopping the source.
+# The separate database and matching copy of the encrypted key ring remain isolated.
+stop_app
+sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/migration" > "$scratch/isolated-migration"
+sed 's/Database=secpal;/Database=secpal_recovery;/' "$scratch/fido_updater" > "$scratch/isolated-updater"
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/isolated-runtime"
+export SECPAL_MIGRATION_CONNECTION_FILE="$scratch/isolated-migration"
+export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/isolated-updater"
+if SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/isolated-keys" SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/isolated.pfx" \
+  dotnet "$app_dir/SecPal.dll" --recovery target; then
+  echo 'Recovery accepted unrelated protected key material' >&2
+  exit 1
+fi
+start_app
+[[ $(http_status "$base/health/ready") == 503 ]]
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
+SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "post-restore recovery"
+[[ $(http_status "$base/health/ready") == 204 ]]
+[[ $(http_status -H "@$scratch/active-session-header" "$base/api/identity/administration") == 401 ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT generation FROM secpal.installation_identity_authority') != "$source_generation" ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'suspended'") == "$source_active_users" ]]
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.identity_credential WHERE account_kind = 'user' AND revoked_at IS NULL") == 0 ]]
+[[ $(pg -Atc "SELECT count(*) FROM secpal.user_identity WHERE state = 'active'") == "$source_active_users" ]]
+echo 'Explicit recovery restored administrator access with two new devices and invalidated historical user credentials on the isolated restore.'
+[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
+echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
+  (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
+  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|4|5|1' ]]
+[[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
+0' ]]
+echo 'Logical restore retained personnel and employment history and denied contextless access.'
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT (SELECT count(*) FROM secpal.customer),
+    (SELECT count(*) FROM secpal.customer_site WHERE deactivated_at IS NOT NULL),
+    (SELECT count(*) FROM secpal.site_activity WHERE disabled_at IS NOT NULL),
+    (SELECT count(*) FROM secpal.employee_home_site),
+    (SELECT count(*) FROM secpal.site_establishment WHERE access_withdrawn_at IS NOT NULL AND access_withdrawn_by IS NOT NULL)") == '3|2|1|1|2' ]]
+[[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
+  AND relname IN ('customer','customer_site','operational_activity','site_activity','site_establishment',
+    'site_responsibility','employee_home_site') AND relrowsecurity AND relforcerowsecurity") == 7 ]]
+
+
+# Recover one tenant on the isolated restore and verify usable scoped WORK.
+stop_app
+app_dir=$synthetic_dir
+start_app
+SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "tenant authority recovers"
+stop_app
+app_dir=$production_dir
+
+# Exercise the trusted proxy boundary on a fresh process in the isolated restore.
+export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1
+SECPAL_IDENTITY_TRUSTED_PROXY_IP=127.0.0.3 start_app
+browser_test identity.spec.ts --project desktop --grep "trusted proxy preserves"
+stop_app
+
+# Run by default. Some local development sandboxes prohibit Unix sockets.
+if [[ ${SECPAL_TEST_SKIP_UNIX_SOCKET:-0} != 1 ]]; then
+  socket="$scratch/identity.sock"
+  (cd "$app_dir" && SECPAL_HTTP_SOCKET="$socket" exec dotnet SecPal.dll) > "$scratch/app.log" 2>&1 &
+  app_pid=$!
+  wait_for curl --unix-socket "$socket" --fail --silent http://localhost/health/live
+  SECPAL_TEST_SOCKET="$socket" browser_test identity.spec.ts --project desktop --grep "trusted proxy preserves"
+fi

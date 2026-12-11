@@ -1,0 +1,241 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Android WORK qualification build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-work.yml'
+      - '.node-version'
+      - 'scripts/install-web-pnpm'
+      - 'work/android/**'
+      - 'src/SecPal/**'
+      - 'tests/android-work-oauth-smoke'
+      - 'scripts/guard-validator.c'
+      - 'tests/guard-validator'
+      - 'web/**'
+
+permissions:
+  contents: read
+
+jobs:
+  work-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+      - name: Install verified pnpm
+        run: |
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
+      - name: Build qualification server and web assets
+        run: |
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build
+          dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
+          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
+          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
+          git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
+      - name: Check confined JPEG and PDF validators for Android WORK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
+          sudo install -d -o "$USER" /opt/secpal/qpdf
+          bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
+          tests/guard-validator artifacts/android-work-server/guard-validator
+      - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
+        run: |
+          pnpm --dir web exec playwright install --with-deps chromium
+          tests/android-work-oauth-smoke artifacts/android-work-server
+      - name: Check packaged mobile session lifecycle
+        run: |
+          pnpm --dir web run build:work
+          pnpm --dir web test work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-work-server
+          path: artifacts/android-work-server/
+          if-no-files-found: error
+
+  work-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+      - name: Install verified pnpm
+        run: |
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
+      - name: Build UI
+        run: |
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build:work
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: ''
+      - name: Install Android SDK platform
+        run: |
+          if ! sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' > "$RUNNER_TEMP/work-sdk.log" 2>&1; then
+            printf '::error title=Android SDK diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-sdk.log" | base64 -w0)"
+            exit 1
+          fi
+      - name: Build instrumentation and verify the merged release App Link
+        run: |
+          for attempt in 1 2; do
+            if work/android/gradlew -p work/android --no-daemon :app:processReleaseMainManifest :app:assembleDebugAndroidTest > "$RUNNER_TEMP/work-app.log" 2>&1; then
+              break
+            fi
+            if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$RUNNER_TEMP/work-app.log"; then
+              printf '::error title=Android build diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-app.log" | base64 -w0)"
+              exit 1
+            fi
+            echo 'The Android dependency lookup failed. Retrying once.'
+            sleep 30
+          done
+          manifest=work/android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml
+          python3 - "$manifest" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          android = "{http://schemas.android.com/apk/res/android}"
+          assert root.attrib["package"] == "io.secpal"
+          [receiver] = [activity for activity in root.findall("application/activity")
+                        if activity.get(android + "name") == "net.openid.appauth.RedirectUriReceiverActivity"]
+          [link] = receiver.findall("intent-filter")
+          assert receiver.get(android + "exported") == "true" and link.get(android + "autoVerify") == "true"
+          assert {action.get(android + "name") for action in link.findall("action")} == {"android.intent.action.VIEW"}
+          assert {category.get(android + "name") for category in link.findall("category")} == {
+              "android.intent.category.BROWSABLE", "android.intent.category.DEFAULT"}
+          [data] = link.findall("data")
+          assert data.attrib == {android + "scheme": "https", android + "host": "android.product.preview.secpal.dev",
+                                 android + "path": "/work/android/callback"}
+          PYTHON
+
+      - name: Grant the hosted test runner access to its emulator device
+        run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          emulator-boot-timeout: 180
+          script: >-
+            work/android/gradlew -p work/android --no-daemon :app:connectedDebugAndroidTest ||
+            { adb logcat -d -s ActivityTaskManager AppAuth |
+            sed -nE 's/.*cmp=(.*Authorization(TestBrowser|ManagementActivity)|.*RedirectUriReceiverActivity)[ }].*/Android launched \1/p; /No stored state - unable to handle response/p' |
+            tail -24; exit 1; }
+
+      - name: Build unsigned handset qualification input
+        run: |
+          export GRADLE_INVENTORY="$RUNNER_TEMP/work-gradle-inventory"
+          work/android/gradlew -p work/android --no-daemon --init-script "$PWD/scripts/vulnerability-gradle.init.gradle" \
+            secpalVulnerabilityInventory :app:assembleRelease
+          mkdir -p artifacts/android-work-apk
+          cp work/android/app/build/outputs/apk/release/app-release-unsigned.apk artifacts/android-work-apk/
+          cp "$GRADLE_INVENTORY"/app{,-build}.gradle.lockfile artifacts/android-work-apk/
+          readback=$(sed -nE 's/^(org\.apache\.commons:commons-lang3|org\.jdom:jdom2|org\.bitbucket\.b_c:jose4j|org\.bouncycastle:bc(pkix|prov|util)-jdk18on|com\.google\.guava:guava|org\.jetbrains\.kotlin:kotlin-gradle-plugin):([^=]+)=.*$/\1:\3/p' \
+            "$GRADLE_INVENTORY/app-build.gradle.lockfile")
+          printf '::notice title=Resolved Android buildscript security dependencies::%s\n' "${readback//$'\n'/, }"
+          cat > "$RUNNER_TEMP/kapt-activation-fixture.init.gradle" <<'GROOVY'
+          gradle.beforeProject { project ->
+              if (project.path == ':app') {
+                  project.configurations.create('kaptActivationFixture')
+              }
+          }
+          GROOVY
+          if work/android/gradlew -p work/android --no-daemon --offline \
+            --init-script "$RUNNER_TEMP/kapt-activation-fixture.init.gradle" help > "$RUNNER_TEMP/kapt-activation.log" 2>&1; then
+            echo '::error::The KAPT activation fixture should have been rejected.'
+            exit 1
+          fi
+          grep -F 'CVE-2026-53914: qualify a patched Android Kotlin Gradle plugin before enabling KAPT.' "$RUNNER_TEMP/kapt-activation.log"
+          git rev-parse HEAD > artifacts/android-work-apk/source-revision.txt
+          (cd artifacts/android-work-apk && sha256sum app-release-unsigned.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-work-apk
+          path: artifacts/android-work-apk/
+          if-no-files-found: error
+
+  work-attestation-verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build upstream-backed verifier
+        id: verifier-build
+        run: |
+          for attempt in 1 2; do
+            scratch="$(mktemp -d "$RUNNER_TEMP/work-attestation.XXXXXX")"
+            log="$RUNNER_TEMP/work-verifier-attempt-$attempt.log"
+            if work/android/build-verifier "$scratch" > "$log" 2>&1; then
+              exit 0
+            fi
+            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$log"; then
+              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$log" | base64 -w0)"
+              exit 1
+            fi
+            echo 'The dependency repository rate-limited the download. Retrying once.'
+            sleep 30
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.verifier-build.outcome == 'failure'
+        with:
+          name: android-work-verifier-diagnostics
+          path: ${{ runner.temp }}/work-verifier-attempt-*.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Record verifier source revision
+        run: git rev-parse HEAD > work/android/verifier/build/install/secpal-verify-android-attestation/source-revision.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-work-verifier
+          path: work/android/verifier/build/install/secpal-verify-android-attestation/
+          if-no-files-found: error

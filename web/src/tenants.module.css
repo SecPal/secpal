@@ -1,0 +1,46 @@
+/*
+ * SPDX-FileCopyrightText: 2026 SecPal Contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+.links {
+  align-items: flex-start;
+}
+
+.tabs {
+  gap: var(--mantine-spacing-xs);
+}
+
+.item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.personnelForm :global(.mantine-InputWrapper-description) {
+  color: var(--mantine-color-text);
+}
+
+.disclosure > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--mantine-spacing-xs) 0;
+  color: var(--mantine-color-anchor);
+  cursor: pointer;
+}
+
+.disclosure[open] > summary {
+  margin-bottom: var(--mantine-spacing-xs);
+}
+
+.actions button,
+.actions a {
+  height: auto;
+  min-height: var(--button-height);
+  max-width: 100%;
+  padding-block: 0.375rem;
+}
+
+.actions :global(.mantine-Button-label) {
+  white-space: normal;
+  line-height: 1.35;
+}

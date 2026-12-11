@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Qualify signed dependency updates and submit eligible heads to GitHub."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.error import URLError
+from urllib.parse import quote
+from urllib.request import urlopen
+import xml.etree.ElementTree as ET
+
+
+REPO = "SecPal/secpal"
+REPO_ID = 1484729628
+DEPENDABOT_ID = 49699333
+APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
+WORKFLOW = "dependabot-qualification.yml"
+GRADLE_MANIFEST = "work/android/build.gradle"
+GRADLE_PINS = {"org.bitbucket.b_c:jose4j": "", "org.apache.commons:commons-lang3": "", "com.google.guava:guava": "-jre"}
+GRADLE_PIN = re.compile(r"(?m)^([ \t]+classpath\('(" + "|".join(map(re.escape, GRADLE_PINS)) + r"):)([^'\n]+)('\) \{)$")
+GUAVA_ANNOTATIONS = "com.google.errorprone:error_prone_annotations"
+PATHS = {
+    "npm": ("web/package.json", "web/pnpm-lock.yaml"),
+    "nuget": ("src/SecPal/SecPal.csproj", "src/SecPal/packages.lock.json"),
+}
+CRITICAL = re.compile(
+    r"fido|webauthn|identity|auth|oauth|openid|oidc|passkey|jose|jwt|crypto|sodium|"
+    r"npgsql|postgres|entityframework|tenant|^microsoft\.bcl\.|^openapi-fetch$|^react-router|^@actions/|^@capacitor/",
+    re.IGNORECASE,
+)
+TOOLCHAIN = re.compile(r"^(typescript|@typescript/|vite$|@vitejs/|rolldown|esbuild|@playwright/|playwright)")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.([0-9]+))?")
+
+
+class ManualReview(ValueError):
+    """This update needs individual qualification."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise ManualReview(reason)
+
+
+def api(gh, path):
+    return json.loads(subprocess.check_output([gh, "api", f"repos/{REPO}/{path}"], text=True))
+
+
+def read(path, ref):
+    return base64.b64decode(api("gh", f"contents/{path}?ref={ref}")["content"])
+
+
+def release(value):
+    match = VERSION.fullmatch(value)
+    require(match, "A package is not pinned to a stable version")
+    return tuple(int(part or 0) for part in match.groups())
+
+
+def gradle_pin(before, after):
+    prior, proposed = before.decode(), after.decode()
+    old_matches, new_matches = list(GRADLE_PIN.finditer(prior)), list(GRADLE_PIN.finditer(proposed))
+    old = {match[2]: match[3] for match in old_matches}
+    new = {match[2]: match[3] for match in new_matches}
+    updates = [(name, old[name], new[name]) for name in old.keys() & new.keys() if old[name] != new[name]]
+    require(len(old_matches) == len(new_matches) == len(GRADLE_PINS) and old.keys() == new.keys() == GRADLE_PINS.keys()
+            and len(updates) == 1 and GRADLE_PIN.sub(r"\1<version>\4", prior) == GRADLE_PIN.sub(r"\1<version>\4", proposed),
+            "Expected one version-only update to an approved Android buildscript constraint")
+    name, previous, current = updates[0]
+    suffix = GRADLE_PINS[name]
+    require(previous.endswith(suffix) and current.endswith(suffix), "The Gradle variant changed")
+    old_version, new_version = release(previous.removesuffix(suffix)), release(current.removesuffix(suffix))
+    require(new_version > old_version and old_version[0] == new_version[0]
+            and (old_version[0] > 0 or old_version[1] == new_version[1]),
+            "A major, unstable-minor, or non-upgrade Gradle change needs review")
+    return name, previous, current
+
+
+def maven_license(name, version):
+    group, artifact = name.split(":")
+    for _ in range(5):
+        require(all(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", part) for part in (group, artifact, version)),
+                "Unexpected Maven POM coordinate")
+        url = f"https://repo.maven.apache.org/maven2/{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.pom"
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected Maven Central metadata redirect")
+            data = response.read(1024 * 1024 + 1)
+        require(len(data) <= 1024 * 1024, "Unexpected Maven POM size")
+        pom = ET.fromstring(data)
+        identity = tuple(pom.findtext(f"{{*}}{part}") or pom.findtext(f"{{*}}parent/{{*}}{part}")
+                         for part in ("groupId", "artifactId", "version"))
+        require(identity == (group, artifact, version), "Maven Central POM identity differs from the resolved coordinate")
+        licenses = pom.findall("{*}licenses/{*}license")
+        if licenses:
+            urls = {license.findtext("{*}url", "").strip().removeprefix("https://").removeprefix("http://")
+                    for license in licenses}
+            require(urls <= {"www.apache.org/licenses/LICENSE-2.0", "www.apache.org/licenses/LICENSE-2.0.txt",
+                             "apache.org/licenses/LICENSE-2.0", "apache.org/licenses/LICENSE-2.0.txt"},
+                    "An Android buildscript package needs license review")
+            return
+        group, artifact, version = (pom.findtext(f"{{*}}parent/{{*}}{part}", "") for part in ("groupId", "artifactId", "version"))
+    raise ManualReview("Missing Apache-2.0 declaration in Maven Central POM ancestry")
+
+
+def check_gradle_evidence(base, head, candidate, assessment):
+    name, old, new = gradle_pin((base / GRADLE_MANIFEST).read_bytes(), (head / GRADLE_MANIFEST).read_bytes())
+    base_inventory = base / "inventory"
+    require((base_inventory / "app.gradle.lockfile").read_bytes() == (candidate / "app.gradle.lockfile").read_bytes(),
+            "The resolved Android app dependency configurations changed")
+    paths = [path / "app-build.gradle.lockfile" for path in (base_inventory, candidate)]
+    require(hashlib.sha256(paths[1].read_bytes()).hexdigest() ==
+            assessment["targets"]["gradle"]["gradle_graphs"]["app-build"]["inventory"]["sha256"],
+            "The candidate classpath does not match the assessed inventory")
+    previous, current = (set(path.read_text().splitlines()) for path in paths)
+    removed, added = previous - current, current - previous
+    changes = {name: (old, new)}
+    if name == "com.google.guava:guava" and len(removed) == len(added) == 2:
+        # Guava 33.8 updates the existing Error Prone annotations dependency.
+        versions = [{entry.partition("=")[0].removeprefix(f"{GUAVA_ANNOTATIONS}:")
+                     for entry in entries if entry.startswith(f"{GUAVA_ANNOTATIONS}:")} for entries in (removed, added)]
+        require(all(len(items) == 1 for items in versions), "Unexpected resolved Guava dependency change")
+        before, after = (next(iter(items)) for items in versions)
+        require(release(before)[0] == release(after)[0] and release(before) < release(after),
+                "Unexpected Error Prone annotations version change")
+        changes[GUAVA_ANNOTATIONS] = (before, after)
+    require(len(removed) == len(added) == len(changes), "Additional or missing Android buildscript resolution changes")
+    rewrites = {f"{package}:{after}": f"{package}:{before}" for package, (before, after) in changes.items()}
+    entries = dict(entry.split("=", 1) for entry in added)
+    require(entries.keys() == rewrites.keys() and "root" in entries[f"{name}:{new}"].split(",")
+            and removed == {f"{rewrites[coordinate]}={labels}" for coordinate, labels in entries.items()},
+            "The resolved Gradle buildscript version or scope differs from the declared constraint")
+
+    reports = [json.loads((path / "app-coverage.json").read_bytes()) for path in (base_inventory, candidate)]
+    edges = [report["graphs"]["app-build"].pop("dependency_edges") for report in reports]
+    require(GUAVA_ANNOTATIONS not in changes or [f"{name}:{new}", f"{GUAVA_ANNOTATIONS}:{changes[GUAVA_ANNOTATIONS][1]}"] in edges[1]["root"],
+            "The resolved Guava buildscript graph lacks the expected Error Prone annotation dependency")
+    require(reports[0] == reports[1] and edges[0].keys() == edges[1].keys()
+            and all({tuple(edge) for edge in edges[0][label]} ==
+                    {tuple(rewrites.get(node, node) for node in edge) for edge in edges[1][label]}
+                    for label in edges[0]), "The Gradle toolchain, configuration coverage, or classpath topology changed")
+    new_versions = {(package, after) for package, (_, after) in changes.items()}
+    require(not any(finding["input"] == "gradle" and (finding["package"], finding["installed"]) in new_versions
+                    for finding in assessment["findings"]), "Trivy reported a finding on the proposed Gradle version")
+    for package, (_, after) in changes.items():
+        maven_license(package, after)
+
+
+def manifest_state(ecosystem, data):
+    if ecosystem == "npm":
+        document = json.loads(data)
+        pins = {}
+        for group in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, value in document.get(group, {}).items():
+                pins[name] = value
+                document[group][name] = "<version>"
+        return document, pins
+
+    document = ET.fromstring(data)
+    pins = {}
+    for package in document.findall(".//PackageReference"):
+        name = package.attrib["Include"].lower()
+        version = package.attrib["Version"]
+        require(version.startswith("[") and version.endswith("]"), "NuGet versions must use exact pins")
+        pins[name] = version[1:-1]
+        package.set("Version", "<version>")
+    return ET.tostring(document), pins
+
+
+def registry_metadata(name, version):
+    url = f"https://registry.npmjs.org/{quote(name, safe='@')}/{quote(version, safe='')}"
+    try:
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected registry metadata redirect")
+            data = response.read(1024 * 1024 + 1)
+            require(len(data) <= 1024 * 1024, "Unexpected registry metadata size")
+            return json.loads(data)
+    except (OSError, URLError, ValueError) as error:
+        raise ManualReview("Could not verify registry package metadata") from error
+
+
+def pnpm_updates(before, after, before_manifest, after_manifest):
+    # Keep the installed merge service independent of the YAML reader.
+    from secpal_pnpm import Lock, integrity_bytes, tarball
+
+    try:
+        previous, current = Lock(before), Lock(after)
+        require(previous.importer_matches(before_manifest) and current.importer_matches(after_manifest),
+                "Manifest and pnpm importer disagree")
+        old_versions, new_versions = previous.versions(), current.versions()
+        require(previous.settings == current.settings and old_versions.keys() == new_versions.keys(),
+                "Lockfile structure or package set changed")
+        updates = set()
+        rewrites = {}
+        for name, old in old_versions.items():
+            new = new_versions[name]
+            removed, added = old - new, new - old
+            require(len(removed) == len(added) <= 1, "Ambiguous pnpm version update")
+            for unchanged in old & new:
+                require(previous.packages[name, unchanged] == current.packages[name, unchanged],
+                        "Lock metadata changed without a version update")
+            if not added:
+                continue
+            old_version, new_version = next(iter(removed)), next(iter(added))
+            updates.add((name, old_version, new_version))
+            rewrites[name, new_version] = old_version
+
+        require(previous.topology({}) == current.topology(rewrites), "pnpm dependency topology changed")
+        for name, _, version in updates:
+            locked = current.packages[name, version]
+            metadata = registry_metadata(name, version)
+            dist = metadata["dist"]
+            require((metadata["name"], metadata["version"], dist.get("tarball")) == (name, version, tarball(name, version))
+                    and integrity_bytes(dist["integrity"]) == integrity_bytes(locked["resolution"]["integrity"])
+                    and not locked.get("hasInstallScript") and not metadata.get("hasInstallScript") and not metadata.get("gypfile")
+                    and not set(metadata.get("scripts", {})) & {"preinstall", "install", "postinstall", "prepare"},
+                    "Unexpected registry, integrity, or install hook")
+        return updates
+    except (ValueError, KeyError, TypeError) as error:
+        raise ManualReview(str(error)) from error
+
+
+def nuget_updates(before, after):
+    """Match changed NuGet versions with the dependency-review graph."""
+    old, new = json.loads(before), json.loads(after)
+
+    def entries(lock):
+        return {f"{framework}/{name.lower()}": item
+                for framework, packages in lock.pop("dependencies").items() for name, item in packages.items()}
+
+    previous, current = entries(old), entries(new)
+
+    require(old == new and previous.keys() == current.keys(), "Lockfile structure or package set changed")
+    updates = set()
+    for path, entry in current.items():
+        prior = previous[path]
+        if prior == entry:
+            continue
+        require(prior["resolved"] != entry["resolved"], "Lock metadata changed without a version update")
+        updates.add((path.split("/", 1)[1], prior["resolved"], entry["resolved"]))
+    return updates
+
+
+def nuget_repository(name, version):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", name) and VERSION.fullmatch(version),
+            "Unexpected NuGet manifest coordinate")
+    url = f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.nuspec"
+    limit = 1024 * 1024
+    try:
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected NuGet manifest redirect")
+            data = response.read(limit + 1)
+        require(len(data) <= limit, "Unexpected NuGet manifest size")
+        manifest = ET.fromstring(data)
+    except (OSError, ET.ParseError) as error:
+        raise ManualReview(f"Official NuGet manifest unavailable for {name} {version}") from error
+
+    identities = [item.text for item in manifest.findall("./{*}metadata/{*}id")]
+    versions = [item.text for item in manifest.findall("./{*}metadata/{*}version")]
+    require(len(identities) == 1 and (identities[0] or "").lower() == name and versions == [version],
+            "NuGet manifest identity differs from the locked coordinate")
+    repositories = manifest.findall("./{*}metadata/{*}repository")
+    require(len(repositories) == 1 and repositories[0].get("type") == "git",
+            "NuGet manifest lacks a single Git source repository")
+    source = repositories[0].get("url", "")
+    require(re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", source)
+            and source.rsplit("/", 1)[1] not in {".", ".."},
+            "NuGet manifest lacks a supported source repository URL")
+    return source
+
+
+def check_dependencies(base, head, metadata, graph, ecosystem, paths):
+    manifest, lock = PATHS[ecosystem]
+    allowed_manifests = {lock} if ecosystem == "npm" else {manifest, lock}
+    normalize = str.lower if ecosystem == "nuget" else str
+    declared = {normalize(item["dependencyName"]): item["newVersion"].strip("[]") for item in metadata}
+    require(len(declared) == len(metadata), "Ambiguous Dependabot metadata")
+
+    old_source, new_source = read(manifest, base), read(manifest, head)
+    old_manifest, old_pins = manifest_state(ecosystem, old_source)
+    new_manifest, new_pins = manifest_state(ecosystem, new_source)
+    direct = {name for name in old_pins if old_pins[name] != new_pins.get(name)}
+    require(old_manifest == new_manifest and direct <= declared.keys() and (manifest in paths) == bool(direct),
+            "Manifest changes exceed the declared dependency updates")
+
+    old_lock, new_lock = read(lock, base), read(lock, head)
+    updates = (pnpm_updates(old_lock, new_lock, json.loads(old_source), json.loads(new_source)) if ecosystem == "npm"
+               else nuget_updates(old_lock, new_lock))
+    new_versions = {(name, new) for name, _, new in updates}
+    require(set(declared.items()) <= new_versions
+            and all(declared[name] == new_pins[name] for name in direct),
+            "Dependabot metadata, manifest, and lockfile disagree")
+
+    for name, old, new in updates:
+        before, after = release(old), release(new)
+        require(not CRITICAL.search(name) and after > before and after[0] == before[0]
+                and (after[:2] == before[:2] or (before[0] > 0 and not TOOLCHAIN.search(name))),
+                "A critical, major, unstable-minor, or toolchain change needs review")
+        if name == "@types/node":
+            runtime = release(read(".node-version", base).decode().strip())
+            require(after[0] == runtime[0] and after[1] <= runtime[1],
+                    "Node declarations exceed the pinned runtime series")
+
+    removed, added = {}, {}
+    for change in graph:
+        name = change["name"].lower() if ecosystem == "nuget" else change["name"]
+        source = change.get("source_repository_url")
+        require(change["manifest"] in allowed_manifests and change["ecosystem"] == ecosystem
+                and change["change_type"] in {"added", "removed"}
+                and (source or (ecosystem == "nuget" and source is None)),
+                "GitHub dependency review lacks scope or source information")
+        entries = added if change["change_type"] == "added" else removed
+        key = name, change["version"]
+        scope = change.get("scope")
+        require(scope in {"runtime", "development"} and (key not in entries or entries[key] == (source, scope)),
+                "GitHub dependency review lacks consistent scope or source information")
+        entries[key] = source, scope
+        if entries is added:
+            require(change.get("license") and change.get("vulnerabilities") == [],
+                    "GitHub dependency review reported an unresolved finding")
+    require(added.keys() == new_versions and removed.keys() == {(name, old) for name, old, _ in updates},
+            "GitHub dependency review lacks lockfile coverage")
+    for name, old, new in sorted(updates):
+        old_source, old_scope = removed[name, old]
+        new_source, new_scope = added[name, new]
+        require(old_scope == new_scope, "The package scope changed")
+        # Dependency Review can omit NuGet's source even when the registry manifest declares one.
+        if old_source is None:
+            old_source = nuget_repository(name, old)
+        if new_source is None:
+            new_source = nuget_repository(name, new)
+        require(old_source == new_source, "The package source changed")
+
+
+def output(name, value):
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print(f"{name}={value}", file=out)
+
+
+def qualify():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    base = event["pull_request"]["base"]["sha"]
+    head = event["pull_request"]["head"]["sha"]
+    number = event["number"]
+    live = api("gh", f"pulls/{number}")
+    require(live["state"] == "open" and not live["draft"] and live["user"]["id"] == DEPENDABOT_ID
+            and live["head"]["repo"]["id"] == REPO_ID and live["head"]["sha"] == head
+            and live["base"]["repo"]["id"] == REPO_ID and live["base"]["ref"] == "main",
+            "The live pull request does not match the Dependabot event")
+    commits = api("gh", f"pulls/{number}/commits")
+    require(live["commits"] == len(commits) == 1 and commits[0]["sha"] == head
+            and commits[0]["author"]["id"] == DEPENDABOT_ID and commits[0]["commit"]["verification"]["verified"]
+            and [parent["sha"] for parent in commits[0]["parents"]] == [base],
+            "Dependabot's verified head is not based on this main revision")
+
+    metadata = json.loads(os.environ["DEPENDABOT_METADATA"] or "[]")
+    require(metadata, "Verified Dependabot metadata is missing")
+    ecosystem = {"npm_and_yarn": "npm", "nuget": "nuget", "gradle": "gradle"}.get(metadata[0]["packageEcosystem"])
+    require(ecosystem, "This ecosystem needs individual qualification")
+    directories = {"npm": {"/web"}, "nuget": {"/", "/src/SecPal"}, "gradle": {"/work/android"}}[ecosystem]
+    settings = {(item["packageEcosystem"], item["targetBranch"]) for item in metadata}
+    require(settings == {(metadata[0]["packageEcosystem"], "main")}
+            and all(item["directory"] in directories and not item["maintainerChanges"]
+                    and item["updateType"] in {"version-update:semver-patch", "version-update:semver-minor"}
+                    for item in metadata), "Dependabot metadata requires review")
+
+    files = api("gh", f"pulls/{number}/files")
+    paths = {file["filename"] for file in files if file["status"] == "modified"}
+    require(live["changed_files"] == len(files) == len(paths), "Unexpected files changed")
+    if ecosystem == "gradle":
+        require(paths == {GRADLE_MANIFEST} and len(metadata) == 1, "This Gradle update needs individual qualification")
+        item = metadata[0]
+        require(gradle_pin(read(GRADLE_MANIFEST, base), read(GRADLE_MANIFEST, head)) ==
+                (item["dependencyName"], item["prevVersion"], item["newVersion"]),
+                "Dependabot metadata differs from the Gradle constraint")
+        output("qualification", "gradle_candidate")
+        return
+    require(PATHS[ecosystem][1] in paths and paths <= set(PATHS[ecosystem]), "Unexpected files changed")
+    graph = json.loads(os.environ["DEPENDENCY_CHANGES"] or "[]")
+    check_dependencies(base, head, metadata, graph, ecosystem, paths)
+    output("eligible", "true")
+
+
+def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True):
+    runs = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=10")["workflow_runs"]
+    run = next((item for item in runs if item["head_sha"] == head and item["event"] == "pull_request"
+                and item["path"] == f".github/workflows/{workflow}" and item["actor"]["id"] == DEPENDABOT_ID
+                and item["head_repository"]["id"] == REPO_ID and item["repository"]["id"] == REPO_ID
+                and any(pr["number"] == number and pr["head"]["sha"] == head and pr["base"]["sha"] == base
+                        and pr["head"]["repo"]["id"] == REPO_ID and pr["base"]["repo"]["id"] == REPO_ID
+                        and pr["base"]["ref"] == "main" for pr in item["pull_requests"])), None)
+    if not run or run["status"] != "completed":
+        return "waiting for current CI"
+    accepted_conclusions = {"success"} if require_workflow_success else {"success", "failure"}
+    if run["conclusion"] not in accepted_conclusions:
+        return f"CI {run['conclusion']}"
+    jobs = {job["name"]: job for job in
+            api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]}
+    for name, steps in required.items():
+        job = jobs.get(name)
+        if not job:
+            return f"individual qualification required ({name} job missing)"
+        if job["conclusion"] != "success":
+            return f"{name} job {job['conclusion']}"
+        passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+        if steps - passed:
+            return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(steps - passed))})"
+    return "qualified"
+
+
+def main_has_merge_queue():
+    query = 'query { repository(owner:"SecPal", name:"secpal") { mergeQueue(branch:"main") { id } } }'
+    response = subprocess.check_output([APP_GH, "api", "graphql", "-f", f"query={query}"], text=True)
+    return json.loads(response)["data"]["repository"]["mergeQueue"] is not None
+
+
+def merge():
+    base = api(APP_GH, "branches/main")["commit"]["sha"]
+    pulls = subprocess.check_output(
+        [APP_GH, "pr", "list", "--repo", REPO, "--base", "main", "--author", "app/dependabot",
+         "--limit", "50", "--json", "number,headRefOid,isDraft,isCrossRepository,mergeStateStatus"],
+        text=True,
+    )
+    for pr in json.loads(pulls):
+        if pr["isDraft"] or pr["isCrossRepository"]:
+            continue
+        number, head = pr["number"], pr["headRefOid"]
+        label = f"PR #{number} at {head}"
+        state = pr["mergeStateStatus"]
+        if state not in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}:
+            print(f"{label}: GitHub merge state {state}")
+            continue
+        runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request"
+                           f"&head_sha={head}&per_page=10")["workflow_runs"]
+        title = f"Dependabot PR {number} at {head} on {base}"
+        run = next((run for run in runs if run["display_title"] == title), None)
+        if not run or not run["conclusion"]:
+            print(f"{label}: waiting for current qualification on {base}")
+            continue
+        if run["conclusion"] != "success":
+            print(f"{label}: qualification {run['conclusion']}")
+            continue
+        if run["actor"]["id"] != DEPENDABOT_ID or run["head_repository"]["id"] != REPO_ID:
+            continue
+        # A pull_request workflow can run from a modified workflow definition.
+        # Independently constrain the exact signed diff before trusting its result.
+        comparison = api(APP_GH, f"compare/{base}...{head}")
+        files = comparison["files"]
+        gradle = [file["filename"] for file in files] == [GRADLE_MANIFEST]
+        allowed_paths = {GRADLE_MANIFEST} if gradle else {path for paths in PATHS.values() for path in paths}
+        if not (comparison["status"] == "ahead" and comparison["total_commits"] == 1
+                and len(comparison["commits"]) == 1 and comparison["commits"][0]["sha"] == head
+                and comparison["commits"][0]["author"]["id"] == DEPENDABOT_ID
+                and comparison["commits"][0]["commit"]["verification"]["verified"]
+                and 0 < len(comparison["files"]) < 300
+                and all(file["status"] == "modified" and file["filename"] in allowed_paths
+                        for file in comparison["files"])):
+            print(f"{label}: individual qualification required for the signed diff")
+            continue
+        jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
+        marker = "Android buildscript candidate identified" if gradle else "Eligible dependency update"
+        if not any(step["name"] == marker and step["conclusion"] == "success"
+                   for job in jobs if job["conclusion"] == "success" for step in job["steps"]):
+            print(f"{label}: automatic qualification marker unavailable")
+            continue
+        checks = {}
+        if gradle:
+            checks = {
+                "android-work.yml": {name: set() for name in ("work-server", "work-android", "work-attestation-verifier")},
+                "vulnerabilities.yml": {"assess": {"Android buildscript classpath qualified"}},
+            }
+        elif any(file["filename"] in PATHS["nuget"] for file in files):
+            checks = {
+                "android-work.yml": {"work-server": {"Build qualification server and web assets"}},
+                "vulnerabilities.yml": {"assess": {"Scan pnpm, NuGet and hashed Python source dependency graphs",
+                                                   "Record complete assessment"}},
+            }
+        passed = True
+        for workflow, required in checks.items():
+            status = exact_workflow_jobs(workflow, number, base, head, required,
+                                         require_workflow_success=gradle or workflow != "android-work.yml")
+            if status != "qualified":
+                print(f"{label}: {workflow} ({', '.join(required)}): {status}")
+                passed = False
+        if not passed:
+            continue
+        # gh pr merge can enqueue automatically when a queue is enabled.
+        if main_has_merge_queue():
+            raise RuntimeError("The native merge queue needs its own current-base qualification before automatic submission")
+        # GitHub enforces strict Product verification and all branch rules.
+        if api(APP_GH, "branches/main")["commit"]["sha"] == base:
+            subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
+                            "--merge", "--match-head-commit", head], check=True)
+        return
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["qualify"]:
+        try:
+            qualify()
+        except ManualReview as error:
+            print(f"Individual qualification required: {error}")
+            output("qualification", "manual_review")
+    elif len(sys.argv) == 5 and sys.argv[1] == "gradle-evidence":
+        try:
+            check_gradle_evidence(Path(sys.argv[2]), Path.cwd(), Path(sys.argv[3]), json.loads(Path(sys.argv[4]).read_bytes()))
+        except ManualReview as error:
+            print(f"Individual qualification required: {error}")
+        else:
+            output("eligible", "true")
+    elif sys.argv[1:] == ["merge"]:
+        merge()
+    else:
+        sys.exit("Usage: dependabot-automerge qualify|merge")

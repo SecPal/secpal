@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
+gradle.beforeSettings { settings ->
+    def checkout = new File(System.getenv('SECPAL_ATTESTATION_CHECKOUT')).canonicalFile
+    if (settings.settingsDir.canonicalFile != checkout) {
+        return
+    }
+
+    def kotlinVersion = System.getenv('SECPAL_ATTESTATION_KOTLIN_VERSION')
+    settings.pluginManagement.resolutionStrategy.eachPlugin {
+        if (requested.id.id == 'org.jetbrains.kotlin.jvm' && requested.version == '2.2.0') {
+            useVersion(kotlinVersion)
+        }
+    }
+    def pins = new Properties()
+    new File(System.getenv('SECPAL_ATTESTATION_VERIFIER_PROPERTIES')).withInputStream { pins.load(it) }
+    def bouncyCastle = pins.getProperty('secpalVerifierBouncyCastleVersion')
+    def guava = pins.getProperty('secpalVerifierGuavaVersion')
+    if (!bouncyCastle || !guava) {
+        throw new GradleException('Missing verifier dependency versions for the Key Attestation build')
+    }
+    settings.gradle.beforeProject { project ->
+        if (project.path != ':') {
+            return
+        }
+        project.pluginManager.withPlugin('java-library') {
+            // Gradle resolves the included build's compilation before assembling the verifier distribution.
+            def modules = [
+                'org.bouncycastle:bcpkix-jdk18on': bouncyCastle,
+                'org.bouncycastle:bcprov-jdk18on': bouncyCastle,
+                'org.bouncycastle:bcutil-jdk18on': bouncyCastle,
+                'com.google.guava:guava': guava,
+            ]
+            modules.each { module, pinnedVersion ->
+                project.dependencies.constraints.add('implementation', module) { constraint ->
+                    constraint.version { it.strictly(pinnedVersion) }
+                    constraint.because('Compile the pinned Key Attestation source against the verifier security versions.')
+                }
+            }
+        }
+    }
+    settings.gradle.projectsEvaluated { build ->
+        def versions = build.rootProject.buildscript.configurations.getByName('classpath')
+            .incoming.resolutionResult.allComponents.collect { it.id }.findAll {
+                it instanceof ModuleComponentIdentifier && it.group == 'org.jetbrains.kotlin' && it.module == 'kotlin-gradle-plugin'
+            }.collect { it.version }
+        if (versions != [kotlinVersion]) {
+            throw new GradleException("Key Attestation resolved Kotlin Gradle Plugin ${versions}; expected ${kotlinVersion}")
+        }
+        new File(System.getenv('SECPAL_ATTESTATION_KOTLIN_RESULT')).setText(kotlinVersion, 'UTF-8')
+    }
+}

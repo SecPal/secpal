@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using Microsoft.Extensions.Configuration;
 using System.Buffers.Text;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
@@ -12,6 +16,36 @@ using SecPal.Identity;
 var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? throw new InvalidOperationException();
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");
+// These commands work only against the integration database passed to the fixture.
+if (args is ["exercise-android-work-authority"])
+{
+    await WorkEndpointFixture.ExerciseAsync();
+    return 0;
+}
+
+if (args is ["tenant-key-options", var account, var kind, var displayName])
+{
+    var passkeys = new Passkeys(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN")!,
+        Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!);
+    Console.WriteLine(kind == "hardware"
+        ? passkeys.CreateTenantHardwareRegistration(Guid.Parse(account), displayName, [])
+        : passkeys.CreateUserRegistration(Guid.Parse(account), displayName, []));
+    return 0;
+}
+
+if (args is ["tenant-key-material"])
+{
+    var json = JsonNode.Parse(await Console.In.ReadToEndAsync())!;
+    var raw = json.Deserialize<AuthenticatorAttestationRawResponse>()!;
+    var data = AuthenticatorAttestationResponse.Parse(raw).AttestationObject.AuthData;
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        id = Convert.ToHexString(raw.RawId),
+        key = Convert.ToHexString(data.AttestedCredentialData!.CredentialPublicKey.GetBytes())
+    }));
+    return 0;
+}
+
 if (args is ["attest"])
 {
     var json = JsonNode.Parse(await Console.In.ReadToEndAsync())!;
@@ -87,6 +121,50 @@ if (args is ["activate", var id, var protection, var validity])
     var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID")!;
     await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
     return await BootstrapCommand.ActivateAsync(database, origin, rpId, Guid.Parse(id), (_, _) => Task.FromResult(metadata), CancellationToken.None);
+}
+
+if (args is ["recover-activate", var transaction, var approval, var policy])
+{
+    var model = Guid.Parse(await File.ReadAllTextAsync(modelFile));
+    using var root = X509CertificateLoader.LoadPkcs12FromFile(rootFile, null, X509KeyStorageFlags.EphemeralKeySet);
+    var metadata = new HardwareMetadata(new MetadataBLOBPayload
+    {
+        Number = 403,
+        NextUpdate = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd"),
+        Entries = [
+            new MetadataBLOBPayloadEntry
+            {
+                AaGuid = model,
+                StatusReports = [new StatusReport { Status = AuthenticatorStatus.FIDO_CERTIFIED_L2 }],
+                MetadataStatement = new MetadataStatement
+                {
+                    AaGuid = model,
+                    KeyProtection = [policy == "software" ? "software" : "hardware"],
+                    AttestationTypes = ["basic_full"],
+                    AttestationRootCertificates = [Convert.ToBase64String(root.RawData)]
+                }
+            }
+        ]
+    });
+    if (policy == "current")
+    {
+        await MetadataRefreshFixture.PublishAsync(metadata);
+    }
+
+    var settings = IdentitySettings.Read(new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+        .AddEnvironmentVariables().Build())!;
+    var connectionFile = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
+    await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
+    var binding = new IdentityKeyBinding(database, settings, IdentityKeyBinding.OpenKeyRing(settings));
+    try
+    {
+        return await RecoveryCommand.ActivateAsync(database, settings, binding, Guid.Parse(transaction), approval,
+            (_, _) => Task.FromResult(metadata), CancellationToken.None);
+    }
+    catch (PostgresException)
+    {
+        return 1;
+    }
 }
 
 if (args is ["exercise-metadata"])

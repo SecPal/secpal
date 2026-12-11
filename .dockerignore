@@ -1,7 +1,19 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 **
 !Dockerfile
 !LICENSE
+!LICENSES/
+!LICENSES/*.txt
 !global.json
+!artifacts/
+!artifacts/pnpm-release/
+!artifacts/pnpm-release/pnpm-linux-x64.tar.gz
+!scripts/
+!scripts/build-guard-pdf-validator
+!scripts/install-web-pnpm
+!scripts/guard-validator.c
 !src/
 !src/SecPal/
 !src/SecPal/**
@@ -9,9 +21,13 @@ src/SecPal/obj/
 src/SecPal/bin/
 !web/
 !web/package.json
-!web/package-lock.json
+!web/pnpm-lock.yaml
+!web/pnpm-workspace.yaml
 !web/index.html
 !web/tsconfig.json
 !web/vite.config.ts
 !web/src/
 !web/src/**
+!web/public/
+!web/public/brand/
+!web/public/brand/**

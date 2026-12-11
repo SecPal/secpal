@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Dependabot qualification
+run-name: Dependabot PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }} on ${{ github.event.pull_request.base.sha }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  qualify:
+    name: Qualify dependency update
+    if: >-
+      github.repository == 'SecPal/secpal' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == 'SecPal/secpal' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Review dependency advisories and licenses
+        id: review
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' ||
+          steps.metadata.outputs.package-ecosystem == 'nuget'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          allow-licenses: 0BSD, Apache-2.0, CC0-1.0, ISC, MIT, PostgreSQL
+      - name: Install system YAML reader for the pnpm lockfile
+        if: steps.review.outcome == 'success' && steps.metadata.outputs.package-ecosystem == 'npm_and_yarn'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Qualify the exact signed change
+        id: policy
+        if: >-
+          steps.review.outcome == 'success' ||
+          (steps.metadata.outputs.package-ecosystem != 'npm_and_yarn' &&
+           steps.metadata.outputs.package-ecosystem != 'nuget')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DEPENDABOT_METADATA: ${{ steps.metadata.outputs.updated-dependencies-json }}
+          DEPENDENCY_CHANGES: ${{ steps.review.outputs.dependency-changes }}
+        run: |
+          set -o pipefail
+          gh api "repos/SecPal/secpal/contents/scripts/dependabot-automerge?ref=$BASE_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/dependabot-automerge"
+          gh api "repos/SecPal/secpal/contents/scripts/secpal_pnpm.py?ref=$BASE_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/secpal_pnpm.py"
+          /usr/bin/python3 "$RUNNER_TEMP/dependabot-automerge" qualify
+      - name: Eligible dependency update
+        if: steps.policy.outputs.eligible == 'true'
+        run: true
+      - name: Android buildscript candidate identified
+        if: steps.policy.outputs.qualification == 'gradle_candidate'
+        run: echo 'The signed version change still requires exact Android CI and classpath evidence.'
+      - name: Individual qualification required
+        if: steps.policy.outputs.qualification == 'manual_review'
+        run: echo 'See the policy step for the reason automatic qualification stopped.'

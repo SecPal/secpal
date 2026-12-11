@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -9,15 +14,31 @@
     <NuGetAuditMode>all</NuGetAuditMode>
     <OpenApiDocumentsDirectory>$(MSBuildProjectDirectory)/obj</OpenApiDocumentsDirectory>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalSyntheticWork)' == 'Preview'">
+    <DefineConstants>$(DefineConstants);SECPAL_SYNTHETIC_WORK_PREVIEW</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalSyntheticWork)' == 'Integration'">
+    <DefineConstants>$(DefineConstants);SECPAL_SYNTHETIC_WORK_INTEGRATION</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalAndroidWork)' == 'Qualification'">
+    <DefineConstants>$(DefineConstants);SECPAL_ANDROID_WORK_QUALIFICATION</DefineConstants>
+    <NuGetLockFilePath>packages.work-qualification.lock.json</NuGetLockFilePath>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
-    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.2.0]" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.25.0]" Condition="'$(SecPalAndroidWork)' != 'Qualification'" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.23.0]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="[10.0.16]" />
+    <PackageReference Include="OpenIddict.Server.AspNetCore" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="OpenIddict.Validation.ServerIntegration" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
+    <PackageReference Include="OpenIddict.Validation.AspNetCore" Version="[7.10.1]" Condition="'$(SecPalAndroidWork)' == 'Qualification'" />
     <PackageReference Include="Fido2" Version="[4.3.3]" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.0]" />
-    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.0]" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="[11.0.1]" />
+    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="[11.0.1]" PrivateAssets="all" />
     <InternalsVisibleTo Include="SecPal.IdentityFixture" />
     <EmbeddedResource Include="Identity/GlobalSignRootR46.pem" />
     <EmbeddedResource Include="Installation/Migrations/*.sql" />
+    <Content Include="../../LICENSES/AGPL-3.0-or-later.txt" Link="wwwroot/licenses/AGPL-3.0-or-later.txt" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../web/dist/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

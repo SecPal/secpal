@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[Unit]
+Description=Assess SecPal vulnerabilities after reference activation
+
+[Path]
+PathChanged=%h/.local/state/secpal-reference/active.json
+
+[Install]
+WantedBy=paths.target

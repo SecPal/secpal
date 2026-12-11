@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+version = 1
+
+# These files use formats without portable comments or are overwritten on regeneration.
+[[annotations]]
+path = [
+  ".node-version",
+  "global.json",
+  "src/SecPal/packages.lock.json",
+  "src/SecPal/packages.work-qualification.lock.json",
+  "web/package.json",
+  "web/pnpm-lock.yaml",
+  "web/src/api.schema.ts",
+  "web/tsconfig.json",
+  "work/android/app/src/main/assets/capacitor.config.json",
+  "work/android/gradle/wrapper/gradle-wrapper.properties",
+  "work/android/verifier/gradle/wrapper/gradle-wrapper.properties",
+]
+SPDX-FileCopyrightText = "2026 SecPal Contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# Public X.509 certificate issued by GlobalSign nv-sa. Keep the PEM intact.
+[[annotations]]
+path = "src/SecPal/Identity/GlobalSignRootR46.pem"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "LicenseRef-GlobalSign-Certificate-Redistribution"
+
+# Original SecPal icons from the archived frontend. The SVGs retain their SPDX headers.
+[[annotations]]
+path = ["web/public/brand/*.png", "web/public/brand/*.ico"]
+SPDX-FileCopyrightText = "2025-2026 SecPal Contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = [
+  "work/android/gradlew",
+  "work/android/gradle/wrapper/gradle-wrapper.jar",
+  "work/android/verifier/gradlew",
+  "work/android/verifier/gradlew.bat",
+  "work/android/verifier/gradle/wrapper/gradle-wrapper.jar",
+]
+SPDX-FileCopyrightText = "Gradle, Inc."
+SPDX-License-Identifier = "Apache-2.0"

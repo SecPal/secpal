@@ -1,0 +1,360 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Fido2NetLib;
+using Fido2NetLib.Objects;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
+using Npgsql;
+using SecPal.GuardLog;
+using SecPal.Identity;
+using SecPal.Tenants;
+
+namespace SecPal.Work;
+
+internal sealed record OfflineSite(Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Admission,
+    DateTime IssuedAt, DateTime ExpiresAt, string Name, string TimeZone, OfflineGuardCustody? Custody = null);
+
+internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, byte[] Credential, byte[] CoseKey,
+    long Permissions, DateTime ExpiresAt, string AuthorityRevision)
+{
+    internal string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Credential));
+}
+
+internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
+    Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
+    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision);
+
+internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
+    byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket);
+internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
+    long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook);
+
+internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Membership,
+    string CredentialFingerprint, long ProofEarliest, long ProofLatest,
+    long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
+    byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record);
+internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false);
+
+internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
+    IDataProtectionProvider keys, Passkeys passkeys)
+{
+    private const int MaxCredentials = 128;
+    private const long Write = (long)TenantPermission.CreateGuardEntry;
+    private const long Read = (long)TenantPermission.ReadGuardLog;
+    private IDataProtector TicketProtector => keys.CreateProtector("SecPal.Work.OfflineGuardGrant.v1");
+
+    internal static void Map(WebApplication app)
+    {
+        var group = app.MapGroup("/api/work/android/offline").AllowAnonymous().RequireRateLimiting("identity-login");
+        group.AddEndpointFilter(async (invocation, next) =>
+        {
+            try
+            {
+                return await next(invocation);
+            }
+            catch (NpgsqlException)
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        });
+        group.MapGet("/grant", (HttpContext http, WorkOffline offline) =>
+            offline.GrantAsync(http.Connection.ClientCertificate, http.RequestAborted)).ExcludeFromDescription();
+        group.MapPost("/submit", (HttpContext http, WorkOffline offline, OfflineSubmission submission) =>
+            offline.SubmitAsync(http.Connection.ClientCertificate, submission, http.RequestAborted))
+            .WithMetadata(new RequestSizeLimitAttribute(131_072)).ExcludeFromDescription();
+    }
+
+    private async Task<IResult> GrantAsync(X509Certificate2? certificate, CancellationToken token)
+    {
+        if (certificate is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        var hash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+        var qualification = await endpoints.FindOfflineAsync(hash, token);
+        if (!qualification.Known)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        if (qualification.Endpoint is not { } endpoint)
+        {
+            return TenantStore.Denied("offline_endpoint");
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await connection.LockLifecycleAsync(token, shared: true);
+        var site = await LockedSiteAsync(connection, hash, endpoint.Id, token);
+        if (site is null)
+        {
+            return TenantStore.Denied("offline_approval");
+        }
+
+        var people = await PeopleAsync(connection, hash, null, null, token);
+        if (people.Length > MaxCredentials)
+        {
+            return Results.Conflict(new TenantDenial("offline_roster_limit"));
+        }
+
+        var credentials = new List<OfflineCredentialGrant>(people.Length);
+        var grantId = Guid.NewGuid();
+        foreach (var member in people)
+        {
+            if (OfflinePublicKey(member.CoseKey) is not { } publicKey || member.ExpiresAt <= site.IssuedAt)
+            {
+                continue;
+            }
+
+            var expires = member.ExpiresAt < site.ExpiresAt ? member.ExpiresAt : site.ExpiresAt;
+            var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
+                site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
+                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision);
+            credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
+                member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
+                TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json))));
+        }
+
+        await SetContextAsync(connection, hash, site, null, token);
+        var work = new TenantWork(connection, site.Tenant, Guid.Empty, Guid.Empty, site.IssuedAt, default, false, [], token);
+        var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite));
+        var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
+            Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot);
+        var encoded = JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
+        return encoded.Length <= 524_000 ? Results.Bytes(encoded, "application/json")
+            : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
+    }
+
+    private async Task<IResult> SubmitAsync(X509Certificate2? certificate, OfflineSubmission submission, CancellationToken token)
+    {
+        if (certificate is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (submission.Ticket is not { Length: > 0 and <= 4096 } || submission.Signature is not { Length: >= 8 and <= 72 }
+            || submission.Payload is not { Length: > 0 and <= 65_536 })
+        {
+            return Results.BadRequest();
+        }
+
+        OfflineGrantTicket? ticket;
+        OfflineCapture? capture;
+        var payloadHash = SHA256.HashData(submission.Payload);
+        try
+        {
+            using var publicKey = certificate.GetECDsaPublicKey();
+            if (publicKey?.VerifyHash(payloadHash, submission.Signature, DSASignatureFormat.Rfc3279DerSequence) != true)
+            {
+                return Results.Unauthorized();
+            }
+            ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(TicketProtector.Unprotect(submission.Ticket), GuardInput.Json);
+            capture = JsonSerializer.Deserialize<OfflineCapture>(submission.Payload, GuardInput.Json);
+        }
+        catch (Exception exception) when (exception is CryptographicException or JsonException or FormatException)
+        {
+            return Results.BadRequest();
+        }
+
+        if (ticket is null || capture is null || !ValidCapture(ticket, capture))
+        {
+            return Results.BadRequest();
+        }
+
+        var hash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+        var qualification = await endpoints.FindOfflineAsync(hash, token);
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await connection.LockLifecycleAsync(token, shared: true);
+        await TenantStore.LockAsync(connection, "tenant", ticket.Tenant.ToByteArray(bigEndian: true), token);
+        var site = qualification.Endpoint?.Id == ticket.Endpoint ? await SiteAsync(connection, hash, token) : null;
+        if (site is null || (site.Installation, site.Endpoint, site.Tenant, site.Site)
+            != (ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site))
+        {
+            site = await RecoverySiteAsync(connection, hash, ticket, token);
+        }
+        if (site is null || (site.Installation, site.Endpoint, site.Tenant, site.Site)
+            != (ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site))
+        {
+            return qualification.Known ? TenantStore.Denied(qualification.Endpoint is null ? "offline_endpoint" : "offline_approval")
+                : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var people = site.Custody is null ? await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token) : [];
+        var current = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
+            && (person.Permissions & Write) != 0 && person.AuthorityRevision == ticket.AuthorityRevision
+            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
+        var credential = people.SingleOrDefault() ?? await HistoricalCredentialAsync(connection, ticket, token);
+        if (credential is null || credential.Account != ticket.Account || !await VerifyProofAsync(ticket, capture, credential, token))
+        {
+            return Results.BadRequest();
+        }
+
+        await SetContextAsync(connection, hash, site, ticket.Membership, token);
+        await using var custody = connection.Command("""
+            SELECT set_config('secpal.offline_custody_site', $1::uuid::text, true),
+                set_config('secpal.offline_custodian_author', $2::uuid::text, true),
+                set_config('secpal.offline_custody_recovery', $3, true)
+            """, ticket.Site, ticket.Membership, site.Custody?.Approval.ToString("D") ?? "");
+        await custody.ExecuteNonQueryAsync(token);
+        var received = Epoch(site.IssuedAt);
+        var uncertain = capture.CaptureLatest > received || !GuardInput.Timestamp(capture.Record.CapturedAt, out var wall)
+            || wall.ToUnixTimeMilliseconds() < capture.CaptureEarliest - 300_000
+            || wall.ToUnixTimeMilliseconds() > capture.CaptureLatest + 300_000;
+        var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
+            ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
+            FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
+            Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
+            Convert.ToBase64String(credential.CoseKey))
+        {
+            WithholdingReason = !current ? "authority-changed" : received >= ticket.ExpiresAt ? "expired" : uncertain ? "capture-time" : null,
+            Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch, ticket.AuthorityRevision,
+                FromEpoch(ticket.IssuedAt), FromEpoch(ticket.ExpiresAt)),
+            Custody = site.Custody,
+        };
+        var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, site.IssuedAt, default, false, [], token)
+        {
+            WorkEndpoint = ticket.Endpoint,
+        };
+        var result = await work.RecordGuardEntryAsync(ticket.Site, capture.Record, offline: provenance);
+        if (result is not IStatusCodeHttpResult { StatusCode: >= 400 })
+        {
+            await transaction.CommitAsync(token);
+        }
+        if (!submission.ReviewReceipt && result is IValueHttpResult { Value: GuardReceipt { State: "withheld" or "clarification" or "declined" } })
+        {
+            return Results.Conflict(new TenantDenial("offline_disposition"));
+        }
+        return result;
+    }
+
+    private static async Task<OfflineMember?> HistoricalCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, CancellationToken token)
+    {
+        await using var command = connection.Command("""
+            SELECT id, public_key FROM secpal.identity_credential
+            WHERE account_id = $1 AND account_kind = 'user' AND NOT backup_eligible AND encode(sha256(id), 'hex') = $2
+            """, ticket.Account, ticket.CredentialFingerprint);
+        await using var row = await command.ExecuteReaderAsync(token);
+        return await row.ReadAsync(token) ? new OfflineMember(ticket.Account, ticket.Membership, ticket.IdentityEpoch,
+            row.GetFieldValue<byte[]>(0), row.GetFieldValue<byte[]>(1), 0, default, ticket.AuthorityRevision) : null;
+    }
+
+    private static bool ValidCapture(OfflineGrantTicket ticket, OfflineCapture capture) =>
+        (capture.Grant, capture.Installation, capture.Endpoint, capture.Tenant, capture.Site, capture.Policy, capture.Membership)
+            == (ticket.Id, ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site, ticket.Policy, ticket.Membership)
+        && capture.CredentialFingerprint == ticket.CredentialFingerprint
+        && (ticket.Permissions & Write) != 0 && capture.Record is not null
+        && capture.ProofEarliest >= ticket.IssuedAt && capture.ProofLatest >= capture.ProofEarliest
+        && capture.CaptureEarliest >= capture.ProofEarliest && capture.CaptureLatest >= capture.ProofLatest
+        && capture.CaptureLatest < ticket.ExpiresAt && capture.CaptureLatest >= capture.CaptureEarliest
+        && capture.CaptureLatest - capture.CaptureEarliest == capture.ProofLatest - capture.ProofEarliest
+        && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
+        && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
+        && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 };
+
+    private async Task<bool> VerifyProofAsync(OfflineGrantTicket ticket, OfflineCapture capture, OfflineMember person, CancellationToken token)
+    {
+        var options = AssertionOptions.FromJson(passkeys.CreateTenantHardwareAssertion([person.Credential]));
+        var context = Encoding.UTF8.GetBytes($"SecPal WORK offline assertion v1\n{ticket.Id:D}\n");
+        options.Challenge = SHA256.HashData([.. context, .. capture.Nonce]);
+        var assertion = new AuthenticatorAssertionRawResponse
+        {
+            Id = WebEncoders.Base64UrlEncode(person.Credential),
+            RawId = person.Credential,
+            Type = PublicKeyCredentialType.PublicKey,
+            ClientExtensionResults = new(),
+            Response = new AuthenticatorAssertionRawResponse.AssertionResponse
+            {
+                ClientDataJson = capture.ClientDataJson,
+                AuthenticatorData = capture.AuthenticatorData,
+                Signature = capture.AssertionSignature,
+                UserHandle = capture.UserHandle,
+            },
+        };
+        // This is a proof from a previously established offline session. The
+        // same assertion can support several records or arrive out of order.
+        // It must never advance or reset the ordinary online sign-in counter.
+        return await passkeys.VerifyLoginAsync(assertion, options.ToJson(), person.Account, person.CoseKey, 0, token) is not null;
+    }
+
+    private static byte[]? OfflinePublicKey(byte[] cose)
+    {
+        try
+        {
+            var credential = new CredentialPublicKey(cose);
+            if (!credential.IsSameAlg(COSE.Algorithm.ES256))
+            {
+                return null;
+            }
+            using var key = credential.CreateECDsa();
+            return key.ExportSubjectPublicKeyInfo();
+        }
+        catch (Exception exception) when (exception is Fido2VerificationException or InvalidOperationException
+            or CryptographicException or FormatException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<OfflineSite?> LockedSiteAsync(NpgsqlConnection connection, byte[] hash, Guid endpoint, CancellationToken token)
+    {
+        var before = await SiteAsync(connection, hash, token);
+        if (before is null || before.Endpoint != endpoint)
+        {
+            return null;
+        }
+        await TenantStore.LockAsync(connection, "tenant", before.Tenant.ToByteArray(bigEndian: true), token);
+        var after = await SiteAsync(connection, hash, token);
+        return after?.Tenant == before.Tenant && after.Endpoint == endpoint ? after : null;
+    }
+
+    private async Task<OfflineSite?> SiteAsync(NpgsqlConnection connection, byte[] hash, CancellationToken token)
+    {
+        await using var command = connection.Command("SELECT * FROM secpal.work_offline_site($1, $2)", settings.Origin, hash);
+        await using var row = await command.ExecuteReaderAsync(token);
+        return await row.ReadAsync(token) ? new OfflineSite(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3),
+            row.GetGuid(4), row.GetGuid(5), row.GetDateTime(6), row.GetDateTime(7), row.GetString(8), row.GetString(9)) : null;
+    }
+
+    private async Task<OfflineSite?> RecoverySiteAsync(NpgsqlConnection connection, byte[] hash, OfflineGrantTicket ticket, CancellationToken token)
+    {
+        await using var command = connection.Command("SELECT * FROM secpal.guard_offline_recovery($1, $2, $3, $4)",
+            settings.Origin, hash, ticket.Tenant, ticket.Site);
+        await using var row = await command.ExecuteReaderAsync(token);
+        return await row.ReadAsync(token) ? new OfflineSite(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3),
+            row.GetGuid(4), row.GetGuid(5), row.GetDateTime(6), row.GetDateTime(7), row.GetString(8), row.GetString(9),
+            new(row.GetGuid(10), row.GetGuid(11), GuardInput.Instant(row.GetDateTime(12)))) : null;
+    }
+
+    private async Task<OfflineMember[]> PeopleAsync(NpgsqlConnection connection, byte[] hash, Guid? membership, string? fingerprint,
+        CancellationToken token)
+    {
+        await using var command = connection.Command("""
+            SELECT * FROM secpal.work_offline_people($1, $2) WHERE
+                ($3::uuid IS NULL OR membership_id = $3) AND ($4::text IS NULL OR encode(sha256(credential_id), 'hex') = $4)
+            LIMIT 129
+            """, settings.Origin, hash, PersonnelInput.Db(membership), PersonnelInput.Db(fingerprint));
+        return await TenantStore.ReadAsync(command, row => new OfflineMember(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2),
+            row.GetFieldValue<byte[]>(3), row.GetFieldValue<byte[]>(4), row.GetInt64(5), row.GetDateTime(6), row.GetString(7)), token);
+    }
+
+    private async Task SetContextAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid? membership, CancellationToken token)
+    {
+        await using var command = connection.Command("""
+            SELECT set_config('secpal.offline_origin', $1, true), set_config('secpal.offline_certificate', encode($2, 'hex'), true),
+                set_config('secpal.offline_policy', $3::uuid::text, true), set_config('secpal.offline_member', $4, true)
+            """, settings.Origin, hash, site.Policy, membership?.ToString("D") ?? "");
+        await command.ExecuteNonQueryAsync(token);
+    }
+
+    private static long Epoch(DateTime time) => new DateTimeOffset(time).ToUnixTimeMilliseconds();
+    private static string FromEpoch(long time) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(time).UtcDateTime);
+}
+#endif

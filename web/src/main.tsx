@@ -1,10 +1,12 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import "@mantine/core/styles.css";
 import {
   Anchor,
   AppShell,
   Button,
   Container,
-  createTheme,
   Group,
   MantineProvider,
   NativeSelect,
@@ -14,30 +16,38 @@ import {
   ThemeIcon,
   Title,
   useMantineColorScheme,
+  useComputedColorScheme,
 } from "@mantine/core";
 import {
   QueryClient,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { AlertCircle, Check, KeyRound, Shield } from "lucide-react";
-import createClient from "openapi-fetch";
+import { AlertCircle, Check, KeyRound } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import { BrowserRouter, Link, Route, Routes } from "react-router";
-import type { paths } from "./api.schema";
+import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router";
+import type { InstallationStatus } from "./api.schema";
+import { apiRequest } from "./identity-client";
 import { Administration, SetupIdentity, SignIn } from "./identity";
+import { Recovery } from "./recovery";
+import {
+  PersonalTenants,
+  TenantEstablishment,
+  TenantHardware,
+} from "./tenant-account";
+import { PersonalEmployment } from "./personnel";
+import { TenantWorkArea } from "./tenant-work";
+import {
+  PersonalAccount,
+  UserAdministration,
+  UserEnrollment,
+} from "./user-identity";
 import { i18n, isLanguage, languages, translations } from "./i18n";
 import styles from "./main.module.css";
+import { theme } from "./theme";
+import { WorkBrowserApproval, WorkBrowserSignIn } from "./work-browser";
 
-const theme = createTheme({
-  primaryColor: "teal",
-  defaultRadius: "md",
-  focusRing: "auto",
-  fontFamily: "system-ui, sans-serif",
-  headings: { fontFamily: "system-ui, sans-serif" },
-});
-const api = createClient<paths>();
 const queryClient = new QueryClient();
 
 function Preferences() {
@@ -80,10 +90,12 @@ function Preferences() {
 
 function Installation() {
   const { t } = useTranslation();
+  const { state } = useLocation();
   const status = useQuery({
     queryKey: ["installation"],
     queryFn: async ({ signal }) => {
-      const { data } = await api.GET("/api/installation", { signal });
+      const response = await apiRequest("/api/installation", { signal });
+      const data = (await response.json()) as InstallationStatus | null;
       if (!data) throw new Error("Installation status unavailable");
       return data;
     },
@@ -112,6 +124,8 @@ function Installation() {
 
   return (
     <Stack gap="xl">
+      {state?.userRevoked && <Text role="status">{t("userRevokeSaved")}</Text>}
+      {state?.revoked && <Text role="status">{t("revocationSaved")}</Text>}
       <Stack gap="xs">
         <Title order={1} className={styles.title}>
           {t("title")}
@@ -125,7 +139,7 @@ function Installation() {
           <ThemeIcon
             size={44}
             variant="light"
-            color={status.isError ? "red" : "teal"}
+            color={status.isError ? "red" : undefined}
           >
             <Icon size={22} aria-hidden="true" />
           </ThemeIcon>
@@ -160,6 +174,9 @@ function Installation() {
 
 function App() {
   const { t } = useTranslation();
+  const colorScheme = useComputedColorScheme("light", {
+    getInitialValueInEffect: false,
+  });
   return (
     <AppShell>
       <header className={styles.header}>
@@ -170,7 +187,12 @@ function App() {
             className={styles.brand}
             underline="never"
           >
-            <Shield size={23} strokeWidth={2.25} aria-hidden="true" />
+            <img
+              src={`/brand/logo-${colorScheme}.svg`}
+              alt=""
+              width={816}
+              height={757}
+            />
             <Text component="span" size="xl" fw={750}>
               SecPal
             </Text>
@@ -183,6 +205,44 @@ function App() {
           <Routes>
             <Route path="/" element={<Installation />} />
             <Route path="/administration" element={<Administration />} />
+            <Route path="/recovery" element={<Recovery />} />
+            <Route
+              path="/administration/tenants"
+              element={<TenantEstablishment />}
+            />
+            <Route
+              path="/account/employment"
+              element={<PersonalEmployment />}
+            />
+            <Route path="/account/tenants" element={<PersonalTenants />} />
+            <Route
+              path="/account/tenants/security"
+              element={<TenantHardware />}
+            />
+            {window.location.hostname ===
+              "android.product.preview.secpal.dev" && (
+              <>
+                <Route path="/work/sign-in" element={<WorkBrowserSignIn />} />
+                <Route
+                  path="/work/endpoint-approval"
+                  element={<WorkBrowserApproval />}
+                />
+              </>
+            )}
+            <Route path="/work/:membershipId" element={<TenantWorkArea />} />
+            <Route
+              path="/administration/users"
+              element={<UserAdministration />}
+            />
+            <Route
+              path="/invite"
+              element={<UserEnrollment purpose="invite" />}
+            />
+            <Route
+              path="/account/recovery"
+              element={<UserEnrollment purpose="recover" />}
+            />
+            <Route path="/account" element={<PersonalAccount />} />
             <Route
               path="*"
               element={

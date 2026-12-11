@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 version: 2
 
 # The cooldown applies only to routine version PRs. Security fixes are opened as
@@ -17,7 +20,7 @@ updates:
       react-types:
         patterns: ["@types/react", "@types/react-dom"]
   - package-ecosystem: nuget
-    directory: /
+    directory: /src/SecPal
     schedule:
       interval: weekly
     cooldown:
@@ -41,5 +44,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+  - package-ecosystem: pip
+    directory: /deploy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+  - package-ecosystem: gradle
+    directories: [/work/android, /work/android/verifier]
+    schedule:
+      interval: daily
     cooldown:
       default-days: 3

@@ -1,7 +1,17 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
+using SecPal.GuardLog;
 using SecPal.Identity;
 using SecPal.Installation;
+using SecPal.Tenants;
+using SecPal.Work;
 
 if (args is ["--migrate"])
 {
@@ -52,6 +62,54 @@ if (args is ["--bootstrap", .. var bootstrapArgs])
     }
 }
 
+if (args is ["--recovery", .. var recoveryArgs])
+{
+    try
+    {
+        var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())
+            ?? throw new InvalidOperationException("The installation identity settings are required.");
+        await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+        var binding = new IdentityKeyBinding(database, settings, IdentityKeyBinding.OpenKeyRing(settings));
+        return await RecoveryCommand.RunAsync(recoveryArgs, database, settings, binding);
+    }
+    catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
+        or ArgumentException or FormatException or HttpRequestException or OperationCanceledException
+        or Fido2NetLib.Fido2VerificationException or Fido2NetLib.Fido2MetadataException
+        or Microsoft.IdentityModel.Tokens.SecurityTokenException or System.Security.Cryptography.CryptographicException
+        or System.Text.Json.JsonException)
+    {
+        Console.Error.WriteLine("SecPal recovery failed. Verify the local deployment authority, matching key material and current FIDO metadata.");
+        return 1;
+    }
+}
+
+if (args is ["--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
+{
+    try
+    {
+        var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var prune = args[0] == "--prune-guard-attachments";
+        GuardAttachmentProtection? protection = null;
+        if (!prune)
+        {
+            var settings = IdentitySettings.Read(config)
+                ?? throw new InvalidOperationException("The installation identity settings are required.");
+            protection = new GuardAttachmentProtection(IdentityKeyBinding.OpenKeyRing(settings));
+        }
+        await using var database = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");
+        var count = await GuardAttachmentRecovery.VerifyAsync(database, protection, new GuardAttachmentStorage(config), Guid.Parse(tenantArgument), prune);
+        Console.WriteLine(prune ? $"Removed {count} unreferenced encrypted guard objects."
+            : $"Verified {count} protected guard attachment originals.");
+        return 0;
+    }
+    catch (Exception exception) when (exception is NpgsqlException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
+        or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+    {
+        Console.Error.WriteLine("Guard attachments could not be verified. Check the restored database and its protected key generations.");
+        return 1;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var unixSocket = builder.Configuration["SECPAL_HTTP_SOCKET"];
 if (!string.IsNullOrEmpty(unixSocket))
@@ -68,6 +126,27 @@ var identitySettings = IdentitySettings.Read(builder.Configuration);
 if (identitySettings is not null)
 {
     builder.Services.AddIdentityWeb(identitySettings);
+    builder.Services.AddSingleton<TenantStore>();
+    builder.Services.AddSingleton<TenantHardware>();
+}
+
+var androidWork = AndroidWorkPolicy.Read(builder.Configuration, identitySettings?.Origin);
+if (androidWork is not null)
+{
+    if (identitySettings?.ProxyTerminatesHttps != true || string.IsNullOrEmpty(unixSocket))
+    {
+        throw new InvalidOperationException("The Android qualification preview requires its authenticated TLS proxy socket.");
+    }
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+    // ASP.NET Core logs the complete Location value when executing a redirect.
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Http.Result.RedirectResult", LogLevel.Warning);
+    // OpenIddict's request diagnostics can include the PKCE verifier.
+    builder.Logging.AddFilter("OpenIddict", LogLevel.None);
+    builder.Services.AddWorkEndpoints(androidWork);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    builder.Services.AddWorkOAuth(androidWork, builder.Configuration);
+    builder.Services.AddSingleton<WorkOffline>();
+#endif
 }
 
 var app = builder.Build();
@@ -75,7 +154,7 @@ var app = builder.Build();
 app.Use(async (context, next) =>
 {
     var headers = context.Response.Headers;
-    headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
     headers.XContentTypeOptions = "nosniff";
     headers["Referrer-Policy"] = "no-referrer";
     if (!context.Request.Path.StartsWithSegments("/assets"))
@@ -91,6 +170,35 @@ if (identitySettings is not null)
 {
     if (identitySettings.ProxyTerminatesHttps)
     {
+        var forwarding = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor,
+            ForwardLimit = 1
+        };
+        forwarding.KnownIPNetworks.Clear();
+        forwarding.KnownProxies.Clear();
+        if (!string.IsNullOrEmpty(unixSocket))
+        {
+            // The socket permissions authenticate the proxy on this listener.
+            app.UseWhen(context => context.Features.Get<IConnectionSocketFeature>()?.Socket.LocalEndPoint
+                    is UnixDomainSocketEndPoint local && local.ToString() == unixSocket,
+                branch => branch.UseForwardedHeaders(forwarding));
+        }
+        else
+        {
+            if (identitySettings.TrustedProxy is { } proxy)
+            {
+                forwarding.KnownProxies.Add(proxy);
+            }
+            else
+            {
+                forwarding.KnownProxies.Add(IPAddress.Loopback);
+                forwarding.KnownProxies.Add(IPAddress.IPv6Loopback);
+            }
+
+            app.UseForwardedHeaders(forwarding);
+        }
+
         // This listener must only be reachable through the installation's trusted HTTPS proxy.
         // In particular, do not accept scheme, host or RP identity from forwarding headers.
         app.Use(async (context, next) =>
@@ -100,6 +208,10 @@ if (identitySettings is not null)
         });
     }
 
+    if (androidWork is not null)
+    {
+        app.UseWorkClientCertificate(unixSocket!);
+    }
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseRateLimiter();
@@ -108,7 +220,8 @@ else
 {
     app.Use(async (context, next) =>
     {
-        if (context.Request.Path.StartsWithSegments("/api/identity"))
+        if (context.Request.Path.StartsWithSegments("/api/identity")
+            || context.Request.Path.StartsWithSegments("/api/work"))
         {
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
@@ -119,6 +232,18 @@ else
 }
 
 app.MapIdentityEndpoints(identitySettings);
+app.MapTenantEndpoints(identitySettings, androidWork);
+if (androidWork is not null)
+{
+    app.MapWorkEndpointEnrollment();
+    app.MapWorkEndpointApproval(identitySettings!);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    app.MapWorkOAuth(androidWork);
+    app.MapWorkSignIn(identitySettings!);
+    app.MapWorkOfflineApproval(identitySettings!);
+    WorkOffline.Map(app);
+#endif
+}
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
 app.MapGet("/health/ready", async (HttpContext context) =>
 {
@@ -131,7 +256,7 @@ app.MapGet("/health/ready", async (HttpContext context) =>
     try
     {
         if (!status.IdentitySetupRequired && identitySettings is not null
-            && !await context.RequestServices.GetRequiredService<SessionStore>().IsIdentityReadyAsync(context.RequestAborted))
+            && !await context.RequestServices.GetRequiredService<IdentityKeyBinding>().IsLiveAsync(context.RequestAborted))
         {
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }

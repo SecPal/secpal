@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+
+report="$(realpath "$1")"
+shift
+cache="$report/cache"
+engine="${CONTAINER_ENGINE:-docker}"
+# Use the same immutable scanner as Product verification.
+trivy_image=ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+initialize_report() {
+  mkdir -p "$report/inputs" "$cache"
+  : > "$report/inputs/empty.ignore"
+}
+
+trivy() {
+  local registry_config="${DOCKER_CONFIG:-$HOME/.docker}"
+  local relabel=
+  local -a mounts=()
+  if [[ "$engine" == podman ]]; then
+    relabel=,Z
+  fi
+  if [[ -f "$registry_config/config.json" ]]; then
+    mounts+=(--volume "$registry_config/config.json:/root/.docker/config.json:ro")
+  fi
+  "$engine" run --rm --platform linux/amd64 "${mounts[@]}" \
+    --volume "$report/inputs:/inputs:ro$relabel" --volume "$cache:/root/.cache:rw$relabel" \
+    "$trivy_image" "$@"
+}
+
+prepare() {
+  trivy image --download-db-only
+  trivy --version --format json > "$report/trivy.json"
+  jq -e --arg now "$(date -u +%s)" '
+    def timestamp: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    (.VulnerabilityDB.UpdatedAt | timestamp) as $updated |
+    ($now | tonumber) as $time |
+    .Version == "0.77.0" and .VulnerabilityDB.Version == 2 and
+    $updated <= $time and $time - $updated <= 86400
+  ' "$report/trivy.json" >/dev/null
+  curl --fail --silent --show-error --retry 3 --max-time 60 \
+    https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json \
+    -o "$report/inputs/kev.json"
+}
+
+scan() {
+  local name="$1" kind="$2"
+  shift 2
+  trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
+    --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
+    --exit-code 0 --format json "$@" > "$report/$name.json"
+}
+
+package() {
+  local scan="$1" name="$2"
+  if ! jq -e --arg name "$name" '
+    any(.Results[]?.Packages[]?; (.Name | ascii_downcase) == ($name | ascii_downcase))
+  ' "$report/$scan.json" >/dev/null; then
+    printf 'Missing package %s in %s inventory\n' "$name" "$scan" >&2
+    return 1
+  fi
+}
+
+image() {
+  local name="$1" reference="$2"
+  [[ "$reference" =~ @sha256:[a-f0-9]{64}$ ]]
+  scan "$name" image --image-src remote --platform linux/amd64 "$reference"
+  jq -e --arg reference "$reference" '
+    .ArtifactName == $reference and (.Metadata.OS.Family | type == "string" and length > 0) and
+    (.Metadata.OS.Eosl != true) and
+    any(.Results[]?; .Class == "os-pkgs" and (.Packages | length > 0))
+  ' "$report/$name.json" >/dev/null
+}
+
+public_github() {
+  GH_PROMPT_DISABLED=1 /usr/bin/sudo -n -u codex \
+    /usr/local/libexec/secpal-development/secpal-gh api --hostname github.com "repos/SecPal/secpal/$1"
+}
+
+public_bundles() {
+  local digest="$1" entry url
+  # Match verify-reference's public API path and reuse its decoder for external bundles.
+  public_github "attestations/$digest?per_page=100" |
+    jq -ce '.attestations[] | select(.repository_id == 1484729628)' |
+    while IFS= read -r entry; do
+      if jq -e '.bundle | type == "object"' <<< "$entry" >/dev/null; then
+        jq -c .bundle <<< "$entry"
+      else
+        url="$(jq -er '.bundle_url | select(test("^https://[a-z0-9]+\\.blob\\.core\\.windows\\.net/[!-~]+$"))' <<< "$entry")" || return 1
+        [[ "$url" != *'"'* && "$url" != *'\'* ]] || return 1
+        printf 'url = "%s"\n' "$url" |
+          curl --disable --fail --silent --show-error --max-time 25 --max-filesize 33554432 --config - |
+          decode-bundle
+      fi
+    done
+}
+
+verified_public_run() {
+  local revision="$1" invocation run_id attempt
+  invocation="$(jq -ser '
+    map(map(.verificationResult.signature.certificate.runInvocationURI)) as $runs |
+    first($runs[0][] | select(. as $run | all($runs[]; index($run) != null)))
+  ' "$report/inputs/"{provenance,spdx,cyclonedx}.verified.json)" || return 1
+  [[ "$invocation" =~ ^https://github\.com/SecPal/secpal/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || return 1
+  run_id="${BASH_REMATCH[1]}"
+  attempt="${BASH_REMATCH[2]}"
+  public_github "actions/runs/$run_id/attempts/$attempt" |
+    jq -e --argjson run "$run_id" --argjson attempt "$attempt" --arg revision "$revision" '
+      .id == $run and .run_attempt == $attempt and .status == "completed" and .conclusion == "success" and
+      .event == "push" and .head_branch == "main" and .head_sha == $revision and
+      .path == ".github/workflows/product.yml" and .repository.id == 1484729628 and .head_repository.id == 1484729628
+    ' >/dev/null || return 1
+  public_github "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
+    any(.jobs[]; .name == "Product verification" and .conclusion == "success") and
+    any(.jobs[]; .name == "Reference image and attestations" and .conclusion == "success" and
+      ((["Publish the checked image", "Attest build provenance", "Attest the SPDX SBOM", "Attest the frontend SBOM"] -
+        [.steps[] | select(.conclusion == "success").name]) | length == 0))
+  ' >/dev/null || return 1
+  printf '%s\n' "$invocation"
+}
+
+published() {
+  local revision="$1" reference="$2" mode="${3:-authenticated}" predicate target pair invocation=
+  local -a bundle=()
+  [[ "$revision" =~ ^[a-f0-9]{40}$ && "$reference" =~ ^ghcr\.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
+  if [[ "$mode" == public ]]; then
+    public_bundles "${reference#*@}" > "$report/inputs/bundles.jsonl"
+    bundle=(--bundle "$report/inputs/bundles.jsonl")
+  fi
+  for pair in provenance=https://slsa.dev/provenance/v1 spdx=https://spdx.dev/Document/v2.3 cyclonedx=https://cyclonedx.org/bom; do
+    target="${pair%%=*}"
+    predicate="${pair#*=}"
+    gh attestation verify "oci://$reference" --repo SecPal/secpal \
+      --signer-workflow SecPal/secpal/.github/workflows/product.yml \
+      --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
+      --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
+      > "$report/inputs/$target.verified.json"
+    if [[ "$mode" == public ]]; then
+      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" '
+        map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+          $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
+          $v.statement.predicateType == $predicate and
+          any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
+        select(length > 0)
+      ' "$report/inputs/$target.verified.json" > "$report/inputs/$target.checked.json"
+      mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
+    fi
+  done
+  if [[ "$mode" == public ]]; then
+    if ! invocation="$(verified_public_run "$revision")"; then
+      printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
+      return 1
+    fi
+  fi
+  for target in spdx cyclonedx; do
+    jq -e --arg run "$invocation" '
+      map(.verificationResult | select($run == "" or .signature.certificate.runInvocationURI == $run) |
+        .statement.predicate) | unique | if length == 1 then .[0] else error("Ambiguous verified SBOM") end
+    ' \
+      "$report/inputs/$target.verified.json" > "$report/inputs/$target.json"
+    scan "$target" sbom "/inputs/$target.json"
+  done
+  image secpal "$reference"
+  package secpal Npgsql
+  package spdx Npgsql
+  package cyclonedx react
+  jq -n --arg revision "$revision" --arg image "$reference" --arg run "$invocation" '
+    {revision:$revision,image:$image,workflow:".github/workflows/product.yml"} +
+    if $run == "" then {} else {run:$run} end
+  ' > "$report/published.json"
+}
+
+base_images() {
+  local dockerfile="$1" reference target index external
+  local -a references
+  external="$(awk '
+    toupper($1) == "FROM" {
+      field = ($2 ~ /^--platform=/ ? 3 : 2)
+      base = tolower($field)
+      if (base != "scratch" && !(base in stages)) print $field
+      if (toupper($(field + 1)) == "AS") stages[tolower($(field + 2))] = 1
+    }
+  ' "$dockerfile")"
+  test -n "$external"
+  mapfile -t references <<< "$external"
+  for index in "${!references[@]}"; do
+    reference="${references[$index]}"
+    target="base-image-$((index + 1))"
+    image "$target" "$reference"
+    printf '%s\n' "$target"
+  done > "$report/base-images.txt"
+}
+
+source_dependencies() {
+  local repository="$1" lock
+  cp "$repository/web/pnpm-lock.yaml" "$repository/src/SecPal/packages.lock.json" \
+    "$repository/src/SecPal/packages.work-qualification.lock.json" \
+    "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
+  scan source fs --offline-scan --include-dev-deps \
+    --file-patterns 'pip:guard-opentimestamps-requirements.txt' \
+    --file-patterns 'nuget:packages\.work-qualification\.lock\.json$' /inputs
+  for lock in packages.lock.json packages.work-qualification.lock.json; do
+    if ! jq -e --arg lock "$lock" '
+      any(.Results[]?; .Target == $lock and .Type == "nuget" and
+        any(.Packages[]?; (.Name | ascii_downcase) == "npgsql"))
+    ' "$report/source.json" >/dev/null; then
+      printf 'Missing NuGet graph for %s in source inventory\n' "$lock" >&2
+      return 1
+    fi
+  done
+  python3 "$(dirname "$0")/secpal_pnpm.py" "$report/inputs/pnpm-lock.yaml" "$report/source.json"
+  package source react
+  package source typescript
+  package source opentimestamps
+  package source python-bitcoinlib
+  package source pycryptodomex
+}
+
+gradle_dependencies() {
+  local gradle="$1" file
+  mkdir -p "$report/inputs/gradle"
+  for file in app.gradle.lockfile verifier.gradle.lockfile keyattestation.gradle.lockfile \
+      app-build.gradle.lockfile verifier-build.gradle.lockfile keyattestation-build.gradle.lockfile \
+      app-coverage.json verifier-coverage.json keyattestation-coverage.json \
+      keyattestation-source.txt; do
+    test -s "$gradle/$file"
+    cp "$gradle/$file" "$report/inputs/gradle"
+  done
+  grep -Eq '^[a-f0-9]{40}$' "$report/inputs/gradle/keyattestation-source.txt"
+  scan gradle fs --offline-scan --include-dev-deps /inputs/gradle
+  python3 "$(dirname "$0")/vulnerability-report.py" gradle-coverage "$report"
+}
+
+deployed() (
+  local app="$1" db="$2" revision app_image db_image digest name running
+  export GH_PROMPT_DISABLED=1
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+  state="$report"
+  mkdir -p "$state"
+  exec 9>"$state/scan.lock"
+  flock 9
+  # Read only the fields needed for identity. Full inspect output includes configuration.
+  read -r digest name running revision < <(podman container inspect \
+    --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app")
+  [[ "$running" == true && "$name" == ghcr.io/secpal/secpal@sha256:* ]]
+  app_image="${name%@*}@$digest"
+  read -r digest name running < <(podman container inspect \
+    --format '{{.ImageDigest}} {{.ImageName}} {{.State.Running}}' "$db")
+  [[ "$running" == true && "$name" == *@sha256:* ]]
+  db_image="${name%@*}@$digest"
+
+  report="$(mktemp -d "$state/assessment.XXXXXXXX")"
+  # A signal can arrive immediately after publishing. Preserve any directory
+  # the pointer already names, even if the script has not returned yet.
+  trap 'if [[ "$(readlink "$state/current" || true)" != "${report##*/}" ]]; then rm -rf -- "$report"; fi' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  initialize_report
+  prepare
+  image postgres "$db_image"
+  published "$revision" "$app_image" public
+  baseline="$state/current/complete.json"
+  if [[ ! -L "$state/current" ]]; then
+    baseline="$state/complete.json"
+  fi
+  VULNERABILITY_BASELINE="${VULNERABILITY_BASELINE:-$baseline}" \
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$revision" secpal postgres spdx cyclonedx
+  ln -s -- "${report##*/}" "$report/.current"
+  mv -Tf -- "$report/.current" "$state/current"
+)
+
+if [[ "$1" != deployed ]]; then
+  initialize_report
+fi
+
+case "$1" in
+  prepare)
+    prepare
+    ;;
+  published)
+    image postgres "$4"
+    published "$2" "$3"
+    ;;
+  base-images)
+    base_images "$2"
+    ;;
+  source)
+    source_dependencies "$2"
+    ;;
+  gradle)
+    gradle_dependencies "$2"
+    ;;
+  deployed)
+    deployed "$2" "$3"
+    ;;
+  complete)
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "${@:2}"
+    ;;
+  *)
+    exit 2
+    ;;
+esac

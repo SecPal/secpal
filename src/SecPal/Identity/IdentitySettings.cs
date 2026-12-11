@@ -1,6 +1,11 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Net;
+
 namespace SecPal.Identity;
 
-internal sealed record IdentitySettings(string Origin, string RpId, string KeyDirectory, string KeyCertificate, string? KeyPasswordFile, bool ProxyTerminatesHttps)
+internal sealed record IdentitySettings(string Origin, string RpId, string KeyDirectory, string KeyCertificate, string? KeyPasswordFile, bool ProxyTerminatesHttps, IPAddress? TrustedProxy)
 {
     internal static IdentitySettings? Read(IConfiguration configuration)
     {
@@ -10,7 +15,9 @@ internal sealed record IdentitySettings(string Origin, string RpId, string KeyDi
         var certificate = configuration["SECPAL_IDENTITY_KEY_CERTIFICATE_FILE"];
         var passwordFile = configuration["SECPAL_IDENTITY_KEY_PASSWORD_FILE"];
         var proxied = configuration["SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY"];
-        if (origin is null && rpId is null && directory is null && certificate is null && passwordFile is null && proxied is null)
+        var proxyAddress = configuration["SECPAL_IDENTITY_TRUSTED_PROXY_IP"];
+        if (origin is null && rpId is null && directory is null && certificate is null && passwordFile is null
+            && proxied is null && proxyAddress is null)
         {
             return null;
         }
@@ -22,7 +29,14 @@ internal sealed record IdentitySettings(string Origin, string RpId, string KeyDi
             throw new InvalidOperationException("Identity requires a persistent key directory and a key certificate.");
         }
 
-        return new IdentitySettings(ValidateOrigin(origin, rpId), rpId!, directory, certificate, passwordFile, proxied == "1");
+        IPAddress? trustedProxy = null;
+        if (proxyAddress is not null && (proxied != "1" || !IPAddress.TryParse(proxyAddress, out trustedProxy)))
+        {
+            throw new InvalidOperationException("The trusted TCP proxy must be a single IP address in HTTPS proxy mode.");
+        }
+
+        return new IdentitySettings(ValidateOrigin(origin, rpId), rpId!, directory, certificate, passwordFile,
+            proxied == "1", trustedProxy);
     }
 
     internal static string ValidateOrigin(string? origin, string? rpId)
