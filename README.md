@@ -9,10 +9,13 @@ SecPal provides locally authorized first-administrator setup and passwordless si
 
 ## Development
 
-Use the .NET SDK in [global.json](global.json), the Node.js version in [.node-version](.node-version), and Podman or Docker. The web bootstrap below verifies the pinned native pnpm release on Linux x86_64. The test script starts an isolated PostgreSQL container with disposable credentials and data. Its default app port is 18080. Set `SECPAL_TEST_PORT` when that port is in use, or `CONTAINER_ENGINE=docker` to use Docker.
+Use the .NET SDK in [global.json](global.json), the Node.js version in [.node-version](.node-version), and Podman or Docker. Download the pinned native pnpm release with your authorized GitHub CLI (`secpal-gh` on `secpal.dev`). The web bootstrap verifies the archive on Linux x86_64. For a container build from this checkout, supply the same archive at `artifacts/pnpm-release/pnpm-linux-x64.tar.gz`. The test script starts an isolated PostgreSQL container with disposable credentials and data. Its default app port is 18080. Set `SECPAL_TEST_PORT` when that port is in use, or `CONTAINER_ENGINE=docker` to use Docker.
 
 ```sh
-scripts/install-web-pnpm web/package.json "$PWD/artifacts/pnpm"
+pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+  scripts/install-web-pnpm web/package.json "$PWD/artifacts/pnpm"
 export PATH="$PWD/artifacts/pnpm:$PATH"
 pnpm --dir web install --frozen-lockfile --ignore-scripts
 dotnet restore src/SecPal --locked-mode

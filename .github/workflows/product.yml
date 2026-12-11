@@ -44,9 +44,17 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
       - name: Install verified pnpm
         run: |
-          scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
           printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Restore and check source
         run: |
@@ -66,7 +74,8 @@ jobs:
           dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
       - name: Check REUSE compliance
         run: pipx run --spec 'reuse==6.3.0' reuse lint
-      - name: Check runtime dependency licenses and frontend SBOM
+      # The reference verifier matches this step name in the publication evidence.
+      - name: Check runtime dependency licenses
         run: |
           mkdir -p artifacts/reference
           pnpm --dir web sbom --sbom-format cyclonedx --prod > artifacts/reference/web.cdx.json

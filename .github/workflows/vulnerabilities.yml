@@ -120,9 +120,17 @@ jobs:
           dependency-graph: generate
           dependency-graph-continue-on-failure: false
           dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
+      - name: Download the pinned pnpm release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
       - name: Install verified pnpm
         run: |
-          scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
+            scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
           printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Resolve Android and verifier dependencies without building
         run: |
