@@ -4,28 +4,25 @@
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 gradle.beforeSettings { settings ->
-    def properties = gradle.startParameter.projectProperties
-    def checkout = new File(properties['keyAttestationSource']).canonicalFile
+    def checkout = new File(System.getenv('SECPAL_ATTESTATION_CHECKOUT')).canonicalFile
     if (settings.settingsDir.canonicalFile != checkout) {
         return
     }
 
-    def version = properties['secpalVerifierKotlinVersion']
-    if (!version) {
-        throw new GradleException('Missing the verifier Kotlin Gradle Plugin version')
-    }
+    def version = System.getenv('SECPAL_ATTESTATION_KOTLIN_VERSION')
     settings.pluginManagement.resolutionStrategy.eachPlugin {
         if (requested.id.id == 'org.jetbrains.kotlin.jvm' && requested.version == '2.2.0') {
             useVersion(version)
         }
     }
-    gradle.projectsEvaluated {
-        def versions = gradle.rootProject.buildscript.configurations.getByName('classpath')
+    settings.gradle.projectsEvaluated { build ->
+        def versions = build.rootProject.buildscript.configurations.getByName('classpath')
             .incoming.resolutionResult.allComponents.collect { it.id }.findAll {
                 it instanceof ModuleComponentIdentifier && it.group == 'org.jetbrains.kotlin' && it.module == 'kotlin-gradle-plugin'
             }.collect { it.version }
         if (versions != [version]) {
             throw new GradleException("Key Attestation resolved Kotlin Gradle Plugin ${versions}; expected ${version}")
         }
+        new File(System.getenv('SECPAL_ATTESTATION_KOTLIN_RESULT')).setText(version, 'UTF-8')
     }
 }
