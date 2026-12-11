@@ -26,6 +26,8 @@ done
 
 GitHub's signed certificate carries the source and signer identities. Workflow-provided predicate fields describe the build and are claims of that identity. Compare the repository identifier from the verified certificate against repository ID `1484729628` when inspecting JSON output. Use the verified digest in both application Quadlets. Provide the service account read access if the GHCR package is private.
 
+The reference verifier and the deployed scanner read GitHub publication evidence through the existing development App. Install the [reference sudoers policy](sudoers/secpal-reference-gh) as a root-owned file with mode 0440 and validate it with `visudo`. The policy permits only the listed repository metadata reads through `gh api`. The reference account does not receive the App credential.
+
 Before reference activation, check the latest complete vulnerability assessment for the exact application and PostgreSQL digests selected by the operator. If the evidence is stale or covers a different digest, run the vulnerability workflow with the full published source revision, then verify both digests in its new report. If the local PostgreSQL selection differs from the repository pin or the workflow is unavailable, run `scan-vulnerabilities` in the administrative environment using `prepare`, `published` with the selected revision and both digests, and `complete` with the required `secpal postgres spdx cyclonedx` report inputs. Review relevant findings before activation. A historical green build remains evidence for its build and tests.
 
 ## Install
