@@ -15,6 +15,33 @@ gradle.beforeSettings { settings ->
             useVersion(version)
         }
     }
+    def pins = new Properties()
+    new File(System.getenv('SECPAL_ATTESTATION_VERIFIER_PROPERTIES')).withInputStream { pins.load(it) }
+    def bouncyCastle = pins.getProperty('secpalVerifierBouncyCastleVersion')
+    def guava = pins.getProperty('secpalVerifierGuavaVersion')
+    if (!bouncyCastle || !guava) {
+        throw new GradleException('Missing verifier dependency versions for the Key Attestation build')
+    }
+    settings.gradle.beforeProject { project ->
+        if (project.path != ':') {
+            return
+        }
+        project.pluginManager.withPlugin('java-library') {
+            // Gradle resolves the included build's compilation before assembling the verifier distribution.
+            def modules = [
+                'org.bouncycastle:bcpkix-jdk18on': bouncyCastle,
+                'org.bouncycastle:bcprov-jdk18on': bouncyCastle,
+                'org.bouncycastle:bcutil-jdk18on': bouncyCastle,
+                'com.google.guava:guava': guava,
+            ]
+            modules.each { module, pinnedVersion ->
+                project.dependencies.constraints.add('implementation', module) {
+                    version { strictly(pinnedVersion) }
+                    because('Compile the pinned Key Attestation source against the verifier security versions.')
+                }
+            }
+        }
+    }
     settings.gradle.projectsEvaluated { build ->
         def versions = build.rootProject.buildscript.configurations.getByName('classpath')
             .incoming.resolutionResult.allComponents.collect { it.id }.findAll {
