@@ -41,6 +41,13 @@ internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
     return response.toString().toByteArray(Charsets.UTF_8)
 }
 
+internal fun bindBadgeEnrollment(status: JSONObject): ((ByteArray) -> JSONObject)? {
+    val enrollment = runCatching { UUID.fromString(status.getString("enrollment")) }.getOrNull() ?: return null
+    return { identifier ->
+        JSONObject().put("enrollment", enrollment.toString()).put("identifier", Base64.encodeToString(identifier, Base64.NO_WRAP))
+    }
+}
+
 internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
     fun isCurrent(current: WorkAccess?, generation: Long) =
         current === access && this.generation == generation
@@ -144,7 +151,7 @@ class WorkPlugin : Plugin() {
     @Volatile private var offlineSession: String? = null
     private var offlineReader: OfflineFidoTransport? = null
     private var badgeReader: StaticNfcReader? = null
-    private var badgeStatus = JSONObject()
+    @Volatile private var badgeStatus = JSONObject()
     private var offlineWork: OfflineWork? = null
 
     @PluginMethod
@@ -242,14 +249,19 @@ class WorkPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun enrollNfc(call: PluginCall) = scanOnlineBadge(call) { identifier, generation ->
-        val assignment = UUID.fromString(badgeStatus.getString("enrollment"))
-        check(generation == offlineGeneration.get())
-        transport().request("${WorkTransport.API}/nfc/enrollment", "POST", JSONObject()
-            .put("enrollment", assignment.toString()).put("identifier", Base64.encodeToString(identifier, Base64.NO_WRAP)))
-        refreshBadgeStatus()
-        offlineSigningIn = false
-        call.resolve()
+    fun enrollNfc(call: PluginCall) = activity.runOnUiThread {
+        val request = bindBadgeEnrollment(badgeStatus)
+        if (request == null) {
+            call.reject("No badge assignment is ready", "authorization")
+            return@runOnUiThread
+        }
+        scanOnlineBadge(call) { identifier, generation ->
+            check(generation == offlineGeneration.get())
+            transport().request("${WorkTransport.API}/nfc/enrollment", "POST", request(identifier))
+            refreshBadgeStatus()
+            offlineSigningIn = false
+            call.resolve()
+        }
     }
 
     private fun scanOnlineBadge(call: PluginCall, present: (ByteArray, Long) -> Unit) {

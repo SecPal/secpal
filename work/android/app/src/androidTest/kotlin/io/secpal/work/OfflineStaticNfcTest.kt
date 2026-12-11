@@ -4,14 +4,37 @@
 package io.secpal.work
 
 import java.util.Base64
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineStaticNfcTest {
+    @Test
+    fun assignmentPromptKeepsItsEnrollmentWhenTheServerReplacesIt() {
+        val original = UUID.randomUUID().toString()
+        val replacement = UUID.randomUUID().toString()
+        val status = JSONObject().put("enrollment", original)
+        val firstPrompt = checkNotNull(bindBadgeEnrollment(status))
+        val badge = ByteArray(7) { 1 }
+        assertEquals(original, firstPrompt(badge).getString("enrollment"))
+
+        status.put("enrollment", replacement)
+        val activePrompt = checkNotNull(bindBadgeEnrollment(status))
+        // The server compares the submitted reference against its current pending reference.
+        val stale = firstPrompt(badge)
+        assertEquals(original, stale.getString("enrollment"))
+        assertFalse(stale.getString("enrollment") == replacement)
+        assertEquals(replacement, activePrompt(badge).getString("enrollment"))
+        assertEquals(setOf("enrollment", "identifier"), stale.keys().asSequence().toSet())
+        assertNull(bindBadgeEnrollment(JSONObject()))
+    }
+
     @Test
     fun eachPresentationMustMatchExactlyOneEligibleStaticNfcAssignment() {
         val firstBadge = ByteArray(7) { 1 }

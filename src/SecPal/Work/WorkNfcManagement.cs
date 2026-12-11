@@ -104,19 +104,15 @@ namespace SecPal.Tenants
                     return await disable.ExecuteNonQueryAsync(token) == 1 ? request : null;
                 }
 
+                if (request.Action == "enable")
+                {
+                    await using var enable = connection.Command("SELECT secpal.work_nfc_enable_policy($1, $2, $3, $4, $5, $6)",
+                        session.Hash, process.Id, settings.Origin, request.EndpointId, request.SiteId, request.ActorMembershipId);
+                    return await enable.ExecuteScalarAsync(token) is true ? request : null;
+                }
+
                 await using var command = request.Action switch
                 {
-                    "enable" => connection.Command("""
-                        INSERT INTO secpal.work_nfc_policy AS old (endpoint_id, installation_id, tenant_id, tenant_epoch, site_id, enabled, decided_by)
-                        SELECT e.id, e.installation_id, t.id, t.authority_epoch, s.id, true, $3
-                        FROM secpal.tenant t JOIN secpal.customer_site s ON s.tenant_id = t.id
-                        JOIN secpal.work_endpoint_by_id($4, $1) e ON e.installation_id = t.installation_id
-                        WHERE t.id = secpal.tenant_context() AND s.id = $2 AND s.deactivated_at IS NULL
-                        ON CONFLICT (endpoint_id) DO UPDATE SET site_id = excluded.site_id, tenant_epoch = excluded.tenant_epoch,
-                            enabled = excluded.enabled, authority = gen_random_uuid(), decided_by = excluded.decided_by,
-                            decided_at = statement_timestamp()
-                        WHERE old.tenant_id = excluded.tenant_id
-                        """, request.EndpointId, request.SiteId, request.ActorMembershipId, settings.Origin),
                     "assign" => connection.Command("""
                         INSERT INTO secpal.work_nfc_enrollment AS previous (endpoint_id, tenant_id, policy_authority, membership_id,
                             identity_epoch, assignment, issued_by, issued_session, issued_process, expires_at)
