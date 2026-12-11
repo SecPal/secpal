@@ -68,7 +68,7 @@ jobs:
         run: |
           dotnet build src/SecPal --no-restore
           pnpm --dir web run contract
-          git diff --exit-code -- web/src/api.schema.ts
+          git diff --exit-code -- web/src/api.schema.ts web/src/api.installation.ts
           pnpm --dir web run typecheck
           pnpm --dir web run build
           dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app

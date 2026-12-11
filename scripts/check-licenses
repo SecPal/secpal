@@ -6,11 +6,12 @@
 
 import json
 from pathlib import Path
+import platform
 import sys
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
-from secpal_pnpm import EDGES, Lock, integrity_bytes, require, tarball
+from secpal_pnpm import EDGES, Lock, integrity_bytes, package_pair, require, tarball
 
 
 APPROVED = {"0BSD", "Apache-2.0", "ISC", "MIT", "PostgreSQL", "(MIT OR CC0-1.0)"}
@@ -34,6 +35,21 @@ def listed_packages(graph):
     return packages
 
 
+def inapplicable_optional_packages(lock):
+    machine = platform.machine().lower()
+    cpu = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "i686": "ia32"}.get(machine, machine)
+    host = {"os": sys.platform, "cpu": cpu}
+    optional = {package_pair(key) for key, snapshot in lock.snapshots.items() if snapshot.get("optional") is True}
+    required = {package_pair(key) for key, snapshot in lock.snapshots.items() if snapshot.get("optional") is not True}
+
+    def excludes_host(constraints, value):
+        allowed = {item for item in constraints if not item.startswith("!")}
+        return f"!{value}" in constraints or bool(allowed and "any" not in allowed and value not in allowed)
+
+    return {key for key in optional - required
+            if any(excludes_host(lock.packages[key].get(scope, []), value) for scope, value in host.items())}
+
+
 def frontend_packages(installed, production, sbom):
     web = ROOT / "web"
     lock = Lock((web / "pnpm-lock.yaml").read_bytes())
@@ -44,11 +60,16 @@ def frontend_packages(installed, production, sbom):
     require(prod and prod.keys() <= runtime <= paths.keys() <= lock.packages.keys(),
             "Installed frontend dependencies disagree with the runtime lock or production inventory")
 
+    # pnpm can list lockfile paths for optional binaries it skipped on this host.
+    inapplicable = inapplicable_optional_packages(lock) - prod.keys()
     licenses = {}
-    for (name, version) in runtime:
+    for name, version in runtime:
         for path in paths[name, version]:
             require(path.resolve().is_relative_to(web / "node_modules"), "Frontend dependency escaped node_modules")
-            manifest = read_json(path / "package.json")
+            manifest_path = path / "package.json"
+            if (name, version) in inapplicable and not path.exists():
+                continue
+            manifest = read_json(manifest_path)
             require((manifest["name"], manifest["version"]) == (name, version), "Installed frontend metadata differs from the lock")
             license_id = manifest.get("license")
             require(licenses.setdefault((name, version), license_id) == license_id, "Frontend dependency licenses disagree")

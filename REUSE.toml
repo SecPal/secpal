@@ -13,6 +13,7 @@ path = [
   "web/package.json",
   "web/pnpm-lock.yaml",
   "web/src/api.schema.ts",
+  "web/src/api.installation.ts",
   "web/tsconfig.json",
   "work/android/app/src/main/assets/capacitor.config.json",
   "work/android/gradle/wrapper/gradle-wrapper.properties",

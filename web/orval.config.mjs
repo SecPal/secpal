@@ -3,8 +3,16 @@
 
 export default {
   secpal: {
-    input: { target: "../src/SecPal/obj/SecPal.json" },
+    input: {
+      target: "../src/SecPal/obj/SecPal.json",
+      filters: {
+        operationIds: ["GetInstallation"],
+        includeUnreferencedSchemas: true,
+      },
+    },
     output: {
+      target: "./src/api.installation.ts",
+      client: "fetch",
       schemas: { path: "./src/api.schema.ts", mode: "single" },
       override: { useTypeOverInterfaces: true },
     },

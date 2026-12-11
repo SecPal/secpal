@@ -7,7 +7,7 @@
     "node": "26.15.0"
   },
   "scripts": {
-    "contract": "orval --config orval.config.mjs && prettier --write src/api.schema.ts",
+    "contract": "orval --config orval.config.mjs && prettier --write src/api.schema.ts src/api.installation.ts",
     "build": "vite build",
     "build:work": "vite build --config vite.work.config.ts",
     "typecheck": "tsc --noEmit",
