@@ -45,7 +45,7 @@ tasks.named('preBuild').configure { dependsOn(copyWorkUi) }
 dependencies {
     implementation 'com.capacitorjs:core:8.6.3'
     implementation 'androidx.activity:activity:1.11.0'
-    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.appcompat:appcompat:1.8.0'
     implementation 'net.openid:appauth:0.11.1'
     implementation 'com.yubico.yubikit:android:3.4.0'
     implementation 'com.yubico.yubikit:fido:3.4.0'
