@@ -246,6 +246,34 @@ def nuget_updates(before, after):
     return updates
 
 
+def nuget_repository(name, version):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", name) and VERSION.fullmatch(version),
+            "Unexpected NuGet manifest coordinate")
+    url = f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.nuspec"
+    limit = 1024 * 1024
+    try:
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected NuGet manifest redirect")
+            data = response.read(limit + 1)
+        require(len(data) <= limit, "Unexpected NuGet manifest size")
+        manifest = ET.fromstring(data)
+    except (OSError, ET.ParseError) as error:
+        raise ManualReview(f"Official NuGet manifest unavailable for {name} {version}") from error
+
+    identities = [item.text for item in manifest.findall("./{*}metadata/{*}id")]
+    versions = [item.text for item in manifest.findall("./{*}metadata/{*}version")]
+    require(len(identities) == 1 and (identities[0] or "").lower() == name and versions == [version],
+            "NuGet manifest identity differs from the locked coordinate")
+    repositories = manifest.findall("./{*}metadata/{*}repository")
+    require(len(repositories) == 1 and repositories[0].get("type") == "git",
+            "NuGet manifest lacks a single Git source repository")
+    source = repositories[0].get("url", "")
+    require(re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", source)
+            and source.rsplit("/", 1)[1] not in {".", ".."},
+            "NuGet manifest lacks a supported source repository URL")
+    return source
+
+
 def check_dependencies(base, head, metadata, graph, ecosystem, paths):
     manifest, lock = PATHS[ecosystem]
     allowed_manifests = {lock} if ecosystem == "npm" else {manifest, lock}
@@ -283,7 +311,8 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
         name = change["name"].lower() if ecosystem == "nuget" else change["name"]
         source = change.get("source_repository_url")
         require(change["manifest"] in allowed_manifests and change["ecosystem"] == ecosystem
-                and change["change_type"] in {"added", "removed"} and source,
+                and change["change_type"] in {"added", "removed"}
+                and (source or (ecosystem == "nuget" and source is None)),
                 "GitHub dependency review lacks scope or source information")
         entries = added if change["change_type"] == "added" else removed
         key = name, change["version"]
@@ -294,9 +323,18 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
         if entries is added:
             require(change.get("license") and change.get("vulnerabilities") == [],
                     "GitHub dependency review reported an unresolved finding")
-    require(added.keys() == new_versions and removed.keys() == {(name, old) for name, old, _ in updates}
-            and all(added[name, new] == removed[name, old] for name, old, new in updates),
-            "GitHub dependency review lacks lockfile coverage or the package source changed")
+    require(added.keys() == new_versions and removed.keys() == {(name, old) for name, old, _ in updates},
+            "GitHub dependency review lacks lockfile coverage")
+    for name, old, new in sorted(updates):
+        old_source, old_scope = removed[name, old]
+        new_source, new_scope = added[name, new]
+        require(old_scope == new_scope, "The package scope changed")
+        # Dependency Review can omit NuGet's source even when the registry manifest declares one.
+        if old_source is None:
+            old_source = nuget_repository(name, old)
+        if new_source is None:
+            new_source = nuget_repository(name, new)
+        require(old_source == new_source, "The package source changed")
 
 
 def output(name, value):

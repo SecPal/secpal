@@ -3,6 +3,7 @@
 
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
 
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -13,7 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import URLError
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "dependabot-automerge"
@@ -223,6 +225,80 @@ class QualificationTests(unittest.TestCase):
 
     def test_nuget_qualifies_patch_with_unchanged_transitive_packages(self):
         self.qualify(nuget_fixture(), "nuget")
+
+    def test_nuget_missing_graph_source_uses_both_exact_official_manifests(self):
+        files, meta, graph = nuget_fixture()
+        for row in graph:
+            row["source_repository_url"] = None
+
+        def registry(url, *, timeout):
+            name, version, _ = url.split("/")[-3:]
+            response = Mock()
+            response.geturl.return_value = url
+            response.read.return_value = f"""
+                <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                  <metadata>
+                    <id>{name}</id><version>{version}</version>
+                    <repository type="git" url="https://github.com/dotnet/dotnet" />
+                  </metadata>
+                </package>""".strip().encode()
+            self.assertEqual(timeout, 15)
+            return nullcontext(response)
+
+        lookup = Mock(side_effect=registry)
+        with patch.dict(POLICY["qualify"].__globals__, {"urlopen": lookup}):
+            self.qualify((files, meta, graph), "nuget")
+        name = "microsoft.aspnetcore.openapi"
+        self.assertEqual([call.args[0] for call in lookup.call_args_list], [
+            f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.nuspec"
+            for version in ("10.0.0", "10.0.1")
+        ])
+
+    def test_nuget_source_fallback_requires_matching_identity_and_repository(self):
+        files, meta, graph = nuget_fixture()
+        graph[1]["source_repository_url"] = None
+        url = "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.openapi/10.0.1/microsoft.aspnetcore.openapi.nuspec"
+        manifest = b"""<package><metadata>
+          <id>Microsoft.AspNetCore.OpenApi</id><version>10.0.1</version>
+          <repository type="git" url="https://github.com/dotnet/aspnetcore"/>
+        </metadata></package>"""
+        cases = (
+            (manifest.replace(b"OpenApi", b"Other"), url, "locked coordinate"),
+            (manifest.replace(b"10.0.1", b"10.0.2"), url, "locked coordinate"),
+            (manifest.replace(b'type="git"', b'type="svn"'), url, "Git source repository"),
+            (manifest.replace(b"github.com", b"example.invalid"), url, "supported source"),
+            (manifest.replace(b"/aspnetcore", b"/other"), url, "package source changed"),
+            (manifest, url + "/redirect", "manifest redirect"),
+            (b"<package>", url, "manifest unavailable"),
+        )
+        for content, final_url, error in cases:
+            with self.subTest(error=error):
+                response = Mock()
+                response.geturl.return_value = final_url
+                response.read.return_value = content
+                with patch.dict(POLICY["qualify"].__globals__, {"urlopen": Mock(return_value=nullcontext(response))}):
+                    with self.assertRaisesRegex(POLICY["ManualReview"], error):
+                        self.qualify((files, meta, graph), "nuget")
+
+        with patch.dict(POLICY["qualify"].__globals__, {"urlopen": Mock(side_effect=URLError("unavailable"))}):
+            with self.assertRaisesRegex(POLICY["ManualReview"], "manifest unavailable"):
+                self.qualify((files, meta, graph), "nuget")
+
+    def test_nuget_source_fallback_cannot_supply_scope_license_or_vulnerability_evidence(self):
+        for field, value, error in (
+            ("scope", "development", "scope changed"),
+            ("license", None, "unresolved finding"),
+            ("vulnerabilities", None, "unresolved finding"),
+            ("vulnerabilities", [{"severity": "high"}], "unresolved finding"),
+        ):
+            with self.subTest(field=field, value=value):
+                files, meta, graph = nuget_fixture()
+                graph[1].update({"source_repository_url": None, field: value})
+                lookup = Mock()
+                with patch.dict(POLICY["qualify"].__globals__, {"urlopen": lookup}):
+                    with self.assertRaisesRegex(POLICY["ManualReview"], error):
+                        self.qualify((files, meta, graph), "nuget")
+                lookup.assert_not_called()
 
     def test_android_bridge_updates_require_individual_qualification(self):
         for package in ("@capacitor/core", "@capacitor/android"):
