@@ -27,7 +27,10 @@ on:
       - 'src/SecPal/packages.lock.json'
       - 'src/SecPal/packages.work-qualification.lock.json'
       - 'web/package.json'
-      - 'web/package-lock.json'
+      - 'web/pnpm-lock.yaml'
+      - 'web/pnpm-workspace.yaml'
+      - 'scripts/install-web-pnpm'
+      - 'scripts/secpal_pnpm.py'
       - 'work/android/build.gradle'
       - 'work/android/app/build.gradle'
       - 'work/android/settings.gradle'
@@ -71,9 +74,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install system YAML reader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
       - name: Test report completeness and failure detection
         if: github.event_name == 'pull_request'
-        run: python3 -B -m unittest discover -s scripts/tests -p test_vulnerability_report.py
+        run: /usr/bin/python3 -B -m unittest discover -s scripts/tests -p test_vulnerability_report.py
       - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,7 +101,7 @@ jobs:
       - name: Remove registry credentials
         if: always()
         run: rm -f "$DOCKER_CONFIG/config.json"
-      - name: Scan npm, NuGet and hashed Python source dependency graphs
+      - name: Scan pnpm, NuGet and hashed Python source dependency graphs
         run: scripts/scan-vulnerabilities "$REPORT" source "$PWD"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -113,9 +120,13 @@ jobs:
           dependency-graph: generate
           dependency-graph-continue-on-failure: false
           dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
+      - name: Install verified pnpm
+        run: |
+          scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Resolve Android and verifier dependencies without building
         run: |
-          npm --prefix web ci --ignore-scripts --no-audit --no-fund
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
           sdkmanager 'platforms;android-37.0'
           init="$PWD/scripts/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
@@ -230,6 +241,7 @@ jobs:
           path: |
             ${{ env.REPORT }}/*.json
             ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error
           retention-days: 14

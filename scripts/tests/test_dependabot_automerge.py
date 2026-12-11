@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "dependabot-automerge"
+sys.path.insert(0, str(SCRIPT.parent))
 POLICY = runpy.run_path(str(SCRIPT))
 BASE, HEAD, NEXT_BASE = "a" * 40, "b" * 40, "c" * 40
 PR = 42
@@ -67,29 +69,22 @@ def npm_fixture():
     versions = ("26.6.10", "26.6.11")
     indirect_versions = ("8.8.0", "8.9.0")
 
-    def record(package, version):
-        archive = package.rsplit("/", 1)[-1]
-        return {
-            "version": version,
-            "resolved": f"https://registry.npmjs.org/{package}/-/{archive}-{version}.tgz",
-            "integrity": "sha512-" + "A" * 86 + "==",
-            "dev": True,
-            "license": "MIT",
-        }
-
-    files = {(".node-version", BASE): b"26.14.0\n"}
+    entry = {"resolution": {"integrity": "sha512-" + "A" * 86 + "=="}}
+    files = {(".node-version", BASE): b"26.15.0\n"}
     for ref, version, indirect_version in zip((BASE, HEAD), versions, indirect_versions):
         root = {"devDependencies": {name: version}, "scripts": {"typecheck": "tsc --noEmit"}}
-        types = record(name, version) | {"dependencies": {indirect: f"~{indirect_version}"}}
         files[manifest, ref] = json.dumps(root).encode()
         files[lock, ref] = json.dumps(
             {
-                "lockfileVersion": 3,
+                "lockfileVersion": "9.0",
+                "settings": {"autoInstallPeers": True},
+                "importers": {".": {"devDependencies": {name: {"specifier": version, "version": version}}}},
                 "packages": {
-                    "": root,
-                    f"node_modules/{name}": types,
-                    f"node_modules/{indirect}": record(indirect, indirect_version),
+                    f"{name}@{version}": entry,
+                    f"{indirect}@{indirect_version}": entry,
                 },
+                "snapshots": {f"{name}@{version}": {"dependencies": {indirect: indirect_version}},
+                              f"{indirect}@{indirect_version}": {}},
             }
         ).encode()
     graph = graph_update(name, *versions, "npm", lock, "https://github.com/DefinitelyTyped/DefinitelyTyped")
@@ -132,7 +127,7 @@ def change_locked_nuget_package(files, name, version):
 
 
 class QualificationTests(unittest.TestCase):
-    def qualify(self, fixture, ecosystem, live_head=HEAD, parent=BASE):
+    def qualify(self, fixture, ecosystem, live_head=HEAD, parent=BASE, registry_scripts=None):
         files, meta, graph = fixture
         manifest, lock = POLICY["PATHS"][ecosystem]
         responses = {
@@ -168,15 +163,47 @@ class QualificationTests(unittest.TestCase):
                 "DEPENDABOT_METADATA": json.dumps(meta),
                 "DEPENDENCY_CHANGES": json.dumps(graph),
             }
+            def registry(name, version):
+                archive = name.rsplit("/", 1)[-1]
+                return {"name": name, "version": version, "scripts": registry_scripts or {}, "dist": {
+                    "tarball": f"https://registry.npmjs.org/{name}/-/{archive}-{version}.tgz",
+                    "integrity": "sha512-" + "A" * 86 + "==",
+                }}
+
             with patch.dict(os.environ, environment), patch.dict(
                 POLICY["qualify"].__globals__,
-                {"api": lambda _gh, path: responses[path], "read": lambda path, ref: files[path, ref]},
+                {"api": lambda _gh, path: responses[path], "read": lambda path, ref: files[path, ref], "registry_metadata": registry},
             ):
                 POLICY["qualify"]()
             self.assertEqual(output.read_text(), "eligible=true\n")
 
     def test_npm_qualifies_direct_patch_and_compatible_transitive_minor(self):
         self.qualify(npm_fixture(), "npm")
+
+    def test_pnpm_registry_hooks_and_unsigned_tarball_sources_require_review(self):
+        with self.assertRaisesRegex(POLICY["ManualReview"], "install hook"):
+            self.qualify(npm_fixture(), "npm", registry_scripts={"postinstall": "fixture"})
+        files, meta, graph = npm_fixture()
+        lock = POLICY["PATHS"]["npm"][1]
+        candidate = json.loads(files[lock, HEAD])
+        next(iter(candidate["packages"].values()))["resolution"]["tarball"] = "https://example.invalid/package.tgz"
+        files[lock, HEAD] = json.dumps(candidate).encode()
+        with self.assertRaisesRegex(POLICY["ManualReview"], "registry or resolution"):
+            self.qualify((files, meta, graph), "npm")
+
+    def test_pnpm_snapshot_change_or_scope_transition_requires_review(self):
+        files, meta, graph = npm_fixture()
+        lock = POLICY["PATHS"]["npm"][1]
+        candidate = json.loads(files[lock, HEAD])
+        direct = candidate["snapshots"]["@types/node@26.6.11"]
+        direct["optionalDependencies"] = direct.pop("dependencies")
+        files[lock, HEAD] = json.dumps(candidate).encode()
+        with self.assertRaisesRegex(POLICY["ManualReview"], "topology changed"):
+            self.qualify((files, meta, graph), "npm")
+        files, meta, graph = npm_fixture()
+        graph[0]["scope"] = "runtime"
+        with self.assertRaises(POLICY["ManualReview"]):
+            self.qualify((files, meta, graph), "npm")
 
     def test_nuget_qualifies_patch_with_unchanged_transitive_packages(self):
         self.qualify(nuget_fixture(), "nuget")
@@ -241,7 +268,7 @@ class MergeTests(unittest.TestCase):
                 "author": DEPENDABOT,
                 "commit": {"verification": {"verified": True}},
             }],
-            "files": [{"status": "modified", "filename": "web/package-lock.json"}],
+            "files": [{"status": "modified", "filename": "web/pnpm-lock.yaml"}],
         }
         self.step = {"name": MARKER, "conclusion": "success"}
         self.expected_merge = [

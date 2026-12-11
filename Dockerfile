@@ -11,11 +11,19 @@ RUN glibc=2.41-12+deb13u6 shadow=1:4.17.4-2+deb13u1 \
         test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
     && rm -rf /var/lib/apt/lists/*
+# These tools are unused in the ephemeral frontend build stage.
+RUN rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/bin/mount /usr/bin/nsenter /usr/bin/infocmp \
+    && rm -rf /usr/local/lib/node_modules/npm \
+    && for tool in npm npx mount nsenter infocmp; do ! command -v "$tool" || exit 1; done \
+    && test ! -e /usr/local/lib/node_modules/npm
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-fund --no-audit
+COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN install-web-pnpm package.json /opt/secpal-pnpm
+ENV PATH=/opt/secpal-pnpm:$PATH
+RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
 # Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.

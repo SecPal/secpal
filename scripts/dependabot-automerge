@@ -11,6 +11,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.error import URLError
+from urllib.parse import quote
+from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
 
@@ -20,7 +23,7 @@ DEPENDABOT_ID = 49699333
 APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
 WORKFLOW = "dependabot-qualification.yml"
 PATHS = {
-    "npm": ("web/package.json", "web/package-lock.json"),
+    "npm": ("web/package.json", "web/pnpm-lock.yaml"),
     "nuget": ("src/SecPal/SecPal.csproj", "src/SecPal/packages.lock.json"),
 }
 CRITICAL = re.compile(
@@ -76,21 +79,68 @@ def manifest_state(ecosystem, data):
     return ET.tostring(document), pins
 
 
-def lock_updates(ecosystem, before, after):
-    """Match the lockfile's changed versions with the dependency-review graph."""
+def registry_metadata(name, version):
+    url = f"https://registry.npmjs.org/{quote(name, safe='@')}/{quote(version, safe='')}"
+    try:
+        with urlopen(url, timeout=15) as response:
+            require(response.geturl() == url, "Unexpected registry metadata redirect")
+            data = response.read(1024 * 1024 + 1)
+            require(len(data) <= 1024 * 1024, "Unexpected registry metadata size")
+            return json.loads(data)
+    except (OSError, URLError, ValueError) as error:
+        raise ManualReview("Could not verify registry package metadata") from error
+
+
+def pnpm_updates(before, after, before_manifest, after_manifest):
+    # Keep the installed merge service independent of the YAML reader.
+    from secpal_pnpm import Lock, integrity_bytes, tarball
+
+    try:
+        previous, current = Lock(before), Lock(after)
+        require(previous.importer_matches(before_manifest) and current.importer_matches(after_manifest),
+                "Manifest and pnpm importer disagree")
+        old_versions, new_versions = previous.versions(), current.versions()
+        require(previous.settings == current.settings and old_versions.keys() == new_versions.keys(),
+                "Lockfile structure or package set changed")
+        updates = set()
+        rewrites = {}
+        for name, old in old_versions.items():
+            new = new_versions[name]
+            removed, added = old - new, new - old
+            require(len(removed) == len(added) <= 1, "Ambiguous pnpm version update")
+            for unchanged in old & new:
+                require(previous.packages[name, unchanged] == current.packages[name, unchanged],
+                        "Lock metadata changed without a version update")
+            if not added:
+                continue
+            old_version, new_version = next(iter(removed)), next(iter(added))
+            updates.add((name, old_version, new_version))
+            rewrites[name, new_version] = old_version
+
+        require(previous.topology({}) == current.topology(rewrites), "pnpm dependency topology changed")
+        for name, _, version in updates:
+            locked = current.packages[name, version]
+            metadata = registry_metadata(name, version)
+            dist = metadata["dist"]
+            require((metadata["name"], metadata["version"], dist.get("tarball")) == (name, version, tarball(name, version))
+                    and integrity_bytes(dist["integrity"]) == integrity_bytes(locked["resolution"]["integrity"])
+                    and not locked.get("hasInstallScript") and not metadata.get("hasInstallScript") and not metadata.get("gypfile")
+                    and not set(metadata.get("scripts", {})) & {"preinstall", "install", "postinstall", "prepare"},
+                    "Unexpected registry, integrity, or install hook")
+        return updates
+    except (ValueError, KeyError, TypeError) as error:
+        raise ManualReview(str(error)) from error
+
+
+def nuget_updates(before, after):
+    """Match changed NuGet versions with the dependency-review graph."""
     old, new = json.loads(before), json.loads(after)
-    if ecosystem == "npm":
-        previous, current = old.pop("packages"), new.pop("packages")
-        # npm ci checks the lockfile root against the separately checked manifest.
-        previous.pop("")
-        current.pop("")
-        version_key = "version"
-    else:
-        def entries(lock):
-            return {f"{framework}/{name.lower()}": item
-                    for framework, packages in lock.pop("dependencies").items() for name, item in packages.items()}
-        previous, current = entries(old), entries(new)
-        version_key = "resolved"
+
+    def entries(lock):
+        return {f"{framework}/{name.lower()}": item
+                for framework, packages in lock.pop("dependencies").items() for name, item in packages.items()}
+
+    previous, current = entries(old), entries(new)
 
     require(old == new and previous.keys() == current.keys(), "Lockfile structure or package set changed")
     updates = set()
@@ -98,14 +148,8 @@ def lock_updates(ecosystem, before, after):
         prior = previous[path]
         if prior == entry:
             continue
-        version = entry[version_key]
-        name = path.rsplit("node_modules/", 1)[-1] if ecosystem == "npm" else path.split("/", 1)[1]
-        require(prior[version_key] != version, "Lock metadata changed without a version update")
-        if ecosystem == "npm":
-            url = f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
-            require(entry.get("resolved") == url and entry.get("integrity", "").startswith("sha512-")
-                    and not entry.get("hasInstallScript"), "Unexpected registry, integrity, or install hook")
-        updates.add((name, prior[version_key], version))
+        require(prior["resolved"] != entry["resolved"], "Lock metadata changed without a version update")
+        updates.add((path.split("/", 1)[1], prior["resolved"], entry["resolved"]))
     return updates
 
 
@@ -116,13 +160,16 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
     declared = {normalize(item["dependencyName"]): item["newVersion"].strip("[]") for item in metadata}
     require(len(declared) == len(metadata), "Ambiguous Dependabot metadata")
 
-    old_manifest, old_pins = manifest_state(ecosystem, read(manifest, base))
-    new_manifest, new_pins = manifest_state(ecosystem, read(manifest, head))
+    old_source, new_source = read(manifest, base), read(manifest, head)
+    old_manifest, old_pins = manifest_state(ecosystem, old_source)
+    new_manifest, new_pins = manifest_state(ecosystem, new_source)
     direct = {name for name in old_pins if old_pins[name] != new_pins.get(name)}
     require(old_manifest == new_manifest and direct <= declared.keys() and (manifest in paths) == bool(direct),
             "Manifest changes exceed the declared dependency updates")
 
-    updates = lock_updates(ecosystem, read(lock, base), read(lock, head))
+    old_lock, new_lock = read(lock, base), read(lock, head)
+    updates = (pnpm_updates(old_lock, new_lock, json.loads(old_source), json.loads(new_source)) if ecosystem == "npm"
+               else nuget_updates(old_lock, new_lock))
     new_versions = {(name, new) for name, _, new in updates}
     require(set(declared.items()) <= new_versions
             and all(declared[name] == new_pins[name] for name in direct),
@@ -146,7 +193,11 @@ def check_dependencies(base, head, metadata, graph, ecosystem, paths):
                 and change["change_type"] in {"added", "removed"} and source,
                 "GitHub dependency review lacks scope or source information")
         entries = added if change["change_type"] == "added" else removed
-        entries[name, change["version"]] = source
+        key = name, change["version"]
+        scope = change.get("scope")
+        require(scope in {"runtime", "development"} and (key not in entries or entries[key] == (source, scope)),
+                "GitHub dependency review lacks consistent scope or source information")
+        entries[key] = source, scope
         if entries is added:
             require(change.get("license") and change.get("vulnerabilities") == [],
                     "GitHub dependency review reported an unresolved finding")

@@ -203,7 +203,7 @@ export SECPAL_TEST_ENGINE="$engine"
 browser_test() {
   local reporter=()
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
-  SECPAL_TEST_URL="$base" npm --prefix web test -- "$@" "${reporter[@]}"
+  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
 }
 browser_test installation.spec.ts
 browser_test identity.spec.ts --project desktop --grep "locally authorized setup"

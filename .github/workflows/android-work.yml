@@ -9,6 +9,7 @@ on:
     paths:
       - '.github/workflows/android-work.yml'
       - '.node-version'
+      - 'scripts/install-web-pnpm'
       - 'work/android/**'
       - 'src/SecPal/**'
       - 'tests/android-work-oauth-smoke'
@@ -35,10 +36,14 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Install verified pnpm
+        run: |
+          scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Build qualification server and web assets
         run: |
-          npm --prefix web ci --no-fund
-          npm --prefix web run build
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
@@ -52,14 +57,12 @@ jobs:
           tests/guard-validator artifacts/android-work-server/guard-validator
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
-          cd web
-          npx --no-install playwright install --with-deps chromium
-          cd ..
+          pnpm --dir web exec playwright install --with-deps chromium
           tests/android-work-oauth-smoke artifacts/android-work-server
       - name: Check packaged mobile session lifecycle
         run: |
-          npm --prefix web run build:work
-          npm --prefix web test -- work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
+          pnpm --dir web run build:work
+          pnpm --dir web test work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-work-server
@@ -82,10 +85,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Install verified pnpm
+        run: |
+          scripts/install-web-pnpm web/package.json "$RUNNER_TEMP/secpal-pnpm"
+          printf '%s\n' "$RUNNER_TEMP/secpal-pnpm" >> "$GITHUB_PATH"
       - name: Build UI
         run: |
-          npm --prefix web ci --no-fund
-          npm --prefix web run build:work
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build:work
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: ''

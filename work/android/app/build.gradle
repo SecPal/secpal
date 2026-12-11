@@ -35,7 +35,7 @@ def copyWorkUi = tasks.register('copyWorkUi', Sync) {
     into layout.buildDirectory.dir('workAssets/public')
     doFirst {
         if (!new File(webOutput, 'index.html').isFile()) {
-            throw new GradleException('Build the Android WORK UI with npm --prefix web run build:work first.')
+            throw new GradleException('Build the Android WORK UI with pnpm --dir web run build:work first.')
         }
     }
 }
