@@ -55,6 +55,6 @@ updates:
   - package-ecosystem: gradle
     directories: [/work/android, /work/android/verifier]
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 3
