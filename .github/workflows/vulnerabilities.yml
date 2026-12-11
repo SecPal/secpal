@@ -20,7 +20,14 @@ on:
       - 'scripts/scan-vulnerabilities'
       - 'scripts/vulnerability-*'
       - 'scripts/tests/test_vulnerability_report.py'
+      - 'work/android/build.gradle'
+      - 'work/android/app/build.gradle'
+      - 'work/android/settings.gradle'
+      - 'work/android/gradle/wrapper/gradle-wrapper.properties'
       - 'work/android/build-verifier'
+      - 'work/android/verifier/build.gradle.kts'
+      - 'work/android/verifier/settings.gradle.kts'
+      - 'work/android/verifier/gradle/wrapper/gradle-wrapper.properties'
 
 permissions:
   actions: read
