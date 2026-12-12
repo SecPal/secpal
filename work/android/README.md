@@ -66,6 +66,8 @@ Use the browser's WORK device approval screen to enable static NFC and prepare a
 
 For at least one badge-only employee, have the installation administrator verify the identity and create the existing enrollment invitation. Keep personal enrollment pending. After the tenant enables badges, add the membership, link the employee, assign an ordinary role scoped to the site, and give personal endpoint approval. Complete badge assignment on the handset. Verify the employee can work while the personal account remains pending and has no passkey. The separate personal enrollment still requires its usual verified passkey ceremony.
 
+Online badge sessions can use the assigned site, read and create ordinary logbook entries, correct their own entries, and read ordinary history when the role grants each action. Evidence export, confidential access to others’ records, and privileged actions use the existing stronger personal authentication. Offline uses its existing limited logbook scope.
+
 The initial reader accepts seven-byte NFC-A identifiers with no chip-model check. Verify dedicated **NTAG213** and **MIFARE Ultralight EV1** stock. Throughout the exercise, use two independently assigned badges and an unassigned control. Leave deployed patrol checkpoint tags untouched. Record the exact reviewed commit, CI artifact, APK and server identity, endpoint attestation, device build, tag models, and outcome. Keep raw tag identifiers and enrollment or session material outside any qualification record or export.
 
 | Exercise | Verify |

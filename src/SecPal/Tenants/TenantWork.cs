@@ -370,9 +370,8 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2), row.GetBoolean(3)) : null;
     }
 
-    internal const TenantPermission OrdinaryBadgePermissions = (TenantPermission.ReadSites | TenantPermission.GuardLog)
-        & ~(TenantPermission.ManageGuardBooks | TenantPermission.ManageGuardTemplates | TenantPermission.ManageGuardRoutes
-            | TenantPermission.ManageGuardRetention | TenantPermission.ReviewOfflineGuardEntry);
+    internal const TenantPermission OrdinaryBadgePermissions = TenantPermission.ReadSites | TenantPermission.ReadGuardLog
+        | TenantPermission.CreateGuardEntry | TenantPermission.CorrectOwnGuardEntry | TenantPermission.ReadGuardHistory;
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     private async Task<bool> CanPrepareBadgeMembershipAsync()
