@@ -39,7 +39,7 @@ internal sealed record OfflineConfidentialAuthority(Guid Revision, string Author
             || route.Route == "alternate" && route.Recipient == Alternate);
 }
 
-internal sealed record OfflineConfidentialOptions(Guid Revision, long ExpiresAt, GuardRouteChoice[] Routes);
+internal sealed record OfflineConfidentialOptions(Guid Revision, long ExpiresAt, GuardRouteChoice[] Routes, string Authority);
 internal sealed record OfflineRouteOption(Guid Revision, GuardRouteChoice Choice);
 
 internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
@@ -185,7 +185,15 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 confidentialAuthority = new(revision, confidentialMember.AuthorityRevision, until,
                     named.SingleOrDefault(choice => choice.Route == "primary")?.MembershipId,
                     named.SingleOrDefault(choice => choice.Route == "alternate")?.MembershipId);
-                options = new(revision, until, named);
+                // Stable across refreshes of the same authority. This comparison value
+                // only gates transmission. The protected ticket still governs acceptance.
+                var binding = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Admission,
+                    member.Account, member.Membership, member.Epoch, member.Fingerprint, member.AuthorityRevision,
+                    confidentialAuthority.AuthorRevision, revision,
+                });
+                options = new(revision, until, named, Convert.ToHexStringLower(SHA256.HashData(binding)));
             }
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,

@@ -42,6 +42,24 @@ internal class OfflineWork(
         val window = deadline(response.getLong("expiresAt"))
         val credentials: JSONArray = response.getJSONArray("credentials")
 
+        fun permitsPrivateTransfer(item: JSONObject, now: WorkBootTime): Boolean {
+            val authority = item.optString("authority")
+            if (authority.isEmpty() || window.at(now) == null) return false
+            if (item.getJSONObject("submission").has("attachments") && !response.optBoolean("attachments")) return false
+            for (credential in objects(response, "credentials")) {
+                if (credential.getString("membership") != item.getString("membership")) continue
+                val options = credential.optJSONObject("confidential") ?: continue
+                if (options.optString("authority") != authority) continue
+                val expires = minOf(item.optLong("expiresAt"), options.getLong("expiresAt"))
+                if (expires <= response.getLong("issuedAt") || deadline(expires).at(now) == null) return false
+                return objects(options, "routes").any {
+                    it.getString("route") == item.getString("route") &&
+                        it.getString("membershipId") == item.getString("recipient")
+                }
+            }
+            return false
+        }
+
         fun deadline(expires: Long) = OfflineGrantWindow(request, receipt, response.getLong("issuedAt"), expires)
     }
 
@@ -56,25 +74,22 @@ internal class OfflineWork(
     )
 
     fun prepare(onStatus: (JSONObject) -> Unit): JSONObject {
-        val result = if (noDefaultNetwork()) {
-            status()
-        } else {
-            try {
-                refresh()
-            } catch (_: IOException) {
-                status()
-            }
+        val refreshed = if (noDefaultNetwork()) null else try {
+            refresh()
+        } catch (_: IOException) {
+            null
         }
+        val result = status()
         onStatus(result)
         // The sender is the endpoint. Each record carries the original proof,
         // independent of the person currently using the phone.
-        reconcile()
+        reconcile(refreshed)
         return result
     }
 
     // A successful response replaces older authority even if there are no
     // eligible users left in the new snapshot.
-    private fun refresh(): JSONObject {
+    private fun refresh(): Grant {
         val started = now()
         try {
             val response = sendRequest("${WorkTransport.API}/offline/grant?attachments=true&confidential=true", "GET", null)
@@ -87,6 +102,7 @@ internal class OfflineWork(
                 .put("grant", grant.response).toString().toByteArray(Charsets.UTF_8)
             try {
                 store.replaceAuthority(persisted)
+                return grant
             } finally {
                 persisted.fill(0)
             }
@@ -97,7 +113,6 @@ internal class OfflineWork(
             }
             throw failure
         }
-        return status()
     }
 
     fun status(): JSONObject {
@@ -272,8 +287,18 @@ internal class OfflineWork(
             val stored = JSONObject().put("site", grant.response.getString("site"))
                 .put("policy", grant.response.getString("policy"))
                 .put("membership", credential.getString("membership")).put("submission", submission)
-                .let { if (route == null) it.put("visibleRecord", record) else it.put("confidential", true) }
-                .toString().toByteArray(Charsets.UTF_8)
+                .apply {
+                    if (route == null) {
+                        put("visibleRecord", record)
+                    } else {
+                        put("confidential", true)
+                        val approval = checkNotNull(options)
+                        put("authority", approval.getString("authority"))
+                        put("expiresAt", approval.getLong("expiresAt"))
+                        put("route", route.getString("route"))
+                        put("recipient", route.getString("membershipId"))
+                    }
+                }.toString().toByteArray(Charsets.UTF_8)
             try {
                 persist {
                     active(id)
@@ -289,7 +314,7 @@ internal class OfflineWork(
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
 
-    private fun reconcile() {
+    private fun reconcile(refreshed: Grant?) {
         if (noDefaultNetwork()) return
         val requests = store.pendingRequests().sorted()
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
@@ -300,6 +325,15 @@ internal class OfflineWork(
             lastSubmission = request
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.optString("state") == "rejected") continue
+            // Ordinary evidence has a separate recovery path. Private originals
+            // never leave the device on a cached grant or a failed refresh.
+            if (item.optBoolean("confidential")) {
+                if (refreshed == null) continue
+                if (!refreshed.permitsPrivateTransfer(item, now())) {
+                    saveDisposition(request, item, "held")
+                    continue
+                }
+            }
             try {
                 // A withheld response can be lost. Once the transfer starts
                 // the server is the authority for ordinary journal visibility.
