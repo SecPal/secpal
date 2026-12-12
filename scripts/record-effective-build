@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+
+checkout="$PWD"
+revision="$1"
+output="$2"
+[[ "$revision" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$revision" ]]
+scratch="$(mktemp -d "${RUNNER_TEMP:-/tmp}/effective-build.XXXXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+for stage in web backend guard-validator; do
+  image="secpal-effective:$stage"
+  docker image inspect "$image" | jq -e '.[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)}' \
+    > "$scratch/$stage-identity.json"
+  docker save --output "$scratch/stage.tar" "$image"
+  docker run --rm --network none --volume "$scratch:/stages:ro" "$TRIVY_IMAGE" \
+    image --input /stages/stage.tar --offline-scan --format cyclonedx > "$scratch/$stage.json"
+  rm -- "$scratch/stage.tar"
+done
+python3 "$checkout/scripts/effective_build.py" "$scratch" "$revision" > "$output"
