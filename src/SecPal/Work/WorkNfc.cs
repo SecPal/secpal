@@ -94,6 +94,7 @@ internal sealed class WorkNfc(NpgsqlDataSource dataSource, IdentityProcess proce
                 return Results.Forbid();
             }
 
+            // The issuer authorization above establishes this transaction's tenant RLS context.
             var lookupKey = await LookupKeyAsync(connection, pending.Tenant, token);
             var lookup = identifiers.Lookup(pending.Tenant, lookupKey, input.Identifier);
             var credential = Guid.NewGuid();

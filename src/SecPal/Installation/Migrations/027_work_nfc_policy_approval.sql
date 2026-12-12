@@ -25,6 +25,14 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
             enabled = true, authority = gen_random_uuid(), decided_by = excluded.decided_by,
             decided_at = statement_timestamp()
         WHERE old.tenant_id = excluded.tenant_id
+            AND (old.site_id = excluded.site_id OR NOT EXISTS (
+                SELECT FROM secpal.work_nfc_credential credential
+                JOIN secpal.work_endpoint_approval approval
+                    ON (approval.tenant_id, approval.membership_id) = (credential.tenant_id, credential.membership_id)
+                WHERE credential.tenant_id = old.tenant_id AND credential.revoked_at IS NULL
+                    AND (approval.installation_id, approval.endpoint_id) = (old.installation_id, old.endpoint_id)
+                    AND approval.state = 'approved'
+            ))
         RETURNING 1
     )
     SELECT EXISTS (SELECT FROM enabled);

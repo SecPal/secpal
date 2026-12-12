@@ -156,6 +156,9 @@ BEGIN
     IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, other_site, member)
         OR NOT secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
     THEN RAISE EXCEPTION 'The policy enable failed to enforce the approved tenant and site'; END IF;
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, alternate, member)
+        OR NOT EXISTS (SELECT FROM secpal.work_nfc_active_policy(origin, endpoint) p WHERE p.site_id = site)
+    THEN RAISE EXCEPTION 'An issued badge carried over to a different endpoint site'; END IF;
     SET LOCAL ROLE secpal_migration;
 
     UPDATE secpal.work_endpoint_approval SET state = 'suspended'
