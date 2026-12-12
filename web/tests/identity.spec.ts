@@ -6491,7 +6491,11 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     "Mobile Teststörung",
   );
 
-  await staff.page.locator('input[type="file"]').setInputFiles({
+  const [originalChooser] = await Promise.all([
+    staff.page.waitForEvent("filechooser"),
+    staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
+  ]);
+  await originalChooser.setFiles({
     name: "synthetic-camera-detail.jpg",
     mimeType: "image/jpeg",
     buffer: Buffer.from(picture, "base64"),

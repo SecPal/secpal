@@ -32,13 +32,17 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
             check(directory.mkdir())
             syncDirectory(context.noBackupFilesDir)
         }
+        // Interrupted replacement leaves only ciphertext. Accepted evidence has
+        // its own stable filename and is never part of temporary cleanup.
+        directory.listFiles { _, name -> name.startsWith("write-") && name.endsWith(".tmp") }
+            ?.forEach { it.delete() }
     }
 
     // The active key lives outside app files. A crash during replacement may
     // require refresh, but a prior copy of the authority file cannot be opened
     // after invalidation. This assumes an intact OS and Keystore.
     fun replaceAuthority(payload: ByteArray) {
-        require(payload.size in 1..MAX_PAYLOAD)
+        require(payload.size in 1..MAX_AUTHORITY)
         invalidateAuthority()
         write(authority, payload, createKey(authorityKey))
     }
@@ -49,13 +53,14 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
 
     fun readAuthority(): ByteArray? {
         val key = key(authorityKey) ?: return null
-        return if (authority.isFile) read(authority, key) else null
+        return if (authority.isFile) read(authority, key, MAX_AUTHORITY) else null
     }
 
     fun append(request: UUID, payload: ByteArray) {
-        require(payload.size in 1..MAX_PAYLOAD)
+        require(payload.size in 1..MAX_PENDING)
         val file = pendingFile(request)
         check(!file.exists())
+        check(pendingRequests().sumOf { pendingFile(it).length() } + payload.size + IV_BYTES + TAG_BYTES <= PENDING_BUDGET)
         val key = key(pendingKey) ?: run {
             check(pendingRequests().isEmpty())
             createKey(pendingKey)
@@ -71,7 +76,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
             if (name.startsWith(PENDING_PREFIX)) UUID.fromString(name.removePrefix(PENDING_PREFIX)) else null
         }
 
-    fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)))
+    fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)), MAX_PENDING)
 
     fun canShowPending(request: UUID): Boolean = key(visibilityAlias(request)) != null
 
@@ -80,7 +85,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     }
 
     fun markHeld(request: UUID, payload: ByteArray) {
-        require(payload.size in 1..MAX_PAYLOAD)
+        require(payload.size in 1..MAX_PENDING)
         val file = pendingFile(request)
         check(file.isFile)
         // Invalidate before changing files. A crash or restoring an older
@@ -121,9 +126,9 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         }
     }
 
-    private fun read(file: File, key: SecretKey): ByteArray {
-        val encrypted = file.inputStream().use { it.readNBytes(MAX_PAYLOAD + IV_BYTES + TAG_BYTES + 1) }
-        check(encrypted.size in (1 + IV_BYTES + TAG_BYTES)..(MAX_PAYLOAD + IV_BYTES + TAG_BYTES))
+    private fun read(file: File, key: SecretKey, maximum: Int): ByteArray {
+        val encrypted = file.inputStream().use { it.readNBytes(maximum + IV_BYTES + TAG_BYTES + 1) }
+        check(encrypted.size in (1 + IV_BYTES + TAG_BYTES)..(maximum + IV_BYTES + TAG_BYTES))
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BYTES * 8, encrypted, 0, IV_BYTES))
         cipher.updateAAD(associatedData(file))
@@ -178,7 +183,9 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         const val CIPHER = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BYTES = 16
-        const val MAX_PAYLOAD = 524_288
+        const val MAX_AUTHORITY = 524_288
+        const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
+        const val PENDING_BUDGET = 64L * 1024 * 1024
         const val PENDING_PREFIX = "pending-"
     }
 }
