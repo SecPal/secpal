@@ -827,6 +827,22 @@ export type PersonnelDirectory = {
   businessDate: string;
 };
 
+export type PrivateCase = {
+  reference: string;
+  activity: string;
+  state: string;
+  /** @nullable */
+  version: string | null;
+};
+
+export type PrivateDecision = {
+  reference: string;
+  /** @nullable */
+  version: string | null;
+  action: string;
+  reason: string;
+};
+
 export type QualificationEvidence = {
   evidenceReference: string;
 };
