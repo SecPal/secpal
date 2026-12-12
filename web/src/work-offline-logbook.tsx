@@ -13,8 +13,8 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import {
@@ -23,6 +23,8 @@ import {
   useGuardAttachmentAuthority,
   type GuardDraftFile,
 } from "./guard-attachments";
+import { guardLabel, type Answers } from "./guard-client";
+import { GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
 export type OfflineSnapshot = {
@@ -39,6 +41,13 @@ export type OfflineSnapshot = {
     requestId: string;
     state: "pending" | "held" | "withheld" | "clarification" | "rejected";
   }[];
+  confidential?: {
+    validForMillis: number;
+    templates: ApiModels.GuardTemplate[];
+    routes: ApiModels.GuardRouteChoice[];
+    pending: boolean;
+    held: boolean;
+  };
 };
 export type OfflineRecord = {
   bookId: string;
@@ -46,6 +55,9 @@ export type OfflineRecord = {
   title: string;
   notes: string;
   occurredAt?: string;
+  route?: string;
+  recipient?: string;
+  answers?: Answers;
   attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
 };
 
@@ -74,6 +86,18 @@ export const offlineMessages = {
       "The original could not be read as a supported JPEG or PDF.",
     offlineRecordFailed:
       "The entry could not be saved on this device. Check the original files and available storage, then try again.",
+    offlineConfidential: "Confidential report",
+    offlineOrdinary: "Ordinary entry",
+    offlineConfidentialRoute: "Recipient route last verified online",
+    offlineConfidentialLimit:
+      "This route was authorized at the last refresh. SecPal checks it again when connected. Saving here does not deliver the report.",
+    offlineConfidentialSaved: "Confidential report sealed on this device.",
+    offlineConfidentialPending:
+      "You have a confidential report awaiting synchronization.",
+    offlineConfidentialHeld:
+      "A confidential report remains sealed on this device. The original route or evidence needs verification before server acceptance.",
+    offlineConfidentialUnavailable:
+      "Confidential reporting requires a refreshed route approval.",
   },
   de: {
     offlineSignIn: "Offline anmelden",
@@ -101,6 +125,19 @@ export const offlineMessages = {
       "Das Original konnte nicht als unterstütztes JPEG oder PDF gelesen werden.",
     offlineRecordFailed:
       "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
+    offlineConfidential: "Vertrauliche Meldung",
+    offlineOrdinary: "Regulärer Eintrag",
+    offlineConfidentialRoute: "Zuletzt online bestätigter Empfängerweg",
+    offlineConfidentialLimit:
+      "Dieser Empfängerweg war bei der letzten Aktualisierung freigegeben. SecPal prüft ihn bei Verbindung erneut. Das Speichern stellt die Meldung noch nicht zu.",
+    offlineConfidentialSaved:
+      "Vertrauliche Meldung auf diesem Gerät versiegelt.",
+    offlineConfidentialPending:
+      "Eine vertrauliche Meldung wartet auf die Synchronisierung.",
+    offlineConfidentialHeld:
+      "Eine vertrauliche Meldung bleibt auf diesem Gerät versiegelt. Vor der Serverbestätigung müssen der ursprüngliche Empfängerweg oder die Nachweise geprüft werden.",
+    offlineConfidentialUnavailable:
+      "Für vertrauliche Meldungen muss die Freigabe des Empfängerwegs aktualisiert werden.",
   },
 };
 
@@ -127,44 +164,25 @@ export function OfflineLogbook({
       return current;
     },
   });
-  const [book, setBook] = useState("");
-  const [template, setTemplate] = useState("");
-  const [title, setTitle] = useState("");
-  const [notes, setNotes] = useState("");
-  const [eventTime, setEventTime] = useState("");
-  const [files, setFiles] = useState<GuardDraftFile[]>([]);
-  const authority = useGuardAttachmentAuthority(snapshot.isSuccess, true, true);
-  const bookId = book || snapshot.data?.books[0]?.id || "";
-  const templateVersion =
-    template || snapshot.data?.templates[0]?.version || "";
-  const required = snapshot.data?.templates.find(
-    (item) => item.version === templateVersion,
-  )?.form.attachmentsRequired;
-  const save = useMutation({
-    networkMode: "always",
-    gcTime: 0,
-    mutationFn: async () => {
-      if (!authority || (required && !files.length))
-        throw new Error("Offline entry unavailable");
-      const attachments = await encodeGuardDraft(files, authority);
-      authority.throwIfAborted();
-      return record({
-        bookId,
-        templateVersion,
-        title,
-        notes,
-        occurredAt: eventTime ? new Date(eventTime).toISOString() : undefined,
-        attachments: attachments.length ? attachments : undefined,
-      });
-    },
-    onSuccess: () => {
-      setTitle("");
-      setNotes("");
-      setEventTime("");
-      setFiles([]);
-      void snapshot.refetch();
-    },
-  });
+  const [confidential, setConfidential] = useState(false);
+  const client = useQueryClient();
+  const options = snapshot.data?.confidential;
+  // A separate site assignment may expire before the ordinary session.
+  // Remove the private draft and choices even without a network event.
+  useEffect(() => {
+    if (!options) return;
+    const timer = window.setTimeout(() => {
+      client.setQueryData<OfflineSnapshot>(
+        ["offline-logbook", sessionId],
+        (current) => {
+          if (!current || current.confidential !== options) return current;
+          const { confidential: expired, ...ordinary } = current;
+          return ordinary;
+        },
+      );
+    }, options.validForMillis);
+    return () => window.clearTimeout(timer);
+  }, [client, options, sessionId]);
   const pending =
     snapshot.data?.pending.filter((item) => item.state === "pending").length ??
     0;
@@ -234,87 +252,206 @@ export function OfflineLogbook({
               {entry.content.notes && <Text>{entry.content.notes}</Text>}
             </Stack>
           ))}
-          {bookId && templateVersion && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (
-                  !save.isPending &&
-                  title.trim() &&
-                  authority &&
-                  (!required || files.length)
-                )
-                  save.mutate();
-              }}
+          {(snapshot.data.confidential || confidential) && (
+            <Button
+              variant="subtle"
+              onClick={() => setConfidential(!confidential)}
             >
-              <Stack>
-                <NativeSelect
-                  label={t("offlineWhichBook")}
-                  value={bookId}
-                  onChange={(event) => setBook(event.currentTarget.value)}
-                  data={snapshot.data.books.map((item) => ({
-                    value: item.id,
-                    label: item.name,
-                  }))}
-                />
-                <NativeSelect
-                  label={t("offlineCategory")}
-                  value={templateVersion}
-                  onChange={(event) => setTemplate(event.currentTarget.value)}
-                  data={snapshot.data.templates.map((item) => ({
-                    value: item.version,
-                    label:
-                      (i18n.language.startsWith("de")
-                        ? item.form.label.de
-                        : item.form.label.en) || item.form.label.original,
-                  }))}
-                />
-                <TextInput
-                  label={t("offlineEventTitle")}
-                  value={title}
-                  onChange={(event) => setTitle(event.currentTarget.value)}
-                  maxLength={160}
-                  required
-                />
-                <Textarea
-                  label={t("offlineNotes")}
-                  value={notes}
-                  onChange={(event) => setNotes(event.currentTarget.value)}
-                  maxLength={8000}
-                />
-                <TextInput
-                  label={t("offlineEventTime")}
-                  type="datetime-local"
-                  value={eventTime}
-                  onChange={(event) => setEventTime(event.currentTarget.value)}
-                />
-                {snapshot.data.attachments && (
-                  <GuardFilePicker
-                    files={files}
-                    onChange={setFiles}
-                    required={required}
-                    offlineImport={importOriginal}
-                    disabled={save.isPending}
-                  />
-                )}
-                <Button
-                  type="submit"
-                  loading={save.isPending}
-                  disabled={!authority || (!!required && !files.length)}
-                >
-                  {t("offlineRecord")}
-                </Button>
-                {save.isSuccess && (
-                  <Text role="status">{t("offlineSaved")}</Text>
-                )}
-                {save.isError && (
-                  <Alert role="alert">{t("offlineRecordFailed")}</Alert>
-                )}
-              </Stack>
-            </form>
+              {t(confidential ? "offlineOrdinary" : "offlineConfidential")}
+            </Button>
+          )}
+          {confidential && !snapshot.data.confidential ? (
+            <Alert role="status">{t("offlineConfidentialUnavailable")}</Alert>
+          ) : (
+            <OfflineDraft
+              key={confidential ? "confidential" : "ordinary"}
+              snapshot={snapshot.data}
+              confidential={confidential}
+              record={record}
+              importOriginal={importOriginal}
+              saved={() => void snapshot.refetch()}
+            />
           )}
         </>
       )}
     </Stack>
+  );
+}
+
+function OfflineDraft({
+  snapshot,
+  confidential,
+  record,
+  importOriginal,
+  saved,
+}: {
+  snapshot: OfflineSnapshot;
+  confidential: boolean;
+  record: (input: OfflineRecord) => Promise<unknown>;
+  importOriginal: () => Promise<Blob | undefined>;
+  saved: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [book, setBook] = useState("");
+  const [template, setTemplate] = useState("");
+  const [title, setTitle] = useState("");
+  const [notes, setNotes] = useState("");
+  const [eventTime, setEventTime] = useState("");
+  const [answers, setAnswers] = useState<Answers>({});
+  const [route, setRoute] = useState("");
+  const [files, setFiles] = useState<GuardDraftFile[]>([]);
+  const authority = useGuardAttachmentAuthority(true, true, true);
+  const bookId = book || snapshot.books[0]?.id;
+  const options = confidential ? snapshot.confidential : undefined;
+  const templates = options ? options.templates : snapshot.templates;
+  const category = template
+    ? templates.find((item) => item.version === template)
+    : templates[0];
+  const required = category?.form.attachmentsRequired;
+  // Bind the choice to both route and recipient. A refresh cannot substitute a
+  // different person while the same route name remains selected.
+  const choice = options?.routes.find(
+    (item) => `${item.route}:${item.membershipId}` === route,
+  );
+  const save = useMutation({
+    networkMode: "always",
+    gcTime: 0,
+    mutationFn: async () => {
+      if (
+        !authority ||
+        !bookId ||
+        !category ||
+        (required && !files.length) ||
+        (confidential && !choice)
+      )
+        throw new Error("Offline entry unavailable");
+      const attachments = await encodeGuardDraft(files, authority);
+      authority.throwIfAborted();
+      return record({
+        bookId,
+        templateVersion: category.version,
+        title,
+        notes,
+        occurredAt: eventTime ? new Date(eventTime).toISOString() : undefined,
+        attachments: attachments.length ? attachments : undefined,
+        ...(choice
+          ? { route: choice.route, recipient: choice.membershipId, answers }
+          : {}),
+      });
+    },
+    onSuccess: () => {
+      setTitle("");
+      setNotes("");
+      setAnswers({});
+      setEventTime("");
+      setRoute("");
+      setFiles([]);
+      saved();
+    },
+  });
+  const blocked =
+    !authority || (!!required && !files.length) || (confidential && !choice);
+
+  if (!bookId || !category) return null;
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!save.isPending && !blocked && title.trim()) save.mutate();
+      }}
+    >
+      <Stack>
+        {confidential && <Title order={3}>{t("offlineConfidential")}</Title>}
+        {options?.pending && (
+          <Text role="status">{t("offlineConfidentialPending")}</Text>
+        )}
+        {options?.held && (
+          <Alert role="status">{t("offlineConfidentialHeld")}</Alert>
+        )}
+        {options && (
+          <>
+            <Text size="sm">{t("offlineConfidentialLimit")}</Text>
+            <NativeSelect
+              label={t("offlineConfidentialRoute")}
+              value={route}
+              required
+              onChange={(event) => setRoute(event.currentTarget.value)}
+              data={[
+                { value: "", label: t("guardChoose") },
+                ...options.routes.map((item) => ({
+                  value: `${item.route}:${item.membershipId}`,
+                  label: `${t(item.route === "primary" ? "guardPrimary" : "guardAlternate")} · ${item.name}`,
+                })),
+              ]}
+            />
+          </>
+        )}
+        <NativeSelect
+          label={t("offlineWhichBook")}
+          value={bookId}
+          onChange={(event) => setBook(event.currentTarget.value)}
+          data={snapshot.books.map((item) => ({
+            value: item.id,
+            label: item.name,
+          }))}
+        />
+        <NativeSelect
+          label={t("offlineCategory")}
+          value={category.version}
+          onChange={(event) => {
+            setTemplate(event.currentTarget.value);
+            setAnswers({});
+          }}
+          data={templates.map((item) => ({
+            value: item.version,
+            label: guardLabel(item.form.label, i18n.language),
+          }))}
+        />
+        <TextInput
+          label={t("offlineEventTitle")}
+          value={title}
+          onChange={(event) => setTitle(event.currentTarget.value)}
+          maxLength={160}
+          required
+        />
+        {confidential && (
+          <GuardFields
+            form={category.form}
+            answers={answers}
+            onChange={setAnswers}
+          />
+        )}
+        <Textarea
+          label={t("offlineNotes")}
+          value={notes}
+          onChange={(event) => setNotes(event.currentTarget.value)}
+          maxLength={8000}
+        />
+        <TextInput
+          label={t("offlineEventTime")}
+          type="datetime-local"
+          value={eventTime}
+          onChange={(event) => setEventTime(event.currentTarget.value)}
+        />
+        {snapshot.attachments && (
+          <GuardFilePicker
+            files={files}
+            onChange={setFiles}
+            required={required}
+            offlineImport={importOriginal}
+            disabled={save.isPending}
+          />
+        )}
+        <Button type="submit" loading={save.isPending} disabled={blocked}>
+          {t("offlineRecord")}
+        </Button>
+        {save.isSuccess && (
+          <Text role="status">
+            {t(confidential ? "offlineConfidentialSaved" : "offlineSaved")}
+          </Text>
+        )}
+        {save.isError && <Alert role="alert">{t("offlineRecordFailed")}</Alert>}
+      </Stack>
+    </form>
   );
 }

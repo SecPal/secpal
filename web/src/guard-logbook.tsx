@@ -151,7 +151,7 @@ function TimeFields({
   );
 }
 
-function Fields({
+export function GuardFields({
   form,
   answers,
   original,
@@ -516,7 +516,7 @@ function RecordEntry({
             required
           />
           {template && (
-            <Fields
+            <GuardFields
               form={template.form}
               answers={answers}
               onChange={setAnswers}
@@ -735,7 +735,7 @@ function EditEntry({
           )}
           {(correction || supplement) && (
             <>
-              <Fields
+              <GuardFields
                 form={entry.form}
                 answers={answers}
                 original={

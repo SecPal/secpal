@@ -9,18 +9,19 @@ using SecPal.Identity;
 namespace SecPal.GuardLog
 {
     internal sealed record OfflineGuardEntry(Guid Id, Guid BookId, string OccurredAt, GuardContent Content);
-    internal sealed record OfflineGuardSnapshot(GuardBook[] Books, GuardTemplate[] Templates, OfflineGuardEntry[] Entries);
+    internal sealed record OfflineGuardSnapshot(GuardBook[] Books, GuardTemplate[] Templates, OfflineGuardEntry[] Entries,
+        GuardTemplate[] ConfidentialTemplates);
 }
 
 namespace SecPal.Tenants
 {
     internal sealed partial class TenantWork
     {
-        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments)
+        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments, bool confidential)
         {
             if (!read && !write)
             {
-                return new([], [], []);
+                return new([], [], [], []);
             }
 
             await using var catalog = connection.Command("""
@@ -30,13 +31,14 @@ namespace SecPal.Tenants
                 """, tenant, site);
             var books = await TenantStore.ReadAsync(catalog, row => new GuardBook(row.GetGuid(0), row.GetString(1), row.GetBoolean(2),
                 row.GetBoolean(3)), cancellationToken);
-            var templates = write ? (await GuardTemplatesAsync(site)).Where(template => template.Enabled
-                && !template.ConfidentialDefault && (attachments || !template.Form.AttachmentsRequired)
-                && !template.Form.Fields.Any(field => field.Required)).ToArray()
-                : [];
+            var available = write ? (await GuardTemplatesAsync(site)).Where(template => template.Enabled
+                && (attachments || !template.Form.AttachmentsRequired)).ToArray() : [];
+            var templates = available.Where(template => !template.ConfidentialDefault
+                && !template.Form.Fields.Any(field => field.Required)).ToArray();
+            var confidentialTemplates = confidential ? available : [];
             if (!read)
             {
-                return new(books, templates, []);
+                return new(books, templates, [], confidentialTemplates);
             }
 
             await using var query = connection.Command($"""
@@ -53,7 +55,7 @@ namespace SecPal.Tenants
                 return new OfflineGuardEntry(row.GetGuid(0), row.GetGuid(1), document[12].GetString()!,
                     document[21].Deserialize<GuardContent>(GuardInput.Json)!);
             }, cancellationToken);
-            return new(books, templates, entries);
+            return new(books, templates, entries, confidentialTemplates);
         }
     }
 }

@@ -254,6 +254,159 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT confidential_reports;
+SET CONSTRAINTS ALL DEFERRED;
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    author uuid := current_setting('secpal.test_member')::uuid;
+    company uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    primary_member uuid;
+    alternate_member uuid;
+    alternate_account uuid := gen_random_uuid();
+    recipient_role uuid;
+    revision uuid;
+BEGIN
+    SELECT id INTO STRICT primary_member FROM secpal.tenant_membership WHERE tenant_id = company AND id <> author;
+    INSERT INTO secpal.identity_account (id, kind, activated_at) VALUES (alternate_account, 'user', statement_timestamp());
+    INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+    SELECT alternate_account, installation_id, 'Synthetic alternate', 'active' FROM secpal.tenant WHERE id = company;
+    INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+    SELECT installation_id, company, alternate_account, authority_epoch FROM secpal.tenant WHERE id = company
+    RETURNING id INTO alternate_member;
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+    VALUES (company, 'Synthetic named confidential recipient', 4295229440) RETURNING id INTO recipient_role;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    SELECT company, m.id, recipient_role, company, u.authority_epoch, m.tenant_epoch, site, statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
+    WHERE m.id IN (primary_member, alternate_member);
+    INSERT INTO secpal.guard_route (tenant_id, site_id, primary_membership, alternate_membership)
+    VALUES (company, site, primary_member, alternate_member) RETURNING guard_route.revision INTO revision;
+    PERFORM set_config('secpal.offline_custodian_author', author::text, true);
+    PERFORM set_config('secpal.test_primary', primary_member::text, true);
+    PERFORM set_config('secpal.test_alternate', alternate_member::text, true);
+    PERFORM set_config('secpal.offline_route_revision', revision::text, true);
+    PERFORM set_config('secpal.offline_route', 'alternate', true);
+END;
+$$;
+
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_confidential_routes()) THEN
+        RAISE EXCEPTION 'Ordinary capture authority exposed confidential routing';
+    END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_role SET permissions = permissions | 2147483648
+WHERE tenant_id::text = current_setting('secpal.test_tenant') AND name = 'Synthetic ordinary guard';
+
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    author uuid := current_setting('secpal.test_member')::uuid;
+    company uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    primary_member uuid := current_setting('secpal.test_primary')::uuid;
+    recipient uuid := current_setting('secpal.test_alternate')::uuid;
+    endpoint uuid := current_setting('secpal.test_endpoint')::uuid;
+    category uuid := current_setting('secpal.test_category')::uuid;
+    template uuid := current_setting('secpal.test_template')::uuid;
+    book uuid;
+    entry uuid := gen_random_uuid();
+    event uuid := gen_random_uuid();
+    request uuid := gen_random_uuid();
+    original uuid := gen_random_uuid();
+    received timestamptz := statement_timestamp();
+    checkpoint bytea := sha256('confidential test checkpoint'::bytea);
+    genesis bytea := decode(repeat('00', 32), 'hex');
+BEGIN
+    IF (SELECT count(*) FROM secpal.work_offline_confidential_routes()) <> 2
+        OR secpal.work_offline_confidential_target(company, site, author::text, primary_member)
+        OR secpal.work_offline_confidential_target(company, gen_random_uuid(), author::text, recipient)
+        OR secpal.work_offline_confidential_target(gen_random_uuid(), site, author::text, recipient)
+        OR NOT secpal.work_offline_confidential_target(company, site, author::text, recipient)
+    THEN RAISE EXCEPTION 'Offline confidential route escaped its selected author, recipient or scope'; END IF;
+    SELECT id INTO STRICT book FROM secpal.guard_book;
+    BEGIN
+        INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version, creator_membership,
+            recipient_membership, occurred_at, last_event, last_change, last_received, offline_review)
+        VALUES (company, site, entry, book, category, template, author, recipient, received, event, event, received, 'withheld');
+        RAISE EXCEPTION 'A confidential report entered the ordinary review queue';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+
+    INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version, creator_membership,
+        recipient_membership, occurred_at, last_event, last_change, last_received)
+    VALUES (company, site, entry, book, category, template, author, recipient, received, event, event, received);
+    INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, recipient_membership, position, received_at, kind, document,
+        nonce, leaf, root, predecessor, checkpoint)
+    VALUES (company, site, entry, event, recipient, 1, received, 'recorded',
+        jsonb_build_array('secpal-guard-evidence-v4', company, site, book, entry, event, '1', 'recorded',
+            current_setting('secpal.test_guard'), author, endpoint, 'android-work-offline', received, received, received,
+            category, template, recipient, null, null, null, '{"title":"Synthetic misconduct observation","answers":{}}'::jsonb,
+            '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb, request,
+            jsonb_build_object('confidentialRoute', jsonb_build_object('route', 'alternate', 'recipient', recipient,
+                'revision', current_setting('secpal.offline_route_revision'))),
+            jsonb_build_array(jsonb_build_object('id', original, 'length', '32'))),
+        checkpoint, checkpoint, checkpoint, genesis, checkpoint);
+    BEGIN
+        SET CONSTRAINTS ALL IMMEDIATE;
+        RAISE EXCEPTION 'A confidential report could commit without its original';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
+    VALUES (company, site, entry, event, original, checkpoint, 60, checkpoint);
+    INSERT INTO secpal.guard_request (tenant_id, membership_id, request_id, site_id, entry_id, event_id, nonce, fingerprint)
+    VALUES (company, author, request, site, entry, event, checkpoint, checkpoint);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    IF NOT EXISTS (SELECT FROM secpal.guard_offline_receipt(request) r WHERE r.entry_id = entry AND r.event_id = event AND r.review IS NULL)
+        OR EXISTS (SELECT FROM secpal.guard_entry WHERE id = entry)
+        OR EXISTS (SELECT FROM secpal.guard_evidence WHERE entry_id = entry)
+        OR EXISTS (SELECT FROM secpal.guard_attachment WHERE entry_id = entry)
+    THEN RAISE EXCEPTION 'Confidential submission could not acknowledge the same request or leaked content to the offline author'; END IF;
+
+    PERFORM set_config('secpal.offline_member', '', true);
+    IF EXISTS (SELECT FROM secpal.guard_offline_receipt(request))
+        OR EXISTS (SELECT FROM secpal.guard_entry WHERE id = entry)
+        OR EXISTS (SELECT FROM secpal.guard_evidence WHERE entry_id = entry)
+        OR EXISTS (SELECT FROM secpal.guard_attachment WHERE entry_id = entry)
+    THEN RAISE EXCEPTION 'Confidential evidence entered the shared offline snapshot'; END IF;
+    PERFORM set_config('secpal.offline_member', author::text, true);
+    PERFORM set_config('secpal.test_confidential_request', request::text, true);
+END;
+$$;
+
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_assignment SET revoked_at = statement_timestamp()
+WHERE membership_id::text = current_setting('secpal.test_alternate');
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_confidential_routes() WHERE route = 'alternate')
+        OR EXISTS (SELECT FROM secpal.guard_offline_receipt(current_setting('secpal.test_confidential_request')::uuid))
+    THEN RAISE EXCEPTION 'A withdrawn recipient still qualified for offline acceptance'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.guard_route SET (primary_membership, alternate_membership) = (alternate_membership, primary_membership)
+WHERE site_id::text = current_setting('secpal.test_site');
+UPDATE secpal.guard_route SET (primary_membership, alternate_membership) = (alternate_membership, primary_membership)
+WHERE site_id::text = current_setting('secpal.test_site');
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_confidential_routes()
+            WHERE route = 'primary' AND revision::text <> current_setting('secpal.offline_route_revision'))
+    THEN RAISE EXCEPTION 'Restoring the same route revived a prior revision'; END IF;
+END;
+$$;
+ROLLBACK TO SAVEPOINT confidential_reports;
+SET CONSTRAINTS ALL DEFERRED;
+
 SET LOCAL ROLE secpal_migration;
 UPDATE secpal.user_identity SET generation = gen_random_uuid(), sign_in_since = clock_timestamp()
 WHERE account_id::text = current_setting('secpal.test_guard');
