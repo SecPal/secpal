@@ -186,7 +186,10 @@ internal class OfflineWork(
             .put("entries", entries)
             .put("pending", pending).also { result ->
                 if (confidential != null) {
+                    val remaining = current.attempt.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
+                    if (remaining == 0L) return@also
                     result.put("confidential", JSONObject()
+                        .put("validForMillis", remaining)
                         .put("routes", confidential.getJSONArray("routes"))
                         .put("templates", snapshot.getJSONArray("confidentialTemplates"))
                         .put("pending", confidentialPending)

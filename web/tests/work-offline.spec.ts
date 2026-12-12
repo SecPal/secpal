@@ -243,6 +243,7 @@ test("confidential capture binds the selected person and keeps private state out
           confidential:
             employee === 1
               ? {
+                  validForMillis: 60000,
                   pending: submissions.length > 0,
                   held: false,
                   routes: [
@@ -281,6 +282,7 @@ test("confidential capture binds the selected person and keeps private state out
       return {};
     },
   );
+  await page.clock.install();
   await openWorkPage(page);
   await context.setOffline(true);
   const login = page.getByRole("button", { name: "Sign in offline" });
@@ -323,6 +325,14 @@ test("confidential capture binds the selected person and keeps private state out
   await title.fill("Unsubmitted observation");
   await choose.click();
   await expect.poll(() => imports).toBe(3);
+  await page.clock.fastForward(61000);
+  await expect(
+    page.getByText(/requires a refreshed route approval/),
+  ).toBeVisible();
+  await expect(route).toHaveCount(0);
+  await page.getByRole("button", { name: "Ordinary entry" }).click();
+  await expect(title).toHaveValue("");
+  await expect(confidential).toHaveCount(0);
   await page.getByRole("button", { name: "Sign out" }).click();
   await login.click();
   await expect(title).toHaveValue("");

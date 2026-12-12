@@ -13,8 +13,8 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import {
@@ -42,6 +42,7 @@ export type OfflineSnapshot = {
     state: "pending" | "held" | "withheld" | "clarification" | "rejected";
   }[];
   confidential?: {
+    validForMillis: number;
     templates: ApiModels.GuardTemplate[];
     routes: ApiModels.GuardRouteChoice[];
     pending: boolean;
@@ -164,6 +165,24 @@ export function OfflineLogbook({
     },
   });
   const [confidential, setConfidential] = useState(false);
+  const client = useQueryClient();
+  const options = snapshot.data?.confidential;
+  // A separate site assignment may expire before the ordinary session.
+  // Remove the private draft and choices even without a network event.
+  useEffect(() => {
+    if (!options) return;
+    const timer = window.setTimeout(() => {
+      client.setQueryData<OfflineSnapshot>(
+        ["offline-logbook", sessionId],
+        (current) => {
+          if (!current || current.confidential !== options) return current;
+          const { confidential: expired, ...ordinary } = current;
+          return ordinary;
+        },
+      );
+    }, options.validForMillis);
+    return () => window.clearTimeout(timer);
+  }, [client, options, sessionId]);
   const pending =
     snapshot.data?.pending.filter((item) => item.state === "pending").length ??
     0;
@@ -233,7 +252,7 @@ export function OfflineLogbook({
               {entry.content.notes && <Text>{entry.content.notes}</Text>}
             </Stack>
           ))}
-          {snapshot.data.confidential && (
+          {(snapshot.data.confidential || confidential) && (
             <Button
               variant="subtle"
               onClick={() => setConfidential(!confidential)}
