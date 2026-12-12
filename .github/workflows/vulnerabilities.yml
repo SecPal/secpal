@@ -238,7 +238,11 @@ jobs:
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
-          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}"
+          effective=()
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            effective=(effective-web effective-backend effective-guard-validator)
+          fi
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
       - name: Compare the Android buildscript classpath with the exact base
         id: android-classpath
         if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
@@ -279,6 +283,7 @@ jobs:
           path: |
             ${{ env.REPORT }}/*.json
             ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/Dockerfile
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error

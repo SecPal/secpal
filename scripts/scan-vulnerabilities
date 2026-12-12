@@ -173,6 +173,37 @@ published() {
   ' > "$report/published.json"
 }
 
+effective_build() {
+  local revision="$1" reference="$2" stage
+  local predicate=https://secpal.dev/attestations/effective-build-stages/v1
+  local attest="$report/inputs/effective-build"
+  # Publications before these inventories were introduced retain raw base findings.
+  local build_file
+  build_file="$(gh api "repos/SecPal/secpal/git/trees/$revision" --jq 'any(.tree[]; .path == "docker-bake.hcl" and .type == "blob")')"
+  [[ "$build_file" == false || "$build_file" == true ]]
+  [[ "$build_file" == true ]] || return 0
+  gh attestation verify "oci://$reference" --repo SecPal/secpal \
+    --signer-workflow SecPal/secpal/.github/workflows/product.yml \
+    --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
+    --deny-self-hosted-runners --predicate-type "$predicate" --format json > "$attest.verified.json"
+  jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" \
+    --slurpfile provenance "$report/inputs/provenance.verified.json" '
+    [$provenance[0][].verificationResult | select(any(.statement.subject[];
+      .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest)) |
+      .signature.certificate.runInvocationURI | select(type == "string" and length > 0)] as $runs |
+    map(.verificationResult | select(.signature.certificate as $cert |
+      $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
+      ($runs | index($cert.runInvocationURI)) != null and .statement.predicateType == $predicate and
+      any(.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest)) |
+      .statement.predicate) | unique |
+    if length == 1 then .[0] else error("Missing or ambiguous verified effective build inventories") end
+  ' "$attest.verified.json" > "$attest.json"
+  for stage in web backend guard-validator; do
+    jq -e --arg stage "$stage" '.stages[$stage].sbom' "$attest.json" > "$report/inputs/effective-$stage-sbom.json"
+    scan "effective-$stage" sbom "/inputs/effective-$stage-sbom.json"
+  done
+}
+
 base_images() {
   local dockerfile="$1" reference target index external
   local -a references
@@ -185,6 +216,7 @@ base_images() {
     }
   ' "$dockerfile")"
   test -n "$external"
+  cp -- "$dockerfile" "$report/inputs/Dockerfile"
   mapfile -t references <<< "$external"
   for index in "${!references[@]}"; do
     reference="${references[$index]}"
@@ -305,6 +337,7 @@ case "$1" in
   published)
     image postgres "$4"
     published "$2" "$3"
+    effective_build "$2" "$3"
     ;;
   base-images)
     base_images "$2"

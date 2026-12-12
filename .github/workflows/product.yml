@@ -98,7 +98,8 @@ jobs:
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference
-          docker build --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" -t secpal-reference:checked .
+          docker buildx bake --load
+          scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
             sed -n 's/^qpdf version //p')
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -183,3 +184,11 @@ jobs:
           subject-digest: ${{ steps.image.outputs.digest }}
           sbom-path: web.cdx.json
           push-to-registry: true
+
+      - name: Attest effective build inventories
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          predicate-type: https://secpal.dev/attestations/effective-build-stages/v1
+          predicate-path: effective-build.json
