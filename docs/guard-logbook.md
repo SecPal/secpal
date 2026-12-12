@@ -257,6 +257,8 @@ The XCover7 fixture uses two ordinary synthetic employees and independently assi
 
 Use the approved endpoint and independently authenticated employees above. Give the author **Create confidential guard entries** alongside ordinary creation rights. Configure two distinct named members with direct site grants for reading the site and confidential entries. Refresh the approval online. The last authorized choices are specific to the author and exclude self-routing. Switching between ordinary and confidential reporting clears the unsubmitted form and its files.
 
+If the combined snapshot exceeds the size limit, the server reissues ordinary-only tickets without the confidential catalog or routes. A sealed confidential item stays private. An oversized ordinary snapshot still fails closed.
+
 Choose **Confidential report**, the category and a named route before saving. Local confirmation means the endpoint sealed the report. It gives no assurance of current recipient eligibility, delivery or receipt. Only the original author with a valid confidential grant can see private pending or held status in this form. No confidential item receives a shared visibility key. The signed capture binds the selected membership, route and revision. The v3 or v4 proof records this binding under `confidentialRoute`. Use the matching verifier for export.
 
 Before transmitting confidential content the handset requires a fresh grant from the current reconnect attempt. It compares the original author and credential authority, endpoint, site, admission, policy, route revision, selected recipient and original deadline. A failed refresh leaves the sealed submission on the device. A withdrawn-device recovery window only applies to ordinary evidence.

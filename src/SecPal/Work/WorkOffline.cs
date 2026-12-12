@@ -163,6 +163,21 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var confidentialPeople = confidential
             ? await PeopleAsync(connection, hash, null, null, token, confidential: true) : [];
         var routes = confidentialPeople.Any(CanWriteConfidential) ? await ConfidentialRoutesAsync(connection, token) : [];
+        const int limit = 524_000;
+        var encoded = await EncodeGrantAsync(connection, site, people, confidentialPeople, routes, attachments, token);
+        if (encoded.Length > limit && routes.Length > 0)
+        {
+            // Reissue ordinary tickets in the same locked context. Dropping only
+            // the catalog would leave private authority inside protected tickets.
+            encoded = await EncodeGrantAsync(connection, site, people, [], [], attachments, token);
+        }
+        return encoded.Length <= limit ? Results.Bytes(encoded, "application/json")
+            : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
+    }
+
+    private async Task<byte[]> EncodeGrantAsync(NpgsqlConnection connection, OfflineSite site, OfflineMember[] people,
+        OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, CancellationToken token)
+    {
         var credentials = new List<OfflineCredentialGrant>(people.Length);
         var grantId = Guid.NewGuid();
         foreach (var member in people)
@@ -208,9 +223,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             attachments, credentials.Any(c => c.Confidential is not null));
         var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
             Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments);
-        var encoded = JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
-        return encoded.Length <= 524_000 ? Results.Bytes(encoded, "application/json")
-            : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
+        return JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
     }
 
     private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, CancellationToken token)
