@@ -53,7 +53,9 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
     Guid? RouteRevision = null);
 internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false,
-    GuardAttachmentInput[]? Attachments = null);
+    GuardAttachmentInput[]? Attachments = null, Guid? Archive = null);
+internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register);
+internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
 internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
     IDataProtectionProvider keys, Passkeys passkeys, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
@@ -84,6 +86,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         });
         group.MapGet("/grant", (HttpContext http, WorkOffline offline, bool attachments = false, bool confidential = false) =>
             offline.GrantAsync(http.Connection.ClientCertificate, attachments, confidential, http.RequestAborted)).ExcludeFromDescription();
+        group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
+            offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
+            .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
         group.MapPost("/submit", async (HttpContext http, WorkOffline offline) =>
         {
             // A request without an endpoint certificate cannot allocate an upload body.
@@ -226,6 +231,66 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         return JsonSerializer.SerializeToUtf8Bytes(grant, GuardInput.Json);
     }
 
+    // No original, bearer session, entry ID or inbox information crosses this
+    // boundary. A revoked endpoint can prove exactly what it already holds.
+    private async Task<IResult> ProbeAsync(X509Certificate2? certificate, PrivateProbe probe, CancellationToken token)
+    {
+        if (certificate is null || probe.Ticket is not { Length: > 0 and <= 4096 } || probe.Digest is not { Length: 32 }
+            || probe.Signature is not { Length: >= 8 and <= 72 } || probe.Request.Version != 4)
+        {
+            return Results.Unauthorized();
+        }
+        OfflineGrantTicket? ticket;
+        try
+        {
+            using var key = certificate.GetECDsaPublicKey();
+            if (key?.VerifyHash(probe.Digest, probe.Signature, DSASignatureFormat.Rfc3279DerSequence) != true)
+            {
+                return Results.Unauthorized();
+            }
+            ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(TicketProtector.Unprotect(probe.Ticket), GuardInput.Json);
+        }
+        catch (Exception exception) when (exception is CryptographicException or JsonException or FormatException)
+        {
+            return Results.Unauthorized();
+        }
+        if (ticket?.Confidential is not { } allowed || probe.Recipient == Guid.Empty
+            || probe.Recipient != allowed.Primary && probe.Recipient != allowed.Alternate)
+        {
+            return Results.Unauthorized();
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await connection.LockLifecycleAsync(token, shared: true);
+        await TenantStore.LockAsync(connection, "tenant", ticket.Tenant.ToByteArray(bigEndian: true), token);
+        var receipt = await ReceiptAsync(connection, certificate.GetCertHash(HashAlgorithmName.SHA256), ticket,
+            probe.Request, probe.Recipient, probe.Digest, probe.Signature, probe.Register, token);
+        if (receipt is null)
+        {
+            return Results.Unauthorized();
+        }
+        await transaction.CommitAsync(token);
+        return Results.Ok(new { receipt.State, receipt.Approval, probe.Request, probe.Digest });
+    }
+
+    private async Task<PrivateReceipt?> ReceiptAsync(NpgsqlConnection connection, byte[] certificate, OfflineGrantTicket ticket,
+        Guid request, Guid recipient, byte[] digest, byte[] signature, bool register, CancellationToken token)
+    {
+        await using var command = connection.Command("""
+            SELECT * FROM secpal.private_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            """, settings.Origin, certificate, ticket.Tenant, ticket.Site, ticket.Endpoint, ticket.Membership, recipient,
+            request, ticket.Id, Convert.ToHexStringLower(digest), Convert.ToBase64String(signature), register);
+        await using var row = await command.ExecuteReaderAsync(token);
+        if (!await row.ReadAsync(token))
+        {
+            return null;
+        }
+        var decision = row.IsDBNull(1) ? null : new GuardSealedArchive(row.GetGuid(1), row.GetGuid(2),
+            GuardInput.Instant(row.GetDateTime(3)), row.GetString(4));
+        return new(row.GetString(0), decision?.Approval, decision);
+    }
+
     private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, CancellationToken token)
     {
         if (submission.Ticket is not { Length: > 0 and <= 4096 } || submission.Signature is not { Length: >= 8 and <= 72 }
@@ -273,7 +338,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 return Results.BadRequest();
             }
         }
-        else if (capture.RouteRevision is not null)
+        else if (capture.RouteRevision is not null || submission.Archive is not null)
         {
             return Results.BadRequest();
         }
@@ -284,6 +349,34 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         await using var transaction = await connection.BeginTransactionAsync(token);
         await connection.LockLifecycleAsync(token, shared: true);
         await TenantStore.LockAsync(connection, "tenant", ticket.Tenant.ToByteArray(bigEndian: true), token);
+        GuardSealedArchive? archive = null;
+        if (confidentialRoute is not null)
+        {
+            var receipt = await ReceiptAsync(connection, hash, ticket, capture.Record.RequestId, confidentialRoute.Recipient,
+                payloadHash, submission.Signature, false, token);
+            if (receipt is null || receipt.Approval != submission.Archive || receipt.State is "accepted" or "archived" or "purged")
+            {
+                // A concurrent commit or a changed approval requires a new digest-only probe.
+                return Results.Conflict(new TenantDenial("offline_receipt"));
+            }
+            archive = receipt.Decision;
+            if (archive is not null)
+            {
+                await using var activate = connection.Command("""
+                    SELECT set_config('secpal.private_approval',$1::uuid::text,true),
+                        set_config('secpal.offline_certificate',encode($2,'hex'),true)
+                    """, archive.Approval, hash);
+                await activate.ExecuteNonQueryAsync(token);
+                var historical = await HistoricalCredentialAsync(connection, ticket, token);
+                if (historical is null || !await VerifyProofAsync(ticket, capture, historical, token))
+                {
+                    return Results.BadRequest();
+                }
+                await using var clock = connection.Command("SELECT statement_timestamp()");
+                var stamp = (DateTime)(await clock.ExecuteScalarAsync(token))!;
+                return await StoreAsync(stamp, historical, null, null);
+            }
+        }
         var site = qualification.Endpoint?.Id == ticket.Endpoint ? await SiteAsync(connection, hash, token) : null;
         if (confidentialRoute is null && (site is null || (site.Installation, site.Endpoint, site.Tenant, site.Site)
             != (ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site)))
@@ -334,33 +427,50 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 """, confidentialRoute.Revision, confidentialRoute.Route);
             await routing.ExecuteNonQueryAsync(token);
         }
-        var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
-            ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
-            FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
-            Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
-            Convert.ToBase64String(credential.CoseKey))
+        return await StoreAsync(site.IssuedAt, credential, site.Custody,
+            !current ? "authority-changed" : received >= ticket.ExpiresAt ? "expired" : uncertain ? "capture-time" : null);
+
+        async Task<IResult> StoreAsync(DateTime stamp, OfflineMember verified, OfflineGuardCustody? recovery, string? withholding)
         {
-            WithholdingReason = !current ? "authority-changed" : received >= ticket.ExpiresAt ? "expired" : uncertain ? "capture-time" : null,
-            Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch, ticket.AuthorityRevision,
-                FromEpoch(ticket.IssuedAt), FromEpoch(ticket.ExpiresAt)),
-            Custody = site.Custody,
-            ConfidentialRoute = confidentialRoute,
-        };
-        var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, site.IssuedAt, default, false, [], token)
-        {
-            WorkEndpoint = ticket.Endpoint,
-        };
-        var result = await work.RecordGuardEntryAsync(ticket.Site, capture.Record, submission.Attachments,
-            protection, storage, provenance, capture.Originals);
-        if (result is not IStatusCodeHttpResult { StatusCode: >= 400 })
-        {
-            await transaction.CommitAsync(token);
+            var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
+                ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
+                FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
+                Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
+                Convert.ToBase64String(verified.CoseKey))
+            {
+                WithholdingReason = withholding,
+                Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch, ticket.AuthorityRevision,
+                    FromEpoch(ticket.IssuedAt), FromEpoch(ticket.ExpiresAt)),
+                Custody = recovery,
+                SealedArchive = archive,
+                ConfidentialRoute = confidentialRoute,
+            };
+            var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, stamp, default, false, [], token)
+            {
+                WorkEndpoint = ticket.Endpoint,
+            };
+            var result = await work.RecordGuardEntryAsync(ticket.Site, capture.Record, submission.Attachments,
+                protection, storage, provenance, capture.Originals);
+            if (result is not IStatusCodeHttpResult { StatusCode: >= 400 })
+            {
+                if (archive is not null)
+                {
+                    await using var finish = connection.Command("SELECT secpal.finish_private_archive()");
+                    if (await finish.ExecuteScalarAsync(token) is not true)
+                    {
+                        return Results.Conflict(new TenantDenial("offline_receipt"));
+                    }
+                    await transaction.CommitAsync(token);
+                    return Results.Ok(new { state = "archived", archive.Approval });
+                }
+                await transaction.CommitAsync(token);
+            }
+            if (!submission.ReviewReceipt && result is IValueHttpResult { Value: GuardReceipt { State: "withheld" or "clarification" or "declined" } })
+            {
+                return Results.Conflict(new TenantDenial("offline_disposition"));
+            }
+            return result;
         }
-        if (!submission.ReviewReceipt && result is IValueHttpResult { Value: GuardReceipt { State: "withheld" or "clarification" or "declined" } })
-        {
-            return Results.Conflict(new TenantDenial("offline_disposition"));
-        }
-        return result;
     }
 
     private static async Task<OfflineMember?> HistoricalCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, CancellationToken token)

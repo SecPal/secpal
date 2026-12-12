@@ -21,6 +21,10 @@ internal static partial class TenantEndpoints
             run(http, store, membershipId, scope => scope.GuardSetupAsync(site))).Produces<GuardSetup>();
         if (describe)
         {
+            site.MapGet("/private-custody", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site) =>
+                run(http, store, membershipId, scope => scope.PrivateCasesAsync(site, null))).Produces<PrivateCase[]>();
+            write.MapPost("/private-custody", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, PrivateDecision input) =>
+                run(http, store, membershipId, scope => scope.PrivateCasesAsync(site, input))).Produces(204);
             write.MapPost("/offline-recovery", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site, GuardOfflineRecoveryInput input) =>
                 run(http, store, membershipId, scope => scope.ApproveOfflineGuardRecoveryAsync(site, input))).Produces<GuardOfflineRecoveryApproval>();
             site.MapGet("/offline-review", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site,

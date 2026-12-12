@@ -35,6 +35,7 @@ export const guardPermissions = [
   [2 ** 37, "guardRetentionPermission"],
   [2 ** 38, "guardRoutesPermission"],
   [2 ** 39, "guardOfflineReviewPermission"],
+  [2 ** 40, "guardArchivePermission"],
 ] as const;
 
 export const guardMask = guardPermissions.reduce(

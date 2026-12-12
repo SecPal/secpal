@@ -4,7 +4,7 @@
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
-        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 12
+        AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 14
     THEN RAISE EXCEPTION 'A guard table is missing forced row security'; END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('secpal_runtime', 'secpal_backup', 'secpal_guard_retention')
@@ -29,6 +29,9 @@ BEGIN
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_evidence_recipient()', 'EXECUTE')
         OR has_function_privilege('secpal_runtime', 'secpal.guard_assert_matter_boundary()', 'EXECUTE')
         OR has_table_privilege('secpal_runtime', 'secpal.guard_offline_custody_approval', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+        OR has_table_privilege('secpal_runtime', 'secpal.guard_private_transfer', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+        OR has_table_privilege('secpal_runtime', 'secpal.guard_private_spent', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+        OR has_function_privilege('secpal_runtime', 'secpal.private_revision(uuid,uuid,uuid)', 'EXECUTE')
         OR has_function_privilege('secpal_runtime', 'secpal.guard_offline_reviewer_revision(uuid,uuid,uuid)', 'EXECUTE')
         OR EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND confrelid IN
             ('secpal.guard_evidence'::regclass, 'secpal.guard_entry'::regclass) AND confdeltype <> 'a'
@@ -46,7 +49,7 @@ BEGIN
     THEN RAISE EXCEPTION 'The OpenTimestamps publisher has the wrong privileges'; END IF;
 
     IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-        WHERE p.pronamespace = 'secpal'::regnamespace AND p.proname LIKE 'guard_%' AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
+        WHERE p.pronamespace = 'secpal'::regnamespace AND (p.proname LIKE 'guard_%' OR p.proname LIKE '%private_%') AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
     THEN RAISE EXCEPTION 'A guard helper can be executed by PUBLIC'; END IF;
 END
 $$;
@@ -83,6 +86,7 @@ SET ROLE secpal_backup;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM secpal.guard_logbook_admission) OR EXISTS (SELECT FROM secpal.guard_offline_custody_approval)
+        OR EXISTS (SELECT FROM secpal.guard_private_transfer)
     THEN RAISE EXCEPTION 'The backup login could read live guard admission or custody approval'; END IF;
 END
 $$;

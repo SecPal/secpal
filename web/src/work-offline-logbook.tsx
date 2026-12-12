@@ -47,6 +47,7 @@ export type OfflineSnapshot = {
     routes: ApiModels.GuardRouteChoice[];
     pending: boolean;
     held: boolean;
+    uncertain?: boolean;
   };
 };
 export type OfflineRecord = {
@@ -86,6 +87,8 @@ export const offlineMessages = {
       "The original could not be read as a supported JPEG or PDF.",
     offlineRecordFailed:
       "The entry could not be saved on this device. Check the original files and available storage, then try again.",
+    offlineUncertain:
+      "Transfer interrupted. The original remains sealed until the server confirms receipt. Receipt does not establish recipient access.",
     offlineConfidential: "Confidential report",
     offlineOrdinary: "Ordinary entry",
     offlineConfidentialRoute: "Recipient route last verified online",
@@ -125,6 +128,8 @@ export const offlineMessages = {
       "Das Original konnte nicht als unterstütztes JPEG oder PDF gelesen werden.",
     offlineRecordFailed:
       "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
+    offlineUncertain:
+      "Übertragung unbestätigt. Das Original bleibt bis zur Serverbestätigung versiegelt. Diese belegt keinen Zugriff durch den Empfänger.",
     offlineConfidential: "Vertrauliche Meldung",
     offlineOrdinary: "Regulärer Eintrag",
     offlineConfidentialRoute: "Zuletzt online bestätigter Empfängerweg",
@@ -364,6 +369,9 @@ function OfflineDraft({
         {confidential && <Title order={3}>{t("offlineConfidential")}</Title>}
         {options?.pending && (
           <Text role="status">{t("offlineConfidentialPending")}</Text>
+        )}
+        {options?.uncertain && (
+          <Text role="status">{t("offlineUncertain")}</Text>
         )}
         {options?.held && (
           <Alert role="status">{t("offlineConfidentialHeld")}</Alert>

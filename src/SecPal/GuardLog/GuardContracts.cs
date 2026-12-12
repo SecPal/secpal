@@ -119,7 +119,13 @@ internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Gui
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineGuardRoute? ConfidentialRoute { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GuardSealedArchive? SealedArchive { get; init; }
 }
+internal sealed record GuardSealedArchive(Guid Approval, Guid Reviewer, string ApprovedAt, string Reason);
+internal sealed record PrivateCase(Guid Reference, DateTime Activity, string State, Guid? Version);
+internal sealed record PrivateDecision(Guid Reference, Guid? Version, string Action, string Reason);
 internal sealed record OfflineGuardRoute(Guid Revision, string Route, Guid Recipient);
 internal sealed record OfflineGuardAuthority(Guid Admission, Guid IdentityEpoch, string Revision, string IssuedAt, string ExpiresAt);
 internal sealed record OfflineGuardCustody(Guid Approval, Guid Reviewer, string ApprovedAt);
