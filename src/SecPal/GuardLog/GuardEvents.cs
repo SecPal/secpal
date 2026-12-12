@@ -98,14 +98,17 @@ internal sealed partial class TenantWork
         }
 
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == input.CategoryId && option.Enabled);
-        if (confidentialOffline is not null && (bookState is not true || template?.Version != input.TemplateVersion))
+        if (confidentialOffline is not null && offline?.SealedArchive is null && (bookState is not true || template?.Version != input.TemplateVersion))
         {
             return Changed();
         }
-        if (offline is not null && confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
-            || template.ConfidentialDefault))
+        if (offline is not null && (offline.SealedArchive is not null || confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
+            || template.ConfidentialDefault)))
         {
-            offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
+            if (offline.SealedArchive is null)
+            {
+                offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
+            }
             await using var original = connection.Command("""
                 SELECT t.category_id, t.site_id, t.version, t.enabled, t.confidential_default, t.configuration
                 FROM secpal.guard_template t JOIN secpal.guard_category c ON (c.tenant_id, c.id) = (t.tenant_id, t.category_id)

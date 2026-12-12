@@ -78,16 +78,18 @@ internal class OfflineWork(
     )
 
     fun prepare(onStatus: (JSONObject) -> Unit): JSONObject {
+        var withdrawn = false
         val refreshed = if (noDefaultNetwork()) null else try {
             refresh()
-        } catch (_: IOException) {
+        } catch (failure: IOException) {
+            withdrawn = failure is WorkRequestException && failure.status in setOf(401, 403, 404, 409)
             null
         }
         val result = status()
         onStatus(result)
         // The sender is the endpoint. Each record carries the original proof,
         // independent of the person currently using the phone.
-        reconcile(refreshed)
+        reconcile(refreshed, withdrawn)
         return result
     }
 
@@ -195,6 +197,7 @@ internal class OfflineWork(
         val pending = JSONArray()
         var confidentialPending = false
         var confidentialHeld = false
+        var uncertain = false
         val site = current.grant.response.getString("site")
         val policy = current.grant.response.getString("policy")
         val roster = objects(current.grant.response, "credentials")
@@ -207,7 +210,11 @@ internal class OfflineWork(
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
             if (item.optBoolean("confidential")) {
                 if (confidential != null && member == current.credential.getString("membership")) {
-                    if (storedState == "pending") confidentialPending = true else confidentialHeld = true
+                    when (storedState) {
+                        "pending" -> confidentialPending = true
+                        "uncertain" -> uncertain = true
+                        else -> confidentialHeld = true
+                    }
                 }
                 continue
             }
@@ -241,6 +248,7 @@ internal class OfflineWork(
                         .put("routes", confidential.getJSONArray("routes"))
                         .put("templates", snapshot.getJSONArray("confidentialTemplates"))
                         .put("pending", confidentialPending)
+                        .put("uncertain", uncertain)
                         .put("held", confidentialHeld))
                 }
             }
@@ -353,7 +361,7 @@ internal class OfflineWork(
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
 
-    private fun reconcile(refreshed: Grant?) {
+    private fun reconcile(refreshed: Grant?, withdrawn: Boolean) {
         if (noDefaultNetwork()) return
         val requests = store.pendingRequests().sorted()
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
@@ -364,16 +372,11 @@ internal class OfflineWork(
             lastSubmission = request
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.optString("state") == "rejected") continue
-            // Ordinary evidence has a separate recovery path. Private originals
-            // never leave the device on a cached grant or a failed refresh.
-            if (item.optBoolean("confidential")) {
-                if (refreshed == null) continue
-                if (!refreshed.permitsPrivateTransfer(item, now())) {
-                    saveDisposition(request, item, "held")
+            try {
+                if (item.optBoolean("confidential")) {
+                    reconcilePrivate(request, item, refreshed, withdrawn)
                     continue
                 }
-            }
-            try {
                 // A withheld response can be lost. Once the transfer starts
                 // the server is the authority for ordinary journal visibility.
                 store.hidePending(request)
@@ -382,10 +385,6 @@ internal class OfflineWork(
                 UUID.fromString(receipt.getString("entryId"))
                 UUID.fromString(receipt.getString("version"))
                 val state = receipt.optString("state", "accepted")
-                if (item.optBoolean("confidential") && state != "accepted") {
-                    saveDisposition(request, item, "held")
-                    continue
-                }
                 when (state) {
                     "accepted", "declined" -> store.removeAccepted(request)
                     "withheld", "clarification" -> saveDisposition(request, item, state)
@@ -399,6 +398,44 @@ internal class OfflineWork(
                 break
             }
         }
+    }
+
+    private fun reconcilePrivate(request: UUID, item: JSONObject, refreshed: Grant?, withdrawn: Boolean) {
+        val submission = item.getJSONObject("submission")
+        val permitted = refreshed?.permitsPrivateTransfer(item, now()) == true
+        // A transport failure alone is not a custody decision.
+        val registration = withdrawn || refreshed != null && !permitted
+        val probe = try {
+            privateProbe(request, item, registration)
+        } catch (_: IllegalArgumentException) {
+            return
+        } catch (_: IllegalStateException) {
+            return
+        } catch (_: org.json.JSONException) {
+            return
+        }
+        val receipt = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        val state = privateReceiptState(probe, receipt)
+        if (state in setOf("accepted", "archived", "purged")) {
+            store.removeAccepted(request)
+            return
+        }
+        // A digest-only exchange is possible even after withdrawal. The
+        // original still needs a fresh grant or a case-specific archive lease.
+        if (refreshed == null && !withdrawn) return
+        val transfer = JSONObject(submission.toString())
+        if (state == "authorized") {
+            transfer.put("archive", UUID.fromString(receipt.getString("approval")).toString())
+        } else if (!permitted || refreshed?.permitsPrivateTransfer(item, now()) != true) {
+            saveDisposition(request, item, "held")
+            return
+        }
+        saveDisposition(request, item, "uncertain")
+        sendRequest("${WorkTransport.API}/offline/submit", "POST", transfer)
+        // Only a matching committed receipt permits removal. A lost response
+        // leaves exactly the same encrypted original available on next start.
+        val confirmed = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        if (privateReceiptState(probe, confirmed) in setOf("accepted", "archived", "purged")) store.removeAccepted(request)
     }
 
     private fun saveDisposition(request: UUID, item: JSONObject, state: String) {
@@ -477,4 +514,37 @@ internal class OfflineWork(
         private fun objects(json: JSONObject, field: String): List<JSONObject> =
             json.getJSONArray(field).let { array -> (0 until array.length()).map(array::getJSONObject) }
     }
+}
+
+internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): JSONObject {
+    val submission = item.getJSONObject("submission")
+    val payload = Base64.getDecoder().decode(submission.getString("payload"))
+    try {
+        val capture = JSONObject(payload.toString(Charsets.UTF_8))
+        val record = capture.getJSONObject("record")
+        check(record.getBoolean("confidential") && record.getString("requestId") == request.toString())
+        check(record.getString("expectedRecipient") == item.getString("recipient"))
+        val claims = capture.optJSONArray("originals") ?: JSONArray()
+        val actual = OfflineGuardFiles.prepare(submission.optJSONArray("attachments") ?: JSONArray()).originals
+        check(actual.length() == claims.length())
+        for (index in 0 until actual.length()) {
+            val file = actual.getJSONObject(index)
+            val claim = claims.getJSONObject(index)
+            check(listOf("sha256", "type", "length", "source", "capturedAt").all { file.opt(it) == claim.opt(it) })
+        }
+        return JSONObject().put("request", request.toString()).put("recipient", item.getString("recipient"))
+            .put("ticket", submission.getString("ticket")).put("signature", submission.getString("signature"))
+            .put("digest", Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload)))
+            .put("register", register)
+    } finally {
+        payload.fill(0)
+    }
+}
+
+internal fun privateReceiptState(probe: JSONObject, response: JSONObject): String {
+    if (response.optString("request") != probe.getString("request") ||
+        response.optString("digest") != probe.getString("digest")) throw IOException("Unconfirmed receipt")
+    val state = response.optString("state")
+    if (state !in setOf("accepted", "archived", "authorized", "unconfirmed", "purged")) throw IOException("Unknown receipt")
+    return state
 }

@@ -126,7 +126,7 @@ def offline_payload(document):
                                "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
     if document[17] is None:
-        if ("confidentialRoute" in evidence or original.get("routeRevision") is not None
+        if ("confidentialRoute" in evidence or "sealedArchive" in evidence or original.get("routeRevision") is not None
                 or record.get("confidential") is True or record.get("expectedRecipient") is not None
                 or record.get("route") is not None):
             raise ValueError("Confidential routing on ordinary offline evidence")
@@ -140,6 +140,18 @@ def offline_payload(document):
                 or str(uuid.UUID(revision)) != route.get("revision") or uuid.UUID(revision).int == 0
                 or "withholdingReason" in evidence or "custody" in evidence):
             raise ValueError("Confidential offline route mismatch")
+        if "sealedArchive" in evidence:
+            decision = evidence["sealedArchive"]
+            if (not isinstance(decision, dict) or set(decision) != {"approval", "reviewer", "approvedAt", "reason"}
+                    or not isinstance(decision["reason"], str) or not 1 <= len(decision["reason"].strip()) <= 1000
+                    or any(not isinstance(decision[k], str) or uuid.UUID(decision[k]).int == 0
+                           or str(uuid.UUID(decision[k])) != decision[k] for k in ("approval", "reviewer"))
+                    or decision["reviewer"] in (document[9], document[17])
+                    or not isinstance(decision["approvedAt"], str)):
+                raise ValueError("Invalid confidential archive decision")
+            approved = datetime.datetime.fromisoformat(decision["approvedAt"])
+            if approved.tzinfo is None or approved > datetime.datetime.fromisoformat(document[14]):
+                raise ValueError("Invalid confidential archive approval time")
     content = record.get("content")
     if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
         raise ValueError("Offline guard content mismatch")
@@ -292,10 +304,18 @@ def verified_streams(rows, tenant):
             streams[entry] = []
             context = [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)]
             offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
+            sealed = doc[0] in OFFLINE_FORMATS and "sealedArchive" in doc[24]
+            held = False
+            author_member = doc[9]
             author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
         count += 1
+        if sealed and count > 1:
+            if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17])
+                    or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
+                raise ValueError("Invalid sealed archive retention transition")
+            held = not held
         if doc[7] in ("offline-clarification", "offline-accepted", "offline-declined"):
             outcome = doc[7].removeprefix("offline-")
             if (offline_review not in ("withheld", "clarification") or outcome == offline_review or doc[8] == author
