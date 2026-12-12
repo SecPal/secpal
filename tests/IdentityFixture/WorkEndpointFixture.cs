@@ -80,17 +80,14 @@ internal static class WorkEndpointFixture
         var status = new AndroidAttestationStatus(http);
         var store = new WorkEndpointStore(database, process, policy, status);
         var challenge = await store.StartEnrollmentAsync(CancellationToken.None) ?? throw new InvalidOperationException("No test challenge issued");
-        Check(await store.ConsumeChallengeAsync(RandomNumberGenerator.GetBytes(32), CancellationToken.None) is null,
-            "Incorrect enrollment challenge was accepted");
+        var certificateHash = Convert.FromHexString(evidence.CertificateHash);
+        Task<EndpointReference?> RejectInvalid(WorkEndpointStore candidate, byte[] input) =>
+            candidate.EnrollAsync(input, certificateHash, () => throw new InvalidOperationException("Unexpected verification"), CancellationToken.None);
+        Check(await RejectInvalid(store, RandomNumberGenerator.GetBytes(32)) is null, "Incorrect enrollment challenge was accepted");
         var otherInstallation = new WorkEndpointStore(database, process, policy with { Origin = "https://other.invalid" }, status);
-        Check(await otherInstallation.ConsumeChallengeAsync(challenge, CancellationToken.None) is null,
-            "Challenge was valid at another installation");
+        Check(await RejectInvalid(otherInstallation, challenge) is null, "Challenge was valid at another installation");
         var otherProcess = new WorkEndpointStore(database, new IdentityProcess(), policy, status);
-        Check(await otherProcess.ConsumeChallengeAsync(challenge, CancellationToken.None) is null,
-            "Challenge was valid after switching server processes");
-        var used = await Task.WhenAll(store.ConsumeChallengeAsync(challenge, CancellationToken.None),
-            store.ConsumeChallengeAsync(challenge, CancellationToken.None));
-        Check(used.Count(result => result is not null) == 1, "Concurrent enrollment challenge replay was accepted");
+        Check(await RejectInvalid(otherProcess, challenge) is null, "Challenge was valid after switching server processes");
         var expired = await store.StartEnrollmentAsync(CancellationToken.None) ?? throw new InvalidOperationException("No second test challenge issued");
         await using var connection = await database.OpenConnectionAsync();
         await using (var age = connection.Command("""
@@ -99,14 +96,34 @@ internal static class WorkEndpointFixture
         {
             await age.ExecuteNonQueryAsync();
         }
-        Check(await store.ConsumeChallengeAsync(expired, CancellationToken.None) is null, "Expired enrollment challenge was accepted");
+        Check(await RejectInvalid(store, expired) is null, "Expired enrollment challenge was accepted");
 
-        var installation = used.Single(result => result is not null)!.Value;
         using (var attestationHttp = new HttpClient(new RestrictionFixture("""{"entries":{}}""")))
         {
             var verifiedStore = new WorkEndpointStore(database, process, policy, new AndroidAttestationStatus(attestationHttp));
-            var registered = await verifiedStore.RegisterAsync(installation, evidence, CancellationToken.None);
-            var retained = registered is Guid id ? await verifiedStore.FindAsync(id, CancellationToken.None) : null;
+            var calls = 0;
+            Task<EndpointReference?> Submit() => verifiedStore.EnrollAsync(challenge, certificateHash, () =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult<AndroidAttestationEvidence?>(evidence);
+            }, CancellationToken.None);
+            var concurrent = await Task.WhenAll(Submit(), Submit());
+            var registered = concurrent.Single(result => result is not null)!;
+            Check(calls == 1 && await RejectInvalid(verifiedStore, challenge) is null, "Challenge replayed");
+            var recovered = await verifiedStore.FindOfflineAsync(certificateHash, CancellationToken.None);
+            Check(recovered.Known && recovered.Endpoint?.Id == registered.Id
+                && recovered.Endpoint.Evidence.PublicKeyHash == registered.Fingerprint, "Lost enrollment response did not recover exact binding");
+            var unrelated = RandomNumberGenerator.GetBytes(32);
+            Check((await verifiedStore.FindOfflineAsync(unrelated, CancellationToken.None)).Endpoint is null,
+                "Unrelated certificate recovered enrollment");
+            var mismatch = (await verifiedStore.StartEnrollmentAsync(CancellationToken.None))!;
+            Check(await verifiedStore.EnrollAsync(mismatch, unrelated, () => Task.FromResult<AndroidAttestationEvidence?>(evidence),
+                CancellationToken.None) is null && await RejectInvalid(verifiedStore, mismatch) is null, "Wrong mTLS key retained challenge");
+            var newer = new WorkEndpointStore(database, process, policy with { AppVersion = policy.AppVersion + 1 },
+                new AndroidAttestationStatus(attestationHttp));
+            Check((await newer.FindOfflineAsync(certificateHash, CancellationToken.None)).Endpoint is null,
+                "Earlier attested version recovered as a current endpoint");
+            var retained = await verifiedStore.FindAsync(registered.Id, CancellationToken.None);
             Check(retained is not null && retained.Evidence.AttestationSerials.SequenceEqual(evidence.AttestationSerials)
                 && (retained.Evidence with { AttestationSerials = evidence.AttestationSerials }) == evidence,
                 "Stored endpoint lost its verified evidence");

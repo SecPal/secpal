@@ -91,16 +91,16 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
         var uploads = new OfflineUploads();
-        group.MapPost("/submit", (HttpContext http, WorkOffline offline) =>
-            uploads.ReceiveAsync(http, offline.AdmitAsync, offline.AuthorizeEnvelopeAsync))
+        group.MapPost("/submit", (HttpContext http, WorkOffline offline, bool custody = false) =>
+            uploads.ReceiveAsync(http, (hash, token) => offline.AdmitAsync(hash, custody, token), offline.AuthorizeEnvelopeAsync))
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).ExcludeFromDescription();
     }
 
-    private async Task<OfflineAdmission> AdmitAsync(byte[] hash, CancellationToken token)
+    private async Task<OfflineAdmission> AdmitAsync(byte[] hash, bool custodyOnly, CancellationToken token)
     {
         var qualification = await endpoints.FindOfflineAsync(hash, token);
         await using var connection = await dataSource.OpenConnectionAsync(token);
-        if (qualification.Endpoint is { } live && (await SiteAsync(connection, hash, token))?.Endpoint == live.Id)
+        if (!custodyOnly && qualification.Endpoint is { } live && (await SiteAsync(connection, hash, token))?.Endpoint == live.Id)
         {
             return new(true, live.Id, Live: true);
         }
@@ -352,7 +352,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 return null;
             }
         }
-        return new OfflineUploadPermit(total, submission => SubmitAsync(certificate, submission, ticket, capture, digest, token));
+        return new OfflineUploadPermit(total, submission => SubmitAsync(certificate, submission, ticket, capture, digest, admission.Live, token));
     }
 
     private async Task<bool> MayReceiveOriginalsAsync(X509Certificate2 certificate, OfflineGrantTicket ticket, OfflineCapture capture,
@@ -387,7 +387,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
     }
 
     private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, OfflineGrantTicket ticket,
-        OfflineCapture capture, byte[] payloadHash, CancellationToken token)
+        OfflineCapture capture, byte[] payloadHash, bool admittedLive, CancellationToken token)
     {
         ConfirmedTarget? target = null;
         try
@@ -489,7 +489,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 return await StoreAsync(stamp, historical, null, null);
             }
         }
-        var site = qualification.Endpoint?.Id == ticket.Endpoint ? await SiteAsync(connection, hash, token) : null;
+        // Historical reconciliation can only narrow admission. A policy change
+        // during transfer must never turn custody into ordinary publication.
+        var site = admittedLive && qualification.Endpoint?.Id == ticket.Endpoint ? await SiteAsync(connection, hash, token) : null;
         if (confidentialRoute is null && (site is null || (site.Installation, site.Endpoint, site.Tenant, site.Site)
             != (ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site)))
         {
