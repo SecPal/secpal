@@ -1240,7 +1240,8 @@ function Chronology({
   );
 }
 
-function PrivateCustody({
+function CustodyCases({
+  path,
   request,
   scope,
   retention,
@@ -1248,7 +1249,9 @@ function PrivateCustody({
   request: GuardRequest;
   scope: string;
   retention: boolean;
+  path: "private-custody" | "amendment-holds";
 }) {
+  const proposals = path === "amendment-holds";
   const { t } = useTranslation();
   const [selected, select] = useState("");
   const [reason, setReason] = useState("");
@@ -1256,13 +1259,13 @@ function PrivateCustody({
     gcTime: 0,
     retry: false,
     refetchInterval: 15000,
-    queryKey: ["guard", scope, "private-custody"],
-    queryFn: () => request<ApiModels.PrivateCase[]>("private-custody"),
+    queryKey: ["guard", scope, path],
+    queryFn: () => request<ApiModels.PrivateCase[]>(path),
   });
   const decide = useMutation({
     gcTime: 0,
     mutationFn: (decision: ApiModels.PrivateDecision) =>
-      request<void>("private-custody", decision),
+      request<void>(path, decision),
     onSuccess: () => {
       select("");
       setReason("");
@@ -1273,13 +1276,20 @@ function PrivateCustody({
   if (list.isError) return <GuardFeedback error={list.error} />;
   return (
     <Stack>
-      <Text>{t("guardArchiveScope")}</Text>
+      <Text>
+        {t(proposals ? "guardProposalHoldScope" : "guardArchiveScope")}
+      </Text>
       {!list.data.length && <Text>{t("guardArchiveEmpty")}</Text>}
       {list.data.map((item) => {
         const action =
-          item.state === "pending"
+          !proposals && item.state === "pending"
             ? "archive"
-            : retention && item.state === "archived"
+            : retention &&
+                (item.state === "archived" ||
+                  (proposals &&
+                    ["withheld", "clarification", "declined"].includes(
+                      item.state,
+                    )))
               ? "held"
               : retention && item.state === "held"
                 ? "released"
@@ -1298,7 +1308,11 @@ function PrivateCustody({
               <Text>{item.reference}</Text>
               <Text>
                 {new Date(item.activity).toLocaleString()} ·{" "}
-                {t("guardArchive" + item.state)}
+                {t(
+                  (proposals && item.state !== "held"
+                    ? "guardOffline_"
+                    : "guardArchive") + item.state,
+                )}
               </Text>
               {action &&
                 (selected === key ? (
@@ -1489,6 +1503,9 @@ function OfflineReview({
                   {t(actions[entry.amendment.kind as keyof typeof actions])}
                 </strong>
                 <Text>{t("guardReviewProposal")}</Text>
+                <Text size="sm">
+                  {t("guardProposalHoldRef")} · {entry.entryId}
+                </Text>
                 <Text size="sm">
                   {entry.amendment.entryId} · {entry.amendment.expectedVersion}
                 </Text>
@@ -1791,6 +1808,7 @@ export function GuardLogbook({
   const companyMask = presentation.companyPermissions;
   const available = [
     guardCan(mask, 24) && "journal",
+    hardwareControl && guardCan(mask, 37) && "amendment-holds",
     hardwareControl && guardCan(mask, 40) && "private-custody",
     guardCan(mask, 25) && "new",
     presentation.canReadConfidential && "confidential",
@@ -1838,6 +1856,11 @@ export function GuardLogbook({
                 {t("guardConfidentialInbox")}
               </Tabs.Tab>
             )}
+            {available.includes("amendment-holds") && (
+              <Tabs.Tab value="amendment-holds">
+                {t("guardProposalHoldTab")}
+              </Tabs.Tab>
+            )}
             {available.includes("private-custody") && (
               <Tabs.Tab value="private-custody">
                 {t("guardArchiveTab")}
@@ -1856,19 +1879,22 @@ export function GuardLogbook({
             )}
           </Tabs.List>
         )}
-        <Tabs.Panel value="private-custody" pt="md">
-          {ready &&
-            available.includes("private-custody") &&
-            (presentation.criticalHardwareVerified ? (
-              <PrivateCustody
-                request={request}
-                scope={scope}
-                retention={guardCan(mask, 37)}
-              />
-            ) : (
-              <GuardHardwareNotice control={hardwareControl} />
-            ))}
-        </Tabs.Panel>
+        {(["amendment-holds", "private-custody"] as const).map((path) => (
+          <Tabs.Panel key={path} value={path} pt="md">
+            {ready &&
+              available.includes(path) &&
+              (presentation.criticalHardwareVerified ? (
+                <CustodyCases
+                  path={path}
+                  request={request}
+                  scope={scope}
+                  retention={guardCan(mask, 37)}
+                />
+              ) : (
+                <GuardHardwareNotice control={hardwareControl} />
+              ))}
+          </Tabs.Panel>
+        ))}
         <Tabs.Panel value="offline-review" pt="md">
           {ready &&
             (presentation.criticalHardwareVerified ? (

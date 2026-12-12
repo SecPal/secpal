@@ -187,18 +187,47 @@ END;
 $$;
 REVOKE ALL ON FUNCTION secpal.guard_attachment_matches(secpal.guard_evidence) FROM PUBLIC,secpal_runtime;
 
-CREATE FUNCTION secpal.guard_no_amendment_publication()
+-- Review and explicit holds share a version chain, but neither a hold nor a
+-- review can publish a proposal. Keep ordinary and sealed transitions intact.
+CREATE OR REPLACE FUNCTION secpal.guard_offline_evidence_transition()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE state text;
+DECLARE author text;
+DECLARE proposal boolean;
 BEGIN
-    IF EXISTS (SELECT FROM secpal.guard_evidence v WHERE
-        (v.tenant_id,v.site_id,v.entry_id,v.position)=(NEW.tenant_id,NEW.site_id,NEW.entry_id,1)
-        AND v.document->24 ? 'amendment') THEN RAISE insufficient_privilege; END IF;
+    SELECT e.offline_review INTO state FROM secpal.guard_entry e
+        WHERE (e.tenant_id, e.site_id, e.id) = (NEW.tenant_id, NEW.site_id, NEW.entry_id);
+    IF NEW.position = 1 THEN
+        IF (state IS NOT DISTINCT FROM 'withheld') IS DISTINCT FROM
+            (NEW.document->>0 IN ('secpal-guard-evidence-v3', 'secpal-guard-evidence-v4') AND NEW.document->24->>'withholdingReason' IS NOT NULL)
+            OR state IS NOT NULL AND state <> 'withheld'
+        THEN RAISE check_violation; END IF;
+    ELSIF NEW.kind IN ('offline-clarification', 'offline-accepted', 'offline-declined') THEN
+        SELECT v.document->>8, v.document->24 ? 'amendment' INTO author, proposal FROM secpal.guard_evidence v
+            WHERE (v.tenant_id, v.site_id, v.entry_id, v.position) = (NEW.tenant_id, NEW.site_id, NEW.entry_id, 1);
+        IF proposal AND NEW.kind='offline-accepted' OR state IS NULL OR state NOT IN ('withheld', 'clarification') OR NEW.kind = 'offline-' || state
+            OR NEW.document->>8 IS NOT DISTINCT FROM author OR NEW.document->>0 IS DISTINCT FROM 'secpal-guard-evidence-v1'
+            OR NEW.document->>11 IS DISTINCT FROM 'synthetic-browser-work' OR NEW.document->>20 IS NULL
+            OR NEW.document->21 IS DISTINCT FROM 'null'::jsonb
+            OR (NEW.tenant_id = secpal.guard_tenant()
+                AND NEW.site_id::text = current_setting('secpal.guard_offline_review_site', true)
+                AND NEW.document->>9 = secpal.guard_membership()::text) IS DISTINCT FROM true
+        THEN RAISE insufficient_privilege; END IF;
+    ELSIF NEW.kind IN ('held','released') AND state IN ('withheld','clarification','declined') THEN
+        IF NEW.id::text IS DISTINCT FROM current_setting('secpal.proposal_hold',true)
+            OR NEW.site_id::text IS DISTINCT FROM current_setting('secpal.proposal_retention_site',true)
+            OR NEW.tenant_id IS DISTINCT FROM secpal.guard_tenant()
+            OR NEW.document->>9 IS DISTINCT FROM secpal.guard_membership()::text
+            OR NOT EXISTS (SELECT FROM secpal.guard_evidence v WHERE
+                (v.tenant_id,v.site_id,v.entry_id,v.position)=(NEW.tenant_id,NEW.site_id,NEW.entry_id,1)
+                AND v.document->24 ? 'amendment' AND v.recipient_membership IS NULL)
+        THEN RAISE insufficient_privilege; END IF;
+    ELSIF state IN ('withheld', 'clarification', 'declined') THEN
+        RAISE insufficient_privilege;
+    END IF;
     RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION secpal.guard_no_amendment_publication() FROM PUBLIC;
-CREATE TRIGGER guard_no_amendment_publication BEFORE INSERT ON secpal.guard_evidence
-    FOR EACH ROW WHEN (NEW.kind='offline-accepted') EXECUTE FUNCTION secpal.guard_no_amendment_publication();
 
 CREATE POLICY guard_change_conflict ON secpal.guard_evidence FOR INSERT TO secpal_runtime WITH CHECK (
     position=1 AND kind='recorded' AND recipient_membership IS NULL
@@ -244,3 +273,73 @@ END;
 $$;
 REVOKE ALL ON FUNCTION secpal.guard_amendment_receipt(text,bytea,uuid,uuid,uuid,uuid,uuid,uuid,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION secpal.guard_amendment_receipt(text,bytea,uuid,uuid,uuid,uuid,uuid,uuid,text,text) TO secpal_runtime;
+
+-- The site-authorized retention handler sets a separate transaction context.
+-- It never opens guard_offline_visible or returns report content or files.
+CREATE FUNCTION secpal.guard_proposal_cases(scope_site uuid)
+RETURNS TABLE (ref uuid, activity timestamptz, state text, version uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT e.id,e.last_received,CASE WHEN e.hold THEN 'held' ELSE e.offline_review END,e.last_event
+    FROM secpal.guard_entry e JOIN secpal.guard_evidence v
+        ON (v.tenant_id,v.site_id,v.entry_id,v.position)=(e.tenant_id,e.site_id,e.id,1)
+    WHERE (e.tenant_id,e.site_id)=(secpal.guard_tenant(),scope_site)
+        AND scope_site::text=current_setting('secpal.proposal_retention_site',true)
+        AND e.offline_review IN ('withheld','clarification','declined')
+        AND e.recipient_membership IS NULL AND v.recipient_membership IS NULL
+        AND v.document->24 ? 'amendment' AND NOT (v.document->24 ? 'sealedArchive')
+        AND EXISTS (SELECT FROM secpal.tenant_membership m
+            WHERE (m.tenant_id,m.id)=(e.tenant_id,secpal.guard_membership())
+                AND secpal.has_tenant_hardware_proof(decode(current_setting('secpal.session',true),'hex'),m.account_id,false))
+$$;
+
+CREATE FUNCTION secpal.guard_proposal_hold_context(scope_site uuid, ref uuid, expected uuid)
+RETURNS TABLE (context jsonb, leaves bytea[], predecessor bytea)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT jsonb_build_array(e.id,e.book_id,e.category_id,e.template_version,NULL,
+        first.document->12,first.document->22,e.hold),
+        ARRAY(SELECT v.leaf FROM secpal.guard_evidence v WHERE
+            (v.tenant_id,v.site_id,v.entry_id)=(e.tenant_id,e.site_id,e.id) ORDER BY v.position),latest.checkpoint
+    FROM secpal.guard_entry e JOIN secpal.guard_evidence first
+        ON (first.tenant_id,first.site_id,first.entry_id,first.position)=(e.tenant_id,e.site_id,e.id,1)
+    JOIN secpal.guard_evidence latest ON (latest.tenant_id,latest.site_id,latest.entry_id,latest.id)
+        =(e.tenant_id,e.site_id,e.id,e.last_event)
+    WHERE (e.tenant_id,e.site_id,e.id,e.last_event)=(secpal.guard_tenant(),scope_site,ref,expected)
+        AND EXISTS (SELECT FROM secpal.guard_proposal_cases(scope_site) c WHERE (c.ref,c.version)=(e.id,e.last_event))
+$$;
+
+CREATE FUNCTION secpal.guard_proposal_hold(scope_site uuid, ref uuid, expected uuid, doc jsonb, salt bytea,
+    commitment bytea, tree bytea, head bytea)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE prior record;
+DECLARE event uuid := (doc->>5)::uuid;
+DECLARE received timestamptz := (doc->>14)::timestamptz;
+BEGIN
+    SELECT * INTO prior FROM secpal.guard_proposal_hold_context(scope_site,ref,expected);
+    IF NOT FOUND THEN RETURN false; END IF;
+    IF (jsonb_array_length(doc)=24 AND doc->>0='secpal-guard-evidence-v1'
+        AND doc->>1=secpal.guard_tenant()::text AND doc->>2=scope_site::text
+        AND doc->>3=prior.context->>1 AND doc->>4=ref::text AND doc->>6=(cardinality(prior.leaves)+1)::text
+        AND doc->>7=CASE WHEN (prior.context->>7)::boolean THEN 'released' ELSE 'held' END
+        AND doc->>9=secpal.guard_membership()::text AND EXISTS (SELECT FROM secpal.tenant_membership m
+            WHERE (m.tenant_id,m.id,m.account_id)=(secpal.guard_tenant(),secpal.guard_membership(),(doc->>8)::uuid))
+        AND doc->10='null'::jsonb AND doc->>11='synthetic-browser-work' AND doc->12=prior.context->5
+        AND doc->13='null'::jsonb AND doc->15=prior.context->2 AND doc->16=prior.context->3
+        AND doc->17='null'::jsonb AND doc->18='null'::jsonb AND doc->19='null'::jsonb
+        AND jsonb_typeof(doc->20)='string' AND length(btrim(doc->>20)) BETWEEN 1 AND 1000
+        AND doc->21='null'::jsonb AND doc->22=prior.context->6) IS DISTINCT FROM true
+    THEN RAISE insufficient_privilege; END IF;
+    PERFORM set_config('secpal.proposal_hold',event::text,true);
+    INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,position,received_at,
+        kind,document,nonce,leaf,root,predecessor,checkpoint)
+    VALUES (secpal.guard_tenant(),scope_site,ref,event,cardinality(prior.leaves)+1,
+        received,doc->>7,doc,salt,commitment,tree,prior.predecessor,head);
+    UPDATE secpal.guard_entry SET last_event=event,last_received=received,hold=(doc->>7='held')
+        WHERE (tenant_id,site_id,id,last_event)=(secpal.guard_tenant(),scope_site,ref,expected);
+    IF NOT FOUND THEN RAISE serialization_failure; END IF;
+    RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION secpal.guard_proposal_cases(uuid), secpal.guard_proposal_hold_context(uuid,uuid,uuid),
+    secpal.guard_proposal_hold(uuid,uuid,uuid,jsonb,bytea,bytea,bytea,bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION secpal.guard_proposal_cases(uuid), secpal.guard_proposal_hold_context(uuid,uuid,uuid),
+    secpal.guard_proposal_hold(uuid,uuid,uuid,jsonb,bytea,bytea,bytea,bytea) TO secpal_runtime;

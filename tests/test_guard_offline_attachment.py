@@ -67,6 +67,42 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         return rows, append
 
+    def test_proposal_hold_survives_decline_and_requires_a_reasoned_release(self):
+        doc = self.document
+        doc[14] = "2026-12-11T00:00:00.000000Z"
+        self.signed["record"].update(confidential=False, openMatter=False)
+        self.signed["target"] = "protected target"
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": str(uuid.uuid4()), "expectedVersion": str(uuid.uuid4()), "kind": "supplemented"}
+        doc[24]["withholdingReason"] = "target-changed"
+        self.encode_capture()
+        reviewer, officer = [(str(uuid.uuid4()), str(uuid.uuid4())) for _ in range(2)]
+
+        def plan(*steps):
+            rows, append = self.stream()
+            append(doc)
+            for step in steps:
+                decision = copy.deepcopy(doc[:24])
+                kind, reason = step if isinstance(step, tuple) else (step, "Synthetic reason")
+                actor, member = officer if kind in ("held", "released") else reviewer
+                decision[0] = verifier.FORMAT
+                decision[5:12] = [str(uuid.uuid4()), str(len(rows) + 1), kind, actor, member, None, "synthetic-browser-work"]
+                decision[13] = None
+                decision[20], decision[21], decision[23] = reason, None, str(uuid.uuid4())
+                append(decision)
+            return verifier.eligible_targets({"evidence": rows}, doc[1], [(None, None, 30)],
+                                             verifier.parse_instant("2027-03-01T00:00:00Z"), 10)
+
+        self.assertFalse(plan("held", "offline-clarification", "released"))
+        self.assertFalse(plan("held", "offline-clarification", "offline-declined"))
+        self.assertFalse(plan("offline-declined", "held"))
+        self.assertEqual([x["entry"] for x in plan("held", "offline-declined", "released")], [doc[4]])
+        for steps in [("released",), ("held", "held"), (("held", " "),), ("held", ("released", None)),
+                      ("held", "offline-accepted"), ("offline-declined", "held", "offline-clarification"),
+                      ("offline-declined", "corrected")]:
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                plan(*steps)
+
     def test_returning_author_is_still_the_author_after_another_person_corrects(self):
         for offline in (False, True):
             with self.subTest(offline=offline):

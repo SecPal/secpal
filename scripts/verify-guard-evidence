@@ -355,6 +355,7 @@ def verified_streams(rows, tenant):
             held = False
             proposal = doc[0] in OFFLINE_FORMATS and "amendment" in doc[24]
             cancelled = False
+            occurrence = doc[12]
             author_member = doc[9]
             author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
@@ -384,6 +385,16 @@ def verified_streams(rows, tenant):
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
                 raise ValueError("Invalid offline review transition")
             offline_review = outcome
+        elif proposal and doc[7] in ("held", "released"):
+            if (offline_review not in ("withheld", "clarification", "declined")
+                    or doc[7] != ("released" if held else "held") or doc[0] != FORMAT
+                    or doc[10:14] != [None, "synthetic-browser-work", occurrence, None]
+                    or doc[19] is not None or doc[21] is not None
+                    or not isinstance(doc[20], str) or not doc[20].strip() or len(doc[20]) > 1000
+                    or any(not isinstance(doc[i], str) or uuid.UUID(doc[i]).int == 0
+                           or str(uuid.UUID(doc[i])) != doc[i] for i in (5, 8, 9, 23))):
+                raise ValueError("Invalid amendment hold transition")
+            held = not held
         elif count > 1 and offline_review in ("withheld", "clarification", "declined"):
             raise ValueError("Ordinary change to unpublished offline evidence")
         if position(doc[6]) != count or position(row["position"]) != count or digest(row["predecessor"]) != prior:

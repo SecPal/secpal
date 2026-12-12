@@ -88,6 +88,10 @@ export const guardTranslations = {
     guardRecorded: "Recorded",
     guardOfflineReview: "Review offline entries",
     guardArchivePermission: "Archive undeliverable confidential reports",
+    guardProposalHoldTab: "Amendment holds",
+    guardProposalHoldRef: "Amendment reference",
+    guardProposalHoldScope:
+      "Use the reference from the review to select an unpublished amendment. A hold protects the proposal and its originals after decline. Open reviews always block deletion. The confirmed entry has its own hold.",
     guardArchiveTab: "Sealed custody",
     guardArchiveScope:
       "Confirm permanent non-delivery for one case. The recovered device may upload only this sealed original for 15 minutes. Nobody gains access to the report. Record a reason without personal details.",
@@ -317,6 +321,10 @@ export const guardTranslations = {
     guardRecorded: "Erfasst",
     guardOfflineReview: "Offline-Einträge prüfen",
     guardArchivePermission: "Unzustellbare vertrauliche Meldungen archivieren",
+    guardProposalHoldTab: "Löschsperren für Änderungen",
+    guardProposalHoldRef: "Referenz des Änderungsvorschlags",
+    guardProposalHoldScope:
+      "Den unveröffentlichten Vorschlag anhand der Referenz aus der Prüfung auswählen. Eine Sperre schützt ihn samt Originalen auch nach Ablehnung. Offene Prüfungen verhindern die Löschung immer. Für den bestätigten Eintrag gilt eine eigene Sperre.",
     guardArchiveTab: "Versiegelte Verwahrung",
     guardArchiveScope:
       "Bestätige die dauerhafte Unzustellbarkeit für einen einzelnen Vorgang. Das Gerät darf 15 Minuten lang nur dieses versiegelte Original übertragen. Niemand erhält dadurch Lesezugriff. Begründe die Entscheidung ohne personenbezogene Angaben.",

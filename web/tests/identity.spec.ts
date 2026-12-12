@@ -2578,6 +2578,10 @@ test("tenant WORK isolates real memberships, scopes, delegation and temporal acc
     { authenticatorId: dual.virtual.authenticatorId },
   );
   saveCredential(
+    "tenant-Dual-hardware",
+    authenticators.credentials.filter((key) => !key.isResidentCredential),
+  );
+  saveCredential(
     "tenant-Dual-key",
     authenticators.credentials.find((key) => key.isResidentCredential),
   );
@@ -6868,7 +6872,11 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   expect((await (await a.page.request.get(sealedCases)).json())[0].state).toBe(
     "authorized",
   );
-  const seedWithheld = (title: string, author = staffMember) => {
+  const seedWithheld = (
+    title: string,
+    author = staffMember,
+    amendmentEndpoint?: string,
+  ) => {
     const data = {
       tenant,
       site,
@@ -6883,6 +6891,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       category: infoCategory.categoryId,
       template: infoCategory.version,
       form: infoCategory.form,
+      amendmentEndpoint,
       title,
     };
     const seed = run(
@@ -7219,13 +7228,202 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       })
     ).document,
   ).toEqual(originalProof.document);
+  // Distinct people race an unpublished proposal's review and retention
+  // decisions. Neither role receives the other permission.
+  for (const credential of savedOperationsCredential("tenant-Dual-hardware")) {
+    await primary.device.connection.send("WebAuthn.addCredential", {
+      authenticatorId: primary.device.authenticatorId,
+      credential,
+    });
+  }
+  sql(`SET ROLE secpal_migration;
+    WITH roles AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES
+        ('${tenant}', 'Synthetic proposal retention', ${siteRead + 2 ** 37}),
+        ('${tenant}', 'Synthetic proposal review', ${siteRead + 2 ** 24 + 2 ** 35 + 2 ** 39})
+      RETURNING id, name
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    SELECT m.tenant_id, m.id, roles.id, m.tenant_id, u.authority_epoch, m.tenant_epoch, '${site}', statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id=m.account_id
+    JOIN roles ON m.id = CASE roles.name WHEN 'Synthetic proposal retention' THEN '${alternateMember}'::uuid
+      ELSE '${primaryMember}'::uuid END`);
+  const proposal = seedWithheld(
+    "Synthetic unconfirmed amendment",
+    staffMember,
+    recoveredEndpoint,
+  );
+  const expiring = seedWithheld(
+    "Synthetic released amendment",
+    staffMember,
+    recoveredEndpoint,
+  );
+  const holds = "amendment-holds";
+  const holdUrl = `${root(alternateWork)}/${holds}`;
+  const reviewUrl = `${root(primaryWork)}/${review}`;
+  const holdInput = (reference: string, version: string, action = "held") => ({
+    reference,
+    version,
+    action,
+    reason: "Synthetic evidence preservation order",
+  });
+  const firstHold = holdInput(proposal.entry, proposal.version);
+  await post(alternate.page, alternateWork, holds, firstHold, 404);
+  await proveOperationsHardware(alternate.page);
+  await proveOperationsHardware(primary.page);
+  await post(primary.page, primaryWork, holds, firstHold, 404);
+  await post(
+    alternate.page,
+    alternateWork,
+    `${review}/${proposal.entry}`,
+    decision(proposal.version, "declined"),
+    404,
+  );
+  await tenantPost(
+    alternate.page.request,
+    `${root(alternateWork, other)}/${holds}`,
+    firstHold,
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    holds,
+    { ...firstHold, reason: " " },
+    400,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    holds,
+    holdInput(declined.entry, declined.version),
+    404,
+  );
+  const cases = () =>
+    readOperations(alternate.page, holdUrl) as Promise<ApiModels.PrivateCase[]>;
+  const list = await cases();
+  expect(list).toHaveLength(2);
+  expect(list.find((item) => item.reference === proposal.entry)).toEqual({
+    reference: proposal.entry,
+    version: proposal.version,
+    state: "withheld",
+    activity: expect.any(String),
+  });
+  const versionOf = (entry: string) =>
+    sql(`SELECT last_event FROM secpal.guard_entry WHERE id='${entry}'`);
+  const [holdResult, reviewResult] = await Promise.all([
+    tenantPost(alternate.page.request, holdUrl, firstHold, [204, 409]),
+    tenantPost(
+      primary.page.request,
+      `${reviewUrl}/${proposal.entry}`,
+      decision(proposal.version, "clarification"),
+      [200, 409],
+    ),
+  ]);
+  if (holdResult.status() === 204) {
+    expect(reviewResult.status()).toBe(409);
+    await tenantPost(
+      primary.page.request,
+      `${reviewUrl}/${proposal.entry}`,
+      decision(versionOf(proposal.entry), "clarification"),
+      200,
+    );
+  } else {
+    expect(reviewResult.status()).toBe(200);
+    await tenantPost(
+      alternate.page.request,
+      holdUrl,
+      holdInput(proposal.entry, versionOf(proposal.entry)),
+    );
+  }
+  const pendingVersion = versionOf(proposal.entry);
+  await tenantPost(
+    primary.page.request,
+    `${reviewUrl}/${proposal.entry}`,
+    decision(pendingVersion, "accepted"),
+    409,
+  );
+  await tenantPost(
+    primary.page.request,
+    `${reviewUrl}/${proposal.entry}`,
+    decision(pendingVersion, "declined"),
+    200,
+  );
+  await tenantPost(
+    alternate.page.request,
+    holdUrl,
+    holdInput(proposal.entry, pendingVersion, "released"),
+    409,
+  );
+  expect(
+    (await cases()).find((item) => item.reference === proposal.entry),
+  ).toMatchObject({ state: "held", version: versionOf(proposal.entry) });
+  await post(
+    alternate.page,
+    alternateWork,
+    "history",
+    { entryId: proposal.entry },
+    404,
+  );
+  await post(
+    primary.page,
+    primaryWork,
+    "history",
+    { entryId: proposal.entry },
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "proof",
+    { entryId: proposal.entry, version: proposal.version },
+    404,
+  );
+
+  // The second proposal is already declined before the first hold.
+  await tenantPost(
+    primary.page.request,
+    `${reviewUrl}/${expiring.entry}`,
+    decision(expiring.version, "declined"),
+    200,
+  );
+  await tenantPost(
+    alternate.page.request,
+    holdUrl,
+    holdInput(expiring.entry, versionOf(expiring.entry)),
+  );
+  const release = holdInput(
+    expiring.entry,
+    versionOf(expiring.entry),
+    "released",
+  );
+  await tenantPost(
+    alternate.page.request,
+    holdUrl,
+    { ...release, reason: "" },
+    400,
+  );
+  await tenantPost(alternate.page.request, holdUrl, release);
+  await tenantPost(alternate.page.request, holdUrl, release, 409);
+  expect(
+    (await cases()).find((item) => item.reference === expiring.entry),
+  ).toMatchObject({ state: "declined", version: versionOf(expiring.entry) });
+  writeFileSync(join(fixtureDirectory, "guard-proposal-held"), proposal.entry);
+  writeFileSync(
+    join(fixtureDirectory, "guard-proposal-released"),
+    expiring.entry,
+  );
   const { credentials } = await primary.device.connection.send(
     "WebAuthn.getCredentials",
     {
       authenticatorId: primary.device.authenticatorId,
     },
   );
-  saveCredential("tenant-Dual-key", credentials[0]);
+  saveCredential(
+    "tenant-Dual-key",
+    credentials.find((key) => key.isResidentCredential),
+  );
   await a.context.close();
   await alternate.context.close();
   await primary.context.close();

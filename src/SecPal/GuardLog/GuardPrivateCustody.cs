@@ -52,13 +52,51 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        // Keep the ordinary evidence format and Merkle chain. The officer
-        // receives no report fields, attachment descriptors or proof material.
-        await using var read = connection.Command("SELECT * FROM secpal.private_hold_context($1,$2,$3)",
-            site, decision.Reference, expected);
+        return await RecordCustodyHoldAsync(site, decision, expected, proposal: false);
+    }
+
+    internal async Task<IResult> AmendmentHoldsAsync(Guid site, PrivateDecision? decision)
+    {
+        if (!GuardCriticalHardwareVerified || !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.ManageGuardRetention)
+            || !await GuardAdmittedAsync())
+        {
+            return GuardUnavailable();
+        }
+        await using var context = connection.Command("SELECT set_config('secpal.proposal_retention_site',$1::uuid::text,true)", site);
+        await context.ExecuteNonQueryAsync(cancellationToken);
+        if (decision is null)
+        {
+            await using var list = connection.Command("SELECT * FROM secpal.guard_proposal_cases($1) ORDER BY activity DESC,ref", site);
+            return Results.Ok(await TenantStore.ReadAsync(list, row => new PrivateCase(row.GetGuid(0), row.GetDateTime(1),
+                row.GetString(2), row.GetGuid(3)), cancellationToken));
+        }
+        if (decision.Action is not ("held" or "released") || decision.Version is not { } expected
+            || !GuardInput.Text(decision.Reason, 1000, required: true))
+        {
+            return Results.BadRequest();
+        }
+        return await RecordCustodyHoldAsync(site, decision, expected, proposal: true);
+    }
+
+    private async Task<IResult> RecordCustodyHoldAsync(Guid site, PrivateDecision decision, Guid expected, bool proposal)
+    {
+        // Only the commitment construction is shared. Neither path opens a review
+        // context or returns report content, attachment descriptors or proofs.
+        await using var read = connection.Command(proposal
+            ? "SELECT * FROM secpal.guard_proposal_hold_context($1,$2,$3)"
+            : "SELECT * FROM secpal.private_hold_context($1,$2,$3)", site, decision.Reference, expected);
         await using var row = await read.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {
+            await row.CloseAsync();
+            if (proposal)
+            {
+                await using var visible = connection.Command("SELECT 1 FROM secpal.guard_proposal_cases($1) WHERE ref=$2", site, decision.Reference);
+                if (await visible.ExecuteScalarAsync(cancellationToken) is not null)
+                {
+                    return Changed();
+                }
+            }
             return GuardUnavailable();
         }
         var original = row.GetFieldValue<JsonElement>(0);
@@ -82,7 +120,9 @@ internal sealed partial class TenantWork
         var leaf = GuardIntegrity.Leaf(document, salt);
         var root = GuardIntegrity.Root([.. leaves, leaf]);
         var head = GuardIntegrity.Checkpoint(entry, position, root, previous);
-        await using var apply = connection.Command("SELECT secpal.private_hold($1,$2,$3,$4,$5,$6,$7,$8)",
+        await using var apply = connection.Command(proposal
+            ? "SELECT secpal.guard_proposal_hold($1,$2,$3,$4,$5,$6,$7,$8)"
+            : "SELECT secpal.private_hold($1,$2,$3,$4,$5,$6,$7,$8)",
             site, decision.Reference, expected, document, salt, leaf, root, head);
         apply.Parameters[3].NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb;
         return await apply.ExecuteScalarAsync(cancellationToken) is true ? Results.NoContent() : Changed();
