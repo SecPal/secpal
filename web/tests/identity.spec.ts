@@ -6894,7 +6894,15 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     sql(seed.stdout);
     return data;
   };
-  const heldOffline = seedWithheld("Synthetic late ordinary capture");
+  // This accepted original predates the worker's current membership.
+  const formerStaff = randomUUID();
+  sql(`INSERT INTO secpal.tenant_membership (id, installation_id, tenant_id, account_id, tenant_epoch, state)
+    SELECT '${formerStaff}', installation_id, tenant_id, account_id, tenant_epoch, 'revoked'
+    FROM secpal.tenant_membership WHERE tenant_id='${tenant}' AND id='${staffMember}'`);
+  const heldOffline = seedWithheld(
+    "Synthetic late ordinary capture",
+    formerStaff,
+  );
   const owned = seedWithheld("Synthetic reviewer-authored capture", aMember);
   const declined = seedWithheld("Synthetic withheld capture to decline");
   const review = "offline-review";
@@ -6978,7 +6986,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   expect(originalProof.format).toBe("secpal-guard-evidence-v3");
   expect(originalProof.document).toMatchObject({
     8: heldOffline.actor,
-    9: staffMember,
+    9: formerStaff,
     23: heldOffline.request,
   });
   const read = await post<ApiModels.GuardHistoryPage>(
@@ -7023,6 +7031,90 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     },
     404,
   );
+  const returningEntry = async (page: Page, work: string) =>
+    (
+      await post<ApiModels.GuardPage>(page, work, "query", {
+        search: heldOffline.title,
+      })
+    ).entries.find((entry) => entry.id === heldOffline.entry);
+  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
+    own: true,
+    creatorMembership: formerStaff,
+  });
+  expect(await returningEntry(a.page, aWork)).toMatchObject({
+    own: false,
+    creatorMembership: formerStaff,
+  });
+  const amend = (kind: string, base: string) => ({
+    entryId: heldOffline.entry,
+    change: update(
+      kind,
+      base,
+      kind === "corrected"
+        ? {
+            content: {
+              title: heldOffline.title,
+              notes: "Verified location",
+              answers: {},
+            },
+          }
+        : {},
+    ).change,
+  });
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    amend("flagged", reviewReceipt.version),
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "change",
+    amend("corrected", reviewReceipt.version),
+    404,
+  );
+  const ownEdit = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    amend("corrected", reviewReceipt.version),
+  );
+  const otherEdit = await post<ApiModels.GuardReceipt>(
+    a.page,
+    aWork,
+    "change",
+    amend("corrected", ownEdit.version),
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    amend("flagged", otherEdit.version),
+    404,
+  );
+  await post(a.page, aWork, "change", amend("flagged", otherEdit.version));
+  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
+    own: true,
+    creatorMembership: formerStaff,
+  });
+  expect(
+    (
+      await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
+        entryId: heldOffline.entry,
+        version: ownEdit.version,
+      })
+    ).document,
+  ).toMatchObject({ 8: heldOffline.actor, 9: staffMember });
+  expect(
+    (
+      await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
+        entryId: heldOffline.entry,
+        version: heldOffline.version,
+      })
+    ).document,
+  ).toEqual(originalProof.document);
   const recoveredEndpoint = randomUUID();
   sql(`SET ROLE secpal_migration;
     WITH endpoint AS (

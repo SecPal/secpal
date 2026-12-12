@@ -1067,7 +1067,7 @@ function Chronology({
       )}
       {page.isSuccess &&
         page.data.entries.map((entry) => {
-          const own = entry.creatorMembership === setup.membershipId;
+          const own = entry.own;
           const correction =
             !entry.cancelled && guardCan(setup.permissions, own ? 26 : 27);
           const changeOptions = [

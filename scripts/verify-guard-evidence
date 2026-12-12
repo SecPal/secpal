@@ -213,10 +213,10 @@ def offline_payload(document):
             raise ValueError("Offline attachment capture time mismatch")
 
 
-def verify_change(doc, base, current, author):
+def verify_change(doc, base, current):
     change = doc[24]["amendment"]
-    if change["expectedVersion"] != base or doc[7] == "flagged" and doc[9] == author:
-        raise ValueError("Offline amendment base or author mismatch")
+    if change["expectedVersion"] != base:
+        raise ValueError("Offline amendment base mismatch")
     if doc[7] != "supplemented":
         return
     delta = json.loads(base64.b64decode(doc[24]["endpointPayload"]))["record"]["content"]
@@ -363,7 +363,9 @@ def verified_streams(rows, tenant):
         if count > 1 and doc[0] in OFFLINE_FORMATS:
             if cancelled or "amendment" not in doc[24] or doc[7] == "recorded":
                 raise ValueError("Invalid offline amendment sequence")
-            verify_change(doc, previous_event, current_content, author_member)
+            verify_change(doc, previous_event, current_content)
+        if doc[7] == "flagged" and doc[8] == author:
+            raise ValueError("Author flagged their own entry")
         if count == 1 or doc[7] in ("corrected", "supplemented"):
             current_content = doc[21]
         if doc[7] == "cancelled":

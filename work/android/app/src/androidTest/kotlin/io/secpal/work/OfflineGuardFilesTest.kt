@@ -35,6 +35,18 @@ class OfflineGuardFilesTest {
     }
 
     @Test
+    fun returningWorkerUsesGrantAliasAndNeverFallsBackToMembership() {
+        val token = UUID.randomUUID().toString()
+        val rights = JSONObject().put("ownerToken", token)
+            .put("permissions", (1L shl 18) or (1L shl 24) or (1L shl 26) or (1L shl 29))
+        val historical = JSONObject().put("ownerToken", token).put("creator", "former membership")
+        assertEquals(listOf("corrected", "supplemented"), offlineActions(rights, historical))
+        assertEquals(listOf("flagged"), offlineActions(rights, JSONObject().put("ownerToken", UUID.randomUUID().toString())))
+        historical.remove("ownerToken")
+        assertEquals(emptyList<String>(), offlineActions(rights, historical))
+    }
+
+    @Test
     fun amendmentProbeBindsTheOriginalAndCannotRegisterConfidentialCustody() {
         val request = UUID.randomUUID()
         val change = JSONObject().put("entryId", UUID.randomUUID().toString()).put("kind", "supplemented")

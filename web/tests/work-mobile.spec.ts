@@ -73,6 +73,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     occurredAt: time,
     receivedAt: time,
     creatorMembership: tenant.membershipId,
+    own: true,
     content,
     form: { label: { original: "Synthetic category" }, fields: [] },
   };

@@ -31,8 +31,8 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
     long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
     OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null);
-internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt);
-internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid Creator, Guid Book, Guid Category, Guid Template);
+internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken);
+internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template);
 
 internal sealed record OfflineConfidentialAuthority(Guid Revision, string AuthorRevision, long ExpiresAt, Guid? Primary, Guid? Alternate)
 {
@@ -66,7 +66,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
     private const long Write = (long)TenantPermission.CreateGuardEntry;
     private const long Read = (long)TenantPermission.ReadGuardLog;
     private const long WriteConfidential = Write | (long)TenantPermission.CreateConfidentialGuardEntry;
-    private IDataProtector TargetProtector => keys.CreateProtector("SecPal.Work.OfflineGuardTarget.v1");
+    private IDataProtector TargetProtector => keys.CreateProtector("SecPal.Work.OfflineGuardTarget.v2");
     private IDataProtector TicketProtector => keys.CreateProtector("SecPal.Work.OfflineGuardGrant.v1");
 
     internal static void Map(WebApplication app)
@@ -189,6 +189,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var editors = await PeopleAsync(connection, hash, null, null, token, changes: true);
         var credentials = new List<OfflineCredentialGrant>(people.Length);
         var grantId = Guid.NewGuid();
+        // Compare ownership locally without publishing an account identifier.
+        // Rotate the aliases even when the same roster refreshes its grant.
+        var owners = editors.Select(editor => editor.Account).Distinct().ToDictionary(account => account, _ => Guid.NewGuid());
         foreach (var member in people)
         {
             if (OfflinePublicKey(member.CoseKey) is not { } publicKey || member.ExpiresAt <= site.IssuedAt)
@@ -221,7 +224,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             }
             var editor = editors.SingleOrDefault(p => p.Credential.AsSpan().SequenceEqual(member.Credential));
             var changes = editor is not null && (editor.Permissions & Read) != 0 && (editor.Permissions & 1006632960) != 0
-                ? new ChangeAuthority(editor.Permissions, editor.AuthorityRevision, Math.Min(Epoch(expires), Epoch(editor.ExpiresAt))) : null;
+                ? new ChangeAuthority(editor.Permissions, editor.AuthorityRevision, Math.Min(Epoch(expires), Epoch(editor.ExpiresAt)), owners[editor.Account]) : null;
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
                 Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes);
@@ -233,8 +236,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var work = new TenantWork(connection, site.Tenant, Guid.Empty, Guid.Empty, site.IssuedAt, default, false, [], token);
         var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite),
             attachments, credentials.Any(c => c.Confidential is not null),
-            (entry, version, creator, book, category, template) => TargetProtector.Protect(JsonSerializer.Serialize(
-                new ConfirmedTarget(grantId, entry, version, creator, book, category, template), GuardInput.Json)));
+            (entry, version, creator, book, category, template) => (owners.GetValueOrDefault(creator, Guid.NewGuid()),
+                TargetProtector.Protect(JsonSerializer.Serialize(
+                    new ConfirmedTarget(grantId, entry, version, creator, book, category, template), GuardInput.Json))));
         var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
             Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments);
         // Preserve the bounded envelope and the credential/route roster first.
@@ -376,7 +380,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 || amendment.Kind is "cancelled" or "flagged" && (!string.IsNullOrEmpty(record.Content.Notes)
                     || record.Content.Answers.ValueKind != JsonValueKind.Object || record.Content.Answers.EnumerateObject().Any())
                 || !GuardInput.Text(amendment.Reason, 2000, amendment.Kind != "supplemented")
-                || !TenantWork.MayAmend(authority.Permissions, amendment.Kind, ticket.Membership == target.Creator))
+                || !TenantWork.MayAmend(authority.Permissions, amendment.Kind, ticket.Account == target.CreatorAccount))
             {
                 return Results.BadRequest();
             }
@@ -466,7 +470,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         {
             var editors = await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token, changes: true);
             current = editors is [var editor] && editor.AuthorityRevision == ticket.Changes!.Revision
-                && TenantWork.MayAmend(editor.Permissions, amendment.Kind, ticket.Membership == target!.Creator);
+                && TenantWork.MayAmend(editor.Permissions, amendment.Kind, ticket.Account == target!.CreatorAccount);
         }
         var credential = people.SingleOrDefault() ?? await HistoricalCredentialAsync(connection, ticket, token);
         if (credential is null || credential.Account != ticket.Account || !await VerifyProofAsync(ticket, capture, credential, token))

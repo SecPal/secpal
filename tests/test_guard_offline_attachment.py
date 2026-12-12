@@ -67,6 +67,44 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         return rows, append
 
+    def test_returning_author_is_still_the_author_after_another_person_corrects(self):
+        for offline in (False, True):
+            with self.subTest(offline=offline):
+                first = copy.deepcopy(self.document[:24])
+                first[0], first[11] = verifier.FORMAT, "android-work"
+                first[9] = str(uuid.uuid4())  # revoked historical membership
+                worker, active = first[8], self.document[9]
+                other, other_member = str(uuid.uuid4()), str(uuid.uuid4())
+
+                def verify(flagger, membership):
+                    rows, append = self.stream()
+                    append(first)
+                    for kind, account, member in (("corrected", worker, active), ("corrected", other, other_member),
+                                                  ("flagged", flagger, membership)):
+                        doc = copy.deepcopy(first)
+                        doc[5:10] = [str(uuid.uuid4()), str(len(rows) + 1), kind, account, member]
+                        doc[20], doc[23] = "Verified location", str(uuid.uuid4())
+                        if kind == "flagged":
+                            doc[21] = None
+                        if offline:
+                            doc[0], doc[11] = verifier.OFFLINE_FORMAT, "android-work-offline"
+                            change = {"entryId": doc[4], "expectedVersion": rows[-1]["event"],
+                                      "kind": kind, "reason": doc[20]}
+                            capture = copy.deepcopy(self.signed)
+                            capture.pop("originals")
+                            capture.update(membership=member, target="synthetic target", amendment=change)
+                            capture["record"].update(requestId=doc[23], confidential=False, openMatter=False)
+                            payload = json.dumps(capture).encode()
+                            doc.append(dict(self.document[24], amendment=change,
+                                            endpointPayload=base64.b64encode(payload).decode(),
+                                            endpointPayloadDigest=verifier.sha(payload).hex()))
+                        append(doc)
+                    return verifier.verified_streams(rows, first[1])
+
+                self.assertEqual(len(verify(other, other_member)[first[4]]), 4)
+                with self.assertRaisesRegex(ValueError, "own entry"):
+                    verify(worker, active)
+
     def test_attachment_only_supplement_needs_the_exact_preceding_event(self):
         doc = self.document
         previous = copy.deepcopy(doc[:24])

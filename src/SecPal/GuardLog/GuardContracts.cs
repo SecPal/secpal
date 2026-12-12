@@ -147,7 +147,7 @@ internal sealed record GuardOfflineReviewDetail(Guid EntryId, Guid Version, Guid
 internal sealed record GuardOfflineReviewInput(Guid RequestId, Guid ExpectedVersion, string Outcome, string Reason);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
-internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator,
+internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator, bool Own,
     string OccurredAt, DateTime ReceivedAt, Guid Version, string Change, string Edition, bool Cancelled, bool Held, Guid? MatterId,
     string? MatterState, GuardForm Form, GuardContent Content);
 internal sealed record GuardPage(GuardEntry[] Entries, string? Next);

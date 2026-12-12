@@ -266,11 +266,11 @@ BEGIN
     PERFORM set_config('secpal.offline_member','',true);
     SELECT * INTO STRICT base FROM secpal.guard_offline_targets(current_setting('secpal.test_tenant')::uuid,
         current_setting('secpal.test_site')::uuid);
-    IF base.creator::text<>current_setting('secpal.test_member') OR base.content->>'title'<>'Synthetic evidence'
+    IF base.creator_account::text<>current_setting('secpal.test_guard') OR base.content->>'title'<>'Synthetic evidence'
         OR EXISTS (SELECT FROM secpal.guard_offline_targets(gen_random_uuid(),current_setting('secpal.test_site')::uuid))
     THEN RAISE EXCEPTION 'Amendment snapshot exceeded ordinary visibility'; END IF;
     PERFORM set_config('secpal.offline_custody_recovery','',true);
-    PERFORM set_config('secpal.offline_custodian_author',base.creator::text,true);
+    PERFORM set_config('secpal.offline_custodian_author',current_setting('secpal.test_member'),true);
     PERFORM set_config('secpal.amend_entry',base.entry::text,true);
     PERFORM set_config('secpal.amend_base',base.version::text,true);
     PERFORM set_config('secpal.amend_kind','supplemented',true);
@@ -278,7 +278,74 @@ BEGIN
 END;
 $$;
 SET LOCAL ROLE secpal_migration;
-UPDATE secpal.tenant_role SET permissions=permissions | 67108864 | 536870912
+-- An earlier membership and an unrelated account each authored an original.
+-- Keep both historical memberships in the first events while the returning
+-- worker uses only the current assignment.
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    worker uuid := current_setting('secpal.test_guard')::uuid;
+    author record;
+    entry uuid;
+    event uuid;
+    book uuid;
+    category uuid := current_setting('secpal.test_category')::uuid;
+    template uuid := current_setting('secpal.test_template')::uuid;
+    stamp timestamptz := statement_timestamp() - interval '100 days';
+    proof bytea := sha256('historical fixture'::bytea);
+BEGIN
+    SELECT id INTO STRICT book FROM secpal.guard_book WHERE tenant_id=org AND site_id=site;
+    INSERT INTO secpal.tenant_membership (installation_id,tenant_id,account_id,tenant_epoch,state)
+    SELECT installation_id,tenant_id,account_id,tenant_epoch,'revoked' FROM secpal.tenant_membership
+    WHERE tenant_id=org AND id::text=current_setting('secpal.test_member');
+    FOR author IN SELECT id,account_id FROM secpal.tenant_membership
+        WHERE tenant_id=org AND id::text<>current_setting('secpal.test_member')
+    LOOP
+        entry := gen_random_uuid();
+        event := gen_random_uuid();
+        PERFORM set_config(CASE WHEN author.account_id=worker THEN 'secpal.test_own' ELSE 'secpal.test_other' END,entry::text,true);
+        INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
+            occurred_at,last_event,last_change,last_received)
+        VALUES (org,site,entry,book,category,template,author.id,stamp,event,event,stamp);
+        INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,position,received_at,kind,document,
+            nonce,leaf,root,predecessor,checkpoint)
+        VALUES (org,site,entry,event,1,stamp,'recorded',
+            jsonb_build_array('secpal-guard-evidence-v1',org,site,book,entry,event,'1','recorded',
+                author.account_id,author.id,null,'synthetic-browser-work',stamp,null,stamp,category,template,
+                null,null,null,null,'{"title":"Historical entry","answers":{}}'::jsonb,
+                '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb,gen_random_uuid()),
+            proof,proof,proof,decode(repeat('00',32),'hex'),proof);
+    END LOOP;
+END;
+$$;
+UPDATE secpal.tenant_role SET permissions=permissions | 134217728 | 536870912
+    WHERE tenant_id::text=current_setting('secpal.test_tenant') AND name='Synthetic ordinary guard';
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    target record;
+    own boolean;
+BEGIN
+    FOR target IN SELECT * FROM secpal.guard_offline_targets(current_setting('secpal.test_tenant')::uuid,
+            current_setting('secpal.test_site')::uuid)
+        WHERE entry::text IN (current_setting('secpal.test_own'),current_setting('secpal.test_other'))
+    LOOP
+        own := target.entry::text=current_setting('secpal.test_own');
+        PERFORM set_config('secpal.amend_entry',target.entry::text,true);
+        PERFORM set_config('secpal.amend_base',target.version::text,true);
+        PERFORM set_config('secpal.amend_kind','corrected',true);
+        IF (target.creator_account::text=current_setting('secpal.test_guard')) IS DISTINCT FROM own
+            OR EXISTS (SELECT FROM secpal.guard_amendable()) = own
+        THEN RAISE EXCEPTION 'Other-only correction crossed the original account boundary'; END IF;
+        PERFORM set_config('secpal.amend_kind','flagged',true);
+        IF EXISTS (SELECT FROM secpal.guard_amendable()) = own
+        THEN RAISE EXCEPTION 'Flagging compared membership instead of account'; END IF;
+    END LOOP;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_role SET permissions=(permissions & ~134217728) | 67108864
     WHERE tenant_id::text=current_setting('secpal.test_tenant') AND name='Synthetic ordinary guard';
 SET LOCAL ROLE secpal_runtime;
 DO $$
@@ -293,6 +360,14 @@ DECLARE
     cert bytea := sha256('synthetic endpoint'::bytea);
     origin text := current_setting('secpal.offline_origin');
 BEGIN
+    PERFORM set_config('secpal.amend_kind','corrected',true);
+    PERFORM set_config('secpal.amend_entry',entry::text,true), set_config('secpal.amend_base',version::text,true)
+        FROM secpal.guard_offline_targets(current_setting('secpal.test_tenant')::uuid,current_setting('secpal.test_site')::uuid)
+        WHERE entry::text=current_setting('secpal.test_other');
+    IF NOT FOUND OR EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Own permitted foreign correction'; END IF;
+    PERFORM set_config('secpal.amend_entry',entry::text,true), set_config('secpal.amend_base',version::text,true)
+        FROM secpal.guard_offline_targets(current_setting('secpal.test_tenant')::uuid,current_setting('secpal.test_site')::uuid)
+        WHERE entry::text=current_setting('secpal.test_own');
     SELECT * INTO STRICT a FROM secpal.guard_amendable();
     PERFORM set_config('secpal.amend_kind','flagged',true);
     IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Employee flagged own entry'; END IF;
@@ -321,7 +396,8 @@ BEGIN
     IF NOT secpal.guard_finish_amendment(event) THEN RAISE EXCEPTION 'Current supplement refused'; END IF;
     SET CONSTRAINTS ALL IMMEDIATE;
     IF EXISTS (SELECT FROM secpal.guard_amendable()) OR secpal.guard_finish_amendment(event)
-        OR NOT EXISTS (SELECT FROM secpal.guard_offline_targets(a.org,a.location) t WHERE t.version=event)
+        OR NOT EXISTS (SELECT FROM secpal.guard_offline_targets(a.org,a.location) t WHERE t.version=event
+            AND t.creator_account::text=current_setting('secpal.test_guard'))
         OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,request,
             grant_id,'digest','signature') IS DISTINCT FROM 'accepted'
         OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,request,

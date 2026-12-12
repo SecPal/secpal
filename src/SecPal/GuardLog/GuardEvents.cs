@@ -14,7 +14,7 @@ namespace SecPal.Tenants;
 
 internal sealed partial class TenantWork
 {
-    private sealed record GuardStream(Guid Id, Guid Book, Guid Category, Guid Template, Guid Creator, Guid? Recipient,
+    private sealed record GuardStream(Guid Id, Guid Book, Guid Category, Guid Template, Guid CreatorAccount, Guid? Recipient,
         Guid Latest, Guid? Matter, string? MatterState, bool Cancelled, bool Held, string Occurred, GuardContent Content, GuardForm Form);
 
     private sealed record GuardEvidence(Guid Id, long Position, byte[] Nonce, byte[] Leaf, byte[] Root, byte[] Prior,
@@ -26,6 +26,8 @@ internal sealed partial class TenantWork
     private const string GuardStreamJoin = """
         FROM secpal.guard_entry e JOIN secpal.guard_evidence content
             ON (content.tenant_id, content.site_id, content.entry_id, content.id) = (e.tenant_id, e.site_id, e.id, e.last_change)
+        JOIN secpal.guard_evidence original ON (original.tenant_id, original.site_id, original.entry_id, original.position)
+            = (e.tenant_id, e.site_id, e.id, 1)
         JOIN secpal.guard_evidence latest
             ON (latest.tenant_id, latest.site_id, latest.entry_id, latest.id) = (e.tenant_id, e.site_id, e.id, e.last_event)
         """;
@@ -212,7 +214,7 @@ internal sealed partial class TenantWork
         await insert.ExecuteNonQueryAsync(cancellationToken);
 
         var captured = GuardInput.Timestamp(input.CapturedAt, out var client) ? GuardInput.WithOffset(client) : null;
-        var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, membershipId, recipient,
+        var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, actor, recipient,
             version, matterId, state, false, false, GuardInput.WithOffset(occurred), input.Content, template.Form);
         await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
@@ -298,7 +300,7 @@ internal sealed partial class TenantWork
         GuardAttachmentStorage? storage, OfflineGuardProvenance? offline = null, OfflineGuardOriginal[]? originals = null,
         string? captured = null)
     {
-        var permission = GuardChangePermission(input.Kind, current.Creator == membershipId);
+        var permission = GuardChangePermission(input.Kind, current.CreatorAccount == actor);
         if (permission is null || !Allows(access, permission.Value) || uploads is not null && input.Kind != "supplemented")
         {
             return GuardUnavailable();
@@ -506,7 +508,7 @@ internal sealed partial class TenantWork
     private async Task<GuardStream?> ReadGuardStreamAsync(Guid site, Guid entry, long access)
     {
         await using var command = connection.Command($"""
-            SELECT e.id, e.book_id, e.category_id, e.template_version, e.creator_membership, e.recipient_membership,
+            SELECT e.id, e.book_id, e.category_id, e.template_version, (original.document->>8)::uuid, e.recipient_membership,
                 e.last_event, e.matter_id, e.matter_state, e.cancelled, e.hold, content.document
             {GuardStreamJoin}
             WHERE e.tenant_id = $1 AND e.site_id = $2 AND e.id = $3
@@ -569,10 +571,8 @@ internal sealed partial class TenantWork
         await using var query = connection.Command($"""
             SELECT e.id, e.book_id, e.category_id, e.template_version, e.creator_membership, coalesce(u.display_name, ''),
                 original.received_at, e.last_event, latest.kind, e.cancelled, e.hold, e.matter_id, e.matter_state, content.document,
-                e.occurred_at, content.kind
+                e.occurred_at, content.kind, (original.document->>8)::uuid
             {GuardStreamJoin}
-            JOIN secpal.guard_evidence original ON (original.tenant_id, original.site_id, original.entry_id, original.position)
-                = (e.tenant_id, e.site_id, e.id, 1)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (e.tenant_id, e.creator_membership)
             LEFT JOIN secpal.user_identity u ON u.account_id = m.account_id
             WHERE e.tenant_id = $1 AND e.site_id = $2
@@ -595,7 +595,7 @@ internal sealed partial class TenantWork
         {
             var document = row.GetFieldValue<JsonElement>(13);
             return (Entry: new GuardEntry(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), row.GetGuid(4),
-                row.GetString(5), document[12].GetString()!, row.GetDateTime(6), row.GetGuid(7), row.GetString(8), row.GetString(15), row.GetBoolean(9),
+                row.GetString(5), row.GetGuid(16) == actor, document[12].GetString()!, row.GetDateTime(6), row.GetGuid(7), row.GetString(8), row.GetString(15), row.GetBoolean(9),
                 row.GetBoolean(10), GuardNullableGuid(row, 11), Text(row, 12), document[GuardSchema].Deserialize<GuardForm>(GuardInput.Json)!,
                 document[GuardBody].Deserialize<GuardContent>(GuardInput.Json)!), Time: row.GetDateTime(14));
         }, cancellationToken);

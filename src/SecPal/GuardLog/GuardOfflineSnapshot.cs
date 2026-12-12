@@ -9,7 +9,7 @@ using SecPal.Identity;
 namespace SecPal.GuardLog
 {
     internal sealed record OfflineGuardEntry(Guid Id, Guid BookId, string OccurredAt, GuardContent Content,
-        Guid Version, Guid Creator, Guid CategoryId, Guid TemplateVersion, GuardForm Form, string Target);
+        Guid Version, Guid OwnerToken, Guid CategoryId, Guid TemplateVersion, GuardForm Form, string Target);
     internal sealed record OfflineGuardSnapshot(GuardBook[] Books, GuardTemplate[] Templates, OfflineGuardEntry[] Entries,
         GuardTemplate[] ConfidentialTemplates);
 }
@@ -18,7 +18,7 @@ namespace SecPal.Tenants
 {
     internal sealed partial class TenantWork
     {
-        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments, bool confidential, Func<Guid, Guid, Guid, Guid, Guid, Guid, string> protect)
+        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments, bool confidential, Func<Guid, Guid, Guid, Guid, Guid, Guid, (Guid OwnerToken, string Target)> protect)
         {
             if (!read && !write)
             {
@@ -43,7 +43,7 @@ namespace SecPal.Tenants
             }
 
             await using var query = connection.Command("""
-                SELECT entry, book, occurred, content, version, creator, category, template, form
+                SELECT entry, book, occurred, content, version, creator_account, category, template, form
                 FROM secpal.guard_offline_targets($1,$2)
                 """, tenant, site);
             var entries = await TenantStore.ReadAsync(query, row =>
@@ -51,8 +51,8 @@ namespace SecPal.Tenants
                 var target = protect(row.GetGuid(0), row.GetGuid(4), row.GetGuid(5), row.GetGuid(1), row.GetGuid(6), row.GetGuid(7));
                 return new OfflineGuardEntry(row.GetGuid(0), row.GetGuid(1), row.GetString(2),
                     row.GetFieldValue<JsonElement>(3).Deserialize<GuardContent>(GuardInput.Json)!,
-                    row.GetGuid(4), row.GetGuid(5), row.GetGuid(6), row.GetGuid(7),
-                    row.GetFieldValue<JsonElement>(8).Deserialize<GuardForm>(GuardInput.Json)!, target);
+                    row.GetGuid(4), target.OwnerToken, row.GetGuid(6), row.GetGuid(7),
+                    row.GetFieldValue<JsonElement>(8).Deserialize<GuardForm>(GuardInput.Json)!, target.Target);
             }, cancellationToken);
             return new(books, templates, entries, confidentialTemplates);
         }

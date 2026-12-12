@@ -435,6 +435,7 @@ export type GuardEntry = {
   templateVersion: string;
   creatorMembership: string;
   creator: string;
+  own: boolean;
   occurredAt: string;
   receivedAt: string;
   version: string;

@@ -69,13 +69,15 @@ $$;
 -- Project current ordinary text and its historical form only. No file catalog,
 -- original bytes, previous versions, review records or confidential resources.
 CREATE FUNCTION secpal.guard_offline_targets(org uuid, location uuid)
-RETURNS TABLE (entry uuid, book uuid, occurred text, content jsonb, version uuid, creator uuid,
+RETURNS TABLE (entry uuid, book uuid, occurred text, content jsonb, version uuid, creator_account uuid,
     category uuid, template uuid, form jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT e.id, e.book_id, v.document->>12, v.document->21, e.last_event, e.creator_membership,
+    SELECT e.id, e.book_id, v.document->>12, v.document->21, e.last_event, (original.document->>8)::uuid,
         e.category_id, e.template_version, v.document->22
     FROM secpal.guard_entry e JOIN secpal.guard_evidence v
         ON (v.tenant_id,v.site_id,v.entry_id,v.id)=(e.tenant_id,e.site_id,e.id,e.last_change)
+    JOIN secpal.guard_evidence original ON (original.tenant_id,original.site_id,original.entry_id,original.position)
+        =(e.tenant_id,e.site_id,e.id,1)
     WHERE (e.tenant_id,e.site_id)=(org,location) AND e.matter_id IS NULL AND e.recipient_membership IS NULL
         AND v.recipient_membership IS NULL AND (e.offline_review IS NULL OR e.offline_review='accepted')
         AND NOT e.cancelled AND EXISTS (SELECT FROM secpal.work_offline_context() c
@@ -92,6 +94,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT DISTINCT e.tenant_id,e.site_id,e.id,e.last_event,c.membership_id,c.endpoint_id,
         current_setting('secpal.amend_kind',true)
     FROM secpal.work_offline_custody() c JOIN secpal.guard_entry e ON (e.tenant_id,e.site_id)=(c.tenant_id,c.site_id)
+    JOIN secpal.guard_evidence original ON (original.tenant_id,original.site_id,original.entry_id,original.position)
+        =(e.tenant_id,e.site_id,e.id,1)
     JOIN secpal.work_offline_people(current_setting('secpal.offline_origin',true),
         CASE WHEN current_setting('secpal.offline_certificate', true) ~ '^[0-9a-f]{64}$'
             THEN decode(current_setting('secpal.offline_certificate',true),'hex') END,false,true) p ON p.membership_id=c.membership_id
@@ -101,11 +105,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         AND e.recipient_membership IS NULL AND e.matter_id IS NULL AND NOT e.cancelled
         AND (e.offline_review IS NULL OR e.offline_review='accepted')
         AND secpal.guard_retention_days(e.tenant_id,e.site_id,e.category_id) IS NOT NULL
+        AND original.document->>8 IS NOT NULL
         AND (p.permissions & 16777216)<>0 AND (p.permissions & CASE
             WHEN current_setting('secpal.amend_kind',true) IN ('corrected','supplemented')
-                THEN CASE WHEN e.creator_membership=c.membership_id THEN 67108864 ELSE 134217728 END
+                THEN CASE WHEN (original.document->>8)::uuid=p.account_id THEN 67108864 ELSE 134217728 END
             WHEN current_setting('secpal.amend_kind',true)='cancelled' THEN 268435456
-            WHEN current_setting('secpal.amend_kind',true)='flagged' AND e.creator_membership<>c.membership_id THEN 536870912
+            WHEN current_setting('secpal.amend_kind',true)='flagged' AND (original.document->>8)::uuid<>p.account_id THEN 536870912
             ELSE 0 END)<>0
 $$;
 REVOKE ALL ON FUNCTION secpal.guard_amendable() FROM PUBLIC;

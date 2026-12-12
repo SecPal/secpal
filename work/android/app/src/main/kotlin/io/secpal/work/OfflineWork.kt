@@ -20,6 +20,13 @@ import java.util.UUID
 internal fun Context.hasNoDefaultNetwork(): Boolean =
     getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
 
+internal fun offlineActions(changes: JSONObject, entry: JSONObject): List<String> {
+    val owner = changes.optString("ownerToken")
+    val creator = entry.optString("ownerToken")
+    if (owner.isBlank() || creator.isBlank()) return emptyList()
+    return offlineActions(changes.getLong("permissions"), creator == owner)
+}
+
 internal fun offlineActions(permissions: Long, own: Boolean): List<String> = buildList {
     fun has(bit: Int) = permissions and (1L shl bit) != 0L
     if (!has(18) || !has(24)) return@buildList
@@ -174,8 +181,7 @@ internal class OfflineWork(
         val changes = current.credential.optJSONObject("changes") ?: return emptyList()
         if (!current.credential.getBoolean("canRead") || !entry.has("target") ||
             current.attempt.grant.deadline(changes.getLong("expiresAt")).at(now()) == null) return emptyList()
-        return offlineActions(changes.getLong("permissions"),
-            entry.getString("creator") == current.credential.getString("membership"))
+        return offlineActions(changes, entry)
     }
 
     fun snapshot(id: String): JSONObject {
@@ -191,6 +197,7 @@ internal class OfflineWork(
             val allowed = actions(current, entry)
             supplement = supplement || "supplemented" in allowed
             entry.remove("target")
+            entry.remove("ownerToken")
             entry.remove("creator")
             entry.put("actions", JSONArray(allowed))
         }
