@@ -19,6 +19,9 @@ on:
       - '.github/workflows/vulnerabilities.yml'
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
+      - 'scripts/effective_build.py'
+      - 'scripts/record-effective-build'
+      - 'docker-bake.hcl'
       - 'scripts/vulnerability-*'
       - 'scripts/dependabot-automerge'
       - 'scripts/tests/test_vulnerability_report.py'
@@ -128,7 +131,14 @@ jobs:
           GH_PROMPT_DISABLED: '1'
         run: |
           pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
-          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+          patterns=(--pattern pnpm-linux-x64.tar.gz)
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            patterns+=(--pattern pnpm-linux-x64-musl.tar.gz)
+          fi
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm "${patterns[@]}" --dir artifacts/pnpm-release
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            sha256sum artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz | cut -d ' ' -f 1 > "$REPORT/inputs/effective-build-pnpm.sha256"
+          fi
       - name: Install verified pnpm
         run: |
           SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
@@ -238,7 +248,12 @@ jobs:
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
-          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}"
+          effective=()
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            effective=(effective-web effective-backend effective-guard-validator)
+            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
+          fi
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
       - name: Compare the Android buildscript classpath with the exact base
         id: android-classpath
         if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
@@ -279,6 +294,9 @@ jobs:
           path: |
             ${{ env.REPORT }}/*.json
             ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/Dockerfile
+            ${{ env.REPORT }}/inputs/docker-bake.hcl
+            ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error
