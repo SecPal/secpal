@@ -38,6 +38,7 @@ RETURNS bytea LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog,
     SELECT sha256(convert_to(jsonb_build_array(u.generation, u.authority_epoch, a.id, a.valid_until)::text,'UTF8'))
     FROM secpal.tenant t JOIN secpal.tenant_membership m ON m.tenant_id=t.id AND m.tenant_epoch=t.authority_epoch
     JOIN secpal.live_user_identity u ON u.account_id=m.account_id AND u.state='active'
+    JOIN secpal.customer_site s ON s.tenant_id=t.id AND s.id=scope_site AND s.deactivated_at IS NULL
     JOIN secpal.tenant_assignment a ON (a.tenant_id,a.scope_tenant_id,a.membership_id,a.identity_epoch,a.tenant_epoch)
         = (t.id,t.id,m.id,u.authority_epoch,t.authority_epoch)
     JOIN secpal.tenant_role r ON (r.tenant_id,r.id)=(t.id,a.role_id)
@@ -99,6 +100,10 @@ BEGIN
     WHERE (t.id,s.id,d.id,d.certificate_hash)=(org,scope_site,device,cert)
         AND secpal.guard_custody_authority(org)->>'origin'=$1;
     IF NOT FOUND THEN RETURN; END IF;
+    DELETE FROM secpal.guard_private_transfer p WHERE p.tenant_id=org
+        AND (coalesce(p.approved,p.opened)+interval '15 minutes'<=statement_timestamp()
+             OR p.epoch<>scope.authority_epoch OR p.admission<>scope.authority
+             OR p.approved IS NOT NULL AND p.revision IS DISTINCT FROM secpal.private_revision(org,p.site_id,p.reviewer));
     SELECT e.document AS doc INTO prior FROM secpal.guard_request r
     JOIN secpal.guard_evidence e ON (e.tenant_id,e.site_id,e.entry_id,e.id)=(r.tenant_id,r.site_id,r.entry_id,r.event_id)
     WHERE (r.tenant_id,r.membership_id,r.request_id)=(org,member,request);
@@ -123,9 +128,6 @@ BEGIN
         END IF;
         RETURN;
     END IF;
-    DELETE FROM secpal.guard_private_transfer WHERE tenant_id=org
-        AND (coalesce(approved,opened)+interval '15 minutes'<=statement_timestamp()
-             OR epoch<>scope.authority_epoch OR admission<>scope.authority);
     IF register THEN
         INSERT INTO secpal.guard_private_transfer(tenant_id,site_id,endpoint_id,author,recipient,request_id,binding,epoch,admission)
         VALUES(org,scope_site,device,member,target,request,commitment,scope.authority_epoch,scope.authority)
@@ -160,6 +162,8 @@ BEGIN
         revision=secpal.private_revision(p.tenant_id,scope_site,secpal.guard_membership()),
         approved=statement_timestamp(),reason=rationale
     WHERE (p.tenant_id,p.site_id,p.id)=(secpal.guard_tenant(),scope_site,ref)
+        AND p.admission::text=secpal.guard_custody_authority(p.tenant_id)->>'authority'
+        AND p.epoch=(SELECT t.authority_epoch FROM secpal.tenant t WHERE t.id=p.tenant_id)
         AND secpal.private_officer(scope_site) AND p.reviewer IS NULL AND rationale IS NOT NULL
         AND secpal.guard_membership() NOT IN (p.author,p.recipient)
         AND p.opened+interval '15 minutes'>statement_timestamp()
@@ -316,6 +320,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     FROM secpal.guard_private_transfer p
     WHERE (p.tenant_id,p.site_id)=(secpal.guard_tenant(),scope_site) AND secpal.private_officer(scope_site)
         AND secpal.guard_membership() NOT IN (p.author,p.recipient)
+        AND p.admission::text=secpal.guard_custody_authority(p.tenant_id)->>'authority'
+        AND p.epoch=(SELECT t.authority_epoch FROM secpal.tenant t WHERE t.id=p.tenant_id)
+        AND (p.approved IS NULL OR p.revision=secpal.private_revision(p.tenant_id,p.site_id,p.reviewer))
         AND coalesce(p.approved,p.opened)+interval '15 minutes'>statement_timestamp()
         AND NOT EXISTS (SELECT FROM secpal.guard_request r
             WHERE (r.tenant_id,r.membership_id,r.request_id)=(p.tenant_id,p.author,p.request_id))

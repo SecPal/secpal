@@ -193,6 +193,8 @@ The follow-up form keeps only an in-memory matter reference and reevaluates that
 
 ## Synthetic activation and Android handoff
 
+For a handset with pending evidence, follow the [in-place recovery steps](#archive-an-undeliverable-original) below. Never clear application data or replace the endpoint key while originals are pending. The following initial enrollment instructions apply only to an empty fixture.
+
 The assigned operator on 840G11 can continue with the existing Android preview once the current owner has verified the checkouts, active revision, backup and access to the JDK verifier. Keep the previously qualified build 2026120702 and current state available for fallback. Build 2026120801 from the exact reviewed commit with the checked-in Gradle wrapper, JDK 21, the pinned Android platform and the WORK web build. Verify the unsigned APK hash and source, sign locally with the isolated test key, then verify the signed APK and certificate fingerprint. Retain the package ID `io.secpal`. Keep the private key in local custody.
 
 The existing Android endpoint policy pins an exact build number and signer. Existing attestations for 2026120702 remain historical. Use the existing synthetic identities and authenticators for 2026120801.

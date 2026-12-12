@@ -451,6 +451,24 @@ UPDATE secpal.guard_private_transfer SET reviewer=current_setting('secpal.test_p
     revision=secpal.private_revision(tenant_id,site_id,current_setting('secpal.test_primary')::uuid)
 WHERE request_id=current_setting('secpal.test_archive')::uuid;
 
+SAVEPOINT withdraw_archive_officer;
+UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp()
+WHERE membership_id=current_setting('secpal.test_primary')::uuid AND revoked_at IS NULL;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    request uuid := current_setting('secpal.test_archive')::uuid;
+BEGIN
+    IF (SELECT state FROM secpal.private_receipt(current_setting('secpal.offline_origin'),
+        decode(current_setting('secpal.offline_certificate'),'hex'), current_setting('secpal.test_tenant')::uuid,
+        current_setting('secpal.test_site')::uuid, current_setting('secpal.test_endpoint')::uuid,
+        current_setting('secpal.test_member')::uuid, current_setting('secpal.test_alternate')::uuid,
+        request, request, 'other', 'proof', true)) IS DISTINCT FROM 'unconfirmed'
+    THEN RAISE EXCEPTION 'A withdrawn officer still authorized sealed transfer'; END IF;
+END;
+$$;
+ROLLBACK TO SAVEPOINT withdraw_archive_officer;
+
 SET LOCAL ROLE secpal_runtime;
 DO $$
 DECLARE
@@ -506,6 +524,66 @@ BEGIN
     THEN RAISE EXCEPTION 'Sealed archive lost receipt or restored authority'; END IF;
 END;
 $$;
+SAVEPOINT sealed_holds;
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    member uuid := current_setting('secpal.test_primary')::uuid;
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    process uuid := gen_random_uuid();
+    session_key bytea := sha256(gen_random_uuid()::text::bytea);
+BEGIN
+    UPDATE secpal.tenant_role SET permissions=permissions | 137438953472
+    WHERE tenant_id=org AND name='Synthetic named confidential recipient';
+    INSERT INTO secpal.identity_session(hash,account_id,process_id,expires_at,credential_id,generation)
+    SELECT session_key,m.account_id,process,statement_timestamp()+interval '1 minute',c.id,g.generation
+    FROM secpal.tenant_membership m JOIN secpal.identity_credential c ON c.account_id=m.account_id
+    JOIN secpal.live_identity_generation g ON g.account_id=m.account_id WHERE m.id=member;
+    INSERT INTO secpal.tenant_selection VALUES(session_key,org,member);
+    PERFORM set_config('secpal.session',encode(session_key,'hex'),true);
+    PERFORM set_config('secpal.process',replace(process::text,'-',''),true);
+    PERFORM set_config('secpal.origin',current_setting('secpal.offline_origin'),true);
+    PERFORM set_config('secpal.tenant',org::text,true);
+    PERFORM set_config('secpal.private_site',site::text,true);
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    member uuid := current_setting('secpal.test_primary')::uuid;
+    item record;
+    prior record;
+    action text;
+    doc jsonb;
+    salt bytea := sha256('synthetic hold'::bytea);
+BEGIN
+    SELECT * INTO STRICT item FROM secpal.private_cases(site);
+    IF item.state<>'archived' OR EXISTS (SELECT FROM secpal.private_hold_context(site,item.ref,item.version))
+    THEN RAISE EXCEPTION 'Archive permission alone allowed retention'; END IF;
+    -- Mirror the verified retention handler's transaction context. Hardware
+    -- proof is exercised separately in the real browser WORK session.
+    PERFORM set_config('secpal.private_retention','verified',true);
+    FOREACH action IN ARRAY ARRAY['held','released'] LOOP
+        SELECT * INTO STRICT prior FROM secpal.private_hold_context(site,item.ref,item.version);
+        doc := jsonb_build_array('secpal-guard-evidence-v1',org,site,prior.context->1,prior.context->0,
+            gen_random_uuid(),(cardinality(prior.leaves)+1)::text,action,gen_random_uuid(),member,null,
+            'synthetic-browser-work',prior.context->5,null,statement_timestamp(),prior.context->2,
+            prior.context->3,prior.context->4,null,null,'Synthetic retention test',null,prior.context->6,gen_random_uuid());
+        IF NOT secpal.private_hold(site,item.ref,item.version,doc,salt,salt,salt,salt)
+        THEN RAISE EXCEPTION 'Missing retention transition'; END IF;
+        IF secpal.private_hold(site,item.ref,item.version,doc,salt,salt,salt,salt)
+        THEN RAISE EXCEPTION 'Reused prior version'; END IF;
+        SELECT * INTO STRICT item FROM secpal.private_cases(site);
+        IF item.state<>(CASE WHEN action='held' THEN 'held' ELSE 'archived' END)
+        THEN RAISE EXCEPTION 'Incorrect hold'; END IF;
+    END LOOP;
+END;
+$$;
+ROLLBACK TO SAVEPOINT sealed_holds;
+
 -- Exercise the deletion trigger on the isolated fixture. The retention job
 -- controls the actual purge and is tested separately with custody snapshots.
 SET LOCAL ROLE secpal_migration;
