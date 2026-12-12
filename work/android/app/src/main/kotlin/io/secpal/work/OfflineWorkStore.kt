@@ -56,7 +56,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         return if (authority.isFile) read(authority, key, MAX_AUTHORITY) else null
     }
 
-    fun append(request: UUID, payload: ByteArray) {
+    fun append(request: UUID, payload: ByteArray, shared: Boolean = true) {
         require(payload.size in 1..MAX_PENDING)
         val file = pendingFile(request)
         check(!file.exists())
@@ -68,7 +68,7 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         write(file, payload, key)
         // After a crash before this step the evidence remains recoverable for
         // reconciliation, but there is no authority to display it.
-        createKey(visibilityAlias(request))
+        if (shared) createKey(visibilityAlias(request))
     }
 
     fun pendingRequests(): List<UUID> =
