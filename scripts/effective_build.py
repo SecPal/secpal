@@ -19,7 +19,8 @@ CHECKED_INPUTS = {
     "src/SecPal/packages.lock.json": "packages.lock.json",
 }
 # The Dockerfile runs the pinned installer, which checks the archive against the recipe's SHA-256.
-INPUTS = (*CHECKED_INPUTS, "artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz")
+PNPM_ARCHIVE = "artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz"
+INPUTS = (*CHECKED_INPUTS, PNPM_ARCHIVE)
 DIGEST = r"sha256:[0-9a-f]{64}"
 
 
@@ -64,7 +65,7 @@ def record(directory, revision):
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
         image = json.loads((directory / f"{stage}-identity.json").read_bytes())
         if (image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, image["id"])
-                or (stage == "web" and image["user"] in ("", "0", "root"))):
+                or (stage == "web" and image["user"].partition(":")[0] in ("", "0", "root"))):
             raise ValueError(f"Unexpected effective {stage} image identity or user")
         properties = sbom["metadata"]["component"]["properties"]
         if [item["value"] for item in properties if item["name"] == "aquasecurity:trivy:ImageID"] != [image["id"]]:
@@ -96,6 +97,9 @@ def coverage(directory, revision, publication, targets, inventory):
                        for source, archived in CHECKED_INPUTS.items()):
         raise ValueError("Effective-stage inputs differ from the assessed source")
     if matched:
+        checked_archive = (directory / "inputs/effective-build-pnpm.sha256").read_text().strip()
+        if checked_archive != evidence["inputs"][PNPM_ARCHIVE]:
+            raise ValueError("The acquired pnpm archive differs from the attested build input")
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
