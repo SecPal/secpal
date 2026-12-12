@@ -17,5 +17,15 @@ for stage in web backend guard-validator; do
   docker run --rm --network none --volume "$scratch:/stages:ro" "$TRIVY_IMAGE" \
     image --input /stages/stage.tar --offline-scan --format cyclonedx > "$scratch/$stage.json"
   rm -- "$scratch/stage.tar"
+  if [[ "$stage" == guard-validator ]]; then
+    docker run --rm --network none --env LC_ALL=C --entrypoint /bin/bash "$image" -euo pipefail -c '
+      status=$(dpkg-query -W -f="\${db:Status-Abbrev}" linux-libc-dev 2>/dev/null || true)
+      [[ "$status" == ii* ]] || exit 0
+      dpkg-query -W -f="\${Version}\n" linux-libc-dev
+      dpkg-query -L linux-libc-dev | sort | while IFS= read -r file; do
+        if [[ -f "$file" ]]; then sha256sum -- "$file"; fi
+      done | sha256sum | cut -d " " -f 1
+    ' > "$scratch/guard-validator-linux-libc-dev.txt"
+  fi
 done
 python3 "$checkout/scripts/effective_build.py" "$scratch" "$revision" > "$output"
