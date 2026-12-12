@@ -121,11 +121,72 @@ class OfflineStartupTest {
         }
     }
 
+    @Test
+    fun replacementUsesOnlyOriginalKeysAndOutboxesForBothKindsOfCustody() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            fixture { _, replacement, _, _ ->
+                val prior = EndpointBinding(endpoint, endpoint, endpointFingerprint(key))
+                val old = OfflineWorkStore(context, endpoint)
+                val fresh = OfflineWorkStore(context, replacement)
+                old.append(request, """{"submission":{"ticket":"ordinary"}}""".toByteArray())
+                val confidential = UUID.randomUUID()
+                val recipient = UUID.randomUUID()
+                val record = JSONObject().put("requestId", confidential.toString()).put("confidential", true)
+                    .put("expectedRecipient", recipient.toString())
+                val capture = JSONObject().put("record", record).toString().toByteArray()
+                val submission = JSONObject().put("ticket", "private").put("signature", "proof")
+                    .put("payload", Base64.getEncoder().encodeToString(capture))
+                val item = JSONObject().put("confidential", true).put("recipient", recipient.toString())
+                    .put("submission", submission)
+                old.append(confidential, item.toString().toByteArray(), shared = false)
+                val approval = UUID.randomUUID().toString()
+                var archived = false
+                var window = false
+                fun retry() = OfflineWork.recover(context, prior, { false }) { presented, path, data ->
+                    assertEquals(key.certificate, presented.certificate)
+                    val body = checkNotNull(data)
+                    if (path.endsWith("/receipt")) {
+                        assertEquals(confidential.toString(), body.getString("request"))
+                        assertFalse(body.has("payload"))
+                        JSONObject().put("request", confidential.toString()).put("digest", body.getString("digest"))
+                            .put("state", if (archived) "archived" else if (window) "authorized" else "unconfirmed")
+                            .put("approval", approval)
+                    } else {
+                        assertTrue(path.endsWith("/submit?custody=true"))
+                        if (!window) throw WorkRequestException(403)
+                        if (body.getString("ticket") == "private") {
+                            assertFalse(archived)
+                            assertEquals(approval, body.getString("archive"))
+                            assertEquals(submission.getString("payload"), body.getString("payload"))
+                            archived = true
+                            throw IOException("Lost sealed receipt")
+                        }
+                        assertEquals("ordinary", body.getString("ticket"))
+                        JSONObject().put("state", "withheld").put("entryId", UUID.randomUUID().toString())
+                            .put("version", UUID.randomUUID().toString())
+                    }
+                }
+                retry()
+                assertEquals(setOf(request, confidential), old.pendingRequests().toSet())
+                assertTrue(fresh.pendingRequests().isEmpty())
+                window = true
+                retry()
+                retry()
+                assertTrue(archived)
+                assertEquals(listOf(request), old.pendingRequests())
+                assertFalse(old.canShowPending(request))
+                assertTrue(fresh.pendingRequests().isEmpty())
+                assertTrue(fresh.readAuthority() == null)
+            }
+        }
+    }
+
     private fun fixture(test: (Context, UUID, KeyStore.PrivateKeyEntry, UUID) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val endpoint = UUID.randomUUID()
         val request = UUID.randomUUID()
-        val alias = "secpal.offline.test.$endpoint"
+        val alias = "secpal.work.$endpoint"
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         try {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {

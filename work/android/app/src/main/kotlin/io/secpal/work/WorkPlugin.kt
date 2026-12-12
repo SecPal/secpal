@@ -24,7 +24,7 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
-import org.json.JSONArray
+import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -136,8 +136,18 @@ internal class WorkSession {
 
 @CapacitorPlugin(name = "WorkEndpoint")
 class WorkPlugin : Plugin() {
-    private val state by lazy { context.getSharedPreferences("work.endpoint", Context.MODE_PRIVATE) }
-    private val executor = Executors.newSingleThreadExecutor()
+    // Keep endpoint transitions serialized across Activity recreation.
+    private companion object {
+        val executor = Executors.newSingleThreadExecutor()
+        val recovery = Executors.newSingleThreadExecutor()
+        val recovering = AtomicBoolean()
+    }
+    private val enrollment by lazy {
+        EndpointEnrollment(context.getSharedPreferences("work.endpoint", Context.MODE_PRIVATE))
+    }
+    @Volatile private var destroyed = false
+    @Volatile private var enrolling = false
+    private var confirmation: AlertDialog? = null
     private var service: AuthorizationService? = null
     private var flow: AuthorizationRequest? = null
     private val session = WorkSession()
@@ -164,36 +174,78 @@ class WorkPlugin : Plugin() {
 
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
-        val endpoint = savedEndpoint()
+        val binding = enrollment.active()
         val access = session.access
-        if (endpoint == null) JSONObject() else JSONObject()
-            .put("id", endpoint.toString()).put("fingerprint", state.getString("fingerprint", null))
+        val status = JSONObject().put("enrollmentPending", enrollment.pending())
+        if (binding == null) status else status
+            .put("id", binding.id.toString()).put("fingerprint", binding.fingerprint)
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
             .put("noDefaultNetwork", context.hasNoDefaultNetwork())
             .put("offline", offlineStatus())
     }
 
     @PluginMethod
-    fun enroll(call: PluginCall) = execute(call) {
-        check(savedEndpoint() == null)
-        val enrollment = WorkTransport().request("${WorkTransport.API}/enrollment/challenge", "POST")
-        val challenge = enrollment.getString("challenge")
-        val profile = EnrollmentProfile.read(enrollment.getString("profile"))
-        val key = EndpointKey.new()
-        try {
-            val entry = key.generate(Base64.decode(challenge, Base64.NO_WRAP), profile)
-            val chain = JSONArray(entry.x509Chain().map { Base64.encodeToString(it.encoded, Base64.NO_WRAP) })
-            val endpoint = WorkTransport(entry).request("${WorkTransport.API}/enrollment", "POST",
-                JSONObject().put("challenge", challenge).put("chain", chain))
-            val id = UUID.fromString(endpoint.getString("id"))
-            val fingerprint = endpoint.getString("fingerprint")
-            check(fingerprint.matches(Regex("[0-9a-f]{64}")))
-            check(state.edit().putString("id", id.toString()).putString("fingerprint", fingerprint)
-                .putString("key", key.reference().toString()).commit())
-            endpoint
-        } catch (failure: Exception) {
-            key.delete()
-            throw failure
+    fun enroll(call: PluginCall) = beginEnrollment(call, false)
+
+    @PluginMethod
+    fun replaceEndpoint(call: PluginCall) = beginEnrollment(call, true)
+
+    private fun signedOut() = !destroyed && flow == null && session.access == null && !offlineSigningIn &&
+        offlineSession == null && !offlineDocumentOpen && !pickerOpen && pendingExport == null
+
+    private fun beginEnrollment(call: PluginCall, replacing: Boolean) {
+        activity.runOnUiThread {
+            if (enrolling || !signedOut()) {
+                call.reject("End the current WORK session first", "work_unavailable")
+                return@runOnUiThread
+            }
+            val expected = if (replacing) runCatching { UUID.fromString(call.getString("endpoint")) }.getOrNull() else null
+            if (replacing && (expected == null || enrollment.active()?.id != expected)) {
+                call.reject("Endpoint changed", "work_unavailable")
+                return@runOnUiThread
+            }
+            enrolling = true
+            fun start() {
+                confirmation = null
+                if (!signedOut()) {
+                    enrolling = false
+                    call.reject("Enrollment interrupted", "work_unavailable")
+                    return
+                }
+                // Invalidate queued OAuth completions and delayed picker results.
+                session.clear()
+                val generation = offlineGeneration.incrementAndGet()
+                execute(call) {
+                    try {
+                        check(session.access == null && offlineSession == null)
+                        val result = enrollment.enroll(expected) {
+                            !destroyed && generation == offlineGeneration.get() && session.access == null && offlineSession == null
+                        }
+                        offlineWork?.clear()
+                        offlineWork = null
+                        result
+                    } finally {
+                        enrolling = false
+                    }
+                }
+            }
+            if (!replacing) {
+                start()
+                return@runOnUiThread
+            }
+            confirmation = AlertDialog.Builder(activity)
+                .setTitle(R.string.replace_endpoint)
+                .setMessage(R.string.replace_endpoint_warning)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.replace_endpoint) { dialog, _ ->
+                    if (confirmation === dialog) start()
+                }.setOnDismissListener { dialog ->
+                    if (confirmation === dialog) {
+                        confirmation = null
+                        enrolling = false
+                        call.resolve()
+                    }
+                }.show()
         }
     }
 
@@ -201,7 +253,7 @@ class WorkPlugin : Plugin() {
     fun signIn(call: PluginCall) {
         activity.runOnUiThread {
             try {
-                check(flow == null && !offlineSigningIn && offlineSession == null)
+                check(!destroyed && !enrolling && flow == null && !offlineSigningIn && offlineSession == null)
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
                 val transport = transport()
@@ -228,7 +280,26 @@ class WorkPlugin : Plugin() {
 
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
-        check(!offlineSigningIn)
+        check(!destroyed && !enrolling && !offlineSigningIn)
+        // Historical work never runs on the interactive queue or returns a
+        // status, count or completion signal to the current session.
+        val history = enrollment.history()
+        if (history.isNotEmpty() && !context.hasNoDefaultNetwork() && recovering.compareAndSet(false, true)) {
+            val app = context.applicationContext
+            recovery.execute {
+                try {
+                    for (binding in history) {
+                        try {
+                            OfflineWork.recover(app, binding)
+                        } catch (_: Exception) {
+                            // Preserve unreadable or interrupted evidence for the next recovery attempt.
+                        }
+                    }
+                } finally {
+                    recovering.set(false)
+                }
+            }
+        }
         offline().prepare { status ->
             if (status.optString("sessionId").isEmpty()) offlineSession?.let { closeOfflineSession(it) }
         }
@@ -237,7 +308,7 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun signInOffline(call: PluginCall) {
         activity.runOnUiThread {
-            if (flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
+            if (destroyed || enrolling || flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
                 call.reject("End the current WORK session first", "offline_session")
                 return@runOnUiThread
             }
@@ -395,6 +466,7 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnStop() {
+        confirmation?.dismiss()
         val picking = synchronized(offlineTransition) {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
         }
@@ -430,8 +502,9 @@ class WorkPlugin : Plugin() {
         }
     }
 
-    private fun offline() = offlineWork ?: OfflineWork(context, checkNotNull(savedEndpoint()), checkNotNull(endpointKey()?.entry()))
-        .also { offlineWork = it }
+    private fun offline() = offlineWork ?: checkNotNull(enrollment.active()).let {
+        OfflineWork(context, it.id, it.entry()).also { worker -> offlineWork = worker }
+    }
 
     private fun offlineStatus(): JSONObject = runCatching {
         offline().status().also { status ->
@@ -694,6 +767,8 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        destroyed = true
+        confirmation?.dismiss()
         session.clear()
         pendingExport = null
         offlineGeneration.incrementAndGet()
@@ -727,15 +802,9 @@ class WorkPlugin : Plugin() {
     private fun authorized(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
         transport().request(path, method, body, token = session.access?.token ?: throw WorkRequestException(401))
 
-    private fun savedEndpoint(): UUID? = try {
-        if (endpointKey()?.entry() == null) null else UUID.fromString(state.getString("id", null))
-    } catch (_: IllegalArgumentException) {
-        null
-    }
+    private fun savedEndpoint() = enrollment.active()?.id
 
-    private fun endpointKey() = state.getString("key", null)?.let { EndpointKey.forEndpoint(UUID.fromString(it)) }
-
-    private fun transport() = WorkTransport(checkNotNull(endpointKey()?.entry()))
+    private fun transport() = WorkTransport(checkNotNull(enrollment.active()).entry())
 
     private fun finishAuthorization() {
         flow = null
@@ -745,7 +814,7 @@ class WorkPlugin : Plugin() {
 
     private fun execute(call: PluginCall, sessionBound: Boolean = false, operation: () -> JSONObject) {
         executor.execute {
-            if (sessionBound && (session.access?.id?.toString()?.equals(call.getString("sessionId")) != true)) {
+            if (destroyed || sessionBound && (session.access?.id?.toString()?.equals(call.getString("sessionId")) != true)) {
                 call.reject("Work session no longer active", "401")
                 return@execute
             }

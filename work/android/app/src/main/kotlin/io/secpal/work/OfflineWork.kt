@@ -555,13 +555,37 @@ internal class OfflineWork(
 
     private fun now() = checkNotNull(WorkBootTime.read(context))
 
-    private companion object {
-        val OCCURRED_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSxxx")
-        fun b64(value: ByteArray) = Base64.getEncoder().encodeToString(value)
-        fun bytes(json: JSONObject, field: String) = Base64.getDecoder().decode(json.getString(field))
-        fun objects(json: JSONObject, field: String): List<JSONObject> =
+    companion object {
+        // No grant fetch, status callback, UI projection or personal session.
+        // Each old certificate can only probe receipts or request custody.
+        internal fun recover(context: Context, binding: EndpointBinding,
+            noNetwork: () -> Boolean = { context.hasNoDefaultNetwork() },
+            send: (KeyStore.PrivateKeyEntry, String, JSONObject?) -> JSONObject = { entry, path, body ->
+                WorkTransport(entry).request(path, "POST", body)
+            }) {
+            val entry = binding.entry()
+            val work = OfflineWork(context, binding.id, entry, noNetwork) { path, method, body ->
+                check(method == "POST")
+                send(entry, recoveryPath(path), body)
+            }
+            work.lastSubmission = recoveryCursor[binding.id]
+            work.reconcile(null, withdrawn = true)
+            work.lastSubmission?.let { recoveryCursor[binding.id] = it }
+        }
+
+        private val recoveryCursor = mutableMapOf<UUID, UUID>()
+        private val OCCURRED_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSxxx")
+        private fun b64(value: ByteArray) = Base64.getEncoder().encodeToString(value)
+        private fun bytes(json: JSONObject, field: String) = Base64.getDecoder().decode(json.getString(field))
+        private fun objects(json: JSONObject, field: String): List<JSONObject> =
             json.getJSONArray(field).let { array -> (0 until array.length()).map(array::getJSONObject) }
     }
+}
+
+internal fun recoveryPath(path: String): String = when (path) {
+    "${WorkTransport.API}/offline/receipt" -> path
+    "${WorkTransport.API}/offline/submit" -> "$path?custody=true"
+    else -> error("Unsupported historical operation")
 }
 
 private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"

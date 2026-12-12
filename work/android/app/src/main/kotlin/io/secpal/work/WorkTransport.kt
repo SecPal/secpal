@@ -47,7 +47,7 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
                 val encoded = body.toString().toByteArray(Charsets.UTF_8)
                 try {
                     request.setFixedLengthStreamingMode(encoded.size)
-                    if (path.endsWith("-with-attachments") || path.endsWith("/offline/submit") && body.has("attachments")) {
+                    if (path.endsWith("-with-attachments") || path.substringBefore('?').endsWith("/offline/submit") && body.has("attachments")) {
                         request.readTimeout = 60_000
                     }
                     request.outputStream.use { it.write(encoded) }
@@ -58,14 +58,14 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             val status = request.responseCode
             if (status !in 200..299) {
                 val reason = if (status == 409 && method == "POST" &&
-                    (path.endsWith("/guard-log/entries") || path.endsWith("/guard-log/entries-with-attachments")) &&
+                    (path == "$API/enrollment" || path.endsWith("/guard-log/entries") || path.endsWith("/guard-log/entries-with-attachments")) &&
                     request.contentType?.substringBefore(';') == "application/json") {
                     runCatching {
                         request.errorStream?.use { stream ->
                             val bytes = stream.readNBytes(257)
-                            if (bytes.size <= 256 &&
-                                JSONObject(bytes.toString(Charsets.UTF_8)).optString("reason") == "guard_retention")
-                                "guard_retention"
+                            val expected = if (path == "$API/enrollment") "enrollment_restart" else "guard_retention"
+                            if (bytes.size <= 256 && JSONObject(bytes.toString(Charsets.UTF_8)).optString("reason") == expected)
+                                expected
                             else null
                         }
                     }.getOrNull()
