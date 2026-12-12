@@ -13,6 +13,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/SecPal/SecPal.csproj" />
   </ItemGroup>
 </Project>

@@ -54,8 +54,6 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
     Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null);
-internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false,
-    GuardAttachmentInput[]? Attachments = null, Guid? Archive = null);
 internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register);
 internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
@@ -92,45 +90,25 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
-        group.MapPost("/submit", async (HttpContext http, WorkOffline offline) =>
+        var uploads = new OfflineUploads();
+        group.MapPost("/submit", (HttpContext http, WorkOffline offline) =>
+            uploads.ReceiveAsync(http, offline.AdmitAsync, offline.AuthorizeEnvelopeAsync))
+            .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).ExcludeFromDescription();
+    }
+
+    private async Task<OfflineAdmission> AdmitAsync(byte[] hash, CancellationToken token)
+    {
+        var qualification = await endpoints.FindOfflineAsync(hash, token);
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        if (qualification.Endpoint is { } live && (await SiteAsync(connection, hash, token))?.Endpoint == live.Id)
         {
-            // A request without an endpoint certificate cannot allocate an upload body.
-            if (http.Connection.ClientCertificate is not { } certificate)
-            {
-                return Results.Unauthorized();
-            }
-            if (!http.Request.HasJsonContentType())
-            {
-                return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
-            }
-            OfflineSubmission? submission;
-            try
-            {
-                submission = await http.Request.ReadFromJsonAsync<OfflineSubmission>(http.RequestAborted);
-            }
-            catch (JsonException)
-            {
-                return Results.BadRequest();
-            }
-            if (submission is null)
-            {
-                return Results.BadRequest();
-            }
-            try
-            {
-                return await offline.SubmitAsync(certificate, submission, http.RequestAborted);
-            }
-            finally
-            {
-                foreach (var upload in submission.Attachments ?? [])
-                {
-                    if (upload?.Bytes is { } bytes)
-                    {
-                        CryptographicOperations.ZeroMemory(bytes);
-                    }
-                }
-            }
-        }).WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).ExcludeFromDescription();
+            return new(true, live.Id, Live: true);
+        }
+
+        // A historical certificate alone cannot open a body. Only current
+        // custody windows may admit a transfer without a live operational site.
+        await using var recovery = connection.Command("SELECT secpal.guard_recovery_endpoint($1,$2)", settings.Origin, hash);
+        return new(qualification.Known, await recovery.ExecuteScalarAsync(token) as Guid?);
     }
 
     private async Task<IResult> GrantAsync(X509Certificate2? certificate, bool attachments, bool confidential, CancellationToken token)
@@ -329,28 +307,92 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         return new(row.GetString(0), decision?.Approval, decision);
     }
 
-    private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, CancellationToken token)
+    private async Task<OfflineUploadPermit?> AuthorizeEnvelopeAsync(X509Certificate2 certificate, OfflineAdmission admission,
+        OfflineSubmission header, CancellationToken token)
     {
-        if (submission.Ticket is not { Length: > 0 and <= 4096 } || submission.Signature is not { Length: >= 8 and <= 72 }
-            || submission.Payload is not { Length: > 0 and <= 65_536 })
-        {
-            return Results.BadRequest();
-        }
-
+        var digest = SHA256.HashData(header.Payload);
         OfflineGrantTicket? ticket;
         OfflineCapture? capture;
-        ConfirmedTarget? target = null;
-        var payloadHash = SHA256.HashData(submission.Payload);
         try
         {
-            using var publicKey = certificate.GetECDsaPublicKey();
-            if (publicKey?.VerifyHash(payloadHash, submission.Signature, DSASignatureFormat.Rfc3279DerSequence) != true)
+            using var key = certificate.GetECDsaPublicKey();
+            if (key?.VerifyHash(digest, header.Signature, DSASignatureFormat.Rfc3279DerSequence) != true)
             {
-                return Results.Unauthorized();
+                return null;
             }
-            ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(TicketProtector.Unprotect(submission.Ticket), GuardInput.Json);
-            capture = JsonSerializer.Deserialize<OfflineCapture>(submission.Payload, GuardInput.Json);
-            if (capture?.Target is { Length: > 0 and <= 2048 } protectedTarget)
+            ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(TicketProtector.Unprotect(header.Ticket), GuardInput.Json);
+            capture = JsonSerializer.Deserialize<OfflineCapture>(header.Payload, GuardInput.Json);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        if (ticket is null || ticket.Endpoint != admission.Endpoint || capture is null || !ValidCapture(ticket, capture))
+        {
+            return null;
+        }
+        var total = 0;
+        if (capture.Originals is { Length: > 0 } originals)
+        {
+            if (!ticket.Attachments || originals.Length > GuardAttachmentLimits.Count)
+            {
+                return null;
+            }
+            foreach (var original in originals)
+            {
+                if (original is null || original.Type is not ("image/jpeg" or "application/pdf") || original.Sha256 is not { Length: 64 }
+                    || !int.TryParse(original.Length, out var length) || length is <= 0 or > GuardAttachmentLimits.FileBytes
+                    || (total += length) > GuardAttachmentLimits.TotalBytes)
+                {
+                    return null;
+                }
+            }
+            if (!await MayReceiveOriginalsAsync(certificate, ticket, capture, digest, header.Signature, admission.Live, token))
+            {
+                return null;
+            }
+        }
+        return new OfflineUploadPermit(total, submission => SubmitAsync(certificate, submission, ticket, capture, digest, token));
+    }
+
+    private async Task<bool> MayReceiveOriginalsAsync(X509Certificate2 certificate, OfflineGrantTicket ticket, OfflineCapture capture,
+        byte[] digest, byte[] signature, bool live, CancellationToken token)
+    {
+        // Release all database resources before receiving the originals. Check
+        // authority again under the tenant lock when committing the evidence.
+        var hash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        var credential = await HistoricalCredentialAsync(connection, ticket, token);
+        if (credential is null || !await VerifyProofAsync(ticket, capture, credential, token))
+        {
+            return false;
+        }
+        var site = live ? await SiteAsync(connection, hash, token) : null;
+        if (site is not null && (site.Installation, site.Endpoint, site.Tenant, site.Site)
+            == (ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site))
+        {
+            return true;
+        }
+        if (capture.Record.Confidential != true)
+        {
+            return await RecoverySiteAsync(connection, hash, ticket, token) is not null;
+        }
+        if (capture.Record.ExpectedRecipient is not { } recipient)
+        {
+            return false;
+        }
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        return (await ReceiptAsync(connection, hash, ticket, capture.Record.RequestId, recipient,
+            digest, signature, false, token))?.Decision is not null;
+    }
+
+    private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, OfflineGrantTicket ticket,
+        OfflineCapture capture, byte[] payloadHash, CancellationToken token)
+    {
+        ConfirmedTarget? target = null;
+        try
+        {
+            if (capture.Target is { Length: > 0 and <= 2048 } protectedTarget)
             {
                 target = JsonSerializer.Deserialize<ConfirmedTarget>(TargetProtector.Unprotect(protectedTarget), GuardInput.Json);
             }
@@ -360,9 +402,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             return Results.BadRequest();
         }
 
-        if (ticket is null || capture is null || !ValidCapture(ticket, capture)
-            || (capture.Originals?.Length ?? 0) != (submission.Attachments?.Length ?? 0)
-            || capture.Originals is { Length: > 0 } && !ticket.Attachments)
+        if ((capture.Originals?.Length ?? 0) != (submission.Attachments?.Count ?? 0))
         {
             return Results.BadRequest();
         }
@@ -530,9 +570,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 WorkEndpoint = ticket.Endpoint,
             };
             var result = amendment is null
-                ? await work.RecordGuardEntryAsync(ticket.Site, capture.Record, submission.Attachments,
+                ? await work.RecordGuardEntryAsync(ticket.Site, capture.Record, submission.Attachments?.ToArray(),
                     protection, storage, provenance, capture.Originals)
-                : await work.AmendOfflineAsync(ticket.Site, capture.Record, submission.Attachments, protection, storage,
+                : await work.AmendOfflineAsync(ticket.Site, capture.Record, submission.Attachments?.ToArray(), protection, storage,
                     provenance, capture.Originals, ticket.Changes!.Permissions);
             if (result is not IStatusCodeHttpResult { StatusCode: >= 400 })
             {

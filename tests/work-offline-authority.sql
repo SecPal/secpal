@@ -590,6 +590,7 @@ BEGIN
     PERFORM set_config('secpal.test_archive',request::text,true);
     IF (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',true))
         IS DISTINCT FROM 'unconfirmed' OR EXISTS (SELECT FROM secpal.private_cases(location))
+        OR secpal.guard_recovery_endpoint(origin,cert) IS NOT NULL
         OR secpal.authorize_private_archive(location,request,'unauthorized')
     THEN RAISE EXCEPTION 'Offline endpoint could authorize private disposition'; END IF;
 END;
@@ -641,6 +642,8 @@ BEGIN
         current_setting('secpal.test_site')::uuid, current_setting('secpal.test_endpoint')::uuid,
         current_setting('secpal.test_member')::uuid, current_setting('secpal.test_alternate')::uuid,
         request, request, 'other', 'proof', true)) IS DISTINCT FROM 'unconfirmed'
+        OR secpal.guard_recovery_endpoint(current_setting('secpal.offline_origin'),
+            decode(current_setting('secpal.offline_certificate'),'hex')) IS NOT NULL
     THEN RAISE EXCEPTION 'A withdrawn officer still authorized sealed transfer'; END IF;
 END;
 $$;
@@ -668,7 +671,12 @@ DECLARE
     checkpoint bytea := sha256('sealed'::bytea);
 BEGIN
     SELECT * INTO STRICT choice FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',false);
-    IF choice.state<>'authorized' OR EXISTS (SELECT FROM secpal.private_upload()) THEN RAISE EXCEPTION 'Missing approval binding'; END IF;
+    IF choice.state<>'authorized' OR EXISTS (SELECT FROM secpal.private_upload())
+        OR secpal.guard_recovery_endpoint(origin,cert) IS DISTINCT FROM device
+        OR secpal.guard_recovery_endpoint('https://unrelated.invalid',cert) IS NOT NULL
+        OR secpal.guard_recovery_endpoint(origin,sha256(cert)) IS NOT NULL
+        OR has_function_privilege('secpal_runtime','secpal.eligible_private_uploads(bytea)','EXECUTE')
+    THEN RAISE EXCEPTION 'Missing approval binding'; END IF;
     PERFORM set_config('secpal.private_approval',choice.approval::text,true);
     SELECT id INTO STRICT book FROM secpal.guard_book WHERE site_id=location;
     INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
@@ -694,6 +702,7 @@ BEGIN
     SET CONSTRAINTS ALL IMMEDIATE;
     IF NOT secpal.finish_private_archive() THEN RAISE EXCEPTION 'Missing final disposition'; END IF;
     IF EXISTS (SELECT FROM secpal.private_upload()) OR secpal.finish_private_archive()
+        OR secpal.guard_recovery_endpoint(origin,cert) IS NOT NULL
     THEN RAISE EXCEPTION 'Consumed approval remained usable'; END IF;
     IF (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',true))
         IS DISTINCT FROM 'archived' OR secpal.guard_offline_visible(org,location,entry)
@@ -825,6 +834,7 @@ DECLARE
     site uuid := current_setting('secpal.test_site')::uuid;
 BEGIN
     IF EXISTS (SELECT FROM secpal.guard_offline_recovery(origin, certificate, company, site))
+        OR secpal.guard_recovery_endpoint(origin,certificate) IS NOT NULL
         OR secpal.approve_guard_offline_custody(site, current_setting('secpal.test_endpoint')::uuid) IS NOT NULL
     THEN RAISE EXCEPTION 'A withdrawn endpoint could open or use unapproved custody'; END IF;
 END;
@@ -859,6 +869,9 @@ DECLARE
     site uuid := current_setting('secpal.test_site')::uuid;
 BEGIN
     IF (SELECT count(*) FROM secpal.guard_offline_recovery(origin, certificate, company, site)) <> 1
+        OR secpal.guard_recovery_endpoint(origin,certificate) IS DISTINCT FROM current_setting('secpal.test_endpoint')::uuid
+        OR secpal.guard_recovery_endpoint('https://unrelated.invalid',certificate) IS NOT NULL
+        OR secpal.guard_recovery_endpoint(origin,sha256(certificate)) IS NOT NULL
         OR EXISTS (SELECT FROM secpal.guard_offline_recovery('https://unrelated.invalid', certificate, company, site))
         OR EXISTS (SELECT FROM secpal.guard_offline_recovery(origin, certificate, company, gen_random_uuid()))
         OR EXISTS (SELECT FROM secpal.guard_offline_recovery(origin, certificate, gen_random_uuid(), site))
@@ -878,6 +891,8 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.guard_offline_recovery(current_setting('secpal.offline_origin'),
         decode(current_setting('secpal.offline_certificate'), 'hex'),
         current_setting('secpal.test_tenant')::uuid, current_setting('secpal.test_site')::uuid))
+        OR secpal.guard_recovery_endpoint(current_setting('secpal.offline_origin'),
+            decode(current_setting('secpal.offline_certificate'),'hex')) IS NOT NULL
     THEN RAISE EXCEPTION 'A replacement site policy inherited a transfer window'; END IF;
 END;
 $$;
@@ -891,6 +906,8 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.guard_offline_recovery(current_setting('secpal.offline_origin'),
         decode(current_setting('secpal.offline_certificate'), 'hex'),
         current_setting('secpal.test_tenant')::uuid, current_setting('secpal.test_site')::uuid))
+        OR secpal.guard_recovery_endpoint(current_setting('secpal.offline_origin'),
+            decode(current_setting('secpal.offline_certificate'),'hex')) IS NOT NULL
     THEN RAISE EXCEPTION 'A revoked reviewer assignment retained authority to receive evidence'; END IF;
 END;
 $$;
