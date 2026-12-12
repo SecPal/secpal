@@ -446,6 +446,30 @@ $$;
 SET LOCAL ROLE secpal_migration;
 UPDATE secpal.tenant_role SET permissions=permissions | 1099511627776
 WHERE tenant_id::text=current_setting('secpal.test_tenant') AND name='Synthetic named confidential recipient';
+SAVEPOINT returning_party;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    author uuid := current_setting('secpal.test_member')::uuid;
+    recipient uuid := current_setting('secpal.test_alternate')::uuid;
+    party uuid;
+    replacement uuid;
+BEGIN
+    FOREACH party IN ARRAY ARRAY[author,recipient] LOOP
+        UPDATE secpal.tenant_membership SET state='revoked' WHERE tenant_id=org AND id=party;
+        INSERT INTO secpal.tenant_membership (installation_id,tenant_id,account_id,tenant_epoch)
+        SELECT installation_id,tenant_id,account_id,tenant_epoch FROM secpal.tenant_membership
+        WHERE tenant_id=org AND id=party RETURNING id INTO STRICT replacement;
+        IF secpal.private_independent(org,replacement,author,recipient)
+            OR secpal.private_independent(org,party,author,recipient)
+            OR secpal.private_independent(org,gen_random_uuid(),author,recipient)
+            OR NOT secpal.private_independent(org,current_setting('secpal.test_primary')::uuid,author,recipient)
+        THEN RAISE EXCEPTION 'Archive officer independence lost across membership changes'; END IF;
+    END LOOP;
+END;
+$$;
+ROLLBACK TO SAVEPOINT returning_party;
+
 UPDATE secpal.guard_private_transfer SET reviewer=current_setting('secpal.test_primary')::uuid,
     approved=statement_timestamp(),reason='Synthetic route withdrawn',
     revision=secpal.private_revision(tenant_id,site_id,current_setting('secpal.test_primary')::uuid)
