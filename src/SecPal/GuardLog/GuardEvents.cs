@@ -53,13 +53,18 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        if (offline is not null && (WorkEndpoint is null || input.Confidential != false || input.OpenMatter
-            || input.MatterId.HasValue || input.CapturedAt is null))
+        var confidentialOffline = offline?.ConfidentialRoute;
+        if (offline is not null && (WorkEndpoint is null || input.OpenMatter
+            || input.MatterId.HasValue || input.CapturedAt is null
+            || (input.Confidential == true) != (confidentialOffline is not null)
+            || confidentialOffline is not null && (offline.WithholdingReason is not null || offline.Custody is not null
+                || (input.Route, input.ExpectedRecipient) != (confidentialOffline.Route, (Guid?)confidentialOffline.Recipient))))
         {
             return Results.BadRequest();
         }
 
-        if (input.Confidential == true && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateConfidentialGuardEntry))
+        if (input.Confidential == true && offline is null
+            && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateConfidentialGuardEntry))
         {
             return GuardUnavailable();
         }
@@ -93,7 +98,11 @@ internal sealed partial class TenantWork
         }
 
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == input.CategoryId && option.Enabled);
-        if (offline is not null && (bookState is not true || template?.Version != input.TemplateVersion
+        if (confidentialOffline is not null && (bookState is not true || template?.Version != input.TemplateVersion))
+        {
+            return Changed();
+        }
+        if (offline is not null && confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
             || template.ConfidentialDefault))
         {
             offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
@@ -106,7 +115,7 @@ internal sealed partial class TenantWork
             await using var row = await original.ExecuteReaderAsync(cancellationToken);
             template = await row.ReadAsync(cancellationToken) ? ReadGuardTemplate(row) : null;
         }
-        if (template is null || offline is not null && (!template.Enabled || template.ConfidentialDefault))
+        if (template is null || offline is not null && (!template.Enabled || confidentialOffline is null && template.ConfidentialDefault))
         {
             return GuardUnavailable();
         }
@@ -128,7 +137,7 @@ internal sealed partial class TenantWork
         await using var rule = connection.Command("SELECT secpal.guard_retention_days($1, $2, $3)", tenant, site, input.CategoryId);
         if (await rule.ExecuteScalarAsync(cancellationToken) is not int)
         {
-            if (offline is null)
+            if (offline is null || confidentialOffline is not null)
             {
                 return Results.Json(new TenantDenial("guard_retention"), statusCode: StatusCodes.Status409Conflict);
             }
@@ -161,7 +170,7 @@ internal sealed partial class TenantWork
                     return GuardUnavailable();
                 }
             }
-            else
+            else if (confidentialOffline is null)
             {
                 if (input.Route is not ("primary" or "alternate") || input.ExpectedRecipient is null)
                 {

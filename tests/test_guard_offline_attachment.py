@@ -75,6 +75,35 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Offline attachment manifest mismatch"):
             verifier.leaf_hash(self.document, self.nonce)
 
+    def test_confidential_original_binds_recipient_route_and_revision(self):
+        recipient, revision = str(uuid.uuid4()), str(uuid.uuid4())
+        self.document[17] = recipient
+        self.signed["record"].update(confidential=True, route="alternate", expectedRecipient=recipient)
+        self.signed["routeRevision"] = revision
+        self.document[24]["confidentialRoute"] = {"revision": revision, "recipient": recipient, "route": "alternate"}
+        self.encode_capture()
+        for version in (verifier.OFFLINE_ATTACHMENT_FORMAT, verifier.OFFLINE_FORMAT):
+            if version == verifier.OFFLINE_FORMAT:
+                self.document.pop()
+                self.document[0] = version
+                self.signed.pop("originals")
+                self.encode_capture()
+            self.assertEqual(len(verifier.leaf_hash(self.document, self.nonce)), 32)
+            for field, altered in (("revision", str(uuid.uuid4())), ("recipient", str(uuid.uuid4())), ("route", "primary")):
+                with self.subTest(version=version, field=field):
+                    document = copy.deepcopy(self.document)
+                    document[24]["confidentialRoute"][field] = altered
+                    with self.assertRaises(ValueError):
+                        verifier.leaf_hash(document, self.nonce)
+            ordinary = copy.deepcopy(self.document)
+            ordinary[17] = None
+            with self.assertRaises(ValueError):
+                verifier.leaf_hash(ordinary, self.nonce)
+            withheld = copy.deepcopy(self.document)
+            withheld[24]["withholdingReason"] = "authority"
+            with self.assertRaises(ValueError):
+                verifier.leaf_hash(withheld, self.nonce)
+
     def test_old_proofs_do_not_gain_attachments(self):
         old = copy.deepcopy(self.document[:-1])
         old[0] = verifier.OFFLINE_FORMAT
