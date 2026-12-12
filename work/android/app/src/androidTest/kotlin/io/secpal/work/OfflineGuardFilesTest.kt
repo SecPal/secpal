@@ -18,6 +18,45 @@ import java.util.HexFormat
 
 class OfflineGuardFilesTest {
     @Test
+    fun changesRespectCreatorAndNeverDependOnCreate() {
+        val read = (1L shl 18) or (1L shl 24)
+        val editOwn = read or (1L shl 26)
+        val editOther = read or (1L shl 27)
+        val edit = listOf("corrected", "supplemented")
+        assertEquals(edit, offlineActions(editOwn, true))
+        assertEquals(edit, offlineActions(editOther, false))
+        assertEquals(emptyList<String>(), offlineActions(editOwn, false))
+        assertEquals(emptyList<String>(), offlineActions(editOther, true))
+        assertEquals(emptyList<String>(), offlineActions(read or (1L shl 25), true))
+        assertEquals(emptyList<String>(), offlineActions(1L shl 26, true))
+        assertEquals(listOf("cancelled"), offlineActions(read or (1L shl 28), true))
+        assertEquals(emptyList<String>(), offlineActions(read or (1L shl 29), true))
+        assertEquals(listOf("flagged"), offlineActions(read or (1L shl 29), false))
+    }
+
+    @Test
+    fun amendmentProbeBindsTheOriginalAndCannotRegisterConfidentialCustody() {
+        val request = UUID.randomUUID()
+        val change = JSONObject().put("entryId", UUID.randomUUID().toString()).put("kind", "supplemented")
+            .put("expectedVersion", UUID.randomUUID().toString())
+        val record = JSONObject().put("requestId", request.toString()).put("confidential", false)
+        val payload = JSONObject().put("record", record).put("amendment", change).toString().toByteArray()
+        val submission = JSONObject().put("ticket", "ticket").put("signature", "proof")
+            .put("payload", Base64.getEncoder().encodeToString(payload))
+        val item = JSONObject().put("submission", submission).put("amendment", change)
+        val probe = privateProbe(request, item, false)
+        assertFalse(probe.toString().contains(change.getString("entryId")))
+        val response = JSONObject().put("request", request.toString()).put("digest", probe.getString("digest"))
+        for (state in listOf("unconfirmed", "withheld", "clarification", "accepted", "declined", "purged")) {
+            assertEquals(state, privateReceiptState(probe, response.put("state", state)))
+        }
+        assertThrows(IOException::class.java) { privateReceiptState(probe, response.put("state", "archived")) }
+        assertThrows(IllegalStateException::class.java) { privateProbe(request, item, true) }
+        change.put("expectedVersion", UUID.randomUUID().toString())
+        assertThrows(IllegalStateException::class.java) { privateProbe(request, item, false) }
+    }
+
+    @Test
     fun receiptUsesOriginalCommitmentWithoutSendingReportAndRefusesSubstitution() {
         val request = UUID.randomUUID()
         val target = UUID.randomUUID().toString()

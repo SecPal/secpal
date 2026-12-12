@@ -343,3 +343,120 @@ test("confidential capture binds the selected person and keeps private state out
   );
   expect(submissions).toHaveLength(2);
 });
+
+test("amend an older confirmed version offline without rewriting the shared text", async ({
+  context,
+  page,
+}) => {
+  const changes: {
+    amendment: {
+      entryId: string;
+      expectedVersion: string;
+      kind: string;
+      reason?: string;
+    };
+    title: string;
+    attachments?: { bytes: string }[];
+  }[] = [];
+  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
+    "base64",
+  );
+  let session = "";
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { sessionId?: string; record: (typeof changes)[number] },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "signInOffline")
+        return { sessionId: (session = "worker") };
+      if (method === "addListener" || method === "prepareOffline") return {};
+      if (!session || input.sessionId !== session)
+        throw new Error("Old session");
+      if (method === "importOfflineGuardOriginal")
+        return { type: "application/pdf", bytes };
+      if (method === "recordOfflineGuardEntry") changes.push(input.record);
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          attachments: true,
+          entries: [
+            {
+              id: "old",
+              version: "base-version",
+              bookId: "gate",
+              templateVersion: "template",
+              form: { fields: [] },
+              occurredAt: "2024-01-02T03:04:05Z",
+              content: {
+                title: "Confirmed observation",
+                notes: "Initial note",
+                answers: {},
+              },
+              actions: ["corrected", "supplemented"],
+            },
+          ],
+          pending: changes.map(({ amendment }, i) => ({
+            requestId: String(i),
+            entryId: "old",
+            kind: amendment.kind,
+            state: "pending",
+          })),
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Sign in offline").click();
+  await expect(
+    page.getByText("Last confirmed version", { exact: false }),
+  ).toBeVisible();
+  await expect(button("Cancellation")).toHaveCount(0);
+  await button("Correction").click();
+  const submit = button("Save change on this device");
+  await expect(submit).toBeDisabled();
+  await page.getByLabel("Short description").fill("Proposed correction");
+  await page.getByLabel("Reason").fill("Location verified");
+  await submit.click();
+  await expect(button("Supplement")).toBeVisible();
+  expect(changes[0]).toMatchObject({
+    title: "Proposed correction",
+    amendment: {
+      entryId: "old",
+      expectedVersion: "base-version",
+      kind: "corrected",
+      reason: "Location verified",
+    },
+  });
+  await expect(
+    page.getByText("Confirmed observation", { exact: true }),
+  ).toBeVisible();
+  await button("Supplement").click();
+  await expect(submit).toBeDisabled();
+  await button("Choose files").click();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(
+    page.getByText(/Supplement · Confirmed observation/),
+  ).toBeVisible();
+  expect(changes[1]).toMatchObject({
+    title: "Confirmed observation",
+    amendment: {
+      entryId: "old",
+      expectedVersion: "base-version",
+      kind: "supplemented",
+    },
+    attachments: [{ bytes }],
+  });
+});

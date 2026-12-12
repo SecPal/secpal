@@ -254,6 +254,83 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT offline_changes;
+SET CONSTRAINTS ALL DEFERRED;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.guard_retention_policy (tenant_id,days) VALUES (current_setting('secpal.test_tenant')::uuid,30);
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    base record;
+BEGIN
+    PERFORM set_config('secpal.offline_member','',true);
+    SELECT * INTO STRICT base FROM secpal.guard_offline_targets(current_setting('secpal.test_tenant')::uuid,
+        current_setting('secpal.test_site')::uuid);
+    IF base.creator::text<>current_setting('secpal.test_member') OR base.content->>'title'<>'Synthetic evidence'
+        OR EXISTS (SELECT FROM secpal.guard_offline_targets(gen_random_uuid(),current_setting('secpal.test_site')::uuid))
+    THEN RAISE EXCEPTION 'Amendment snapshot exceeded ordinary visibility'; END IF;
+    PERFORM set_config('secpal.offline_custody_recovery','',true);
+    PERFORM set_config('secpal.offline_custodian_author',base.creator::text,true);
+    PERFORM set_config('secpal.amend_entry',base.entry::text,true);
+    PERFORM set_config('secpal.amend_base',base.version::text,true);
+    PERFORM set_config('secpal.amend_kind','supplemented',true);
+    IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Create implied amendment'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_role SET permissions=permissions | 67108864 | 536870912
+    WHERE tenant_id::text=current_setting('secpal.test_tenant') AND name='Synthetic ordinary guard';
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    a record;
+    received timestamptz := statement_timestamp();
+    request uuid := gen_random_uuid();
+    event uuid := gen_random_uuid();
+    original uuid := gen_random_uuid();
+    grant_id uuid := gen_random_uuid();
+    test_hash bytea := sha256('supplement'::bytea);
+    cert bytea := sha256('synthetic endpoint'::bytea);
+    origin text := current_setting('secpal.offline_origin');
+BEGIN
+    SELECT * INTO STRICT a FROM secpal.guard_amendable();
+    PERFORM set_config('secpal.amend_kind','flagged',true);
+    IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Employee flagged own entry'; END IF;
+    PERFORM set_config('secpal.amend_kind','cancelled',true);
+    IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Correction implied cancellation'; END IF;
+    PERFORM set_config('secpal.amend_kind','supplemented',true);
+    INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,position,received_at,kind,document,
+        nonce,leaf,root,predecessor,checkpoint)
+    SELECT a.org,a.location,a.entry,event,2,received,'supplemented',
+        jsonb_build_array('secpal-guard-evidence-v4',a.org,a.location,v.document->3,a.entry,event,'2','supplemented',
+            current_setting('secpal.test_guard'),a.author,a.endpoint,'android-work-offline',v.document->12,received,received,
+            v.document->15,v.document->16,null,null,null,null,v.document->21,v.document->22,request,
+            jsonb_build_object('amendment',jsonb_build_object('kind','supplemented','entryId',a.entry,'expectedVersion',a.base),
+                'grant',grant_id,'endpointPayloadDigest','digest','endpointSignature','signature'),
+            jsonb_build_array(jsonb_build_object('id',original,'length','32'))),
+        test_hash,test_hash,test_hash,v.checkpoint,test_hash FROM secpal.guard_evidence v WHERE v.id=a.base;
+    INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+    VALUES (a.org,a.author,request,a.location,a.entry,event,test_hash,test_hash);
+    BEGIN
+        SET CONSTRAINTS ALL IMMEDIATE;
+        RAISE EXCEPTION 'Supplement could commit without its original';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO secpal.guard_attachment (tenant_id,site_id,entry_id,event_id,id,wrapped_key,ciphertext_length,ciphertext_digest)
+    VALUES (a.org,a.location,a.entry,event,original,test_hash,60,test_hash);
+    IF NOT secpal.guard_finish_amendment(event) THEN RAISE EXCEPTION 'Current supplement refused'; END IF;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    IF EXISTS (SELECT FROM secpal.guard_amendable()) OR secpal.guard_finish_amendment(event)
+        OR NOT EXISTS (SELECT FROM secpal.guard_offline_targets(a.org,a.location) t WHERE t.version=event)
+        OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,request,
+            grant_id,'digest','signature') IS DISTINCT FROM 'accepted'
+        OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,request,
+            grant_id,'changed','signature') IS NOT NULL
+    THEN RAISE EXCEPTION 'Stale base, changed bytes or receipt mismatch'; END IF;
+END;
+$$;
+ROLLBACK TO offline_changes;
+
 SAVEPOINT confidential_reports;
 SET CONSTRAINTS ALL DEFERRED;
 SET LOCAL ROLE secpal_migration;

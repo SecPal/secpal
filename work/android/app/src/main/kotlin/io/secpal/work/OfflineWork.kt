@@ -20,6 +20,17 @@ import java.util.UUID
 internal fun Context.hasNoDefaultNetwork(): Boolean =
     getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
 
+internal fun offlineActions(permissions: Long, own: Boolean): List<String> = buildList {
+    fun has(bit: Int) = permissions and (1L shl bit) != 0L
+    if (!has(18) || !has(24)) return@buildList
+    if (has(if (own) 26 else 27)) {
+        add("corrected")
+        add("supplemented")
+    }
+    if (has(28)) add("cancelled")
+    if (!own && has(29)) add("flagged")
+}
+
 internal class OfflineWork(
     private val context: Context,
     private val endpoint: UUID,
@@ -159,6 +170,14 @@ internal class OfflineWork(
         session = null
     }
 
+    private fun actions(current: PersonalSession, entry: JSONObject): List<String> {
+        val changes = current.credential.optJSONObject("changes") ?: return emptyList()
+        if (!current.credential.getBoolean("canRead") || !entry.has("target") ||
+            current.attempt.grant.deadline(changes.getLong("expiresAt")).at(now()) == null) return emptyList()
+        return offlineActions(changes.getLong("permissions"),
+            entry.getString("creator") == current.credential.getString("membership"))
+    }
+
     fun snapshot(id: String): JSONObject {
         val current = active(id)
         val snapshot = current.attempt.grant.response.getJSONObject("logbook")
@@ -166,6 +185,15 @@ internal class OfflineWork(
         val write = current.credential.getBoolean("canWrite")
         val confidential = confidentialOptions(current)
         val entries = if (read) JSONArray(snapshot.getJSONArray("entries").toString()) else JSONArray()
+        var supplement = false
+        for (index in 0 until entries.length()) {
+            val entry = entries.getJSONObject(index)
+            val allowed = actions(current, entry)
+            supplement = supplement || "supplemented" in allowed
+            entry.remove("target")
+            entry.remove("creator")
+            entry.put("actions", JSONArray(allowed))
+        }
         val pending = JSONArray()
         var confidentialPending = false
         var confidentialHeld = false
@@ -189,6 +217,14 @@ internal class OfflineWork(
                 }
                 continue
             }
+            if (item.has("amendment")) {
+                if (read && member == current.credential.getString("membership")) {
+                    val change = item.getJSONObject("amendment")
+                    pending.put(JSONObject().put("requestId", request.toString()).put("state", storedState)
+                        .put("entryId", change.getString("entryId")).put("kind", change.getString("kind")))
+                }
+                continue
+            }
             val state = if (storedState == "pending" && !store.canShowPending(request)) "held" else storedState
             if (member == current.credential.getString("membership")) {
                 pending.put(JSONObject().put("requestId", request.toString()).put("state", state))
@@ -202,7 +238,7 @@ internal class OfflineWork(
         }
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
-            .put("attachments", write && current.attempt.grant.response.optBoolean("attachments"))
+            .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries)
@@ -223,17 +259,31 @@ internal class OfflineWork(
 
     fun checkAttachmentSession(id: String) {
         val current = active(id)
-        check(current.credential.getBoolean("canWrite") && current.attempt.grant.response.optBoolean("attachments"))
+        val response = current.attempt.grant.response
+        check(response.optBoolean("attachments"))
+        check(current.credential.getBoolean("canWrite") ||
+            objects(response.getJSONObject("logbook"), "entries").any { "supplemented" in actions(current, it) })
     }
 
     fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val current = active(id)
         val credential = current.credential
         val grant = current.attempt.grant
-        check(credential.getBoolean("canWrite"))
         val snapshot = grant.response.getJSONObject("logbook")
-        val book = request.getString("bookId")
-        check(objects(snapshot, "books").any { it.getString("id") == book })
+        val change = request.optJSONObject("amendment")
+        val kind = change?.getString("kind")
+        val target = change?.let {
+            check(!request.has("route") && !request.has("recipient"))
+            objects(snapshot, "entries").single { entry ->
+                entry.getString("id") == it.getString("entryId") &&
+                    entry.getString("version") == it.getString("expectedVersion")
+            }.also { entry -> check(kind in actions(current, entry)) }
+        }
+        val book = target?.getString("bookId") ?: request.getString("bookId")
+        if (target == null) {
+            check(credential.getBoolean("canWrite"))
+            check(objects(snapshot, "books").any { it.getString("id") == book })
+        }
         val options = if (request.has("route")) checkNotNull(confidentialOptions(current)) else null
         val route = options?.let {
             objects(it, "routes").single { choice ->
@@ -241,19 +291,40 @@ internal class OfflineWork(
                     && choice.getString("membershipId") == request.getString("recipient")
             }
         }
-        val template = objects(snapshot, if (route == null) "templates" else "confidentialTemplates")
+        val template = target ?: objects(snapshot, if (route == null) "templates" else "confidentialTemplates")
             .single { it.getString("version") == request.getString("templateVersion") }
         val form = template.getJSONObject("form")
-        val answers = if (route == null) JSONObject() else guardAnswers(form, request.getJSONObject("answers"))
+        val prior = target?.getJSONObject("content")
+        val answers = when {
+            route != null || kind == "corrected" -> guardAnswers(form, request.getJSONObject("answers"))
+            kind == "supplemented" -> {
+                val combined = JSONObject(checkNotNull(prior).getJSONObject("answers").toString())
+                val delta = request.getJSONObject("answers")
+                for (field in delta.keys()) {
+                    check(!combined.has(field))
+                    combined.put(field, delta.get(field))
+                }
+                guardAnswers(form, combined)
+                delta
+            }
+            else -> JSONObject()
+        }
         val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray())
         val hasFiles = files.uploads.length() != 0
         check(!hasFiles || grant.response.optBoolean("attachments"))
-        check(hasFiles || !form.optBoolean("attachmentsRequired"))
-        val title = request.getString("title").trim()
-        val notes = request.optString("notes").trim()
+        check(target != null || hasFiles || !form.optBoolean("attachmentsRequired"))
+        check(!hasFiles || target == null || kind == "supplemented")
+        val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()
+        val notes = if (kind == "flagged" || kind == "cancelled") "" else request.optString("notes").trim()
+        if (kind == "supplemented") {
+            require(hasFiles || answers.length() > 0 || notes.isNotBlank())
+            val before = checkNotNull(prior).optString("notes")
+            if (before.isNotEmpty() && notes.isNotEmpty()) require(before.length + 1 + notes.length <= 8000)
+        }
         require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
         val captured = OffsetDateTime.now()
-        val occurs = request.optString("occurredAt").takeIf { it.isNotBlank() }?.let(OffsetDateTime::parse) ?: captured
+        val occurs = request.optString("occurredAt").takeIf { it.isNotBlank() && (kind == null || kind == "corrected") }
+            ?.let(OffsetDateTime::parse) ?: target?.getString("occurredAt")?.let(OffsetDateTime::parse) ?: captured
         require(occurs.year in 1900..9998 && captured.year in 1900..9998)
 
         // Check the deadline again after validating the form and before sealing
@@ -263,7 +334,7 @@ internal class OfflineWork(
         val content = JSONObject().put("title", title).put("notes", notes).put("answers", answers)
         require(content.toString().toByteArray(Charsets.UTF_8).size <= 40960)
         val record = JSONObject().put("requestId", requestId.toString()).put("bookId", book)
-            .put("categoryId", template.getString("categoryId")).put("templateVersion", template.getString("version"))
+            .put("categoryId", template.getString("categoryId")).put("templateVersion", target?.getString("templateVersion") ?: template.getString("version"))
             .put("occurredAt", OCCURRED_FORMAT.format(occurs)).put("capturedAt", OCCURRED_FORMAT.format(captured))
             .put("content", content).put("confidential", route != null).put("openMatter", false)
         if (route != null) record.put("route", route.getString("route")).put("expectedRecipient", route.getString("membershipId"))
@@ -279,6 +350,14 @@ internal class OfflineWork(
             .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
             .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
             .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
+        if (target != null) {
+            val reason = checkNotNull(change).optString("reason").trim()
+            require(reason.length <= 2000 && '\u0000' !in reason && (kind == "supplemented" || reason.isNotBlank()))
+            val amendment = JSONObject().put("entryId", target.getString("id"))
+                .put("expectedVersion", target.getString("version")).put("kind", kind)
+            if (reason.isNotEmpty()) amendment.put("reason", reason)
+            payloadData.put("amendment", amendment).put("target", target.getString("target"))
+        }
         if (hasFiles) payloadData.put("originals", files.originals)
         if (options != null) payloadData.put("routeRevision", options.getString("revision"))
         val payload = payloadData.toString().toByteArray(Charsets.UTF_8)
@@ -296,7 +375,9 @@ internal class OfflineWork(
                 .put("policy", grant.response.getString("policy"))
                 .put("membership", credential.getString("membership")).put("submission", submission)
                 .apply {
-                    if (route == null) {
+                    if (target != null) {
+                        put("amendment", payloadData.getJSONObject("amendment"))
+                    } else if (route == null) {
                         put("visibleRecord", record)
                     } else {
                         put("confidential", true)
@@ -311,7 +392,8 @@ internal class OfflineWork(
                 persist {
                     active(id)
                     if (route != null) check(confidentialOptions(current) != null)
-                    store.append(requestId, stored, shared = route == null)
+                    if (target != null) check(kind in actions(current, target))
+                    store.append(requestId, stored, shared = route == null && target == null)
                 }
             } finally {
                 stored.fill(0)
@@ -334,7 +416,7 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.optString("state") == "rejected") continue
             try {
-                if (item.optBoolean("confidential")) {
+                if (item.has("amendment") || item.optBoolean("confidential")) {
                     reconcilePrivate(request, item, refreshed, withdrawn)
                     continue
                 }
@@ -354,7 +436,7 @@ internal class OfflineWork(
             } catch (failure: WorkRequestException) {
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
                 if (failure.status == 422) saveDisposition(request, item, "rejected")
-                else if (!item.has("state")) saveDisposition(request, item, "held")
+                else if (!item.has("state") || item.has("amendment") && failure.status == 403) saveDisposition(request, item, "held")
             } catch (_: IOException) {
                 break
             }
@@ -365,7 +447,7 @@ internal class OfflineWork(
         val submission = item.getJSONObject("submission")
         val permitted = refreshed?.permitsPrivateTransfer(item, now()) == true
         // A transport failure alone is not a custody decision.
-        val registration = withdrawn || refreshed != null && !permitted
+        val registration = !item.has("amendment") && (withdrawn || refreshed != null && !permitted)
         val probe = try {
             privateProbe(request, item, registration)
         } catch (_: IllegalArgumentException) {
@@ -376,6 +458,19 @@ internal class OfflineWork(
             return
         }
         val receipt = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        if (item.has("amendment")) {
+            var status = privateReceiptState(probe, receipt)
+            if (status == "unconfirmed") {
+                saveDisposition(request, item, "uncertain")
+                sendRequest("${WorkTransport.API}/offline/submit", "POST", submission.put("reviewReceipt", true))
+                status = privateReceiptState(probe, sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe))
+            }
+            when (status) {
+                "accepted", "declined", "purged" -> store.removeAccepted(request)
+                "withheld", "clarification" -> saveDisposition(request, item, status)
+            }
+            return
+        }
         val state = privateReceiptState(probe, receipt)
         if (state in setOf("accepted", "archived", "purged")) {
             store.removeAccepted(request)
@@ -462,14 +557,26 @@ internal class OfflineWork(
     }
 }
 
+private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"
+
 internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): JSONObject {
     val submission = item.getJSONObject("submission")
     val payload = Base64.getDecoder().decode(submission.getString("payload"))
     try {
         val capture = JSONObject(payload.toString(Charsets.UTF_8))
         val record = capture.getJSONObject("record")
-        check(record.getBoolean("confidential") && record.getString("requestId") == request.toString())
-        check(record.getString("expectedRecipient") == item.getString("recipient"))
+        check(record.getString("requestId") == request.toString())
+        val recipient = if (item.has("amendment")) {
+            check(!register && !record.getBoolean("confidential") && !record.has("expectedRecipient"))
+            val change = capture.getJSONObject("amendment")
+            check(listOf("entryId", "expectedVersion", "kind").all {
+                change.getString(it) == item.getJSONObject("amendment").getString(it)
+            })
+            NO_RECIPIENT
+        } else {
+            check(record.getBoolean("confidential") && record.getString("expectedRecipient") == item.getString("recipient"))
+            item.getString("recipient")
+        }
         val claims = capture.optJSONArray("originals") ?: JSONArray()
         val actual = OfflineGuardFiles.prepare(submission.optJSONArray("attachments") ?: JSONArray()).originals
         check(actual.length() == claims.length())
@@ -478,7 +585,7 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             val claim = claims.getJSONObject(index)
             check(listOf("sha256", "type", "length", "source", "capturedAt").all { file.opt(it) == claim.opt(it) })
         }
-        return JSONObject().put("request", request.toString()).put("recipient", item.getString("recipient"))
+        return JSONObject().put("request", request.toString()).put("recipient", recipient)
             .put("ticket", submission.getString("ticket")).put("signature", submission.getString("signature"))
             .put("digest", Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload)))
             .put("register", register)
@@ -491,6 +598,9 @@ internal fun privateReceiptState(probe: JSONObject, response: JSONObject): Strin
     if (response.optString("request") != probe.getString("request") ||
         response.optString("digest") != probe.getString("digest")) throw IOException("Unconfirmed receipt")
     val state = response.optString("state")
-    if (state !in setOf("accepted", "archived", "authorized", "unconfirmed", "purged")) throw IOException("Unknown receipt")
+    val valid = if (probe.optString("recipient") == NO_RECIPIENT)
+        setOf("accepted", "withheld", "clarification", "declined", "unconfirmed", "purged")
+    else setOf("accepted", "archived", "authorized", "unconfirmed", "purged")
+    if (state !in valid) throw IOException("Unknown receipt")
     return state
 }

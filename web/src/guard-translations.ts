@@ -143,6 +143,10 @@ export const guardTranslations = {
       "Publishing requires an active book, a suitable ordinary template and an effective retention rule. You can still request clarification or decline publication.",
     guardCorrected: "Correction",
     guardSupplemented: "Supplement",
+    guardReviewProposal:
+      "This proposal cannot be published. Clarify or decline it. Any change to the current entry requires a separate authorized action.",
+    "guardOffline_reason_target-changed":
+      "The original version is no longer current or available.",
     guardCancelled: "Cancellation",
     guardFlagged: "Error report",
     guardClosedAction: "Close matter",
@@ -368,6 +372,10 @@ export const guardTranslations = {
       "Für die Aufnahme sind ein aktives Wachbuch, eine geeignete reguläre Vorlage und eine wirksame Aufbewahrungsregel erforderlich. Du kannst weiterhin eine Klärung anfordern oder die Aufnahme ablehnen.",
     guardCorrected: "Berichtigung",
     guardSupplemented: "Ergänzung",
+    guardReviewProposal:
+      "Dieser Vorschlag kann nur geklärt oder abgelehnt werden. Wer den aktuellen Eintrag ändern will, benötigt dafür eine eigene Berechtigung und muss die Änderung separat erfassen.",
+    "guardOffline_reason_target-changed":
+      "Die ursprüngliche Fassung ist nicht mehr aktuell oder verfügbar.",
     guardCancelled: "Stornierung",
     guardFlagged: "Fehlerhinweis",
     guardClosedAction: "Sachverhalt abschließen",

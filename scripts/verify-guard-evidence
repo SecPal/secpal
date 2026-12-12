@@ -89,11 +89,11 @@ def leaf_hash(document, nonce):
 
 def offline_payload(document):
     evidence = document[24]
-    if (document[7] != "recorded" or document[11] != "android-work-offline"
+    if (document[11] != "android-work-offline"
             or not isinstance(evidence, dict) or evidence.get("method") != "fido2-uv"):
         raise ValueError("Invalid offline guard evidence")
     if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
-        "authority-changed", "expired", "capture-time", "logbook-changed",
+        "authority-changed", "expired", "capture-time", "logbook-changed", "target-changed",
     }:
         raise ValueError("Invalid offline withholding reason")
     encoded = evidence.get("endpointPayload")
@@ -146,7 +146,43 @@ def offline_payload(document):
             if approved.tzinfo is None or approved > datetime.datetime.fromisoformat(document[14]):
                 raise ValueError("Invalid confidential archive approval time")
     content = record.get("content")
-    if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
+    change = evidence.get("amendment")
+    if not isinstance(content, dict):
+        raise ValueError("Offline guard content mismatch")
+    if change is not None:
+        proposal = "withholdingReason" in evidence
+        if (not isinstance(change, dict) or not isinstance(original.get("amendment"), dict)
+                or dict(original["amendment"], reason=original["amendment"].get("reason")) !=
+                   dict(change, reason=change.get("reason"))
+                or not isinstance(original.get("target"), str) or not original["target"]
+                or document[17] is not None or document[18] is not None
+                or record.get("confidential") is not False or record.get("openMatter") is not False
+                or record.get("matterId") is not None
+                or any(not isinstance(change.get(key), str) or uuid.UUID(change[key]).int == 0
+                       or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
+                or change.get("kind") not in {"corrected", "supplemented", "cancelled", "flagged"}
+                or change["kind"] != "supplemented" and (not isinstance(change.get("reason"), str)
+                    or not change["reason"].strip() or document[0] == OFFLINE_ATTACHMENT_FORMAT)):
+            raise ValueError("Invalid signed amendment")
+        if proposal:
+            if document[7] != "recorded" or document[4] == change["entryId"] or position(document[6]) != 1:
+                raise ValueError("Invalid amendment custody")
+        elif (document[7] != change["kind"] or document[4] != change["entryId"] or position(document[6]) < 2
+              or document[20] != change.get("reason") or "custody" in evidence):
+            raise ValueError("Offline amendment target mismatch")
+    elif (document[7] != "recorded" or original.get("amendment") is not None or original.get("target") is not None
+          or evidence.get("withholdingReason") == "target-changed"):
+        raise ValueError("Missing offline amendment")
+    if document[7] in ("cancelled", "flagged"):
+        if document[21] is not None or content.get("notes") or content.get("answers"):
+            raise ValueError("Unexpected content change")
+    elif document[7] == "supplemented":
+        if (not isinstance(document[21], dict) or content["title"] != document[21]["title"]
+                or any(document[21]["answers"].get(k) != v for k, v in content["answers"].items())
+                or not (document[21].get("notes") or "").endswith(content.get("notes") or "")):
+            raise ValueError("Offline supplement mismatch")
+    elif not isinstance(document[21], dict) or any(content.get(key) != document[21].get(key)
+                                                    for key in ("title", "notes", "answers")):
         raise ValueError("Offline guard content mismatch")
     for key, value in (("occurredAt", document[12]), ("capturedAt", document[13])):
         # Preserve equivalent offsets and fractional precision from the original capture.
@@ -175,6 +211,24 @@ def offline_payload(document):
                 raise ValueError("Unexpected offline attachment capture time")
         elif not isinstance(timestamp, str) or datetime.datetime.fromisoformat(timestamp) != datetime.datetime.fromisoformat(file["capturedAt"]):
             raise ValueError("Offline attachment capture time mismatch")
+
+
+def verify_change(doc, base, current, author):
+    change = doc[24]["amendment"]
+    if change["expectedVersion"] != base or doc[7] == "flagged" and doc[9] == author:
+        raise ValueError("Offline amendment base or author mismatch")
+    if doc[7] != "supplemented":
+        return
+    delta = json.loads(base64.b64decode(doc[24]["endpointPayload"]))["record"]["content"]
+    notes = current.get("notes")
+    addition = delta.get("notes")
+    if addition:
+        notes = notes + "\n" + addition if notes else addition
+    if (current["answers"].keys() & delta["answers"].keys()
+            or not (addition or delta["answers"] or doc[0] == OFFLINE_ATTACHMENT_FORMAT)
+            or doc[21]["title"] != current["title"] or doc[21].get("notes") != notes
+            or doc[21]["answers"] != current["answers"] | delta["answers"]):
+        raise ValueError("Supplement replaced existing evidence")
 
 
 def attachment_manifest(document):
@@ -299,11 +353,22 @@ def verified_streams(rows, tenant):
             offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
             sealed = doc[0] in OFFLINE_FORMATS and "sealedArchive" in doc[24]
             held = False
+            proposal = doc[0] in OFFLINE_FORMATS and "amendment" in doc[24]
+            cancelled = False
             author_member = doc[9]
             author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
         count += 1
+        if count > 1 and doc[0] in OFFLINE_FORMATS:
+            if cancelled or "amendment" not in doc[24] or doc[7] == "recorded":
+                raise ValueError("Invalid offline amendment sequence")
+            verify_change(doc, previous_event, current_content, author_member)
+        if count == 1 or doc[7] in ("corrected", "supplemented"):
+            current_content = doc[21]
+        if doc[7] == "cancelled":
+            cancelled = True
+        previous_event = doc[5]
         if sealed and count > 1:
             if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17])
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
@@ -311,6 +376,8 @@ def verified_streams(rows, tenant):
             held = not held
         if doc[7] in ("offline-clarification", "offline-accepted", "offline-declined"):
             outcome = doc[7].removeprefix("offline-")
+            if proposal and outcome == "accepted":
+                raise ValueError("Held change cannot be published as an entry")
             if (offline_review not in ("withheld", "clarification") or outcome == offline_review or doc[8] == author
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
                 raise ValueError("Invalid offline review transition")

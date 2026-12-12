@@ -65,7 +65,7 @@ type Setup = ApiModels.GuardSetup;
 type Query = ApiModels.GuardQuery;
 type RelatedMatter = { id: string; confidential: boolean };
 
-const actions = {
+export const actions = {
   recorded: "guardRecorded",
   corrected: "guardCorrected",
   supplemented: "guardSupplemented",
@@ -254,7 +254,7 @@ export function GuardFields({
   );
 }
 
-function ContentView({
+export function ContentView({
   form,
   content,
   previous,
@@ -621,16 +621,25 @@ function RecordEntry({
   );
 }
 
-function EditEntry({
+export function EditEntry({
   entry,
   kind,
   request,
+  offline,
   onSaved,
   onSending,
 }: {
-  entry: Entry;
+  entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
-  request: GuardRequest;
+  request?: GuardRequest;
+  offline?: {
+    save: (
+      change: ApiModels.GuardChange,
+      files: GuardDraftFile[],
+      authority: AbortSignal,
+    ) => Promise<void>;
+    importOriginal?: () => Promise<Blob | undefined>;
+  };
   onSaved: () => void;
   onSending: () => void;
 }) {
@@ -647,12 +656,12 @@ function EditEntry({
   );
   const [reason, setReason] = useState("");
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
-  const authority = useGuardAttachmentAuthority();
+  const authority = useGuardAttachmentAuthority(true, true, !!offline);
   const [attachmentDenial, setAttachmentDenial] = useState<Error | null>(null);
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: ({
+    mutationFn: async ({
       value,
       files,
       authority,
@@ -660,8 +669,11 @@ function EditEntry({
       value: ApiModels.GuardChangeTarget;
       files: GuardDraftFile[];
       authority?: AbortSignal;
-    }) =>
-      files.length
+    }) => {
+      if (offline && authority)
+        return offline.save(value.change, files, authority);
+      if (!request) throw new Error("Missing session");
+      await (files.length
         ? sendGuardAttachments(
             request,
             "supplement-with-attachments",
@@ -669,7 +681,8 @@ function EditEntry({
             files,
             authority,
           )
-        : request<ApiModels.GuardReceipt>("change", value),
+        : request<ApiModels.GuardReceipt>("change", value));
+    },
     onSuccess: onSaved,
     onError: (error, input) => {
       if (input.files.length && guardDenied(error)) {
@@ -680,13 +693,20 @@ function EditEntry({
     },
     onMutate: onSending,
   });
-  const retry = retryable(write.error);
+  const retry = !offline && retryable(write.error);
+  const blocked =
+    !!attachmentDenial ||
+    ((!!offline || files.length > 0) && !authority) ||
+    (!!offline &&
+      (supplement
+        ? !files.length && !notes.trim() && !Object.keys(answers).length
+        : !reason.trim()));
   return (
     <Stack
       renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
-        if (attachmentDenial || (files.length && !authority)) return;
+        if (blocked || write.isPending) return;
         write.mutate({
           files,
           authority,
@@ -708,8 +728,12 @@ function EditEntry({
       }}
     >
       <Title order={4}>{t(actions[kind])}</Title>
-      <GuardFeedback error={attachmentDenial ?? write.error} writing />
-      {write.isPending && files.length > 0 && (
+      {offline && write.isError ? (
+        <Alert role="alert">{t("offlineRecordFailed")}</Alert>
+      ) : (
+        <GuardFeedback error={attachmentDenial ?? write.error} writing />
+      )}
+      {!offline && write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
       )}
       <fieldset
@@ -766,11 +790,18 @@ function EditEntry({
             onChange={(event) => setReason(event.currentTarget.value)}
             autosize
           />
-          {supplement && !attachmentDenial && (
-            <GuardFilePicker files={files} onChange={setFiles} />
-          )}
-          <Button type="submit" loading={write.isPending}>
-            {t("guardSave")}
+          {supplement &&
+            !attachmentDenial &&
+            (!offline || offline.importOriginal) && (
+              <GuardFilePicker
+                files={files}
+                onChange={setFiles}
+                offlineImport={offline?.importOriginal}
+                disabled={write.isPending}
+              />
+            )}
+          <Button type="submit" disabled={blocked} loading={write.isPending}>
+            {t(offline ? "offlineSaveChange" : "guardSave")}
           </Button>
         </Stack>
       </fieldset>
@@ -1452,6 +1483,22 @@ function OfflineReview({
           <Stack>
             <Title order={3}>{entry.content.title}</Title>
             <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            {entry.amendment && (
+              <Alert color="orange">
+                <strong>
+                  {t(actions[entry.amendment.kind as keyof typeof actions])}
+                </strong>
+                <Text>{t("guardReviewProposal")}</Text>
+                <Text size="sm">
+                  {entry.amendment.entryId} · {entry.amendment.expectedVersion}
+                </Text>
+                {entry.amendment.reason && (
+                  <Text>
+                    {t("guardReason")} · {entry.amendment.reason}
+                  </Text>
+                )}
+              </Alert>
+            )}
             <Text size="sm">
               {t(`guardOffline_reason_${entry.withholdingReason}`)}
             </Text>
@@ -1588,7 +1635,9 @@ function OfflineDecision({
           ...(entry.state === "withheld"
             ? [{ value: "clarification", label: t("guardOfflineAsk") }]
             : []),
-          { value: "accepted", label: t("guardOfflineAccept") },
+          ...(entry.amendment
+            ? []
+            : [{ value: "accepted", label: t("guardOfflineAccept") }]),
           { value: "declined", label: t("guardOfflineDecline") },
         ]}
         onChange={(event) => setOutcome(event.currentTarget.value)}

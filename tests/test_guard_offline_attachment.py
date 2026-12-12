@@ -53,6 +53,75 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         payload = json.dumps(self.signed).encode()
         self.document[24].update(endpointPayload=base64.b64encode(payload).decode(), endpointPayloadDigest=verifier.sha(payload).hex())
 
+    def stream(self):
+        rows, frontier = [], []
+
+        def append(event):
+            leaf = verifier.leaf_hash(event, self.nonce)
+            root = verifier.add_leaf(frontier, (0, leaf))
+            prior = bytes.fromhex(rows[-1]["digest"]) if rows else verifier.GENESIS
+            head = verifier.checkpoint(event[4], len(rows) + 1, root, prior)
+            rows.append(dict(document=event, leaf=leaf.hex(), nonce=self.nonce, predecessor=prior.hex(),
+                             position=event[6], entry=event[4], tenant=event[1], site=event[2], recipient=event[17],
+                             event=event[5], kind=event[7], received=event[14], root=root.hex(), digest=head.hex()))
+
+        return rows, append
+
+    def test_attachment_only_supplement_needs_the_exact_preceding_event(self):
+        doc = self.document
+        previous = copy.deepcopy(doc[:24])
+        previous[0] = verifier.FORMAT
+        previous[5], previous[11], previous[23] = str(uuid.uuid4()), "android-work", str(uuid.uuid4())
+        previous[21]["notes"] = "Already confirmed"
+        doc[6:8] = ["2", "supplemented"]
+        doc[21] = copy.deepcopy(previous[21])
+        self.signed["record"].update(confidential=False, openMatter=False)
+        self.signed["target"] = "protected target"
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": doc[4], "expectedVersion": previous[5], "kind": "supplemented"}
+        self.encode_capture()
+
+        def restored():
+            rows, append = self.stream()
+            append(previous)
+            append(doc)
+            return verifier.verified_streams(rows, doc[1])
+
+        self.assertEqual(len(restored()[doc[4]]), 2)
+        doc[21]["notes"] = "Overwritten"
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            restored()
+        doc[21] = previous[21]
+        previous[5] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "base"):
+            restored()
+        doc[4] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "target"):
+            verifier.leaf_hash(doc, self.nonce)
+
+    def test_changes_bind_reasons_and_cannot_be_confidential(self):
+        doc = self.document
+        doc.pop()
+        doc[0] = verifier.OFFLINE_FORMAT
+        doc[6] = "2"
+        self.signed.pop("originals")
+        self.signed["target"] = "protected target"
+        self.signed["record"].update(confidential=False, openMatter=False)
+        for action in ("corrected", "cancelled", "flagged"):
+            doc[7], doc[20] = action, "Verified location"
+            doc[21] = self.signed["record"]["content"] if action == "corrected" else None
+            self.signed["amendment"] = doc[24]["amendment"] = {
+                "entryId": doc[4], "expectedVersion": str(uuid.uuid4()), "kind": action, "reason": doc[20]}
+            self.encode_capture()
+            verifier.leaf_hash(doc, self.nonce)
+            doc[20] = "Substitution"
+            with self.assertRaises(ValueError):
+                verifier.leaf_hash(doc, self.nonce)
+        doc[20] = "Verified location"
+        self.route_to_alternate()
+        with self.assertRaisesRegex(ValueError, "amendment"):
+            verifier.leaf_hash(doc, self.nonce)
+
     def test_exact_bytes_and_v4_checkpoint_input(self):
         self.assertEqual(len(verifier.leaf_hash(self.document, self.nonce)), 32)
         with tempfile.TemporaryDirectory() as directory:
@@ -90,16 +159,7 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         doc[14] = "2026-12-11T00:00:00.000000Z"
         doc[24]["sealedArchive"] = {"approval": str(uuid.uuid4()), "reviewer": str(uuid.uuid4()),
                                     "approvedAt": doc[14], "reason": "Synthetic route withdrawn"}
-        rows, frontier = [], []
-
-        def append(event):
-            leaf = verifier.leaf_hash(event, self.nonce)
-            root = verifier.add_leaf(frontier, (0, leaf))
-            prior = bytes.fromhex(rows[-1]["digest"]) if rows else verifier.GENESIS
-            head = verifier.checkpoint(event[4], len(rows) + 1, root, prior)
-            rows.append(dict(document=event, leaf=leaf.hex(), nonce=self.nonce, predecessor=prior.hex(),
-                             position=event[6], entry=event[4], tenant=event[1], site=event[2], recipient=event[17],
-                             event=event[5], kind=event[7], received=event[14], root=root.hex(), digest=head.hex()))
+        rows, append = self.stream()
 
         def eligible():
             return verifier.eligible_targets({"evidence": rows}, doc[1], [(None, None, 30)],

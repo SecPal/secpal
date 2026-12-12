@@ -519,6 +519,14 @@ export type OfflineGuardCustody = {
   approvedAt: string;
 };
 
+export type OfflineAmendment = {
+  entryId: string;
+  expectedVersion: string;
+  kind: string;
+  /** @nullable */
+  reason: string | null;
+};
+
 export type GuardOfflineReviewDetail = {
   entryId: string;
   version: string;
@@ -546,6 +554,7 @@ export type GuardOfflineReviewDetail = {
   decisions: GuardOfflineReviewDecision[];
   canDecide: boolean;
   attachments: GuardAttachmentView[];
+  amendment: null | OfflineAmendment;
 };
 
 export type GuardOfflineReviewInput = {
