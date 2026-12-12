@@ -19,6 +19,11 @@ on:
       - '.github/workflows/vulnerabilities.yml'
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
+      - 'scripts/effective_build.py'
+      - 'scripts/linux_headers.py'
+      - 'scripts/linux-header-dispositions.json'
+      - 'scripts/record-effective-build'
+      - 'docker-bake.hcl'
       - 'scripts/vulnerability-*'
       - 'scripts/dependabot-automerge'
       - 'scripts/tests/test_vulnerability_report.py'
@@ -122,13 +127,33 @@ jobs:
           dependency-graph: generate
           dependency-graph-continue-on-failure: false
           dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
+      - name: Cache resolved Gradle dependencies on protected main
+        if: github.ref == 'refs/heads/main' && github.ref_protected
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: >-
+            secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('work/android/**/*.gradle', 'work/android/**/*.gradle.kts',
+                'work/android/**/gradle.properties', 'work/android/**/gradle-wrapper.*',
+                'work/android/build-verifier', 'scripts/vulnerability-gradle.init.gradle') }}
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: '1'
         run: |
           pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
-          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm --pattern pnpm-linux-x64.tar.gz --dir artifacts/pnpm-release
+          patterns=(--pattern pnpm-linux-x64.tar.gz)
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            patterns+=(--pattern pnpm-linux-x64-musl.tar.gz)
+          fi
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm "${patterns[@]}" --dir artifacts/pnpm-release
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            sha256sum artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz | cut -d ' ' -f 1 > "$REPORT/inputs/effective-build-pnpm.sha256"
+          fi
       - name: Install verified pnpm
         run: |
           SECPAL_PNPM_ARCHIVE=artifacts/pnpm-release/pnpm-linux-x64.tar.gz \
@@ -145,13 +170,13 @@ jobs:
           revision="$(git rev-parse HEAD)"
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
-            local project="$1" attempt inventory_log snapshot
+            local project="$1" attempt delay inventory_log snapshot
             local -a command
             local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$project"
             local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
             snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
             shift 2
-            for attempt in 1 2; do
+            for attempt in 1 2 3; do
               rm -f "$snapshot"
               command=("$@")
               if [[ "$project" == verifier ]]; then
@@ -163,13 +188,14 @@ jobs:
               fi
               mkdir -p "$REPORT/inputs/gradle/diagnostics"
               cp "$inventory_log" "$REPORT/inputs/gradle/diagnostics/"
-              if [[ "$attempt" == 2 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
+              if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
                 printf '::error title=Gradle dependency inventory::%s resolution failed on attempt %s. See %s in the assessment artifact.\n' \
                   "$project" "$attempt" "${inventory_log##*/}"
                 return 1
               fi
-              printf 'The %s dependency lookup failed. Retrying once.\n' "$project"
-              sleep 30
+              delay=$((30 * (2 * attempt - 1)))
+              printf 'The %s dependency lookup failed. Retrying after %s seconds.\n' "$project" "$delay"
+              sleep "$delay"
             done
           }
           resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --console=plain --info --no-scan \
@@ -238,7 +264,12 @@ jobs:
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
           test "${#bases[@]}" -gt 0
-          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}"
+          effective=()
+          if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
+            effective=(effective-web effective-backend effective-guard-validator)
+            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
+          fi
+          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
       - name: Compare the Android buildscript classpath with the exact base
         id: android-classpath
         if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
@@ -279,7 +310,11 @@ jobs:
           path: |
             ${{ env.REPORT }}/*.json
             ${{ env.REPORT }}/inputs/*.json
+            ${{ env.REPORT }}/inputs/Dockerfile
+            ${{ env.REPORT }}/inputs/docker-bake.hcl
+            ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
+            ${{ env.REPORT }}/inputs/guard-opentimestamps-requirements.txt
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error
           retention-days: 14

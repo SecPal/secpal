@@ -8,6 +8,7 @@ version = 1
 path = [
   ".node-version",
   "global.json",
+  "scripts/linux-header-dispositions.json",
   "src/SecPal/packages.lock.json",
   "src/SecPal/packages.work-qualification.lock.json",
   "web/package.json",

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.view.View
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
@@ -36,7 +41,7 @@ internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
 
 internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
     val format = response.getString("format")
-    check(format in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2", "secpal-guard-evidence-v3"))
+    check(format in setOf("secpal-guard-evidence-v1", "secpal-guard-evidence-v2", "secpal-guard-evidence-v3", "secpal-guard-evidence-v4"))
     check(response.getJSONArray("document").getString(0) == format)
     return response.toString().toByteArray(Charsets.UTF_8)
 }
@@ -147,12 +152,24 @@ class WorkPlugin : Plugin() {
     private val offlineGeneration = AtomicLong()
     private val offlineTransition = Any()
     private val offlineTimer = Handler(Looper.getMainLooper())
+    // Ending a session must leave the watchdog for any blocked provider read active.
+    private val offlineImportTimer = Handler(Looper.getMainLooper())
+    // A slow document provider must not block authentication or queue further reads.
+    private val offlineImports = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     @Volatile private var offlineSigningIn = false
     @Volatile private var offlineSession: String? = null
     private var offlineReader: OfflineFidoTransport? = null
     private var badgeReader: StaticNfcReader? = null
     @Volatile private var badgeStatus = JSONObject()
     private var offlineWork: OfflineWork? = null
+    private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long)
+    private var offlineDocument: OfflineDocument? = null
+    private var offlineDocumentOpen = false
+    private val offlineDocumentPicker = lazy {
+        activity.activityResultRegistry.register(
+            "secpal-offline-original-${UUID.randomUUID()}", ActivityResultContracts.OpenDocument(), ::finishOfflineDocument,
+        )
+    }
 
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
@@ -392,7 +409,101 @@ class WorkPlugin : Plugin() {
     fun recordOfflineGuardEntry(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        offline().record(id, checkNotNull(call.getObject("record")))
+        offline().record(id, checkNotNull(call.getObject("record"))) { persist ->
+            synchronized(offlineTransition) {
+                check(id == offlineSession && !offlineDocumentOpen)
+                persist()
+            }
+        }
+    }
+
+    @PluginMethod
+    fun importOfflineGuardOriginal(call: PluginCall) {
+        executor.execute {
+            val id = call.getString("sessionId")
+            val generation = offlineGeneration.get()
+            val allowed = runCatching { offline().checkAttachmentSession(checkNotNull(id)) }.isSuccess
+            activity.runOnUiThread {
+                synchronized(offlineTransition) {
+                    try {
+                        check(allowed && id == offlineSession && generation == offlineGeneration.get() && !offlineDocumentOpen)
+                        offlineDocument = OfflineDocument(call, checkNotNull(id), generation)
+                        offlineDocumentOpen = true
+                        bridge.webView.visibility = View.INVISIBLE
+                        offlineDocumentPicker.value.launch(arrayOf("image/jpeg", "application/pdf"))
+                    } catch (_: Exception) {
+                        if (offlineDocument?.call === call) {
+                            offlineDocument = null
+                            offlineDocumentOpen = false
+                            bridge.webView.visibility = View.VISIBLE
+                        }
+                        call.reject("Original could not be selected", "work_unavailable")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishOfflineDocument(uri: Uri?) {
+        val selected = synchronized(offlineTransition) {
+            offlineDocumentOpen = false
+            bridge.webView.visibility = View.VISIBLE
+            offlineDocument.also { offlineDocument = null }
+        } ?: return
+        if (uri == null) {
+            selected.call.resolve()
+            return
+        }
+        executor.execute {
+            try {
+                checkOfflineDocument(selected)
+                require(uri.scheme == "content")
+                val complete = AtomicBoolean()
+                val read = offlineImports.submit { readOfflineDocument(selected, uri, complete) }
+                offlineImportTimer.postDelayed({
+                    if (complete.compareAndSet(false, true)) {
+                        read.cancel(true)
+                        selected.call.reject("Original could not be read", "work_unavailable")
+                    }
+                }, 15_000)
+            } catch (_: Exception) {
+                selected.call.reject("Original could not be read", "work_unavailable")
+            }
+        }
+    }
+
+    private fun readOfflineDocument(selected: OfflineDocument, uri: Uri, complete: AtomicBoolean) {
+        try {
+            check(selected.generation == offlineGeneration.get())
+            val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                input.readNBytes(OfflineGuardFiles.FILE_BYTES + 1)
+            }
+            val result = try {
+                check(selected.generation == offlineGeneration.get())
+                JSObject().put("type", OfflineGuardFiles.media(bytes))
+                    .put("bytes", java.util.Base64.getEncoder().encodeToString(bytes))
+            } finally {
+                bytes.fill(0)
+            }
+            executor.execute {
+                if (!complete.compareAndSet(false, true)) return@execute
+                try {
+                    synchronized(offlineTransition) {
+                        checkOfflineDocument(selected)
+                        selected.call.resolve(result)
+                    }
+                } catch (_: Exception) {
+                    selected.call.reject("Offline session ended", "offline_session")
+                }
+            }
+        } catch (_: Exception) {
+            if (complete.compareAndSet(false, true)) selected.call.reject("Original could not be read", "work_unavailable")
+        }
+    }
+
+    private fun checkOfflineDocument(selected: OfflineDocument) {
+        check(selected.session == offlineSession && selected.generation == offlineGeneration.get())
+        offline().checkAttachmentSession(selected.session)
     }
 
     @PluginMethod
@@ -402,8 +513,20 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnStop() {
-        closeOfflineSession()
+        val picking = synchronized(offlineTransition) {
+            offlineDocumentOpen && offlineDocument?.session == offlineSession
+        }
+        if (!picking) closeOfflineSession()
         super.handleOnStop()
+    }
+
+    override fun handleOnResume() {
+        super.handleOnResume()
+        // A task switch back to WORK without a picker result ends this excursion.
+        // The returned URI must then be discarded even if Android delivers it later.
+        offlineTimer.post {
+            if (synchronized(offlineTransition) { offlineDocumentOpen && offlineDocument != null }) closeOfflineSession()
+        }
     }
 
     private fun closeOfflineSession(expected: String? = null) {
@@ -411,9 +534,12 @@ class WorkPlugin : Plugin() {
             if (expected != null && offlineSession != expected) return
             offlineGeneration.incrementAndGet()
             offlineSession = null
+            offlineDocument?.call?.reject("Offline session ended", "offline_session")
+            offlineDocument = null
             offlineTimer.removeCallbacksAndMessages(null)
         }
         activity.runOnUiThread {
+            bridge.webView.visibility = View.VISIBLE
             offlineReader?.cancel()
             badgeReader?.cancel()
         }
@@ -689,6 +815,10 @@ class WorkPlugin : Plugin() {
     override fun handleOnDestroy() {
         session.clear()
         pendingExport = null
+        offlineGeneration.incrementAndGet()
+        offlineImportTimer.removeCallbacksAndMessages(null)
+        offlineImports.shutdownNow()
+        if (offlineDocumentPicker.isInitialized()) offlineDocumentPicker.value.unregister()
         if (guardDocument.isInitialized()) guardDocument.value.unregister()
         if (guardJpeg.isInitialized()) guardJpeg.value.unregister()
         if (guardPdf.isInitialized()) guardPdf.value.unregister()

@@ -131,6 +131,9 @@ const native = registerPlugin<{
   signInOffline(input?: { method: "static-nfc" }): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
+  importOfflineGuardOriginal(
+    input: Session,
+  ): Promise<{ type?: string; bytes?: string } | undefined>;
   recordOfflineGuardEntry(
     input: Session & { record: OfflineRecord },
   ): Promise<void>;
@@ -297,6 +300,23 @@ function MobileWork() {
             key={offlineSession}
             sessionId={offlineSession}
             read={() => native.offlineLogbook({ sessionId: offlineSession })}
+            importOriginal={async () => {
+              const original = await native.importOfflineGuardOriginal({
+                sessionId: offlineSession,
+              });
+              if (!original?.bytes) return;
+              if (
+                !original.type ||
+                !["image/jpeg", "application/pdf"].includes(original.type)
+              )
+                throw new Error("Unsupported original");
+              const bytes = Uint8Array.from(atob(original.bytes), (byte) =>
+                byte.charCodeAt(0),
+              );
+              const file = new Blob([bytes], { type: original.type });
+              bytes.fill(0);
+              return file;
+            }}
             record={(record) =>
               native.recordOfflineGuardEntry({
                 sessionId: offlineSession,

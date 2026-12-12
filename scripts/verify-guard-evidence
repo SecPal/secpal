@@ -23,6 +23,9 @@ import uuid
 FORMAT = "secpal-guard-evidence-v1"
 ATTACHMENT_FORMAT = "secpal-guard-evidence-v2"
 OFFLINE_FORMAT = "secpal-guard-evidence-v3"
+OFFLINE_ATTACHMENT_FORMAT = "secpal-guard-evidence-v4"
+OFFLINE_FORMATS = (OFFLINE_FORMAT, OFFLINE_ATTACHMENT_FORMAT)
+ATTACHMENT_FORMATS = (ATTACHMENT_FORMAT, OFFLINE_ATTACHMENT_FORMAT)
 ALGORITHM = "sha256-rfc9162"
 GENESIS = bytes(32)
 
@@ -76,6 +79,9 @@ def leaf_hash(document, nonce):
     elif len(document) == 25 and document[0] == OFFLINE_FORMAT:
         offline_payload(document)
         domain = b"\x00SecPal guard evidence v3\0"
+    elif len(document) == 26 and document[0] == OFFLINE_ATTACHMENT_FORMAT:
+        offline_payload(document)
+        domain = b"\x00SecPal guard evidence v4\0"
     else:
         raise ValueError("Evidence document format mismatch")
     return sha(domain + digest(nonce) + canonical(document))
@@ -136,10 +142,23 @@ def offline_payload(document):
         delta = observed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
         if delta != datetime.timedelta(milliseconds=original[key]):
             raise ValueError("Authenticated offline time bound mismatch")
+    signed_files = original.get("originals", [])
+    files = attachment_manifest(document) if document[0] == OFFLINE_ATTACHMENT_FORMAT else []
+    if not isinstance(signed_files, list) or len(signed_files) != len(files):
+        raise ValueError("Offline attachment manifest mismatch")
+    for signed, file in zip(signed_files, files):
+        if not isinstance(signed, dict) or any(signed.get(key) != file[key] for key in ("type", "length", "sha256", "source")):
+            raise ValueError("Offline attachment description mismatch")
+        timestamp = signed.get("capturedAt")
+        if file["capturedAt"] is None:
+            if timestamp is not None:
+                raise ValueError("Unexpected offline attachment capture time")
+        elif not isinstance(timestamp, str) or datetime.datetime.fromisoformat(timestamp) != datetime.datetime.fromisoformat(file["capturedAt"]):
+            raise ValueError("Offline attachment capture time mismatch")
 
 
 def attachment_manifest(document):
-    files = document[24]
+    files = document[25 if document[0] == OFFLINE_ATTACHMENT_FORMAT else 24]
     if document[7] not in {"recorded", "supplemented"} or not isinstance(files, list) or not 1 <= len(files) <= 3:
         raise ValueError("Invalid attachment manifest")
     seen = set()
@@ -156,7 +175,8 @@ def attachment_manifest(document):
         digest(file["sha256"])
         if file["type"] not in {"image/jpeg", "application/pdf"} or file["source"] not in {"imported", "captured"}:
             raise ValueError("Invalid attachment format or source")
-        if file["source"] == "captured" and (file["type"] != "image/jpeg" or document[11] not in {"android-work", "android-work-static-nfc"} or document[10] is None):
+        if file["source"] == "captured" and (file["type"] != "image/jpeg"
+                or document[11] not in {"android-work", "android-work-static-nfc", "android-work-offline"} or document[10] is None):
             raise ValueError("Invalid camera provenance")
         capture = file["capturedAt"]
         if file["source"] == "captured":
@@ -171,7 +191,7 @@ def attachment_manifest(document):
 
 
 def check_original(document, identifier, path):
-    originals = attachment_manifest(document) if document[0] == ATTACHMENT_FORMAT else []
+    originals = attachment_manifest(document) if document[0] in ATTACHMENT_FORMATS else []
     original = next((item for item in originals if item["id"] == identifier), None)
     if original is None:
         raise ValueError("The selected event does not commit to this original")
@@ -256,7 +276,7 @@ def verified_streams(rows, tenant):
             frontier, prior, count = [], GENESIS, 0
             streams[entry] = []
             context = [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)]
-            offline_review = "withheld" if doc[0] == OFFLINE_FORMAT and doc[24].get("withholdingReason") else None
+            offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
             author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
@@ -400,7 +420,7 @@ def eligible_targets(snapshot, tenant, approved, decided, batch):
         fact = facts.setdefault(entry, {
             "entry": entry, "site": document[2], "category": document[15], "matter": document[18],
             "recipient": document[17], "received": row["received"], "held": False,
-            "review_open": document[0] == OFFLINE_FORMAT and "withholdingReason" in document[24],
+            "review_open": document[0] in OFFLINE_FORMATS and "withholdingReason" in document[24],
             "checkpoint": row["digest"],
         })
         fact["received"] = row["received"]

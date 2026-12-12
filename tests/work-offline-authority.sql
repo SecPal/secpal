@@ -304,6 +304,7 @@ DECLARE
     withheld uuid := gen_random_uuid();
     withheld_version uuid := gen_random_uuid();
     withheld_request uuid := gen_random_uuid();
+    original uuid := gen_random_uuid();
     received timestamptz := statement_timestamp();
     checkpoint bytea := sha256('synthetic checkpoint'::bytea);
     genesis bytea := decode(repeat('00', 32), 'hex');
@@ -380,25 +381,46 @@ BEGIN
     INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
         nonce, leaf, root, predecessor, checkpoint)
     VALUES (company, site, withheld, withheld_version, 1, received, 'recorded',
-        jsonb_build_array('secpal-guard-evidence-v3', company, site, book, withheld, withheld_version, '1', 'recorded',
+        jsonb_build_array('secpal-guard-evidence-v4', company, site, book, withheld, withheld_version, '1', 'recorded',
             current_setting('secpal.test_guard'), member, endpoint, 'android-work-offline', received, received, received,
             category, template, null, null, null, null, '{"title":"Synthetic withheld evidence","answers":{}}'::jsonb,
             '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb, withheld_request,
-            '{"withholdingReason":"authority-changed"}'::jsonb),
+            '{"withholdingReason":"authority-changed"}'::jsonb,
+            jsonb_build_array(jsonb_build_object('id', original, 'length', '32'))),
         checkpoint, checkpoint, checkpoint, genesis, checkpoint);
+    BEGIN
+        SET CONSTRAINTS ALL IMMEDIATE;
+        RAISE EXCEPTION 'An offline entry could commit without its original';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
+        VALUES (company, site, withheld, withheld_version, gen_random_uuid(), checkpoint, 60, checkpoint);
+        RAISE EXCEPTION 'Offline custody appended a file outside the manifest';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
+        VALUES (company, site, withheld, withheld_version, original, checkpoint, 61, checkpoint);
+        SET CONSTRAINTS ALL IMMEDIATE;
+        RAISE EXCEPTION 'An offline entry accepted an inconsistent original length';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
+    VALUES (company, site, withheld, withheld_version, original, checkpoint, 60, checkpoint);
     INSERT INTO secpal.guard_request (tenant_id, membership_id, request_id, site_id, entry_id, event_id, nonce, fingerprint)
     VALUES (company, member, withheld_request, site, withheld, withheld_version, checkpoint, checkpoint);
     SET CONSTRAINTS ALL IMMEDIATE;
     IF NOT EXISTS (SELECT FROM secpal.guard_offline_receipt(withheld_request) r
             WHERE r.entry_id = withheld AND r.event_id = withheld_version AND r.review = 'withheld')
         OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_evidence)
-        OR EXISTS (SELECT FROM secpal.guard_request)
+        OR EXISTS (SELECT FROM secpal.guard_request) OR EXISTS (SELECT FROM secpal.guard_attachment)
     THEN RAISE EXCEPTION 'Custody leaked evidence or failed to acknowledge the original'; END IF;
     PERFORM set_config('secpal.offline_member', '', true);
     PERFORM set_config('secpal.offline_custodian_author', '', true);
     IF EXISTS (SELECT FROM secpal.guard_offline_receipt(withheld_request))
         OR (SELECT count(*) FROM secpal.guard_entry) <> 1
-        OR (SELECT count(*) FROM secpal.guard_evidence) <> 1
+        OR (SELECT count(*) FROM secpal.guard_evidence) <> 1 OR EXISTS (SELECT FROM secpal.guard_attachment)
     THEN RAISE EXCEPTION 'A subsequent offline reader saw withheld evidence or lost ordinary site content'; END IF;
     PERFORM set_config('secpal.offline_member', member::text, true);
 END;

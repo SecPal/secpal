@@ -80,7 +80,7 @@ internal class OfflineWork(
     private fun refresh(): JSONObject {
         val started = now()
         try {
-            val response = sendRequest("${WorkTransport.API}/offline/grant", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?attachments=true", "GET", null)
             val received = now()
             checkResponse(response)
             val grant = Grant(response, started, received)
@@ -203,13 +203,19 @@ internal class OfflineWork(
         }
         return JSONObject().put("siteName", current.grant.response.getString("siteName"))
             .put("timeZone", current.grant.response.getString("timeZone"))
+            .put("attachments", write && current.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries)
             .put("pending", pending)
     }
 
-    fun record(id: String, request: JSONObject): JSONObject {
+    fun checkAttachmentSession(id: String) {
+        val current = active(id)
+        check(current.credential.getBoolean("canWrite") && current.grant.response.optBoolean("attachments"))
+    }
+
+    fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val current = active(id)
         val credential = current.credential
         val grant = current.grant
@@ -218,6 +224,10 @@ internal class OfflineWork(
         val book = request.getString("bookId")
         check(objects(snapshot, "books").any { it.getString("id") == book })
         val template = objects(snapshot, "templates").single { it.getString("version") == request.getString("templateVersion") }
+        val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray())
+        val hasFiles = files.uploads.length() != 0
+        check(!hasFiles || grant.response.optBoolean("attachments"))
+        check(hasFiles || !template.getJSONObject("form").getBoolean("attachmentsRequired"))
         val title = request.getString("title").trim()
         val notes = request.optString("notes").trim()
         require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
@@ -251,6 +261,7 @@ internal class OfflineWork(
                 .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
                 .put("userHandle", b64(checkNotNull(proof.userHandle)))
         }
+        if (hasFiles) payloadDocument.put("originals", files.originals)
         val payload = payloadDocument.toString().toByteArray(Charsets.UTF_8)
         try {
             val signature = Signature.getInstance("SHA256withECDSA").run {
@@ -260,13 +271,17 @@ internal class OfflineWork(
             }
             val submission = JSONObject().put("ticket", credential.getString("ticket")).put("payload", b64(payload))
                 .put("signature", b64(signature))
+            if (hasFiles) submission.put("attachments", files.uploads)
             val stored = JSONObject().put("site", grant.response.getString("site"))
                 .put("policy", grant.response.getString("policy"))
                 .put("membership", credential.getString("membership")).put("submission", submission).put("visibleRecord", record)
                 .put("nfcRevision", credential.optJSONObject("staticNfc")?.getString("revision"))
                 .toString().toByteArray(Charsets.UTF_8)
             try {
-                store.append(requestId, stored)
+                persist {
+                    active(id)
+                    store.append(requestId, stored)
+                }
             } finally {
                 stored.fill(0)
             }
@@ -283,9 +298,10 @@ internal class OfflineWork(
         val start = after.coerceAtLeast(0)
         val batch = (requests.drop(start) + requests.take(start)).take(20)
         for (request in batch) {
-            val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (noDefaultNetwork()) break
             lastSubmission = request
+            val item = runCatching { readPending(request) }.getOrNull() ?: continue
+            if (item.optString("state") == "rejected") continue
             try {
                 // A withheld response can be lost. Once the transfer starts
                 // the server is the authority for ordinary journal visibility.
@@ -301,7 +317,8 @@ internal class OfflineWork(
                 }
             } catch (failure: WorkRequestException) {
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
-                if (!item.has("state")) saveDisposition(request, item, "held")
+                if (failure.status == 422) saveDisposition(request, item, "rejected")
+                else if (!item.has("state")) saveDisposition(request, item, "held")
             } catch (_: IOException) {
                 break
             }

@@ -17,6 +17,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
+import {
+  encodeGuardDraft,
+  GuardFilePicker,
+  useGuardAttachmentAuthority,
+  type GuardDraftFile,
+} from "./guard-attachments";
 
 export type OfflineStatus = {
   ready?: boolean;
@@ -26,6 +32,7 @@ export type OfflineStatus = {
 export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
+  attachments?: boolean;
   books: ApiModels.GuardBook[];
   templates: ApiModels.GuardTemplate[];
   entries: (Pick<
@@ -34,7 +41,7 @@ export type OfflineSnapshot = {
   > & { pending?: boolean })[];
   pending: {
     requestId: string;
-    state: "pending" | "held" | "withheld" | "clarification";
+    state: "pending" | "held" | "withheld" | "clarification" | "rejected";
   }[];
 };
 export type OfflineRecord = {
@@ -43,6 +50,7 @@ export type OfflineRecord = {
   title: string;
   notes: string;
   occurredAt?: string;
+  attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
 };
 
 export const offlineMessages = {
@@ -57,6 +65,8 @@ export const offlineMessages = {
     offlineHeld: "Your protected entries awaiting transfer for review",
     offlineWithheld: "Your entries received for authorized review",
     offlineClarification: "Your entries requiring clarification",
+    offlineAttachmentRejected:
+      "The server rejected missing or invalid originals. Your entries stay protected on this device and need clarification.",
     offlineEnded: "Offline access ended. Sign in again to continue.",
     offlineRecord: "Save on this device",
     offlineEventTitle: "Event",
@@ -64,6 +74,10 @@ export const offlineMessages = {
     offlineEventTime: "Earlier event time (optional, device time zone)",
     offlineCategory: "Category",
     offlineWhichBook: "Logbook",
+    offlineAttachmentImportFailed:
+      "The original could not be read as a supported JPEG or PDF.",
+    offlineRecordFailed:
+      "The entry could not be saved on this device. Check the original files and available storage, then try again.",
   },
   de: {
     offlineSignIn: "Offline anmelden",
@@ -78,6 +92,8 @@ export const offlineMessages = {
     offlineWithheld:
       "Deine Einträge sind zur autorisierten Prüfung eingegangen",
     offlineClarification: "Zu deinen Einträgen ist eine Klärung erforderlich",
+    offlineAttachmentRejected:
+      "Der Server hat fehlende oder ungültige Originale abgelehnt. Deine Einträge bleiben geschützt auf diesem Gerät und müssen geklärt werden.",
     offlineEnded: "Der Offline-Zugriff ist beendet. Melde dich erneut an.",
     offlineRecord: "Auf diesem Gerät speichern",
     offlineEventTitle: "Ereignis",
@@ -85,6 +101,10 @@ export const offlineMessages = {
     offlineEventTime: "Frühere Ereigniszeit (optional, Gerätezeitzone)",
     offlineCategory: "Kategorie",
     offlineWhichBook: "Wachbuch",
+    offlineAttachmentImportFailed:
+      "Das Original konnte nicht als unterstütztes JPEG oder PDF gelesen werden.",
+    offlineRecordFailed:
+      "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
   },
 };
 
@@ -92,11 +112,13 @@ export function OfflineLogbook({
   sessionId,
   read,
   record,
+  importOriginal,
   signOut,
 }: {
   sessionId: string;
   read: () => Promise<OfflineSnapshot>;
   record: (input: OfflineRecord) => Promise<unknown>;
+  importOriginal: () => Promise<Blob | undefined>;
   signOut: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -114,23 +136,36 @@ export function OfflineLogbook({
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [eventTime, setEventTime] = useState("");
+  const [files, setFiles] = useState<GuardDraftFile[]>([]);
+  const authority = useGuardAttachmentAuthority(snapshot.isSuccess, true, true);
   const bookId = book || snapshot.data?.books[0]?.id || "";
   const templateVersion =
     template || snapshot.data?.templates[0]?.version || "";
+  const required = snapshot.data?.templates.find(
+    (item) => item.version === templateVersion,
+  )?.form.attachmentsRequired;
   const save = useMutation({
     networkMode: "always",
-    mutationFn: () =>
-      record({
+    gcTime: 0,
+    mutationFn: async () => {
+      if (!authority || (required && !files.length))
+        throw new Error("Offline entry unavailable");
+      const attachments = await encodeGuardDraft(files, authority);
+      authority.throwIfAborted();
+      return record({
         bookId,
         templateVersion,
         title,
         notes,
         occurredAt: eventTime ? new Date(eventTime).toISOString() : undefined,
-      }),
+        attachments: attachments.length ? attachments : undefined,
+      });
+    },
     onSuccess: () => {
       setTitle("");
       setNotes("");
       setEventTime("");
+      setFiles([]);
       void snapshot.refetch();
     },
   });
@@ -145,6 +180,9 @@ export function OfflineLogbook({
   const clarification =
     snapshot.data?.pending.filter((item) => item.state === "clarification")
       .length ?? 0;
+  const rejected =
+    snapshot.data?.pending.filter((item) => item.state === "rejected").length ??
+    0;
 
   return (
     <Stack>
@@ -174,6 +212,11 @@ export function OfflineLogbook({
               {t("offlineClarification")} ({clarification})
             </Alert>
           )}
+          {rejected > 0 && (
+            <Alert color="orange">
+              {t("offlineAttachmentRejected")} ({rejected})
+            </Alert>
+          )}
           {pending > 0 && (
             <Text>
               {t("offlinePending")} ({pending})
@@ -199,7 +242,13 @@ export function OfflineLogbook({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!save.isPending && title.trim()) save.mutate();
+                if (
+                  !save.isPending &&
+                  title.trim() &&
+                  authority &&
+                  (!required || files.length)
+                )
+                  save.mutate();
               }}
             >
               <Stack>
@@ -243,13 +292,28 @@ export function OfflineLogbook({
                   value={eventTime}
                   onChange={(event) => setEventTime(event.currentTarget.value)}
                 />
-                <Button type="submit" loading={save.isPending}>
+                {snapshot.data.attachments && (
+                  <GuardFilePicker
+                    files={files}
+                    onChange={setFiles}
+                    required={required}
+                    offlineImport={importOriginal}
+                    disabled={save.isPending}
+                  />
+                )}
+                <Button
+                  type="submit"
+                  loading={save.isPending}
+                  disabled={!authority || (!!required && !files.length)}
+                >
                   {t("offlineRecord")}
                 </Button>
                 {save.isSuccess && (
                   <Text role="status">{t("offlineSaved")}</Text>
                 )}
-                {save.isError && <Alert role="alert">{t("workFailed")}</Alert>}
+                {save.isError && (
+                  <Alert role="alert">{t("offlineRecordFailed")}</Alert>
+                )}
               </Stack>
             </form>
           )}

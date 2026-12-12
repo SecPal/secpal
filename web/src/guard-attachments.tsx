@@ -49,6 +49,7 @@ const totalLimit = 8 * 1024 ** 2;
 export function useGuardAttachmentAuthority(
   available = true,
   foreground = true,
+  offline = false,
 ) {
   const [authority, setAuthority] = useState<AbortSignal>();
   useLayoutEffect(() => {
@@ -61,7 +62,9 @@ export function useGuardAttachmentAuthority(
     function revalidate() {
       generation?.abort();
       generation =
-        available && navigator.onLine && (!foreground || !document.hidden)
+        available &&
+        (offline || navigator.onLine) &&
+        (!foreground || !document.hidden)
           ? new AbortController()
           : undefined;
       setAuthority(generation?.signal);
@@ -72,7 +75,7 @@ export function useGuardAttachmentAuthority(
     if (foreground) document.addEventListener("visibilitychange", revalidate);
     window.addEventListener("pagehide", invalidate);
     window.addEventListener("pageshow", revalidate);
-    window.addEventListener("offline", invalidate);
+    window.addEventListener("offline", offline ? revalidate : invalidate);
     window.addEventListener("online", revalidate);
     return () => {
       generation?.abort();
@@ -80,14 +83,14 @@ export function useGuardAttachmentAuthority(
         document.removeEventListener("visibilitychange", revalidate);
       window.removeEventListener("pagehide", invalidate);
       window.removeEventListener("pageshow", revalidate);
-      window.removeEventListener("offline", invalidate);
+      window.removeEventListener("offline", offline ? revalidate : invalidate);
       window.removeEventListener("online", revalidate);
     };
-  }, [available, foreground]);
+  }, [available, foreground, offline]);
   return available ? authority : undefined;
 }
 
-async function encodeGuardDraft(
+export async function encodeGuardDraft(
   files: GuardDraftFile[],
   authority: AbortSignal,
 ) {
@@ -179,20 +182,31 @@ export function GuardFilePicker({
   files,
   onChange,
   required,
+  offlineImport,
+  disabled = false,
 }: {
   files: GuardDraftFile[];
   onChange: (files: GuardDraftFile[]) => void;
   required?: boolean;
+  offlineImport?: () => Promise<Blob | undefined>;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
-  const authority = useGuardAttachmentAuthority();
-  const pickerAuthority = useGuardAttachmentAuthority(true, false);
+  const offline = !!offlineImport;
+  const authority = useGuardAttachmentAuthority(!disabled, true, offline);
+  const pickerAuthority = useGuardAttachmentAuthority(
+    !disabled,
+    false,
+    offline,
+  );
   const picking = useRef<AbortSignal>(undefined);
   const [error, setError] = useState(false);
   const [camera, setCamera] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState(false);
   const [encoding, setEncoding] = useState(false);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
@@ -295,6 +309,21 @@ export function GuardFilePicker({
     );
   }
 
+  async function importOriginal() {
+    const selectedIn = pickerAuthority;
+    if (!selectedIn || selectedIn.aborted || !offlineImport) return;
+    setImportError(false);
+    setImporting(true);
+    try {
+      const file = await offlineImport();
+      if (!selectedIn.aborted && file) add([{ file, source: "imported" }]);
+    } catch {
+      if (!selectedIn.aborted) setImportError(true);
+    } finally {
+      setImporting(false);
+    }
+  }
+
   return (
     <Stack gap="xs">
       <Text fw={600}>
@@ -302,44 +331,56 @@ export function GuardFilePicker({
       </Text>
       <Text size="sm">{t("guardAttachmentLimits")}</Text>
       <Group>
-        <FileButton
-          resetRef={reset}
-          multiple
-          accept="image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
-          onChange={(picked) => {
-            reset.current?.();
-            const selectedIn = picking.current;
-            picking.current = undefined;
-            if (
-              pickerAuthority &&
-              !pickerAuthority.aborted &&
-              (!selectedIn || selectedIn === pickerAuthority) &&
-              picked.length
-            )
-              add(picked.map((file) => ({ file, source: "imported" })));
-          }}
-        >
-          {(props) => (
-            <Button
-              {...props}
-              type="button"
-              variant="light"
-              disabled={!authority || files.length >= countLimit}
-              onClick={() => {
-                picking.current = pickerAuthority;
-                props.onClick();
-              }}
-            >
-              {t("guardAttachmentChoose")}
-            </Button>
-          )}
-        </FileButton>
-        {nativeDownload && !camera && (
+        {offline ? (
+          <Button
+            type="button"
+            variant="light"
+            loading={importing}
+            disabled={!authority || files.length >= countLimit}
+            onClick={() => void importOriginal()}
+          >
+            {t("guardAttachmentChoose")}
+          </Button>
+        ) : (
+          <FileButton
+            resetRef={reset}
+            multiple
+            accept="image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
+            onChange={(picked) => {
+              reset.current?.();
+              const selectedIn = picking.current;
+              picking.current = undefined;
+              if (
+                pickerAuthority &&
+                !pickerAuthority.aborted &&
+                selectedIn === pickerAuthority &&
+                picked.length
+              )
+                add(picked.map((file) => ({ file, source: "imported" })));
+            }}
+          >
+            {(props) => (
+              <Button
+                {...props}
+                type="button"
+                variant="light"
+                disabled={!authority || files.length >= countLimit}
+                onClick={() => {
+                  picking.current = pickerAuthority;
+                  props.onClick();
+                }}
+              >
+                {t("guardAttachmentChoose")}
+              </Button>
+            )}
+          </FileButton>
+        )}
+        {(nativeDownload || offline) && !camera && (
           <Button
             type="button"
             variant="light"
             loading={starting || encoding}
-            disabled={!authority || files.length >= countLimit}
+            disabled={!authority || importing || files.length >= countLimit}
             onClick={startCamera}
           >
             {t("guardAttachmentCamera")}
@@ -378,14 +419,21 @@ export function GuardFilePicker({
           )}
           <Group>
             <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-              {source === "imported" && file instanceof File
-                ? file.name
+              {source === "imported"
+                ? file instanceof File
+                  ? file.name
+                  : t(
+                      file.type === "image/jpeg"
+                        ? "guardAttachmentPhoto"
+                        : "guardAttachmentPdf",
+                    )
                 : t("guardAttachmentCaptured")}
             </Text>
             <Button
               type="button"
               size="compact-xs"
               variant="default"
+              disabled={disabled}
               onClick={() => {
                 onChange(files.filter((_, position) => position !== index));
                 setError(false);
@@ -406,6 +454,11 @@ export function GuardFilePicker({
           {t("guardAttachmentCameraError")}
         </Alert>
       )}
+      {importError && (
+        <Alert color="red" role="alert">
+          {t("offlineAttachmentImportFailed")}
+        </Alert>
+      )}
       {files.some((file) => file.source === "imported") && (
         <Text size="sm">{t("guardAttachmentImportedPrivacy")}</Text>
       )}
@@ -418,11 +471,13 @@ export function GuardOriginalView({
   entryId,
   version,
   request,
+  offlineReview = false,
 }: {
   original: Original;
   entryId: string;
   version: string;
   request: GuardRequest;
+  offlineReview?: boolean;
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
@@ -461,9 +516,14 @@ export function GuardOriginalView({
     if (!authority || authority.aborted) return;
     setPending(true);
     setError(null);
-    const target = { entryId, version, attachmentId: original.id };
+    const target = {
+      entryId,
+      version,
+      attachmentId: original.id,
+      offlineReview,
+    };
     try {
-      if (!inline && nativeDownload) {
+      if (!inline && nativeDownload && !offlineReview) {
         await nativeDownload(target, original.type);
         return;
       }

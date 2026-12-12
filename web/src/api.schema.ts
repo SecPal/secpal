@@ -331,6 +331,7 @@ export type GuardAttachmentTarget = {
   entryId: string;
   version: string;
   attachmentId: string;
+  offlineReview?: boolean;
 };
 
 export type GuardAttachmentView = {
@@ -544,6 +545,7 @@ export type GuardOfflineReviewDetail = {
   form: GuardForm;
   decisions: GuardOfflineReviewDecision[];
   canDecide: boolean;
+  attachments: GuardAttachmentView[];
 };
 
 export type GuardOfflineReviewInput = {
