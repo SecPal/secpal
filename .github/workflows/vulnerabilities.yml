@@ -241,6 +241,7 @@ jobs:
           effective=()
           if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
             effective=(effective-web effective-backend effective-guard-validator)
+            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
           fi
           scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
       - name: Compare the Android buildscript classpath with the exact base
@@ -284,6 +285,7 @@ jobs:
             ${{ env.REPORT }}/*.json
             ${{ env.REPORT }}/inputs/*.json
             ${{ env.REPORT }}/inputs/Dockerfile
+            ${{ env.REPORT }}/inputs/docker-bake.hcl
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error

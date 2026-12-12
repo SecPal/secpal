@@ -12,8 +12,14 @@ import sys
 
 STAGES = ("web", "backend", "guard-validator")
 TARGETS = tuple(f"effective-{stage}" for stage in STAGES)
-INPUTS = ("Dockerfile", "docker-bake.hcl", "web/pnpm-lock.yaml", "src/SecPal/packages.lock.json",
-          "artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz")
+CHECKED_INPUTS = {
+    "Dockerfile": "Dockerfile",
+    "docker-bake.hcl": "docker-bake.hcl",
+    "web/pnpm-lock.yaml": "pnpm-lock.yaml",
+    "src/SecPal/packages.lock.json": "packages.lock.json",
+}
+# The Dockerfile runs the pinned installer, which checks the archive against the recipe's SHA-256.
+INPUTS = (*CHECKED_INPUTS, "artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz")
 DIGEST = r"sha256:[0-9a-f]{64}"
 
 
@@ -35,16 +41,20 @@ def base_images(dockerfile):
     return bases
 
 
+def resolved_packages(data):
+    return {(row["Type"], package["Name"].lower(), package["Version"])
+            for row in data["Results"] for package in row.get("Packages") or []}
+
+
 def package_scan(data, identity, stage):
     metadata = data["Metadata"]
     os = metadata.get("OS") or {}
     if (metadata.get("ImageID") != identity or not os.get("Family") or os.get("EOSL") or os.get("Eosl")
             or not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in data["Results"])):
         raise ValueError(f"Missing effective {stage} image identity or OS inventory")
-    packages = {(p["Name"].lower(), p["Version"]) for row in data["Results"] for p in row.get("Packages") or []}
     if stage == "web" and not any(row.get("Type") == "node-pkg" and row.get("Packages") for row in data["Results"]):
         raise ValueError("Missing effective frontend language inventory")
-    return packages
+    return resolved_packages(data)
 
 
 def record(directory, revision):
@@ -81,15 +91,16 @@ def coverage(directory, revision, publication, targets, inventory):
         installed.update(package_scan(scan, image["id"], stage))
         stages[target] = image["id"]
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
-    matched = (revision == evidence["revision"] and raw_bases == evidence["bases"] and
-               digest(directory / "inputs/Dockerfile") == evidence["inputs"]["Dockerfile"])
+    matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
+    if matched and any(digest(directory / "inputs" / archived) != evidence["inputs"][source]
+                       for source, archived in CHECKED_INPUTS.items()):
+        raise ValueError("Effective-stage inputs differ from the assessed source")
     if matched:
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
             raise ValueError("Missing exact effective runtime inventory")
-        installed.update((p["Name"].lower(), p["Version"])
-                         for row in runtime["Results"] for p in row.get("Packages") or [])
+        installed.update(resolved_packages(runtime))
     return {"revision": evidence["revision"], "image": publication["image"], "stages": stages,
             "matched_upstream_inputs": matched,
             "evidence_sha256": digest(directory / "inputs/effective-build.json")}, installed

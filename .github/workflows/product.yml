@@ -192,3 +192,4 @@ jobs:
           subject-digest: ${{ steps.image.outputs.digest }}
           predicate-type: https://secpal.dev/attestations/effective-build-stages/v1
           predicate-path: effective-build.json
+          push-to-registry: true
