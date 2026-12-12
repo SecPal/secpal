@@ -1209,6 +1209,111 @@ function Chronology({
   );
 }
 
+function PrivateCustody({
+  request,
+  scope,
+  retention,
+}: {
+  request: GuardRequest;
+  scope: string;
+  retention: boolean;
+}) {
+  const { t } = useTranslation();
+  const [selected, select] = useState("");
+  const [reason, setReason] = useState("");
+  const list = useQuery({
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15000,
+    queryKey: ["guard", scope, "private-custody"],
+    queryFn: () => request<ApiModels.PrivateCase[]>("private-custody"),
+  });
+  const decide = useMutation({
+    gcTime: 0,
+    mutationFn: (decision: ApiModels.PrivateDecision) =>
+      request<void>("private-custody", decision),
+    onSuccess: () => {
+      select("");
+      setReason("");
+      void list.refetch();
+    },
+  });
+  if (list.isPending) return <Loader />;
+  if (list.isError) return <GuardFeedback error={list.error} />;
+  return (
+    <Stack>
+      <Text>{t("guardArchiveScope")}</Text>
+      {!list.data.length && <Text>{t("guardArchiveEmpty")}</Text>}
+      {list.data.map((item) => {
+        const action =
+          item.state === "pending"
+            ? "archive"
+            : retention && item.state === "archived"
+              ? "held"
+              : retention && item.state === "held"
+                ? "released"
+                : null;
+        const key = item.reference + item.state + item.version;
+        const label = t(
+          action === "archive"
+            ? "guardArchiveApprove"
+            : action === "held"
+              ? "guardArchiveHold"
+              : "guardArchiveRelease",
+        );
+        return (
+          <Paper withBorder p="sm" key={key}>
+            <Stack>
+              <Text>{item.reference}</Text>
+              <Text>
+                {new Date(item.activity).toLocaleString()} ·{" "}
+                {t("guardArchive" + item.state)}
+              </Text>
+              {action &&
+                (selected === key ? (
+                  <>
+                    <Textarea
+                      label={t("guardOfflineDecisionReason")}
+                      maxLength={1000}
+                      value={reason}
+                      onChange={(event) => setReason(event.currentTarget.value)}
+                    />
+                    <Button
+                      disabled={!reason.trim() || decide.isPending}
+                      onClick={() =>
+                        decide.mutate({
+                          reference: item.reference,
+                          version: item.version,
+                          action,
+                          reason: reason.trim(),
+                        })
+                      }
+                    >
+                      {label}
+                    </Button>
+                    <GuardFeedback error={decide.error} />
+                  </>
+                ) : (
+                  <Button
+                    disabled={decide.isPending}
+                    variant="outline"
+                    onClick={() => {
+                      select(key);
+                      setReason("");
+                      decide.reset();
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+            </Stack>
+          </Paper>
+        );
+      })}
+    </Stack>
+  );
+}
+
 function OfflineReview({
   request,
   scope,
@@ -1637,6 +1742,7 @@ export function GuardLogbook({
   const companyMask = presentation.companyPermissions;
   const available = [
     guardCan(mask, 24) && "journal",
+    hardwareControl && guardCan(mask, 40) && "private-custody",
     guardCan(mask, 25) && "new",
     presentation.canReadConfidential && "confidential",
     hardwareControl &&
@@ -1683,6 +1789,11 @@ export function GuardLogbook({
                 {t("guardConfidentialInbox")}
               </Tabs.Tab>
             )}
+            {available.includes("private-custody") && (
+              <Tabs.Tab value="private-custody">
+                {t("guardArchiveTab")}
+              </Tabs.Tab>
+            )}
             {available.includes("offline-review") && (
               <Tabs.Tab value="offline-review">
                 {t("guardOfflineReview")}
@@ -1696,6 +1807,19 @@ export function GuardLogbook({
             )}
           </Tabs.List>
         )}
+        <Tabs.Panel value="private-custody" pt="md">
+          {ready &&
+            available.includes("private-custody") &&
+            (presentation.criticalHardwareVerified ? (
+              <PrivateCustody
+                request={request}
+                scope={scope}
+                retention={guardCan(mask, 37)}
+              />
+            ) : (
+              <GuardHardwareNotice control={hardwareControl} />
+            ))}
+        </Tabs.Panel>
         <Tabs.Panel value="offline-review" pt="md">
           {ready &&
             (presentation.criticalHardwareVerified ? (

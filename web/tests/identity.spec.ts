@@ -6808,6 +6808,66 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     404,
   );
   await proveOperationsHardware(a.page);
+  // An ordinary reviewer with fresh hardware proof has no archive authority.
+  const sealedCases = `${root(aWork)}/private-custody`;
+  expect((await a.page.request.get(sealedCases)).status()).toBe(404);
+  const reference = randomUUID();
+  sql(`SET ROLE secpal_migration;
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic site archive officer', 1099511889920)
+      RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    SELECT m.tenant_id, m.id, role.id, m.tenant_id, u.authority_epoch, m.tenant_epoch, '${site}', statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
+      CROSS JOIN role WHERE m.id = '${aMember}';
+    INSERT INTO secpal.guard_private_transfer (id,tenant_id,site_id,endpoint_id,author,recipient,request_id,binding,epoch,admission)
+    SELECT '${reference}',t.id,'${site}',gen_random_uuid(),'${staffMember}','${primaryMember}',gen_random_uuid(),
+      sha256('synthetic'::bytea),t.authority_epoch,g.authority FROM secpal.tenant t
+      JOIN secpal.guard_logbook_admission g ON g.tenant_id=t.id WHERE t.id='${tenant}'`);
+  expect(
+    (
+      await a.page.request.get(`${root(aWork, other)}/private-custody`)
+    ).status(),
+  ).toBe(404);
+  const privateList = await a.page.request.get(sealedCases);
+  expect(privateList.status()).toBe(200);
+  expect(await privateList.json()).toEqual([
+    {
+      reference,
+      activity: expect.any(String),
+      state: "pending",
+      version: null,
+    },
+  ]);
+  const archiveDecision = {
+    reference,
+    version: null,
+    action: "archive",
+    reason: "Synthetic route permanently withdrawn",
+  };
+  await post(staff.page, staffWork, "private-custody", archiveDecision, 404);
+  await post(
+    a.page,
+    aWork,
+    "private-custody",
+    { ...archiveDecision, reason: " " },
+    400,
+  );
+  await post(
+    a.page,
+    aWork,
+    "private-custody",
+    { ...archiveDecision, action: "reroute" },
+    400,
+  );
+  await post(a.page, aWork, "private-custody", archiveDecision, 204);
+  await post(a.page, aWork, "private-custody", archiveDecision, 404);
+  expect((await (await a.page.request.get(sealedCases)).json())[0].state).toBe(
+    "authorized",
+  );
   const seedWithheld = (title: string, author = staffMember) => {
     const data = {
       tenant,

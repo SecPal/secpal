@@ -11,7 +11,9 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.util.Base64
 import java.util.UUID
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,6 +69,55 @@ class OfflineStartupTest {
             work.prepare { }
             assertFalse(store.canShowPending(id))
             assertArrayEquals(payload, store.readPending(id))
+        }
+    }
+
+    @Test
+    fun lostArchiveResponseProbesTheSameOriginalWithoutResubmittingOrRestoringAccess() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, id ->
+            val store = OfflineWorkStore(context, endpoint)
+            val target = UUID.randomUUID().toString()
+            val record = JSONObject().put("requestId", id.toString()).put("confidential", true)
+                .put("expectedRecipient", target)
+            val payload = JSONObject().put("record", record).toString().toByteArray()
+            val submission = JSONObject().put("ticket", "ticket").put("signature", "proof")
+                .put("payload", Base64.getEncoder().encodeToString(payload))
+            val sealed = JSONObject().put("confidential", true).put("recipient", target)
+                .put("submission", submission).put("state", "held")
+            store.append(id, sealed.toString().toByteArray(), shared = false)
+            val approval = UUID.randomUUID().toString()
+            var uploads = 0
+            var transient = true
+            fun start() = OfflineWork(context, endpoint, key, noDefaultNetwork = { false }) { path, method, data ->
+                if (method == "GET") {
+                    if (transient) throw IOException("Synthetic timeout")
+                    throw WorkRequestException(403)
+                }
+                val body = checkNotNull(data)
+                if (path.endsWith("/submit")) {
+                    assertEquals(approval, body.getString("archive"))
+                    assertEquals(submission.getString("payload"), body.getString("payload"))
+                    uploads++
+                    throw IOException("Synthetic commit followed by a lost response")
+                }
+                assertTrue(path.endsWith("/receipt"))
+                assertFalse(body.has("payload"))
+                assertEquals(!transient, body.getBoolean("register"))
+                JSONObject().put("request", id.toString()).put("digest", body.getString("digest"))
+                    .put("state", if (uploads == 0) "authorized" else "archived").put("approval", approval)
+            }.prepare { assertFalse(it.getBoolean("ready")) }
+
+            start()
+            assertEquals(0, uploads)
+            transient = false
+            start()
+            assertEquals(1, uploads)
+            assertFalse(store.canShowPending(id))
+            assertEquals("uncertain", JSONObject(store.readPending(id).toString(Charsets.UTF_8)).getString("state"))
+            start()
+            assertEquals(1, uploads)
+            assertTrue(store.pendingRequests().isEmpty())
         }
     }
 

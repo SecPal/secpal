@@ -349,7 +349,8 @@ BEGIN
             current_setting('secpal.test_guard'), author, endpoint, 'android-work-offline', received, received, received,
             category, template, recipient, null, null, null, '{"title":"Synthetic misconduct observation","answers":{}}'::jsonb,
             '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb, request,
-            jsonb_build_object('confidentialRoute', jsonb_build_object('route', 'alternate', 'recipient', recipient,
+            jsonb_build_object('grant',request,'endpointPayloadDigest','digest','endpointSignature','signature',
+                'confidentialRoute', jsonb_build_object('route', 'alternate', 'recipient', recipient,
                 'revision', current_setting('secpal.offline_route_revision'))),
             jsonb_build_array(jsonb_build_object('id', original, 'length', '32'))),
         checkpoint, checkpoint, checkpoint, genesis, checkpoint);
@@ -402,6 +403,131 @@ BEGIN
     IF NOT EXISTS (SELECT FROM secpal.work_offline_confidential_routes()
             WHERE route = 'primary' AND revision::text <> current_setting('secpal.offline_route_revision'))
     THEN RAISE EXCEPTION 'Restoring the same route revived a prior revision'; END IF;
+END;
+$$;
+-- An exact receipt is recoverable after withdrawal, with no route restoration.
+SET CONSTRAINTS ALL DEFERRED;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.guard_retention_policy (tenant_id,days) VALUES (current_setting('secpal.test_tenant')::uuid,30);
+UPDATE secpal.work_endpoint SET revoked_at=statement_timestamp(),revoked_by=current_setting('secpal.test_guard')::uuid
+WHERE id=current_setting('secpal.test_endpoint')::uuid;
+UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp()
+WHERE membership_id=current_setting('secpal.test_member')::uuid AND revoked_at IS NULL;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    device uuid := current_setting('secpal.test_endpoint')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    target uuid := current_setting('secpal.test_alternate')::uuid;
+    request uuid := current_setting('secpal.test_confidential_request')::uuid;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_context()) OR
+        (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'digest','signature',true))
+            IS DISTINCT FROM 'accepted'
+        OR EXISTS (SELECT FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'wrong','signature',false))
+        OR EXISTS (SELECT FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'digest','wrong',false))
+        OR EXISTS (SELECT FROM secpal.private_receipt(origin,cert,org,location,device,member,gen_random_uuid(),request,request,'digest','signature',false))
+        OR EXISTS (SELECT FROM secpal.private_receipt(origin,sha256(cert),org,location,device,member,target,request,request,'digest','signature',false))
+    THEN RAISE EXCEPTION 'Lost-response recovery failed or escaped the original'; END IF;
+    request := gen_random_uuid();
+    PERFORM set_config('secpal.test_archive',request::text,true);
+    IF (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',true))
+        IS DISTINCT FROM 'unconfirmed' OR EXISTS (SELECT FROM secpal.private_cases(location))
+        OR secpal.authorize_private_archive(location,request,'unauthorized')
+    THEN RAISE EXCEPTION 'Offline endpoint could authorize private disposition'; END IF;
+END;
+$$;
+
+-- Test the transfer side independently of the browser hardware ceremony.
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_role SET permissions=permissions | 1099511627776
+WHERE tenant_id::text=current_setting('secpal.test_tenant') AND name='Synthetic named confidential recipient';
+UPDATE secpal.guard_private_transfer SET reviewer=current_setting('secpal.test_primary')::uuid,
+    approved=statement_timestamp(),reason='Synthetic route withdrawn',
+    revision=secpal.private_revision(tenant_id,site_id,current_setting('secpal.test_primary')::uuid)
+WHERE request_id=current_setting('secpal.test_archive')::uuid;
+
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    device uuid := current_setting('secpal.test_endpoint')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    target uuid := current_setting('secpal.test_alternate')::uuid;
+    request uuid := current_setting('secpal.test_archive')::uuid;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    choice record;
+    entry uuid := gen_random_uuid();
+    event uuid := gen_random_uuid();
+    original uuid := gen_random_uuid();
+    book uuid;
+    category uuid := current_setting('secpal.test_category')::uuid;
+    template uuid := current_setting('secpal.test_template')::uuid;
+    received timestamptz := statement_timestamp();
+    checkpoint bytea := sha256('sealed'::bytea);
+BEGIN
+    SELECT * INTO STRICT choice FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',false);
+    IF choice.state<>'authorized' OR EXISTS (SELECT FROM secpal.private_upload()) THEN RAISE EXCEPTION 'Missing approval binding'; END IF;
+    PERFORM set_config('secpal.private_approval',choice.approval::text,true);
+    SELECT id INTO STRICT book FROM secpal.guard_book WHERE site_id=location;
+    INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
+        recipient_membership,occurred_at,last_event,last_change,last_received)
+    VALUES (org,location,entry,book,category,template,member,target,received,event,event,received);
+    INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,recipient_membership,position,received_at,kind,
+        document,nonce,leaf,root,predecessor,checkpoint)
+    VALUES (org,location,entry,event,target,1,received,'recorded',
+        jsonb_build_array('secpal-guard-evidence-v4',org,location,book,entry,event,'1','recorded',
+            current_setting('secpal.test_guard'),member,device,'android-work-offline',received,received,received,
+            category,template,target,null,null,null,'{}'::jsonb,'{}'::jsonb,request,
+            jsonb_build_object('grant',request,'endpointPayloadDigest','other','endpointSignature','proof',
+                'sealedArchive',jsonb_build_object('approval',choice.approval,'reviewer',choice.reviewer_id,
+                    'reason',choice.rationale,'approvedAt',choice.decided),
+                'confidentialRoute',jsonb_build_object('recipient',target,'route','alternate',
+                    'revision',current_setting('secpal.offline_route_revision'))),
+            jsonb_build_array(jsonb_build_object('id',original,'length','32'))),
+        checkpoint,checkpoint,checkpoint,decode(repeat('00',32),'hex'),checkpoint);
+    INSERT INTO secpal.guard_attachment (tenant_id,site_id,entry_id,event_id,id,wrapped_key,ciphertext_length,ciphertext_digest)
+    VALUES (org,location,entry,event,original,checkpoint,60,checkpoint);
+    INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+    VALUES (org,member,request,location,entry,event,checkpoint,checkpoint);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    IF NOT secpal.finish_private_archive() THEN RAISE EXCEPTION 'Missing final disposition'; END IF;
+    IF EXISTS (SELECT FROM secpal.private_upload()) OR secpal.finish_private_archive()
+    THEN RAISE EXCEPTION 'Consumed approval remained usable'; END IF;
+    IF (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',true))
+        IS DISTINCT FROM 'archived' OR secpal.guard_offline_visible(org,location,entry)
+        OR EXISTS (SELECT FROM secpal.work_offline_context())
+    THEN RAISE EXCEPTION 'Sealed archive lost receipt or restored authority'; END IF;
+END;
+$$;
+-- Exercise the deletion trigger on the isolated fixture. The retention job
+-- controls the actual purge and is tested separately with custody snapshots.
+SET LOCAL ROLE secpal_migration;
+SET CONSTRAINTS ALL DEFERRED;
+DELETE FROM secpal.guard_request WHERE request_id=current_setting('secpal.test_archive')::uuid;
+DELETE FROM secpal.guard_evidence WHERE document->>23=current_setting('secpal.test_archive');
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    device uuid := current_setting('secpal.test_endpoint')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    target uuid := current_setting('secpal.test_alternate')::uuid;
+    request uuid := current_setting('secpal.test_archive')::uuid;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+BEGIN
+    IF (SELECT state FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'other','proof',true))
+          IS DISTINCT FROM 'purged'
+        OR EXISTS (SELECT FROM secpal.private_receipt(origin,cert,org,location,device,member,target,request,request,'wrong','proof',true))
+    THEN RAISE EXCEPTION 'Purged original could be resubmitted or disclosed'; END IF;
 END;
 $$;
 ROLLBACK TO SAVEPOINT confidential_reports;

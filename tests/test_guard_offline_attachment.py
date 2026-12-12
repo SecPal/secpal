@@ -95,6 +95,16 @@ class OfflineAttachmentProofTests(unittest.TestCase):
                     document[24]["confidentialRoute"][field] = altered
                     with self.assertRaises(ValueError):
                         verifier.leaf_hash(document, self.nonce)
+            archived = copy.deepcopy(self.document)
+            archived[24]["sealedArchive"] = {"approval": str(uuid.uuid4()), "reviewer": str(uuid.uuid4()),
+                                             "reason": "Synthetic route withdrawal", "approvedAt": archived[14]}
+            self.assertNotEqual(verifier.leaf_hash(archived, self.nonce), verifier.leaf_hash(self.document, self.nonce))
+            for key, value in (("approval", ""), ("reviewer", recipient), ("reviewer", archived[9]),
+                               ("reason", " "), ("approvedAt", "2027-01-01T00:00:00Z"), ("redirect", recipient)):
+                invalid = copy.deepcopy(archived)
+                invalid[24]["sealedArchive"][key] = value
+                with self.assertRaises(ValueError):
+                    verifier.leaf_hash(invalid, self.nonce)
             ordinary = copy.deepcopy(self.document)
             ordinary[17] = None
             with self.assertRaises(ValueError):
