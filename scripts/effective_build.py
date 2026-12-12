@@ -71,6 +71,13 @@ def record(directory, revision):
         if [item["value"] for item in properties if item["name"] == "aquasecurity:trivy:ImageID"] != [image["id"]]:
             raise ValueError(f"The effective {stage} SBOM is not bound to its image")
         stages[stage] = {"image": image, "sbom": sbom}
+        if stage == "guard-validator":
+            headers = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
+            if headers:
+                version, checksum = headers
+                if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+                    raise ValueError("Invalid installed Linux header inventory")
+                stages[stage]["linux_headers"] = {"version": version, "payload_sha256": checksum}
     return {"revision": revision, "inputs": inputs, "bases": base_images(Path("Dockerfile")), "stages": stages}
 
 
@@ -107,6 +114,7 @@ def coverage(directory, revision, publication, targets, inventory):
         installed.update(resolved_packages(runtime))
     return {"revision": evidence["revision"], "image": publication["image"], "stages": stages,
             "matched_upstream_inputs": matched,
+            "linux_headers": evidence["stages"]["guard-validator"].get("linux_headers"),
             "evidence_sha256": digest(directory / "inputs/effective-build.json")}, installed
 
 

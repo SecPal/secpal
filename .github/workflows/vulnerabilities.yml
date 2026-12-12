@@ -20,6 +20,8 @@ on:
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/effective_build.py'
+      - 'scripts/linux_headers.py'
+      - 'scripts/linux-header-dispositions.json'
       - 'scripts/record-effective-build'
       - 'docker-bake.hcl'
       - 'scripts/vulnerability-*'
@@ -298,6 +300,7 @@ jobs:
             ${{ env.REPORT }}/inputs/docker-bake.hcl
             ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
+            ${{ env.REPORT }}/inputs/guard-opentimestamps-requirements.txt
             ${{ env.REPORT }}/inputs/gradle/
           if-no-files-found: error
           retention-days: 14
