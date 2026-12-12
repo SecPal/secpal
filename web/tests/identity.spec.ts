@@ -7031,90 +7031,6 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     },
     404,
   );
-  const returningEntry = async (page: Page, work: string) =>
-    (
-      await post<ApiModels.GuardPage>(page, work, "query", {
-        search: heldOffline.title,
-      })
-    ).entries.find((entry) => entry.id === heldOffline.entry);
-  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
-    own: true,
-    creatorMembership: formerStaff,
-  });
-  expect(await returningEntry(a.page, aWork)).toMatchObject({
-    own: false,
-    creatorMembership: formerStaff,
-  });
-  const amend = (kind: string, base: string) => ({
-    entryId: heldOffline.entry,
-    change: update(
-      kind,
-      base,
-      kind === "corrected"
-        ? {
-            content: {
-              title: heldOffline.title,
-              notes: "Verified location",
-              answers: {},
-            },
-          }
-        : {},
-    ).change,
-  });
-  await post(
-    staff.page,
-    staffWork,
-    "change",
-    amend("flagged", reviewReceipt.version),
-    404,
-  );
-  await post(
-    alternate.page,
-    alternateWork,
-    "change",
-    amend("corrected", reviewReceipt.version),
-    404,
-  );
-  const ownEdit = await post<ApiModels.GuardReceipt>(
-    staff.page,
-    staffWork,
-    "change",
-    amend("corrected", reviewReceipt.version),
-  );
-  const otherEdit = await post<ApiModels.GuardReceipt>(
-    a.page,
-    aWork,
-    "change",
-    amend("corrected", ownEdit.version),
-  );
-  await post(
-    staff.page,
-    staffWork,
-    "change",
-    amend("flagged", otherEdit.version),
-    404,
-  );
-  await post(a.page, aWork, "change", amend("flagged", otherEdit.version));
-  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
-    own: true,
-    creatorMembership: formerStaff,
-  });
-  expect(
-    (
-      await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
-        entryId: heldOffline.entry,
-        version: ownEdit.version,
-      })
-    ).document,
-  ).toMatchObject({ 8: heldOffline.actor, 9: staffMember });
-  expect(
-    (
-      await post<ApiModels.GuardProof>(a.page, aWork, "proof", {
-        entryId: heldOffline.entry,
-        version: heldOffline.version,
-      })
-    ).document,
-  ).toEqual(originalProof.document);
   const recoveredEndpoint = randomUUID();
   sql(`SET ROLE secpal_migration;
     WITH endpoint AS (
@@ -7171,7 +7087,13 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await a.page.getByRole("tab", { name: "Guard logbook", exact: true }).click();
   await a.page.getByLabel("Site", { exact: true }).selectOption(site);
   await a.page.getByRole("tab", { name: "Review offline entries" }).click();
+  const reviewResponse = a.page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `${root(aWork)}/${review}/${declined.entry}`,
+  );
   await a.page.getByRole("button", { name: declined.title }).click();
+  expect((await reviewResponse).status()).toBe(200);
   await expect(a.page.getByText("Original synthetic capture")).toBeVisible();
   const decisionControl = a.page.getByRole("combobox", {
     name: "Decision",
@@ -7196,6 +7118,107 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       `SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '${declined.entry}'`,
     ),
   ).toBe("2");
+  // Keep the site reviewer independent of the returning worker and the
+  // second editor. Only the latter needs the other-entry correction right.
+  sql(`SET ROLE secpal_migration;
+    WITH editor AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic other-entry editor', ${2 ** 27}) RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    SELECT m.tenant_id, m.id, editor.id, m.tenant_id, u.authority_epoch, m.tenant_epoch, '${site}', statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN editor
+    WHERE m.id='${primaryMember}'`);
+  const returningEntry = async (page: Page, work: string) =>
+    (
+      await post<ApiModels.GuardPage>(page, work, "query", {
+        search: heldOffline.title,
+      })
+    ).entries.find((entry) => entry.id === heldOffline.entry);
+  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
+    own: true,
+    creatorMembership: formerStaff,
+  });
+  expect(await returningEntry(primary.page, primaryWork)).toMatchObject({
+    own: false,
+    creatorMembership: formerStaff,
+  });
+  const amend = (kind: string, base: string) => ({
+    entryId: heldOffline.entry,
+    change: update(
+      kind,
+      base,
+      kind === "corrected"
+        ? {
+            content: {
+              title: heldOffline.title,
+              notes: "Verified location",
+              answers: {},
+            },
+          }
+        : {},
+    ).change,
+  });
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    amend("flagged", reviewReceipt.version),
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "change",
+    amend("corrected", reviewReceipt.version),
+    404,
+  );
+  const ownEdit = await post<ApiModels.GuardReceipt>(
+    staff.page,
+    staffWork,
+    "change",
+    amend("corrected", reviewReceipt.version),
+  );
+  const otherEdit = await post<ApiModels.GuardReceipt>(
+    primary.page,
+    primaryWork,
+    "change",
+    amend("corrected", ownEdit.version),
+  );
+  await post(
+    staff.page,
+    staffWork,
+    "change",
+    amend("flagged", otherEdit.version),
+    404,
+  );
+  await post(
+    alternate.page,
+    alternateWork,
+    "change",
+    amend("flagged", otherEdit.version),
+  );
+  expect(await returningEntry(staff.page, staffWork)).toMatchObject({
+    own: true,
+    creatorMembership: formerStaff,
+  });
+  expect(
+    (
+      await post<ApiModels.GuardProof>(primary.page, primaryWork, "proof", {
+        entryId: heldOffline.entry,
+        version: ownEdit.version,
+      })
+    ).document,
+  ).toMatchObject({ 8: heldOffline.actor, 9: staffMember });
+  expect(
+    (
+      await post<ApiModels.GuardProof>(primary.page, primaryWork, "proof", {
+        entryId: heldOffline.entry,
+        version: heldOffline.version,
+      })
+    ).document,
+  ).toEqual(originalProof.document);
   const { credentials } = await primary.device.connection.send(
     "WebAuthn.getCredentials",
     {
