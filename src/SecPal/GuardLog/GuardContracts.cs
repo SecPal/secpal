@@ -106,7 +106,7 @@ internal sealed record GuardReceipt(Guid EntryId, Guid Version,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State = null);
 internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
     string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
-    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey)
+    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string? PersonalPublicKey)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WithholdingReason { get; init; }

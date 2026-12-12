@@ -90,7 +90,7 @@ def leaf_hash(document, nonce):
 def offline_payload(document):
     evidence = document[24]
     if (document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None
-            or not isinstance(evidence, dict) or evidence.get("method") != "fido2-uv"):
+            or not isinstance(evidence, dict) or evidence.get("method") not in {"fido2-uv", "static-nfc"}):
         raise ValueError("Invalid offline guard evidence")
     if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
         "authority-changed", "expired", "capture-time", "logbook-changed",
@@ -105,6 +105,13 @@ def offline_payload(document):
     original = json.loads(payload)
     if not isinstance(original, dict):
         raise ValueError("Invalid signed offline payload")
+    if evidence["method"] == "static-nfc":
+        if (original.get("method") != "static-nfc" or evidence.get("personalPublicKey") is not None
+                or any(original.get(key) not in (None, "") for key in
+                       ("nonce", "clientDataJson", "authenticatorData", "assertionSignature", "userHandle"))):
+            raise ValueError("Invalid static NFC evidence")
+    elif original.get("method") is not None:
+        raise ValueError("Invalid FIDO2 evidence method")
     scope = {
         "tenant": document[1], "site": document[2], "membership": document[9], "endpoint": document[10],
         "grant": evidence.get("grant"), "policy": evidence.get("policy"), "installation": evidence.get("installation"),
@@ -169,7 +176,7 @@ def attachment_manifest(document):
         if file["type"] not in {"image/jpeg", "application/pdf"} or file["source"] not in {"imported", "captured"}:
             raise ValueError("Invalid attachment format or source")
         if file["source"] == "captured" and (file["type"] != "image/jpeg"
-                or document[11] not in {"android-work", "android-work-offline"} or document[10] is None):
+                or document[11] not in {"android-work", "android-work-static-nfc", "android-work-offline"} or document[10] is None):
             raise ValueError("Invalid camera provenance")
         capture = file["capturedAt"]
         if file["source"] == "captured":

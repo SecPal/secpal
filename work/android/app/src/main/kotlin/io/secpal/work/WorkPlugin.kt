@@ -46,6 +46,13 @@ internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
     return response.toString().toByteArray(Charsets.UTF_8)
 }
 
+internal fun bindBadgeEnrollment(status: JSONObject): ((ByteArray) -> JSONObject)? {
+    val enrollment = runCatching { UUID.fromString(status.getString("enrollment")) }.getOrNull() ?: return null
+    return { identifier ->
+        JSONObject().put("enrollment", enrollment.toString()).put("identifier", Base64.encodeToString(identifier, Base64.NO_WRAP))
+    }
+}
+
 internal data class GuardExportAuthorization(val access: WorkAccess, val generation: Long) {
     fun isCurrent(current: WorkAccess?, generation: Long) =
         current === access && this.generation == generation
@@ -152,6 +159,8 @@ class WorkPlugin : Plugin() {
     @Volatile private var offlineSigningIn = false
     @Volatile private var offlineSession: String? = null
     private var offlineReader: OfflineFidoTransport? = null
+    private var badgeReader: StaticNfcReader? = null
+    @Volatile private var badgeStatus = JSONObject()
     private var offlineWork: OfflineWork? = null
     private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long)
     private var offlineDocument: OfflineDocument? = null
@@ -171,6 +180,7 @@ class WorkPlugin : Plugin() {
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
             .put("noDefaultNetwork", context.hasNoDefaultNetwork())
             .put("offline", offlineStatus())
+            .put("nfc", badgeStatus)
     }
 
     @PluginMethod
@@ -204,21 +214,7 @@ class WorkPlugin : Plugin() {
                 check(flow == null && !offlineSigningIn && offlineSession == null)
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
-                val transport = transport()
-                val configuration = AppAuthConfiguration.Builder().setConnectionBuilder { uri ->
-                    check(uri.toString() == "${WorkTransport.ORIGIN}/work/oauth/token")
-                    transport.connection(uri)
-                }.build()
-                val authorization = AuthorizationService(context, configuration)
-                service = authorization
-                val request = AuthorizationRequest.Builder(
-                    AuthorizationServiceConfiguration(Uri.parse("${WorkTransport.ORIGIN}/work/oauth/authorize"),
-                        Uri.parse("${WorkTransport.ORIGIN}/work/oauth/token")),
-                    "secpal-android", ResponseTypeValues.CODE, Uri.parse("${WorkTransport.ORIGIN}/work/android/callback"),
-                ).setScope("work.android").setAdditionalParameters(mapOf("endpoint" to endpoint.toString())).build()
-                check(request.codeVerifierChallengeMethod == "S256")
-                flow = request
-                startActivityForResult(call, authorization.getAuthorizationRequestIntent(request), "authorizationResult")
+                openAuthorization(call, authorizationRequest(endpoint).build())
             } catch (_: Exception) {
                 finishAuthorization()
                 call.reject("Sign-in could not start", "authorization")
@@ -226,9 +222,102 @@ class WorkPlugin : Plugin() {
         }
     }
 
+    private fun authorizationRequest(endpoint: UUID) = AuthorizationRequest.Builder(
+        AuthorizationServiceConfiguration(Uri.parse("${WorkTransport.ORIGIN}/work/oauth/authorize"),
+            Uri.parse("${WorkTransport.ORIGIN}/work/oauth/token")),
+        "secpal-android", ResponseTypeValues.CODE, Uri.parse("${WorkTransport.ORIGIN}/work/android/callback"),
+    ).setScope("work.android").setAdditionalParameters(mapOf("endpoint" to endpoint.toString()))
+
+    private fun openAuthorization(call: PluginCall, request: AuthorizationRequest) {
+        check(request.codeVerifierChallengeMethod == "S256")
+        val transport = transport()
+        val configuration = AppAuthConfiguration.Builder().setConnectionBuilder { uri ->
+            check(uri.toString() == "${WorkTransport.ORIGIN}/work/oauth/token")
+            transport.connection(uri)
+        }.build()
+        val authorization = AuthorizationService(context, configuration)
+        service = authorization
+        flow = request
+        startActivityForResult(call, authorization.getAuthorizationRequestIntent(request), "authorizationResult")
+    }
+
+    @PluginMethod
+    fun signInNfc(call: PluginCall) = scanOnlineBadge(call) { identifier, generation ->
+        val endpoint = checkNotNull(savedEndpoint())
+        val builder = authorizationRequest(endpoint)
+        val pending = builder.build()
+        val response = transport().request("${WorkTransport.API}/nfc/present", "POST", JSONObject()
+            .put("identifier", Base64.encodeToString(identifier, Base64.NO_WRAP))
+            .put("codeChallenge", pending.codeVerifierChallenge).put("state", pending.state))
+        val request = builder.setAdditionalParameters(mapOf("endpoint" to endpoint.toString(), "nfc" to response.getString("proof"))).build()
+        check(request.codeVerifierChallenge == pending.codeVerifierChallenge && request.state == pending.state)
+        activity.runOnUiThread {
+            try {
+                check(generation == offlineGeneration.get() && session.access == null && flow == null)
+                flowGeneration = session.beginSignIn()
+                openAuthorization(call, request)
+            } catch (_: Exception) {
+                finishAuthorization()
+                call.reject("NFC sign-in cancelled or rejected", "authorization")
+            } finally {
+                offlineSigningIn = false
+            }
+        }
+    }
+
+    @PluginMethod
+    fun enrollNfc(call: PluginCall) = activity.runOnUiThread {
+        val request = bindBadgeEnrollment(badgeStatus)
+        if (request == null) {
+            call.reject("No badge assignment is ready", "authorization")
+            return@runOnUiThread
+        }
+        scanOnlineBadge(call) { identifier, generation ->
+            check(generation == offlineGeneration.get())
+            transport().request("${WorkTransport.API}/nfc/enrollment", "POST", request(identifier))
+            refreshBadgeStatus()
+            offlineSigningIn = false
+            call.resolve()
+        }
+    }
+
+    private fun scanOnlineBadge(call: PluginCall, present: (ByteArray, Long) -> Unit) {
+        activity.runOnUiThread {
+            if (flow != null || session.access != null || offlineSigningIn || offlineSession != null || context.hasNoDefaultNetwork()) {
+                call.reject("NFC unavailable in this WORK session", "authorization")
+                return@runOnUiThread
+            }
+            offlineSigningIn = true
+            val generation = offlineGeneration.incrementAndGet()
+            val reader = StaticNfcReader(activity) { identifier ->
+                badgeReader = null
+                executor.execute {
+                    try {
+                        check(generation == offlineGeneration.get())
+                        present(checkNotNull(identifier), generation)
+                    } catch (_: Exception) {
+                        offlineSigningIn = false
+                        call.reject("NFC presentation cancelled or rejected", "authorization")
+                    } finally {
+                        identifier?.fill(0)
+                    }
+                }
+            }
+            badgeReader = reader
+            reader.start()
+        }
+    }
+
+    private fun refreshBadgeStatus() {
+        badgeStatus = if (context.hasNoDefaultNetwork()) JSONObject() else runCatching {
+            transport().request("${WorkTransport.API}/nfc/state")
+        }.getOrElse { JSONObject() }
+    }
+
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!offlineSigningIn)
+        refreshBadgeStatus()
         offline().prepare { status ->
             if (status.optString("sessionId").isEmpty()) offlineSession?.let { closeOfflineSession(it) }
         }
@@ -243,38 +332,67 @@ class WorkPlugin : Plugin() {
             }
             offlineSigningIn = true
             val generation = offlineGeneration.incrementAndGet()
+            val method = call.getString("method")
             executor.execute {
-                val attempt = runCatching { offline().begin() }.getOrNull()
+                val attempt = runCatching {
+                    when (method) {
+                        null -> offline().begin()
+                        "static-nfc" -> offline().beginNfc()
+                        else -> null
+                    }
+                }.getOrNull()
                 activity.runOnUiThread {
                     if (attempt == null || generation != offlineGeneration.get() || activity.isFinishing) {
                         offlineSigningIn = false
                         call.reject("Offline sign-in unavailable", "offline_authority")
                         return@runOnUiThread
                     }
-                    offlineReader = OfflineFidoTransport(activity, attempt.fido) { assertion ->
-                        offlineReader = null
-                        executor.execute {
-                            try {
-                                check(generation == offlineGeneration.get() && session.access == null && assertion != null)
-                                val status = offline().finish(attempt, assertion)
-                                val id = status.getString("sessionId")
-                                synchronized(offlineTransition) {
-                                    check(generation == offlineGeneration.get())
-                                    offlineSession = id
-                                    offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
+                    when (attempt) {
+                        is OfflineWork.Grant -> {
+                            val reader = StaticNfcReader(activity) { identifier ->
+                                badgeReader = null
+                                executor.execute {
+                                    try {
+                                        finishOfflineSignIn(call, generation) { offline().finishNfc(attempt, checkNotNull(identifier)) }
+                                    } finally {
+                                        identifier?.fill(0)
+                                    }
                                 }
-                                call.resolve(JSObject.fromJSONObject(status))
-                            } catch (_: Exception) {
-                                offlineWork?.clear()
-                                offlineSession = null
-                                call.reject("Offline sign-in cancelled or rejected", "offline_authorization")
-                            } finally {
-                                offlineSigningIn = false
                             }
+                            badgeReader = reader
+                            reader.start()
                         }
-                    }.also { it.start() }
+                        is OfflineWork.Attempt -> {
+                            offlineReader = OfflineFidoTransport(activity, attempt.fido) { assertion ->
+                                offlineReader = null
+                                executor.execute {
+                                    finishOfflineSignIn(call, generation) { offline().finish(attempt, checkNotNull(assertion)) }
+                                }
+                            }.also { it.start() }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    private fun finishOfflineSignIn(call: PluginCall, generation: Long, authenticate: () -> JSONObject) {
+        try {
+            check(generation == offlineGeneration.get() && session.access == null)
+            val status = authenticate()
+            val id = status.getString("sessionId")
+            synchronized(offlineTransition) {
+                check(generation == offlineGeneration.get())
+                offlineSession = id
+                offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
+            }
+            call.resolve(JSObject.fromJSONObject(status))
+        } catch (_: Exception) {
+            offlineWork?.clear()
+            offlineSession = null
+            call.reject("Offline sign-in cancelled or rejected", "offline_authorization")
+        } finally {
+            offlineSigningIn = false
         }
     }
 
@@ -423,6 +541,7 @@ class WorkPlugin : Plugin() {
         activity.runOnUiThread {
             bridge.webView.visibility = View.VISIBLE
             offlineReader?.cancel()
+            badgeReader?.cancel()
         }
         notifyListeners("offlineChanged", JSObject())
         executor.execute {

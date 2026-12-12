@@ -261,7 +261,7 @@ pg < tests/work-offline-authority.sql
 python3 -B tests/test_guard_offline_attachment.py
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
 [[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
-  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 8 ]]
+  AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 14 ]]
 if pg -c 'SET ROLE secpal_runtime; SELECT * FROM secpal.work_endpoint_approval'; then
   echo 'Runtime role unexpectedly read unrestricted endpoint approvals' >&2
   exit 1
@@ -314,7 +314,9 @@ recovered=$(pg --dbname=secpal_recovery -Atc "SELECT identity_setup_required,
   (SELECT count(*) FROM secpal.work_endpoint_live),
   (SELECT count(*) FROM secpal.work_oauth_code_use),
   (SELECT count(*) FROM secpal.work_session),
-  (SELECT count(*) FROM secpal.guard_offline_custody_approval)") == '4|1|2|0|0|0|0' ]]
+  (SELECT count(*) FROM secpal.guard_offline_custody_approval),
+  (SELECT count(*) FROM secpal.work_nfc_enrollment),
+  (SELECT count(*) FROM secpal.work_nfc_session)") == '4|1|2|0|0|0|0|0|0' ]]
 echo 'Logical restore retained endpoint history and excluded live enrollment, code/session state and custody windows.'
 
 # A copied session cookie is valid on the source but carries no authority at another HTTPS origin.

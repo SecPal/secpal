@@ -27,24 +27,28 @@ internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, 
     internal string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Credential));
 }
 
+internal sealed record OfflineNfcMember(Guid Account, Guid Membership, Guid Epoch, Guid Credential, string ProtectedIdentifier,
+    long Permissions, DateTime ExpiresAt, string AuthorityRevision, Guid Policy);
+
 internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
-    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false);
+    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
+    Guid? StaticNfcCredential = null, Guid? StaticNfcPolicy = null);
 
 internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
-    byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket);
+    byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket, OfflineNfcSelector? StaticNfc = null);
 internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
     long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool Attachments);
 
 internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Membership,
     string CredentialFingerprint, long ProofEarliest, long ProofLatest,
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
-    byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null);
+    byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, string? Method = null, OfflineGuardOriginal[]? Originals = null);
 internal sealed record OfflineSubmission(string Ticket, byte[] Payload, byte[] Signature, bool ReviewReceipt = false,
     GuardAttachmentInput[]? Attachments = null);
 
 internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
-    IDataProtectionProvider keys, Passkeys passkeys, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
+    IDataProtectionProvider keys, Passkeys passkeys, WorkNfcIdentifier nfcIdentifiers, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
 {
     private const int MaxCredentials = 128;
     private const long Write = (long)TenantPermission.CreateGuardEntry;
@@ -140,13 +144,14 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         }
 
         var people = await PeopleAsync(connection, hash, null, null, token);
-        if (people.Length > MaxCredentials)
+        var badges = await NfcPeopleAsync(connection, hash, null, null, token);
+        if (people.Length + badges.Length > MaxCredentials)
         {
             return Results.Conflict(new TenantDenial("offline_roster_limit"));
         }
 
         attachments = attachments && storage.Available && GuardAttachmentValidation.Available;
-        var credentials = new List<OfflineCredentialGrant>(people.Length);
+        var credentials = new List<OfflineCredentialGrant>(people.Length + badges.Length);
         var grantId = Guid.NewGuid();
         foreach (var member in people)
         {
@@ -162,6 +167,24 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
                 member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
                 TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json))));
+        }
+
+        foreach (var member in badges)
+        {
+            var expires = member.ExpiresAt < site.ExpiresAt ? member.ExpiresAt : site.ExpiresAt;
+            if (expires <= site.IssuedAt)
+            {
+                continue;
+            }
+
+            var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
+                site.Policy, site.Admission, member.Account, member.Membership, member.Epoch,
+                WorkNfcIdentifier.Fingerprint(member.Credential), Epoch(site.IssuedAt), Epoch(expires), member.Permissions,
+                member.AuthorityRevision, attachments, member.Credential, member.Policy);
+            credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential.ToByteArray(bigEndian: true), [], [],
+                ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
+                TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json)),
+                nfcIdentifiers.OfflineSelector(site.Tenant, member.Credential, member.ProtectedIdentifier, member.AuthorityRevision)));
         }
 
         await SetContextAsync(connection, hash, site, null, token);
@@ -226,15 +249,32 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
 
-        var people = site.Custody is null ? await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token) : [];
-        var current = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
-            && (person.Permissions & Write) != 0 && person.AuthorityRevision == ticket.AuthorityRevision
-            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
-        var credential = people.SingleOrDefault() ?? await HistoricalCredentialAsync(connection, ticket, token);
-        if (credential is null || credential.Account != ticket.Account || !await VerifyProofAsync(ticket, capture, credential, token))
+        var current = false;
+        string? personalPublicKey = null;
+        if (ticket.StaticNfcCredential is { } badge)
         {
-            return Results.BadRequest();
+            var badges = site.Custody is null ? await NfcPeopleAsync(connection, hash, ticket.Membership, badge, token) : [];
+            current = badges is [var member] && member.Account == ticket.Account && member.Epoch == ticket.IdentityEpoch
+                && (member.Permissions & Write) != 0 && member.AuthorityRevision == ticket.AuthorityRevision
+                && member.Policy == ticket.StaticNfcPolicy;
+            if (!current && !await IsHistoricalNfcCredentialAsync(connection, ticket, badge, token))
+            {
+                return Results.BadRequest();
+            }
         }
+        else
+        {
+            var people = site.Custody is null ? await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token) : [];
+            current = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
+                && (person.Permissions & Write) != 0 && person.AuthorityRevision == ticket.AuthorityRevision;
+            var credential = people.SingleOrDefault() ?? await HistoricalCredentialAsync(connection, ticket, token);
+            if (credential is null || credential.Account != ticket.Account || !await VerifyProofAsync(ticket, capture, credential, token))
+            {
+                return Results.BadRequest();
+            }
+            personalPublicKey = Convert.ToBase64String(credential.CoseKey);
+        }
+        current = current && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
 
         await SetContextAsync(connection, hash, site, ticket.Membership, token);
         await using var custody = connection.Command("""
@@ -247,11 +287,11 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var uncertain = capture.CaptureLatest > received || !GuardInput.Timestamp(capture.Record.CapturedAt, out var wall)
             || wall.ToUnixTimeMilliseconds() < capture.CaptureEarliest - 300_000
             || wall.ToUnixTimeMilliseconds() > capture.CaptureLatest + 300_000;
-        var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
+        var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, capture.Method ?? "fido2-uv",
             ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
             FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
             Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
-            Convert.ToBase64String(credential.CoseKey))
+            personalPublicKey)
         {
             WithholdingReason = !current ? "authority-changed" : received >= ticket.ExpiresAt ? "expired" : uncertain ? "capture-time" : null,
             Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch, ticket.AuthorityRevision,
@@ -295,9 +335,16 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         && capture.CaptureEarliest >= capture.ProofEarliest && capture.CaptureLatest >= capture.ProofLatest
         && capture.CaptureLatest < ticket.ExpiresAt && capture.CaptureLatest >= capture.CaptureEarliest
         && capture.CaptureLatest - capture.CaptureEarliest == capture.ProofLatest - capture.ProofEarliest
-        && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
-        && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
-        && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 };
+        && (ticket.StaticNfcCredential is { } badge
+            ? ticket.StaticNfcPolicy.HasValue && capture.Method == WorkNfcIdentifier.Method
+                && ticket.CredentialFingerprint == WorkNfcIdentifier.Fingerprint(badge)
+                && capture.Nonce is null or { Length: 0 } && capture.ClientDataJson is null or { Length: 0 }
+                && capture.AuthenticatorData is null or { Length: 0 } && capture.AssertionSignature is null or { Length: 0 }
+                && capture.UserHandle is null or { Length: 0 }
+            : ticket.StaticNfcPolicy is null && capture.Method is null
+                && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
+                && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
+                && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 });
 
     private async Task<bool> VerifyProofAsync(OfflineGrantTicket ticket, OfflineCapture capture, OfflineMember person, CancellationToken token)
     {
@@ -383,6 +430,28 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             """, settings.Origin, hash, PersonnelInput.Db(membership), PersonnelInput.Db(fingerprint));
         return await TenantStore.ReadAsync(command, row => new OfflineMember(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2),
             row.GetFieldValue<byte[]>(3), row.GetFieldValue<byte[]>(4), row.GetInt64(5), row.GetDateTime(6), row.GetString(7)), token);
+    }
+
+    private async Task<OfflineNfcMember[]> NfcPeopleAsync(NpgsqlConnection connection, byte[] hash, Guid? membership, Guid? badge,
+        CancellationToken token)
+    {
+        await using var command = connection.Command("""
+            SELECT account_id, membership_id, identity_epoch, credential_id, protected_identifier, permissions, expires_at,
+                authority_revision, policy_authority
+            FROM secpal.work_offline_nfc_people($1, $2) WHERE
+                ($3::uuid IS NULL OR membership_id = $3) AND ($4::uuid IS NULL OR credential_id = $4)
+            LIMIT 129
+            """, settings.Origin, hash, PersonnelInput.Db(membership), PersonnelInput.Db(badge));
+        return await TenantStore.ReadAsync(command, row => new OfflineNfcMember(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2),
+            row.GetGuid(3), row.GetString(4), row.GetInt64(5), row.GetDateTime(6), row.GetString(7), row.GetGuid(8)), token);
+    }
+
+    private async Task<bool> IsHistoricalNfcCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, Guid badge,
+        CancellationToken token)
+    {
+        await using var command = connection.Command("SELECT secpal.work_offline_nfc_author($1, $2, $3, $4)",
+            settings.Origin, ticket.Tenant, ticket.Membership, badge);
+        return await command.ExecuteScalarAsync(token) is Guid account && account == ticket.Account;
     }
 
     private async Task SetContextAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid? membership, CancellationToken token)
