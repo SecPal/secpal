@@ -13,8 +13,30 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
         JOIN secpal.tenant t ON t.id = selected.tenant_id
         JOIN secpal.customer_site s ON (s.tenant_id, s.id) = (t.id, target_site)
         JOIN secpal.work_endpoint_by_id(origin, endpoint) e ON e.installation_id = t.installation_id
+        JOIN secpal.live_user_identity actor ON actor.account_id = secpal.active_tenant_session(session_key, process_id, origin)
+            AND actor.state = 'active'
+        CROSS JOIN LATERAL (SELECT secpal.business_date(t.business_time_zone, statement_timestamp()) AS today) clock
+        CROSS JOIN LATERAL (
+            SELECT bool_or((r.permissions & 4) <> 0 AND a.site_id IS NULL AND a.establishment_id IS NULL) AS manages_members,
+                bool_or((r.permissions & 524288) <> 0 AND (a.site_id = s.id OR (a.site_id IS NULL
+                    AND (a.establishment_id IS NULL OR EXISTS (
+                        SELECT FROM secpal.site_establishment boundary
+                        WHERE (boundary.tenant_id, boundary.site_id, boundary.establishment_id) = (t.id, s.id, a.establishment_id)
+                            AND boundary.initial_access_boundary AND boundary.access_withdrawn_at IS NULL
+                            AND boundary.starts_on <= clock.today
+                            AND (boundary.ends_before IS NULL OR boundary.ends_before > clock.today)
+                    ))))) AS manages_site
+            FROM secpal.tenant_assignment a
+            JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
+            WHERE (a.tenant_id, a.scope_tenant_id, a.membership_id, a.tenant_epoch, a.identity_epoch)
+                = (t.id, t.id, selected.membership_id, t.authority_epoch, actor.authority_epoch)
+                AND a.revoked_at IS NULL AND a.valid_from <= statement_timestamp()
+                AND (a.valid_until IS NULL OR a.valid_until > statement_timestamp())
+                AND secpal.employment_assignment_active(a, clock.today)
+        ) permissions
         WHERE t.id = secpal.tenant_context() AND selected.membership_id = actor_member AND s.deactivated_at IS NULL
-            AND secpal.active_tenant_session(session_key, process_id, origin) IS NOT NULL
+            AND permissions.manages_members AND permissions.manages_site
+            AND secpal.has_tenant_hardware_proof(session_key, actor.account_id, false)
             AND EXISTS (
                 SELECT FROM secpal.work_endpoint_approval approval
                 JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (approval.tenant_id, approval.membership_id)

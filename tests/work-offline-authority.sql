@@ -21,6 +21,12 @@ DECLARE
     site uuid;
     alternate uuid;
     role_id uuid;
+    membership_manager_role uuid;
+    site_manager_role uuid;
+    authority_set uuid := gen_random_uuid();
+    hardware_model uuid := gen_random_uuid();
+    hardware_first bytea := sha256('synthetic tenant hardware first'::bytea);
+    hardware_second bytea := sha256('synthetic tenant hardware second'::bytea);
     category uuid := gen_random_uuid();
     template uuid := gen_random_uuid();
     endpoint uuid;
@@ -143,6 +149,16 @@ BEGIN
 
     INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
     VALUES (installation, company, member, endpoint, 'approved', guard);
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES (company, 'Synthetic membership management', 4)
+    RETURNING id INTO membership_manager_role;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    VALUES (company, member, membership_manager_role, company, guard_epoch, epoch, statement_timestamp());
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES (company, 'Synthetic site management', 524288)
+    RETURNING id INTO site_manager_role;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    VALUES (company, member, site_manager_role, company, guard_epoch, epoch, site, statement_timestamp());
 
     PERFORM set_config('secpal.tenant', other_company::text, true);
     PERFORM set_config('secpal.session', encode(other_session, 'hex'), true);
@@ -153,9 +169,32 @@ BEGIN
 
     PERFORM set_config('secpal.tenant', company::text, true);
     PERFORM set_config('secpal.session', encode(browser_session, 'hex'), true);
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
+    THEN RAISE EXCEPTION 'NFC policy activation bypassed the tenant hardware proof'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    UPDATE secpal.fido_metadata SET serial = 1, signed_blob = 'synthetic fixture',
+        payload_digest = sha256('synthetic fixture'::bytea), next_update = current_date + 1,
+        checked_at = statement_timestamp(), database_oid = (SELECT oid FROM pg_database WHERE datname = current_database()),
+        known_models = ARRAY[hardware_model], outcome = 'accepted';
+    INSERT INTO secpal.identity_credential
+        (id, account_id, public_key, signature_counter, account_kind, aaguid, metadata_serial, attested_at)
+    VALUES (hardware_first, guard, hardware_first, 0, 'user', hardware_model, 1, statement_timestamp()),
+        (hardware_second, guard, hardware_second, 0, 'user', hardware_model, 1, statement_timestamp());
+    INSERT INTO secpal.tenant_hardware_set (account_id, id, first_key, second_key)
+    VALUES (guard, authority_set, hardware_first, hardware_second);
+    INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, set_id, expires_at)
+    VALUES (browser_session, hardware_first, authority_set, statement_timestamp() + interval '5 minutes');
+    SET LOCAL ROLE secpal_runtime;
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, alternate, member)
+    THEN RAISE EXCEPTION 'NFC policy activation bypassed site management authority'; END IF;
     IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, other_site, member)
         OR NOT secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
     THEN RAISE EXCEPTION 'The policy enable failed to enforce the approved tenant and site'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    VALUES (company, member, site_manager_role, company, guard_epoch, epoch, alternate, statement_timestamp());
+    SET LOCAL ROLE secpal_runtime;
     IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, alternate, member)
         OR NOT EXISTS (SELECT FROM secpal.work_nfc_active_policy(origin, endpoint) p WHERE p.site_id = site)
     THEN RAISE EXCEPTION 'An issued badge carried over to a different endpoint site'; END IF;
