@@ -129,8 +129,8 @@ ALTER TABLE secpal.tenant_hardware_challenge DROP CONSTRAINT tenant_hardware_cha
             'bootstrap-work-endpoint', 'manage-work-endpoint', 'revoke-work-endpoint', 'configure-offline-work',
             'manage-work-nfc'));
 
--- Evaluate the same scoped employment and logbook permissions for both methods.
-CREATE FUNCTION secpal.work_site_members(organization uuid, worksite uuid, as_of timestamptz, until_at timestamptz, allow_pending_badge boolean)
+-- An assigned badge may identify a pending USER with active employment and scoped rights.
+CREATE FUNCTION secpal.work_nfc_site_members(organization uuid, worksite uuid, as_of timestamptz, until_at timestamptz)
 RETURNS TABLE (account_id uuid, membership_id uuid, identity_epoch uuid, permissions bigint,
     expires_at timestamptz, authority_revision text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -157,7 +157,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         JOIN secpal.tenant t ON t.id = site.tenant_id
         JOIN secpal.tenant_membership m ON m.tenant_id = t.id AND m.tenant_epoch = t.authority_epoch AND m.state = 'active'
         JOIN secpal.live_user_identity u ON u.account_id = m.account_id AND u.installation_id = site.installation_id
-            AND (u.state = 'active' OR (allow_pending_badge AND u.state = 'pending'))
+            AND u.state IN ('active', 'pending')
         JOIN secpal.employee_membership employee ON (employee.tenant_id, employee.membership_id) = (t.id, m.id)
             AND employee.unlinked_at IS NULL
         JOIN secpal.employment_period employment ON (employment.tenant_id, employment.employee_id) = (t.id, employee.employee_id)
@@ -181,21 +181,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT account_id, membership_id, authority_epoch, permissions, least(expires_at, next_end), revision FROM active
     WHERE (permissions & 262144) <> 0;
 $$;
-REVOKE ALL ON FUNCTION secpal.work_site_members(uuid, uuid, timestamptz, timestamptz, boolean) FROM PUBLIC;
-
-CREATE OR REPLACE FUNCTION secpal.work_offline_people(origin text, certificate_digest bytea)
-RETURNS TABLE (account_id uuid, membership_id uuid, identity_epoch uuid, credential_id bytea, public_key bytea,
-    permissions bigint, expires_at timestamptz, authority_revision text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT active.account_id, active.membership_id, active.identity_epoch, c.id, c.public_key,
-        active.permissions, active.expires_at, active.authority_revision
-    FROM secpal.work_offline_site(origin, certificate_digest) site
-    CROSS JOIN LATERAL secpal.work_site_members(site.tenant_id, site.site_id, site.issued_at, site.expires_at, false) active
-    JOIN secpal.identity_credential c ON c.account_id = active.account_id
-    JOIN secpal.active_identity_credential ordinary ON (ordinary.account_id, ordinary.id) = (c.account_id, c.id) AND ordinary.ordinary
-    WHERE (active.permissions & 50331648) <> 0 AND c.account_kind = 'user' AND NOT c.backup_eligible AND c.revoked_at IS NULL
-    ORDER BY active.membership_id, c.id;
-$$;
+REVOKE ALL ON FUNCTION secpal.work_nfc_site_members(uuid, uuid, timestamptz, timestamptz) FROM PUBLIC;
 
 -- A policy belongs to one shared endpoint, tenant and site. It has no effect
 -- on the existing FIDO site approval or on any browser identity route.
@@ -220,7 +206,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         encode(sha256(convert_to(jsonb_build_array(m.authority_revision, p.authority, c.authority,
             extract(epoch FROM approval.changed_at))::text, 'UTF8')), 'hex'), p.authority
     FROM secpal.work_nfc_active_policy(site, endpoint) p
-    CROSS JOIN LATERAL secpal.work_site_members(p.tenant_id, p.site_id, as_of, until_at, true) m
+    CROSS JOIN LATERAL secpal.work_nfc_site_members(p.tenant_id, p.site_id, as_of, until_at) m
     JOIN secpal.work_nfc_credential c ON (c.tenant_id, c.membership_id, c.identity_epoch, c.tenant_epoch)
         = (p.tenant_id, m.membership_id, m.identity_epoch, p.tenant_epoch)
     JOIN secpal.employee_membership employee ON (employee.tenant_id, employee.id, employee.membership_id)
@@ -300,7 +286,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN secpal.work_nfc_enrollment pending ON (pending.endpoint_id, pending.tenant_id, pending.policy_authority)
         = (p.endpoint_id, p.tenant_id, p.authority)
     JOIN secpal.tenant_membership issuer ON (issuer.tenant_id, issuer.id) = (p.tenant_id, pending.issued_by)
-    CROSS JOIN LATERAL secpal.work_site_members(p.tenant_id, p.site_id, statement_timestamp(), pending.expires_at, true) m
+    CROSS JOIN LATERAL secpal.work_nfc_site_members(p.tenant_id, p.site_id, statement_timestamp(), pending.expires_at) m
     JOIN secpal.work_endpoint_approval approval ON (approval.tenant_id, approval.endpoint_id, approval.membership_id)
         = (p.tenant_id, p.endpoint_id, m.membership_id) AND approval.state = 'approved'
     JOIN secpal.employee_membership employee ON (employee.tenant_id, employee.id, employee.membership_id)

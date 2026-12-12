@@ -89,7 +89,7 @@ def leaf_hash(document, nonce):
 
 def offline_payload(document):
     evidence = document[24]
-    if (document[7] != "recorded" or document[11] != "android-work-offline" or document[17] is not None
+    if (document[7] != "recorded" or document[11] != "android-work-offline"
             or not isinstance(evidence, dict) or evidence.get("method") not in {"fido2-uv", "static-nfc"}):
         raise ValueError("Invalid offline guard evidence")
     if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
@@ -106,7 +106,7 @@ def offline_payload(document):
     if not isinstance(original, dict):
         raise ValueError("Invalid signed offline payload")
     if evidence["method"] == "static-nfc":
-        if (original.get("method") != "static-nfc" or evidence.get("personalPublicKey") is not None
+        if (document[17] is not None or original.get("method") != "static-nfc" or evidence.get("personalPublicKey") is not None
                 or any(original.get(key) not in (None, "") for key in
                        ("nonce", "clientDataJson", "authenticatorData", "assertionSignature", "userHandle"))):
             raise ValueError("Invalid static NFC evidence")
@@ -125,6 +125,21 @@ def offline_payload(document):
             for key, value in {"bookId": document[3], "categoryId": document[15],
                                "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
+    if document[17] is None:
+        if ("confidentialRoute" in evidence or original.get("routeRevision") is not None
+                or record.get("confidential") is True or record.get("expectedRecipient") is not None
+                or record.get("route") is not None):
+            raise ValueError("Confidential routing on ordinary offline evidence")
+    else:
+        route = evidence.get("confidentialRoute")
+        revision = original.get("routeRevision")
+        if (not isinstance(route, dict) or set(route) != {"revision", "route", "recipient"}
+                or record.get("confidential") is not True or record.get("expectedRecipient") != document[17]
+                or route.get("recipient") != document[17] or route.get("route") not in {"primary", "alternate"}
+                or route.get("route") != record.get("route") or not isinstance(revision, str)
+                or str(uuid.UUID(revision)) != route.get("revision") or uuid.UUID(revision).int == 0
+                or "withholdingReason" in evidence or "custody" in evidence):
+            raise ValueError("Confidential offline route mismatch")
     content = record.get("content")
     if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
         raise ValueError("Offline guard content mismatch")
