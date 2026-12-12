@@ -73,6 +73,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     occurredAt: time,
     receivedAt: time,
     creatorMembership: tenant.membershipId,
+    own: true,
     content,
     form: { label: { original: "Synthetic category" }, fields: [] },
   };
@@ -83,6 +84,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
     offset?: number;
   }[] = [];
 
+  let binding = "endpoint";
+  let retry = false;
+  const replacements: string[] = [];
   // Only the native bridge boundary is substituted. Playwright loads the
   // packaged UI and exercises its real React and TanStack Query state.
   await page.exposeFunction(
@@ -91,6 +95,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
       method: string,
       input?: {
         sessionId: string;
+        endpoint?: string;
         membershipId?: string;
         offset?: number;
         operation?: string;
@@ -105,11 +110,22 @@ test("native WORK discards tenant and site state when the session changes", asyn
       });
       if (method === "localStatus")
         return {
-          id: "endpoint",
+          id: binding,
+          enrollmentPending: retry,
           fingerprint: "fingerprint",
           signedIn: sessionId !== null,
           sessionId,
         };
+      if (method === "replaceEndpoint") {
+        replacements.push(input?.endpoint ?? "");
+        if (!retry) {
+          retry = true;
+          return { error: "work_unavailable" };
+        }
+        retry = false;
+        binding = "replacement";
+        return { id: binding, fingerprint: "new" };
+      }
       if (method === "signIn") {
         sessionId = nextSession;
         selected = "";
@@ -280,6 +296,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
               { name: "addListener", rtype: "callback" },
               ...[
                 "localStatus",
+                "replaceEndpoint",
                 "signIn",
                 "signOut",
                 "status",
@@ -327,6 +344,11 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await page.goto("https://work-mobile.test/");
   const company = page.getByLabel("Organization");
   const firstSite = page.getByRole("button", { name: "First site · Berlin" });
+  const replace = page.getByRole("button", {
+    name: "Replace device registration",
+  });
+  await expect(company).toBeVisible();
+  await expect(replace).toHaveCount(0);
   await company.selectOption("member-a");
   await page.getByRole("button", { name: "More sites" }).click();
   await firstSite.click();
@@ -520,4 +542,20 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(
     page.getByRole("button", { name: "Second site · Berlin" }),
   ).toBeVisible();
+
+  await expect(replace).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(replace).toBeVisible();
+  expect(replacements).toEqual([]);
+  await replace.click();
+  const resume = page.getByRole("button", {
+    name: "Resume device registration",
+  });
+  await expect(resume).toBeVisible();
+  expect(replacements).toEqual(["endpoint"]);
+  await resume.click();
+  await expect(replace).toBeVisible();
+  expect(replacements).toEqual(["endpoint", "endpoint"]);
+  await expect(signIn).toBeVisible();
+  await expect(company).toHaveCount(0);
 });

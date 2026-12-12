@@ -48,6 +48,8 @@ const messages = {
     ...offlineMessages.en,
     workTitle: "SecPal WORK",
     workEnroll: "Enroll this device",
+    workReplace: "Replace device registration",
+    workResume: "Resume device registration",
     workEnrolling:
       "SecPal will verify this device’s hardware and software before your organization can approve it.",
     workApproval:
@@ -74,6 +76,8 @@ const messages = {
     ...offlineMessages.de,
     workTitle: "SecPal WORK",
     workEnroll: "Dieses Gerät registrieren",
+    workReplace: "Gerät neu registrieren",
+    workResume: "Geräteregistrierung fortsetzen",
     workEnrolling:
       "SecPal prüft Hardware und Software dieses Geräts, bevor dein Unternehmen es freigeben kann.",
     workApproval:
@@ -105,6 +109,7 @@ type Tenant = {
 };
 type Endpoint = { id: string; fingerprint: string };
 type LocalEndpoint = Partial<Endpoint> & {
+  enrollmentPending?: boolean;
   signedIn?: boolean;
   sessionId?: string;
   noDefaultNetwork?: boolean;
@@ -116,6 +121,7 @@ type GuardScope = Session & GuardSite & { membershipId: string };
 const native = registerPlugin<{
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
+  replaceEndpoint(input: { endpoint: string }): Promise<Endpoint | void>;
   signIn(): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
@@ -201,7 +207,7 @@ function MobileWork() {
     mutationFn: async (run: () => Promise<unknown>) => run(),
     onSettled: refresh,
   });
-  const enrolled = !!local.data?.id;
+  const enrolled = local.data?.id;
   useEffect(() => {
     if (!enrolled || !Capacitor.isNativePlatform()) return;
     let active = true;
@@ -270,7 +276,7 @@ function MobileWork() {
             loading={action.isPending}
             onClick={() => action.mutate(native.enroll)}
           >
-            {t("workEnroll")}
+            {t(local.data.enrollmentPending ? "workResume" : "workEnroll")}
           </Button>
         </>
       )}
@@ -346,6 +352,18 @@ function MobileWork() {
                 <Text>{t("offlineNoAuthority")}</Text>
               )
             )}
+            <Button
+              variant="subtle"
+              disabled={action.isPending || local.data.noDefaultNetwork}
+              onClick={() => {
+                if (enrolled)
+                  action.mutate(() =>
+                    native.replaceEndpoint({ endpoint: enrolled }),
+                  );
+              }}
+            >
+              {t(local.data.enrollmentPending ? "workResume" : "workReplace")}
+            </Button>
           </>
         ))}
     </Stack>

@@ -53,6 +53,149 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         payload = json.dumps(self.signed).encode()
         self.document[24].update(endpointPayload=base64.b64encode(payload).decode(), endpointPayloadDigest=verifier.sha(payload).hex())
 
+    def stream(self):
+        rows, frontier = [], []
+
+        def append(event):
+            leaf = verifier.leaf_hash(event, self.nonce)
+            root = verifier.add_leaf(frontier, (0, leaf))
+            prior = bytes.fromhex(rows[-1]["digest"]) if rows else verifier.GENESIS
+            head = verifier.checkpoint(event[4], len(rows) + 1, root, prior)
+            rows.append(dict(document=event, leaf=leaf.hex(), nonce=self.nonce, predecessor=prior.hex(),
+                             position=event[6], entry=event[4], tenant=event[1], site=event[2], recipient=event[17],
+                             event=event[5], kind=event[7], received=event[14], root=root.hex(), digest=head.hex()))
+
+        return rows, append
+
+    def test_proposal_hold_survives_decline_and_requires_a_reasoned_release(self):
+        doc = self.document
+        doc[14] = "2026-12-11T00:00:00.000000Z"
+        self.signed["record"].update(confidential=False, openMatter=False)
+        self.signed["target"] = "protected target"
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": str(uuid.uuid4()), "expectedVersion": str(uuid.uuid4()), "kind": "supplemented"}
+        doc[24]["withholdingReason"] = "target-changed"
+        self.encode_capture()
+        reviewer, officer = [(str(uuid.uuid4()), str(uuid.uuid4())) for _ in range(2)]
+
+        def plan(*steps):
+            rows, append = self.stream()
+            append(doc)
+            for step in steps:
+                decision = copy.deepcopy(doc[:24])
+                kind, reason = step if isinstance(step, tuple) else (step, "Synthetic reason")
+                actor, member = officer if kind in ("held", "released") else reviewer
+                decision[0] = verifier.FORMAT
+                decision[5:12] = [str(uuid.uuid4()), str(len(rows) + 1), kind, actor, member, None, "synthetic-browser-work"]
+                decision[13] = None
+                decision[20], decision[21], decision[23] = reason, None, str(uuid.uuid4())
+                append(decision)
+            return verifier.eligible_targets({"evidence": rows}, doc[1], [(None, None, 30)],
+                                             verifier.parse_instant("2027-03-01T00:00:00Z"), 10)
+
+        self.assertFalse(plan("held", "offline-clarification", "released"))
+        self.assertFalse(plan("held", "offline-clarification", "offline-declined"))
+        self.assertFalse(plan("offline-declined", "held"))
+        self.assertEqual([x["entry"] for x in plan("held", "offline-declined", "released")], [doc[4]])
+        for steps in [("released",), ("held", "held"), (("held", " "),), ("held", ("released", None)),
+                      ("held", "offline-accepted"), ("offline-declined", "held", "offline-clarification"),
+                      ("offline-declined", "corrected")]:
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                plan(*steps)
+
+    def test_returning_author_is_still_the_author_after_another_person_corrects(self):
+        for offline in (False, True):
+            with self.subTest(offline=offline):
+                first = copy.deepcopy(self.document[:24])
+                first[0], first[11] = verifier.FORMAT, "android-work"
+                first[9] = str(uuid.uuid4())  # revoked historical membership
+                worker, active = first[8], self.document[9]
+                other, other_member = str(uuid.uuid4()), str(uuid.uuid4())
+
+                def verify(flagger, membership):
+                    rows, append = self.stream()
+                    append(first)
+                    for kind, account, member in (("corrected", worker, active), ("corrected", other, other_member),
+                                                  ("flagged", flagger, membership)):
+                        doc = copy.deepcopy(first)
+                        doc[5:10] = [str(uuid.uuid4()), str(len(rows) + 1), kind, account, member]
+                        doc[20], doc[23] = "Verified location", str(uuid.uuid4())
+                        if kind == "flagged":
+                            doc[21] = None
+                        if offline:
+                            doc[0], doc[11] = verifier.OFFLINE_FORMAT, "android-work-offline"
+                            change = {"entryId": doc[4], "expectedVersion": rows[-1]["event"],
+                                      "kind": kind, "reason": doc[20]}
+                            capture = copy.deepcopy(self.signed)
+                            capture.pop("originals")
+                            capture.update(membership=member, target="synthetic target", amendment=change)
+                            capture["record"].update(requestId=doc[23], confidential=False, openMatter=False)
+                            payload = json.dumps(capture).encode()
+                            doc.append(dict(self.document[24], amendment=change,
+                                            endpointPayload=base64.b64encode(payload).decode(),
+                                            endpointPayloadDigest=verifier.sha(payload).hex()))
+                        append(doc)
+                    return verifier.verified_streams(rows, first[1])
+
+                self.assertEqual(len(verify(other, other_member)[first[4]]), 4)
+                with self.assertRaisesRegex(ValueError, "own entry"):
+                    verify(worker, active)
+
+    def test_attachment_only_supplement_needs_the_exact_preceding_event(self):
+        doc = self.document
+        previous = copy.deepcopy(doc[:24])
+        previous[0] = verifier.FORMAT
+        previous[5], previous[11], previous[23] = str(uuid.uuid4()), "android-work", str(uuid.uuid4())
+        previous[21]["notes"] = "Already confirmed"
+        doc[6:8] = ["2", "supplemented"]
+        doc[21] = copy.deepcopy(previous[21])
+        self.signed["record"].update(confidential=False, openMatter=False)
+        self.signed["target"] = "protected target"
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": doc[4], "expectedVersion": previous[5], "kind": "supplemented"}
+        self.encode_capture()
+
+        def restored():
+            rows, append = self.stream()
+            append(previous)
+            append(doc)
+            return verifier.verified_streams(rows, doc[1])
+
+        self.assertEqual(len(restored()[doc[4]]), 2)
+        doc[21]["notes"] = "Overwritten"
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            restored()
+        doc[21] = previous[21]
+        previous[5] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "base"):
+            restored()
+        doc[4] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "target"):
+            verifier.leaf_hash(doc, self.nonce)
+
+    def test_changes_bind_reasons_and_cannot_be_confidential(self):
+        doc = self.document
+        doc.pop()
+        doc[0] = verifier.OFFLINE_FORMAT
+        doc[6] = "2"
+        self.signed.pop("originals")
+        self.signed["target"] = "protected target"
+        self.signed["record"].update(confidential=False, openMatter=False)
+        for action in ("corrected", "cancelled", "flagged"):
+            doc[7], doc[20] = action, "Verified location"
+            doc[21] = self.signed["record"]["content"] if action == "corrected" else None
+            self.signed["amendment"] = doc[24]["amendment"] = {
+                "entryId": doc[4], "expectedVersion": str(uuid.uuid4()), "kind": action, "reason": doc[20]}
+            self.encode_capture()
+            verifier.leaf_hash(doc, self.nonce)
+            doc[20] = "Substitution"
+            with self.assertRaises(ValueError):
+                verifier.leaf_hash(doc, self.nonce)
+        doc[20] = "Verified location"
+        self.route_to_alternate()
+        with self.assertRaisesRegex(ValueError, "amendment"):
+            verifier.leaf_hash(doc, self.nonce)
+
     def test_exact_bytes_and_v4_checkpoint_input(self):
         self.assertEqual(len(verifier.leaf_hash(self.document, self.nonce)), 32)
         with tempfile.TemporaryDirectory() as directory:
@@ -90,16 +233,7 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         doc[14] = "2026-12-11T00:00:00.000000Z"
         doc[24]["sealedArchive"] = {"approval": str(uuid.uuid4()), "reviewer": str(uuid.uuid4()),
                                     "approvedAt": doc[14], "reason": "Synthetic route withdrawn"}
-        rows, frontier = [], []
-
-        def append(event):
-            leaf = verifier.leaf_hash(event, self.nonce)
-            root = verifier.add_leaf(frontier, (0, leaf))
-            prior = bytes.fromhex(rows[-1]["digest"]) if rows else verifier.GENESIS
-            head = verifier.checkpoint(event[4], len(rows) + 1, root, prior)
-            rows.append(dict(document=event, leaf=leaf.hex(), nonce=self.nonce, predecessor=prior.hex(),
-                             position=event[6], entry=event[4], tenant=event[1], site=event[2], recipient=event[17],
-                             event=event[5], kind=event[7], received=event[14], root=root.hex(), digest=head.hex()))
+        rows, append = self.stream()
 
         def eligible():
             return verifier.eligible_targets({"evidence": rows}, doc[1], [(None, None, 30)],

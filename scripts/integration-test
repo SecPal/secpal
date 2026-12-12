@@ -259,6 +259,7 @@ browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
 pg < tests/work-endpoint-authority.sql
 pg < tests/work-offline-authority.sql
 python3 -B tests/test_guard_offline_attachment.py
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-offline-uploads
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
 [[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
   AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 8 ]]

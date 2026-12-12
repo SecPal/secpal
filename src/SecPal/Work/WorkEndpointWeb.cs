@@ -15,7 +15,7 @@ using SecPal.Tenants;
 namespace SecPal.Work;
 
 internal sealed record EnrollmentChallenge(string Challenge, string Profile);
-internal sealed record AndroidEnrollment(string Challenge, string[] Chain);
+internal sealed record AndroidEnrollment(string Challenge, string[] Chain, bool Resume = false);
 internal sealed record EndpointReference(Guid Id, string Fingerprint);
 internal sealed record AndroidEndpointStatus(Guid Id, string Fingerprint, WorkTenant[] Tenants);
 
@@ -97,21 +97,23 @@ internal static class WorkEndpointWeb
         endpoints.MapPost("", async (HttpContext http, AndroidEnrollment request, WorkEndpointStore store,
             AndroidAttestation attestation, CancellationToken token) =>
         {
-            if (http.Connection.ClientCertificate is not { } certificate || DecodeChallenge(request.Challenge) is not { } challenge
-                || await store.ConsumeChallengeAsync(challenge, token) is not Guid installation)
+            if (http.Connection.ClientCertificate is not { } certificate || DecodeChallenge(request.Challenge) is not { } challenge)
             {
                 return TenantStore.Denied("work_endpoint");
             }
 
-            if (await attestation.VerifyAsync(challenge, request.Chain, token) is not { } evidence
-                || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(evidence.CertificateHash),
-                    certificate.GetCertHash(HashAlgorithmName.SHA256))
-                || await store.RegisterAsync(installation, evidence, token) is not Guid endpoint)
-            {
-                return TenantStore.Denied("work_endpoint");
-            }
+            var hash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+            var registered = await store.EnrollAsync(challenge, hash, () => attestation.VerifyAsync(challenge, request.Chain, token), token);
+            if (registered is not null) return Results.Ok(registered);
+            if (!request.Resume) return TenantStore.Denied("work_endpoint");
 
-            return Results.Ok(new EndpointReference(endpoint, evidence.PublicKeyHash));
+            // Lost response: only return the currently eligible binding of the
+            // presented mTLS key. No new registration, approval or session.
+            var receipt = await store.FindOfflineAsync(hash, token);
+            if (!receipt.Known) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            return receipt.Endpoint is { } existing
+                ? Results.Ok(new EndpointReference(existing.Id, existing.Evidence.PublicKeyHash))
+                : Results.Conflict(new TenantDenial("enrollment_restart"));
         }).WithMetadata(new RequestSizeLimitAttribute(100_000)).Produces<EndpointReference>().ExcludeFromDescription();
     }
 

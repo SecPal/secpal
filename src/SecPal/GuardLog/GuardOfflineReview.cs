@@ -71,7 +71,7 @@ internal sealed partial class TenantWork
             evidence.Grant, evidence.Policy, evidence.CaptureEarliest, evidence.CaptureLatest, evidence.PersonalProofAt,
             evidence.CredentialFingerprint, evidence.Authority, evidence.Custody, document[21].Deserialize<GuardContent>(GuardInput.Json)!,
             document[22].Deserialize<GuardForm>(GuardInput.Json)!, decisions,
-            (state is "withheld" or "clarification") && document[8].GetGuid() != actor, GuardAttachmentViews(document)));
+            (state is "withheld" or "clarification") && document[8].GetGuid() != actor, GuardAttachmentViews(document), evidence.Amendment));
     }
 
     internal async Task<IResult> DecideOfflineGuardReviewAsync(Guid site, Guid entry, GuardOfflineReviewInput input,
@@ -112,6 +112,12 @@ internal sealed partial class TenantWork
         if (input.Outcome == "accepted")
         {
             var original = history[0];
+            // An amendment in custody is never an independent journal entry.
+            // Any later correction needs a new, authorized decision on the live version.
+            if (original.Document[24].TryGetProperty("amendment", out _))
+            {
+                return Changed();
+            }
             var files = ReadGuardManifest(original.Document);
             if (!await CanPublishReviewedOfflineEntryAsync(site, stream, files.Length != 0))
             {

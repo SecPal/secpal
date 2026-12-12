@@ -27,28 +27,29 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? challenge : null;
     }
 
-    internal async Task<Guid?> ConsumeChallengeAsync(byte[] challenge, CancellationToken cancellationToken)
+    // Consume and register atomically. A retry of the same single-use challenge
+    // must wait for an in-flight commit before looking up its own certificate.
+    internal async Task<EndpointReference?> EnrollAsync(byte[] challenge, byte[] certificateHash,
+        Func<Task<AndroidAttestationEvidence?>> verify, CancellationToken cancellationToken)
     {
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = connection.Command("""
-            DELETE FROM secpal.work_endpoint_challenge c USING secpal.live_installation_identity i
-            WHERE c.installation_id = i.id AND i.origin = $3 AND c.hash = $1 AND c.process_id = $2
-                AND c.expires_at > statement_timestamp()
-            RETURNING c.installation_id
-            """, SHA256.HashData(challenge), process.Id, policy.Origin);
-        return await command.ExecuteScalarAsync(cancellationToken) as Guid?;
-    }
-
-    internal async Task<Guid?> RegisterAsync(Guid installation, AndroidAttestationEvidence evidence, CancellationToken cancellationToken)
-    {
-        if (evidence.KeyOrigin is not { } keyOrigin || !policy.Accepts(evidence, DateTimeOffset.UtcNow))
-        {
-            return null;
-        }
-
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.LockLifecycleAsync(cancellationToken, shared: true);
+        await using var consume = connection.Command("""
+            DELETE FROM secpal.work_endpoint_challenge c USING secpal.live_installation_identity i
+            WHERE c.installation_id = i.id AND i.origin = $3 AND c.hash = $1
+            RETURNING CASE WHEN c.process_id = $2 AND c.expires_at > statement_timestamp() THEN c.installation_id END
+            """, SHA256.HashData(challenge), process.Id, policy.Origin);
+        // Include expired rows in the DELETE so we also wait for a transaction
+        // that began just before expiry. Wrong-process/expired attempts roll back.
+        if (await consume.ExecuteScalarAsync(cancellationToken) is not Guid installation) return null;
+        if (await verify() is not { KeyOrigin: { } keyOrigin } evidence || !policy.Accepts(evidence, DateTimeOffset.UtcNow)
+            || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(evidence.CertificateHash), certificateHash))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+
         await using var command = connection.Command("""
             SELECT secpal.register_work_endpoint($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
             """, installation, policy.Origin, Convert.FromHexString(evidence.PublicKeyHash), Convert.FromHexString(evidence.CertificateHash),
@@ -58,7 +59,7 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
             evidence.VerifiedBootState, evidence.DeviceLocked);
         var endpoint = await command.ExecuteScalarAsync(cancellationToken) as Guid?;
         await transaction.CommitAsync(cancellationToken);
-        return endpoint;
+        return endpoint is Guid id ? new(id, evidence.PublicKeyHash) : null;
     }
 
     internal async Task<WorkEndpoint?> FindAsync(byte[] certificateHash, CancellationToken cancellationToken)

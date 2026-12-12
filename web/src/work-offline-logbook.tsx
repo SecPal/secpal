@@ -24,9 +24,10 @@ import {
   type GuardDraftFile,
 } from "./guard-attachments";
 import { guardLabel, type Answers } from "./guard-client";
-import { GuardFields } from "./guard-logbook";
+import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
+type ChangeKind = "corrected" | "supplemented" | "cancelled" | "flagged";
 export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
@@ -36,10 +37,24 @@ export type OfflineSnapshot = {
   entries: (Pick<
     ApiModels.GuardEntry,
     "id" | "bookId" | "occurredAt" | "content"
-  > & { pending?: boolean })[];
+  > & {
+    pending?: boolean;
+    version?: string;
+    form?: ApiModels.GuardForm;
+    templateVersion?: string;
+    actions?: ChangeKind[];
+  })[];
   pending: {
     requestId: string;
-    state: "pending" | "held" | "withheld" | "clarification" | "rejected";
+    kind?: ChangeKind;
+    entryId?: string;
+    state:
+      | "uncertain"
+      | "pending"
+      | "held"
+      | "withheld"
+      | "clarification"
+      | "rejected";
   }[];
   confidential?: {
     validForMillis: number;
@@ -56,6 +71,7 @@ export type OfflineRecord = {
   title: string;
   notes: string;
   occurredAt?: string;
+  amendment?: Omit<ApiModels.OfflineAmendment, "reason"> & { reason?: string };
   route?: string;
   recipient?: string;
   answers?: Answers;
@@ -64,6 +80,12 @@ export type OfflineRecord = {
 
 export const offlineMessages = {
   en: {
+    offlineConfirmed: "Last confirmed version",
+    offlineSaveChange: "Save change on this device",
+
+    offlineDiscard: "Discard change",
+    offlineChangeUncertain:
+      "Transfer unconfirmed. The change remains protected on this device.",
     offlineSignIn: "Sign in offline",
     offlineNoAuthority:
       "Offline work is unavailable. Connect to refresh this device’s approval.",
@@ -103,6 +125,12 @@ export const offlineMessages = {
       "Confidential reporting requires a refreshed route approval.",
   },
   de: {
+    offlineConfirmed: "Zuletzt bestätigte Fassung",
+    offlineSaveChange: "Änderung auf diesem Gerät speichern",
+
+    offlineDiscard: "Änderung verwerfen",
+    offlineChangeUncertain:
+      "Übertragung unbestätigt. Die Änderung bleibt geschützt auf diesem Gerät.",
     offlineSignIn: "Offline anmelden",
     offlineNoAuthority:
       "Offline-Arbeit ist nicht verfügbar. Stelle eine Verbindung her, um die Gerätefreigabe zu aktualisieren.",
@@ -170,6 +198,12 @@ export function OfflineLogbook({
     },
   });
   const [confidential, setConfidential] = useState(false);
+  const [edit, setEdit] = useState<{
+    id: string;
+    version: string;
+    kind: ChangeKind;
+  }>();
+  const [sending, setSending] = useState(false);
   const client = useQueryClient();
   const options = snapshot.data?.confidential;
   // A separate site assignment may expire before the ordinary session.
@@ -241,6 +275,28 @@ export function OfflineLogbook({
               {t("offlinePending")} ({pending})
             </Text>
           )}
+          {snapshot.data.pending
+            .filter((item) => item.kind)
+            .map((item) => {
+              const target = snapshot.data.entries.find(
+                (entry) => entry.id === item.entryId,
+              );
+              const states = {
+                pending: "offlineEntryPending",
+                uncertain: "offlineChangeUncertain",
+                held: "offlineHeld",
+                withheld: "offlineWithheld",
+                clarification: "offlineClarification",
+                rejected: "offlineAttachmentRejected",
+              };
+              return (
+                <Text role="status" key={item.requestId}>
+                  {t(actions[item.kind!])} ·{" "}
+                  {target?.content.title ?? item.entryId?.slice(0, 8)} ·{" "}
+                  {t(states[item.state])}
+                </Text>
+              );
+            })}
           {snapshot.data.entries.map((entry) => (
             <Stack key={entry.id} gap={4}>
               <Text fw={600}>{entry.content.title}</Text>
@@ -254,10 +310,104 @@ export function OfflineLogbook({
                   timeZone: snapshot.data.timeZone,
                 }).format(new Date(entry.occurredAt))}
               </Text>
-              {entry.content.notes && <Text>{entry.content.notes}</Text>}
+              {entry.form ? (
+                <ContentView form={entry.form} content={entry.content} />
+              ) : (
+                entry.content.notes && <Text>{entry.content.notes}</Text>
+              )}
+              {entry.version && (
+                <Text size="sm">
+                  {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
+                </Text>
+              )}
+              {!edit &&
+              !confidential &&
+              entry.version &&
+              entry.actions?.length ? (
+                <Group>
+                  {entry.actions.map((kind) => (
+                    <Button
+                      variant="light"
+                      key={kind}
+                      onClick={() =>
+                        setEdit({ id: entry.id, version: entry.version!, kind })
+                      }
+                    >
+                      {t(actions[kind])}
+                    </Button>
+                  ))}
+                </Group>
+              ) : null}
+              {edit &&
+                edit.id === entry.id &&
+                edit.version === entry.version &&
+                entry.form &&
+                entry.templateVersion && (
+                  <>
+                    <EditEntry
+                      key={sessionId + edit.version + edit.kind}
+                      kind={edit.kind}
+                      entry={{
+                        ...entry,
+                        version: edit.version,
+                        form: entry.form,
+                      }}
+                      onSending={() => setSending(true)}
+                      onSaved={() => {
+                        setEdit(undefined);
+                        void snapshot.refetch();
+                      }}
+                      offline={{
+                        importOriginal: snapshot.data.attachments
+                          ? importOriginal
+                          : undefined,
+                        save: async (change, files, authority) => {
+                          try {
+                            const attachments = await encodeGuardDraft(
+                              files,
+                              authority,
+                            );
+                            authority.throwIfAborted();
+                            await record({
+                              bookId: entry.bookId,
+                              templateVersion: entry.templateVersion!,
+                              title: entry.content.title,
+                              notes: change.content?.notes ?? "",
+                              ...(change.content
+                                ? {
+                                    title: change.content.title,
+                                    answers: change.content.answers as Answers,
+                                  }
+                                : {}),
+                              occurredAt: change.occurredAt ?? undefined,
+                              attachments: attachments.length
+                                ? attachments
+                                : undefined,
+                              amendment: {
+                                entryId: edit.id,
+                                expectedVersion: edit.version,
+                                kind: edit.kind,
+                                reason: change.reason?.trim() || undefined,
+                              },
+                            });
+                          } finally {
+                            setSending(false);
+                          }
+                        },
+                      }}
+                    />
+                    <Button
+                      variant="default"
+                      disabled={sending}
+                      onClick={() => setEdit(undefined)}
+                    >
+                      {t("offlineDiscard")}
+                    </Button>
+                  </>
+                )}
             </Stack>
           ))}
-          {(snapshot.data.confidential || confidential) && (
+          {!edit && (snapshot.data.confidential || confidential) && (
             <Button
               variant="subtle"
               onClick={() => setConfidential(!confidential)}
@@ -265,18 +415,20 @@ export function OfflineLogbook({
               {t(confidential ? "offlineOrdinary" : "offlineConfidential")}
             </Button>
           )}
-          {confidential && !snapshot.data.confidential ? (
-            <Alert role="status">{t("offlineConfidentialUnavailable")}</Alert>
-          ) : (
-            <OfflineDraft
-              key={confidential ? "confidential" : "ordinary"}
-              snapshot={snapshot.data}
-              confidential={confidential}
-              record={record}
-              importOriginal={importOriginal}
-              saved={() => void snapshot.refetch()}
-            />
-          )}
+          <div hidden={!!edit}>
+            {confidential && !snapshot.data.confidential ? (
+              <Alert role="status">{t("offlineConfidentialUnavailable")}</Alert>
+            ) : (
+              <OfflineDraft
+                key={confidential ? "confidential" : "ordinary"}
+                snapshot={snapshot.data}
+                confidential={confidential}
+                record={record}
+                importOriginal={importOriginal}
+                saved={() => void snapshot.refetch()}
+              />
+            )}
+          </div>
         </>
       )}
     </Stack>

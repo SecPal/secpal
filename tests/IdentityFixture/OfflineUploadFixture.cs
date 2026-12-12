@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using SecPal.GuardLog;
+using SecPal.Work;
+
+internal static class OfflineUploadFixture
+{
+    internal static async Task ExerciseAsync()
+    {
+        // Synthetic contexts only. No listener, network requests or timing assumptions.
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Fixture", key, HashAlgorithmName.SHA256);
+        X509Certificate2 Issue() => request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
+        using var certificate = Issue();
+        var gate = new OfflineUploads();
+        var endpoint = Guid.NewGuid();
+        var approval = Guid.NewGuid();
+        var original = new byte[OfflineUploads.EnvelopeLimit + 1];
+        "%PDF-1.7"u8.CopyTo(original);
+        "%%EOF"u8.CopyTo(original.AsSpan(original.Length - 5));
+        byte[] payload = "signed capture"u8.ToArray();
+        byte[] signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        var document = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            ticket = "fixture", payload, signature,
+            attachments = new[] { new { source = "imported", bytes = original } },
+            reviewReceipt = true, archive = approval
+        });
+
+        DefaultHttpContext Context(X509Certificate2? client, byte[]? body = null)
+        {
+            var http = new DefaultHttpContext();
+            http.Connection.ClientCertificate = client;
+            http.Request.ContentType = "application/json";
+            http.Request.Body = new MemoryStream(body ?? document);
+            http.Request.ContentLength = http.Request.Body.Length;
+            return http;
+        }
+
+        static void Check(bool condition)
+        {
+            if (!condition) throw new InvalidOperationException("Offline upload admission invariant failed");
+        }
+
+        async Task RejectUnread(X509Certificate2? client, int status, bool known = true, long? size = null)
+        {
+            var http = Context(client);
+            if (size.HasValue) http.Request.ContentLength = size;
+            var result = await gate.ReceiveAsync(http, (_, _) =>
+            {
+                Check(status is 403 or 503);
+                return Task.FromResult(new OfflineAdmission(known, null));
+            }, (_, _, _, _) => throw new InvalidOperationException());
+            Check(((IStatusCodeHttpResult)result).StatusCode == status && http.Request.Body.Position == 0);
+        }
+
+        await RejectUnread(null, 401);
+        await RejectUnread(certificate, 413, size: GuardAttachmentLimits.UploadBytes + 1);
+        await RejectUnread(certificate, 403);
+        await RejectUnread(certificate, 503, known: false);
+
+        Task<OfflineAdmission> Admit(byte[] hash, CancellationToken token) =>
+            Task.FromResult(new OfflineAdmission(true, endpoint));
+        var rejected = Context(certificate);
+        var refused = await gate.ReceiveAsync(rejected, Admit, (_, _, header, _) =>
+        {
+            Check(rejected.Request.Body.Position <= OfflineUploads.EnvelopeLimit && header.Attachments is null);
+            return Task.FromResult<OfflineUploadPermit?>(null);
+        });
+        Check(refused is IStatusCodeHttpResult { StatusCode: 401 });
+
+        var text = JsonSerializer.SerializeToUtf8Bytes(new { ticket = "fixture", payload, signature, reviewReceipt = true });
+        var ordinary = await gate.ReceiveAsync(Context(certificate, text), Admit, (_, _, _, _) =>
+            Task.FromResult<OfflineUploadPermit?>(new(0, item =>
+            {
+                Check(item.Attachments is null && item.ReviewReceipt && item.Archive is null);
+                return Task.FromResult(Results.Ok());
+            })));
+        Check(ordinary is IStatusCodeHttpResult { StatusCode: 200 });
+        var excess = await gate.ReceiveAsync(Context(certificate), Admit, (_, _, _, _) =>
+            Task.FromResult<OfflineUploadPermit?>(new(0, _ => throw new InvalidOperationException())));
+        Check(excess is IStatusCodeHttpResult { StatusCode: 413 });
+
+        var active = new List<(X509Certificate2 Client, Task<IResult> Operation, byte[] Decoded)>();
+        using var stop = new CancellationTokenSource();
+        for (var index = 0; index < OfflineUploads.Capacity; index++)
+        {
+            var client = Issue();
+            var http = Context(client);
+            http.RequestAborted = stop.Token;
+            var started = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var operation = gate.ReceiveAsync(http, Admit, (_, _, _, token) =>
+                Task.FromResult<OfflineUploadPermit?>(new(original.Length, async submission =>
+                {
+                    started.SetResult(submission.Attachments![0].Bytes);
+                    await Task.Delay(Timeout.Infinite, token);
+                    throw new InvalidOperationException();
+                })));
+            if (await Task.WhenAny(started.Task, operation) == operation)
+            {
+                throw new InvalidOperationException($"Unexpected early upload result {await operation}");
+            }
+            active.Add((client, operation, await started.Task));
+            if (index == 0) await RejectUnread(client, 429);
+        }
+        await RejectUnread(certificate, 429);
+        stop.Cancel();
+        foreach (var (client, operation, decoded) in active)
+        {
+            using (client)
+            {
+                try
+                {
+                    await operation;
+                    throw new InvalidOperationException();
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    Check(decoded.All(value => value == 0));
+                }
+                await RejectUnread(client, 403);
+            }
+        }
+
+        // A permitted historical transfer carries the exact signed bytes and
+        // case reference through admission. It never acquires a live grant.
+        var recovered = await gate.ReceiveAsync(Context(certificate), Admit, (client, admission, header, _) =>
+        {
+            Check(!admission.Live && admission.Endpoint == endpoint && header.Ticket == "fixture"
+                && header.Attachments is null && header.Payload.SequenceEqual(payload));
+            using var publicKey = client.GetECDsaPublicKey();
+            Check(publicKey!.VerifyData(header.Payload, header.Signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+            return Task.FromResult<OfflineUploadPermit?>(new(original.Length, submission =>
+            {
+                Check(submission.ReviewReceipt && submission.Archive == approval && submission.Attachments is [{ Source: "imported" }]);
+                Check(submission.Attachments![0].Bytes.SequenceEqual(original));
+                return Task.FromResult(Results.Ok());
+            }));
+        });
+        Check(recovered is IStatusCodeHttpResult { StatusCode: 200 });
+    }
+}

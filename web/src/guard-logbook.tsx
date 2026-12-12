@@ -65,7 +65,7 @@ type Setup = ApiModels.GuardSetup;
 type Query = ApiModels.GuardQuery;
 type RelatedMatter = { id: string; confidential: boolean };
 
-const actions = {
+export const actions = {
   recorded: "guardRecorded",
   corrected: "guardCorrected",
   supplemented: "guardSupplemented",
@@ -254,7 +254,7 @@ export function GuardFields({
   );
 }
 
-function ContentView({
+export function ContentView({
   form,
   content,
   previous,
@@ -621,16 +621,25 @@ function RecordEntry({
   );
 }
 
-function EditEntry({
+export function EditEntry({
   entry,
   kind,
   request,
+  offline,
   onSaved,
   onSending,
 }: {
-  entry: Entry;
+  entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
-  request: GuardRequest;
+  request?: GuardRequest;
+  offline?: {
+    save: (
+      change: ApiModels.GuardChange,
+      files: GuardDraftFile[],
+      authority: AbortSignal,
+    ) => Promise<void>;
+    importOriginal?: () => Promise<Blob | undefined>;
+  };
   onSaved: () => void;
   onSending: () => void;
 }) {
@@ -647,12 +656,12 @@ function EditEntry({
   );
   const [reason, setReason] = useState("");
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
-  const authority = useGuardAttachmentAuthority();
+  const authority = useGuardAttachmentAuthority(true, true, !!offline);
   const [attachmentDenial, setAttachmentDenial] = useState<Error | null>(null);
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: ({
+    mutationFn: async ({
       value,
       files,
       authority,
@@ -660,8 +669,11 @@ function EditEntry({
       value: ApiModels.GuardChangeTarget;
       files: GuardDraftFile[];
       authority?: AbortSignal;
-    }) =>
-      files.length
+    }) => {
+      if (offline && authority)
+        return offline.save(value.change, files, authority);
+      if (!request) throw new Error("Missing session");
+      await (files.length
         ? sendGuardAttachments(
             request,
             "supplement-with-attachments",
@@ -669,7 +681,8 @@ function EditEntry({
             files,
             authority,
           )
-        : request<ApiModels.GuardReceipt>("change", value),
+        : request<ApiModels.GuardReceipt>("change", value));
+    },
     onSuccess: onSaved,
     onError: (error, input) => {
       if (input.files.length && guardDenied(error)) {
@@ -680,13 +693,20 @@ function EditEntry({
     },
     onMutate: onSending,
   });
-  const retry = retryable(write.error);
+  const retry = !offline && retryable(write.error);
+  const blocked =
+    !!attachmentDenial ||
+    ((!!offline || files.length > 0) && !authority) ||
+    (!!offline &&
+      (supplement
+        ? !files.length && !notes.trim() && !Object.keys(answers).length
+        : !reason.trim()));
   return (
     <Stack
       renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
-        if (attachmentDenial || (files.length && !authority)) return;
+        if (blocked || write.isPending) return;
         write.mutate({
           files,
           authority,
@@ -708,8 +728,12 @@ function EditEntry({
       }}
     >
       <Title order={4}>{t(actions[kind])}</Title>
-      <GuardFeedback error={attachmentDenial ?? write.error} writing />
-      {write.isPending && files.length > 0 && (
+      {offline && write.isError ? (
+        <Alert role="alert">{t("offlineRecordFailed")}</Alert>
+      ) : (
+        <GuardFeedback error={attachmentDenial ?? write.error} writing />
+      )}
+      {!offline && write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
       )}
       <fieldset
@@ -766,11 +790,18 @@ function EditEntry({
             onChange={(event) => setReason(event.currentTarget.value)}
             autosize
           />
-          {supplement && !attachmentDenial && (
-            <GuardFilePicker files={files} onChange={setFiles} />
-          )}
-          <Button type="submit" loading={write.isPending}>
-            {t("guardSave")}
+          {supplement &&
+            !attachmentDenial &&
+            (!offline || offline.importOriginal) && (
+              <GuardFilePicker
+                files={files}
+                onChange={setFiles}
+                offlineImport={offline?.importOriginal}
+                disabled={write.isPending}
+              />
+            )}
+          <Button type="submit" disabled={blocked} loading={write.isPending}>
+            {t(offline ? "offlineSaveChange" : "guardSave")}
           </Button>
         </Stack>
       </fieldset>
@@ -1036,7 +1067,7 @@ function Chronology({
       )}
       {page.isSuccess &&
         page.data.entries.map((entry) => {
-          const own = entry.creatorMembership === setup.membershipId;
+          const own = entry.own;
           const correction =
             !entry.cancelled && guardCan(setup.permissions, own ? 26 : 27);
           const changeOptions = [
@@ -1209,7 +1240,8 @@ function Chronology({
   );
 }
 
-function PrivateCustody({
+function CustodyCases({
+  path,
   request,
   scope,
   retention,
@@ -1217,7 +1249,9 @@ function PrivateCustody({
   request: GuardRequest;
   scope: string;
   retention: boolean;
+  path: "private-custody" | "amendment-holds";
 }) {
+  const proposals = path === "amendment-holds";
   const { t } = useTranslation();
   const [selected, select] = useState("");
   const [reason, setReason] = useState("");
@@ -1225,13 +1259,13 @@ function PrivateCustody({
     gcTime: 0,
     retry: false,
     refetchInterval: 15000,
-    queryKey: ["guard", scope, "private-custody"],
-    queryFn: () => request<ApiModels.PrivateCase[]>("private-custody"),
+    queryKey: ["guard", scope, path],
+    queryFn: () => request<ApiModels.PrivateCase[]>(path),
   });
   const decide = useMutation({
     gcTime: 0,
     mutationFn: (decision: ApiModels.PrivateDecision) =>
-      request<void>("private-custody", decision),
+      request<void>(path, decision),
     onSuccess: () => {
       select("");
       setReason("");
@@ -1242,13 +1276,20 @@ function PrivateCustody({
   if (list.isError) return <GuardFeedback error={list.error} />;
   return (
     <Stack>
-      <Text>{t("guardArchiveScope")}</Text>
+      <Text>
+        {t(proposals ? "guardProposalHoldScope" : "guardArchiveScope")}
+      </Text>
       {!list.data.length && <Text>{t("guardArchiveEmpty")}</Text>}
       {list.data.map((item) => {
         const action =
-          item.state === "pending"
+          !proposals && item.state === "pending"
             ? "archive"
-            : retention && item.state === "archived"
+            : retention &&
+                (item.state === "archived" ||
+                  (proposals &&
+                    ["withheld", "clarification", "declined"].includes(
+                      item.state,
+                    )))
               ? "held"
               : retention && item.state === "held"
                 ? "released"
@@ -1267,7 +1308,11 @@ function PrivateCustody({
               <Text>{item.reference}</Text>
               <Text>
                 {new Date(item.activity).toLocaleString()} ·{" "}
-                {t("guardArchive" + item.state)}
+                {t(
+                  (proposals && item.state !== "held"
+                    ? "guardOffline_"
+                    : "guardArchive") + item.state,
+                )}
               </Text>
               {action &&
                 (selected === key ? (
@@ -1452,6 +1497,25 @@ function OfflineReview({
           <Stack>
             <Title order={3}>{entry.content.title}</Title>
             <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            {entry.amendment && (
+              <Alert color="orange">
+                <strong>
+                  {t(actions[entry.amendment.kind as keyof typeof actions])}
+                </strong>
+                <Text>{t("guardReviewProposal")}</Text>
+                <Text size="sm">
+                  {t("guardProposalHoldRef")} · {entry.entryId}
+                </Text>
+                <Text size="sm">
+                  {entry.amendment.entryId} · {entry.amendment.expectedVersion}
+                </Text>
+                {entry.amendment.reason && (
+                  <Text>
+                    {t("guardReason")} · {entry.amendment.reason}
+                  </Text>
+                )}
+              </Alert>
+            )}
             <Text size="sm">
               {t(`guardOffline_reason_${entry.withholdingReason}`)}
             </Text>
@@ -1588,7 +1652,9 @@ function OfflineDecision({
           ...(entry.state === "withheld"
             ? [{ value: "clarification", label: t("guardOfflineAsk") }]
             : []),
-          { value: "accepted", label: t("guardOfflineAccept") },
+          ...(entry.amendment
+            ? []
+            : [{ value: "accepted", label: t("guardOfflineAccept") }]),
           { value: "declined", label: t("guardOfflineDecline") },
         ]}
         onChange={(event) => setOutcome(event.currentTarget.value)}
@@ -1742,6 +1808,7 @@ export function GuardLogbook({
   const companyMask = presentation.companyPermissions;
   const available = [
     guardCan(mask, 24) && "journal",
+    hardwareControl && guardCan(mask, 37) && "amendment-holds",
     hardwareControl && guardCan(mask, 40) && "private-custody",
     guardCan(mask, 25) && "new",
     presentation.canReadConfidential && "confidential",
@@ -1789,6 +1856,11 @@ export function GuardLogbook({
                 {t("guardConfidentialInbox")}
               </Tabs.Tab>
             )}
+            {available.includes("amendment-holds") && (
+              <Tabs.Tab value="amendment-holds">
+                {t("guardProposalHoldTab")}
+              </Tabs.Tab>
+            )}
             {available.includes("private-custody") && (
               <Tabs.Tab value="private-custody">
                 {t("guardArchiveTab")}
@@ -1807,19 +1879,22 @@ export function GuardLogbook({
             )}
           </Tabs.List>
         )}
-        <Tabs.Panel value="private-custody" pt="md">
-          {ready &&
-            available.includes("private-custody") &&
-            (presentation.criticalHardwareVerified ? (
-              <PrivateCustody
-                request={request}
-                scope={scope}
-                retention={guardCan(mask, 37)}
-              />
-            ) : (
-              <GuardHardwareNotice control={hardwareControl} />
-            ))}
-        </Tabs.Panel>
+        {(["amendment-holds", "private-custody"] as const).map((path) => (
+          <Tabs.Panel key={path} value={path} pt="md">
+            {ready &&
+              available.includes(path) &&
+              (presentation.criticalHardwareVerified ? (
+                <CustodyCases
+                  path={path}
+                  request={request}
+                  scope={scope}
+                  retention={guardCan(mask, 37)}
+                />
+              ) : (
+                <GuardHardwareNotice control={hardwareControl} />
+              ))}
+          </Tabs.Panel>
+        ))}
         <Tabs.Panel value="offline-review" pt="md">
           {ready &&
             (presentation.criticalHardwareVerified ? (

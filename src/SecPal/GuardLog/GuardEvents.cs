@@ -14,7 +14,7 @@ namespace SecPal.Tenants;
 
 internal sealed partial class TenantWork
 {
-    private sealed record GuardStream(Guid Id, Guid Book, Guid Category, Guid Template, Guid Creator, Guid? Recipient,
+    private sealed record GuardStream(Guid Id, Guid Book, Guid Category, Guid Template, Guid CreatorAccount, Guid? Recipient,
         Guid Latest, Guid? Matter, string? MatterState, bool Cancelled, bool Held, string Occurred, GuardContent Content, GuardForm Form);
 
     private sealed record GuardEvidence(Guid Id, long Position, byte[] Nonce, byte[] Leaf, byte[] Root, byte[] Prior,
@@ -26,6 +26,8 @@ internal sealed partial class TenantWork
     private const string GuardStreamJoin = """
         FROM secpal.guard_entry e JOIN secpal.guard_evidence content
             ON (content.tenant_id, content.site_id, content.entry_id, content.id) = (e.tenant_id, e.site_id, e.id, e.last_change)
+        JOIN secpal.guard_evidence original ON (original.tenant_id, original.site_id, original.entry_id, original.position)
+            = (e.tenant_id, e.site_id, e.id, 1)
         JOIN secpal.guard_evidence latest
             ON (latest.tenant_id, latest.site_id, latest.entry_id, latest.id) = (e.tenant_id, e.site_id, e.id, e.last_event)
         """;
@@ -102,7 +104,7 @@ internal sealed partial class TenantWork
         {
             return Changed();
         }
-        if (offline is not null && (offline.SealedArchive is not null || confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
+        if (offline is not null && (offline.SealedArchive is not null || offline.Amendment is not null || confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
             || template.ConfidentialDefault)))
         {
             if (offline.SealedArchive is null)
@@ -118,7 +120,7 @@ internal sealed partial class TenantWork
             await using var row = await original.ExecuteReaderAsync(cancellationToken);
             template = await row.ReadAsync(cancellationToken) ? ReadGuardTemplate(row) : null;
         }
-        if (template is null || offline is not null && (!template.Enabled || confidentialOffline is null && template.ConfidentialDefault))
+        if (template is null || offline is { Amendment: null } && (!template.Enabled || confidentialOffline is null && template.ConfidentialDefault))
         {
             return GuardUnavailable();
         }
@@ -128,11 +130,11 @@ internal sealed partial class TenantWork
             return Changed();
         }
 
-        if (!template.Form.Accepts(input.Content.Answers))
+        if (offline?.Amendment is null && !template.Form.Accepts(input.Content.Answers))
         {
             return Results.BadRequest();
         }
-        if (template.Form.AttachmentsRequired && files.Length == 0)
+        if (offline?.Amendment is null && template.Form.AttachmentsRequired && files.Length == 0)
         {
             return Results.UnprocessableEntity(new TenantDenial("guard_attachment_required"));
         }
@@ -212,7 +214,7 @@ internal sealed partial class TenantWork
         await insert.ExecuteNonQueryAsync(cancellationToken);
 
         var captured = GuardInput.Timestamp(input.CapturedAt, out var client) ? GuardInput.WithOffset(client) : null;
-        var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, membershipId, recipient,
+        var stream = new GuardStream(entry, input.BookId, input.CategoryId, template.Version, actor, recipient,
             version, matterId, state, false, false, GuardInput.WithOffset(occurred), input.Content, template.Form);
         await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", captured, null, input.Content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
@@ -236,16 +238,69 @@ internal sealed partial class TenantWork
             return GuardUnavailable();
         }
 
-        var own = current.Creator == membershipId;
-        var permission = input.Kind switch
+        return await ApplyGuardChangeAsync(site, entry, current, access, input, uploads, protection, storage);
+    }
+
+    private static TenantPermission? GuardChangePermission(string kind, bool own) => kind switch
+    {
+        "corrected" or "supplemented" => own ? TenantPermission.CorrectOwnGuardEntry : TenantPermission.CorrectOtherGuardEntry,
+        "cancelled" => TenantPermission.CancelGuardEntry,
+        "flagged" when !own => TenantPermission.FlagGuardEntry,
+        "closed" or "reopened" => TenantPermission.ManageGuardMatters,
+        "held" or "released" => TenantPermission.ManageGuardRetention,
+        _ => null
+    };
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    internal static bool MayAmend(long access, string kind, bool own) =>
+        kind is "corrected" or "supplemented" or "cancelled" or "flagged"
+        && GuardChangePermission(kind, own) is { } required
+        && Allows(access, TenantPermission.ReadSites | TenantPermission.ReadGuardLog | required);
+
+    internal async Task<IResult> AmendOfflineAsync(Guid site, GuardRecord record, GuardAttachmentInput[]? uploads,
+        GuardAttachmentProtection protection, GuardAttachmentStorage storage, OfflineGuardProvenance evidence,
+        OfflineGuardOriginal[]? originals, long access)
+    {
+        var change = evidence.Amendment!;
+        if (evidence.WithholdingReason is null)
         {
-            "corrected" or "supplemented" => own ? TenantPermission.CorrectOwnGuardEntry : TenantPermission.CorrectOtherGuardEntry,
-            "cancelled" => TenantPermission.CancelGuardEntry,
-            "flagged" when !own => TenantPermission.FlagGuardEntry,
-            "closed" or "reopened" => TenantPermission.ManageGuardMatters,
-            "held" or "released" => TenantPermission.ManageGuardRetention,
-            _ => (TenantPermission?)null
-        };
+            await using var scope = connection.Command("""
+                SELECT set_config('secpal.amend_entry',$1::uuid::text,true),
+                    set_config('secpal.amend_base',$2::uuid::text,true),set_config('secpal.amend_kind',$3,true)
+                """, change.EntryId, change.ExpectedVersion, change.Kind);
+            await scope.ExecuteNonQueryAsync(cancellationToken);
+            await using var allowed = connection.Command("SELECT EXISTS (SELECT FROM secpal.guard_amendable())");
+            if (await allowed.ExecuteScalarAsync(cancellationToken) is true
+                && await ReadGuardStreamAsync(site, change.EntryId, access) is { } current
+                && current.Latest == change.ExpectedVersion && !current.Cancelled
+                && current.Recipient is null && current.Matter is null)
+            {
+                var content = change.Kind is "corrected" or "supplemented" ? record.Content : null;
+                var input = new GuardChange(record.RequestId, change.ExpectedVersion, change.Kind, change.Reason,
+                    content, change.Kind == "corrected" ? record.OccurredAt : null);
+                if (change.Kind != "corrected" && (record.Content.Title != current.Content.Title
+                    || !GuardInput.Timestamp(record.OccurredAt, out var time)
+                    || !GuardInput.Timestamp(current.Occurred, out var prior) || time != prior))
+                {
+                    return Results.BadRequest();
+                }
+                return await ApplyGuardChangeAsync(site, change.EntryId, current, access, input, uploads, protection,
+                    storage, evidence, originals, record.CapturedAt);
+            }
+            evidence = evidence with { WithholdingReason = "target-changed" };
+        }
+        // Keep a separately reviewable proposal. Never rebase it onto another
+        // version, publish it as an entry or mutate the target during review.
+        return await RecordGuardEntryAsync(site, record, uploads, protection, storage, evidence, originals);
+    }
+#endif
+
+    private async Task<IResult> ApplyGuardChangeAsync(Guid site, Guid entry, GuardStream current, long access,
+        GuardChange input, GuardAttachmentInput[]? uploads, GuardAttachmentProtection? protection,
+        GuardAttachmentStorage? storage, OfflineGuardProvenance? offline = null, OfflineGuardOriginal[]? originals = null,
+        string? captured = null)
+    {
+        var permission = GuardChangePermission(input.Kind, current.CreatorAccount == actor);
         if (permission is null || !Allows(access, permission.Value) || uploads is not null && input.Kind != "supplemented")
         {
             return GuardUnavailable();
@@ -257,7 +312,7 @@ internal sealed partial class TenantWork
         }
 
         var contentChange = input.Kind is "corrected" or "supplemented";
-        if (!GuardInput.FreshRequest(input.RequestId, now) || input.ExpectedVersion == Guid.Empty
+        if (offline is null && !GuardInput.FreshRequest(input.RequestId, now) || input.ExpectedVersion == Guid.Empty
             || !GuardInput.Text(input.Reason, 2000, input.Kind is "corrected" or "cancelled" or "flagged" or "held" or "released")
             || (contentChange && (uploads is null || input.Content is not null)
                 ? input.Content?.IsValid() != true : input.Content is not null)
@@ -272,12 +327,13 @@ internal sealed partial class TenantWork
         }
 
         var files = uploads is null ? [] : DescribeGuardUploads(uploads);
-        if (files is null)
+        if (files is null || offline is not null && ((originals?.Length ?? 0) != files.Length
+            || files.Where((file, index) => originals![index]?.Matches(file.Original) != true).Any()))
         {
             return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
         }
         var request = GuardRequestDocument(input, files);
-        if (await GuardReplayAsync(site, entry, input.RequestId, request) is { } replay)
+        if (offline is null && await GuardReplayAsync(site, entry, input.RequestId, request) is { } replay)
         {
             return replay;
         }
@@ -323,8 +379,14 @@ internal sealed partial class TenantWork
         };
         var version = Guid.NewGuid();
         var history = await GuardEvidenceAsync(site, entry);
-        await AppendGuardEvidenceAsync(site, current, version, history, input.Kind, null, input.Reason, content, input.RequestId, request, files);
+        await AppendGuardEvidenceAsync(site, current, version, history, input.Kind, captured, input.Reason, content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);
+        if (offline is not null)
+        {
+            await using var advance = connection.Command("SELECT secpal.guard_finish_amendment($1)", version);
+            return await advance.ExecuteScalarAsync(cancellationToken) is true
+                ? Results.Ok(new GuardReceipt(entry, version)) : Changed();
+        }
         await using var update = connection.Command("""
             UPDATE secpal.guard_entry SET last_event = $4, last_change = CASE WHEN $5 THEN $4 ELSE last_change END,
                 last_received = $6, occurred_at = $7, cancelled = $8, hold = $9, matter_state = $10
@@ -446,7 +508,7 @@ internal sealed partial class TenantWork
     private async Task<GuardStream?> ReadGuardStreamAsync(Guid site, Guid entry, long access)
     {
         await using var command = connection.Command($"""
-            SELECT e.id, e.book_id, e.category_id, e.template_version, e.creator_membership, e.recipient_membership,
+            SELECT e.id, e.book_id, e.category_id, e.template_version, (original.document->>8)::uuid, e.recipient_membership,
                 e.last_event, e.matter_id, e.matter_state, e.cancelled, e.hold, content.document
             {GuardStreamJoin}
             WHERE e.tenant_id = $1 AND e.site_id = $2 AND e.id = $3
@@ -509,10 +571,8 @@ internal sealed partial class TenantWork
         await using var query = connection.Command($"""
             SELECT e.id, e.book_id, e.category_id, e.template_version, e.creator_membership, coalesce(u.display_name, ''),
                 original.received_at, e.last_event, latest.kind, e.cancelled, e.hold, e.matter_id, e.matter_state, content.document,
-                e.occurred_at, content.kind
+                e.occurred_at, content.kind, (original.document->>8)::uuid
             {GuardStreamJoin}
-            JOIN secpal.guard_evidence original ON (original.tenant_id, original.site_id, original.entry_id, original.position)
-                = (e.tenant_id, e.site_id, e.id, 1)
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (e.tenant_id, e.creator_membership)
             LEFT JOIN secpal.user_identity u ON u.account_id = m.account_id
             WHERE e.tenant_id = $1 AND e.site_id = $2
@@ -535,7 +595,7 @@ internal sealed partial class TenantWork
         {
             var document = row.GetFieldValue<JsonElement>(13);
             return (Entry: new GuardEntry(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), row.GetGuid(4),
-                row.GetString(5), document[12].GetString()!, row.GetDateTime(6), row.GetGuid(7), row.GetString(8), row.GetString(15), row.GetBoolean(9),
+                row.GetString(5), row.GetGuid(16) == actor, document[12].GetString()!, row.GetDateTime(6), row.GetGuid(7), row.GetString(8), row.GetString(15), row.GetBoolean(9),
                 row.GetBoolean(10), GuardNullableGuid(row, 11), Text(row, 12), document[GuardSchema].Deserialize<GuardForm>(GuardInput.Json)!,
                 document[GuardBody].Deserialize<GuardContent>(GuardInput.Json)!), Time: row.GetDateTime(14));
         }, cancellationToken);
