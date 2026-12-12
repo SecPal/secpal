@@ -113,6 +113,9 @@ internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Gui
     public OfflineAmendment? Amendment { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? OriginalMember { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WithholdingReason { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

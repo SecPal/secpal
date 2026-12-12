@@ -252,28 +252,32 @@ internal sealed partial class TenantWork
     };
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION
-    internal static bool MayAmend(long access, string kind, bool own) =>
+    internal static bool MayAmend(long access, string kind, bool own, bool confidential = false) =>
         kind is "corrected" or "supplemented" or "cancelled" or "flagged"
         && GuardChangePermission(kind, own) is { } required
-        && Allows(access, TenantPermission.ReadSites | TenantPermission.ReadGuardLog | required);
+        && Allows(access, TenantPermission.ReadSites | required |
+            (confidential ? TenantPermission.ReadConfidentialGuardEntry : TenantPermission.ReadGuardLog));
 
     internal async Task<IResult> AmendOfflineAsync(Guid site, GuardRecord record, GuardAttachmentInput[]? uploads,
         GuardAttachmentProtection protection, GuardAttachmentStorage storage, OfflineGuardProvenance evidence,
         OfflineGuardOriginal[]? originals, long access)
     {
         var change = evidence.Amendment!;
+        var recipient = evidence.ConfidentialRoute?.Recipient;
         if (evidence.WithholdingReason is null)
         {
             await using var scope = connection.Command("""
                 SELECT set_config('secpal.amend_entry',$1::uuid::text,true),
-                    set_config('secpal.amend_base',$2::uuid::text,true),set_config('secpal.amend_kind',$3,true)
-                """, change.EntryId, change.ExpectedVersion, change.Kind);
+                    set_config('secpal.amend_base',$2::uuid::text,true),set_config('secpal.amend_kind',$3,true),
+                    set_config('secpal.amend_private',$4,true),set_config('secpal.amend_creator',$5,true)
+                """, change.EntryId, change.ExpectedVersion, change.Kind, recipient.HasValue ? "true" : "false",
+                evidence.OriginalMember?.ToString("D") ?? "");
             await scope.ExecuteNonQueryAsync(cancellationToken);
             await using var allowed = connection.Command("SELECT EXISTS (SELECT FROM secpal.guard_amendable())");
             if (await allowed.ExecuteScalarAsync(cancellationToken) is true
-                && await ReadGuardStreamAsync(site, change.EntryId, access) is { } current
+                && await ReadGuardStreamAsync(site, change.EntryId, access, recipient == membershipId) is { } current
                 && current.Latest == change.ExpectedVersion && !current.Cancelled
-                && current.Recipient is null && current.Matter is null)
+                && current.Recipient == recipient && current.Matter is null)
             {
                 var content = change.Kind is "corrected" or "supplemented" ? record.Content : null;
                 var input = new GuardChange(record.RequestId, change.ExpectedVersion, change.Kind, change.Reason,
@@ -288,6 +292,11 @@ internal sealed partial class TenantWork
                     storage, evidence, originals, record.CapturedAt);
             }
             evidence = evidence with { WithholdingReason = "target-changed" };
+        }
+        if (recipient.HasValue)
+        {
+            // A confidential conflict must never become an ordinary review proposal.
+            return Results.Conflict(new TenantDenial("offline_confidential_custody"));
         }
         // Keep a separately reviewable proposal. Never rebase it onto another
         // version, publish it as an entry or mutate the target during review.
@@ -505,7 +514,7 @@ internal sealed partial class TenantWork
         await registration.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task<GuardStream?> ReadGuardStreamAsync(Guid site, Guid entry, long access)
+    private async Task<GuardStream?> ReadGuardStreamAsync(Guid site, Guid entry, long access, bool offlineRecipient = false)
     {
         await using var command = connection.Command($"""
             SELECT e.id, e.book_id, e.category_id, e.template_version, (original.document->>8)::uuid, e.recipient_membership,
@@ -513,7 +522,7 @@ internal sealed partial class TenantWork
             {GuardStreamJoin}
             WHERE e.tenant_id = $1 AND e.site_id = $2 AND e.id = $3
                 AND (e.recipient_membership IS NULL AND $4 OR e.recipient_membership = $5 AND $6)
-            """, tenant, site, entry, Allows(access, TenantPermission.ReadGuardLog), membershipId, MayReadConfidential(site));
+            """, tenant, site, entry, Allows(access, TenantPermission.ReadGuardLog), membershipId, offlineRecipient || MayReadConfidential(site));
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {

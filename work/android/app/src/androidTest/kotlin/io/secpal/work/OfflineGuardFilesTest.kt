@@ -18,6 +18,27 @@ import java.util.HexFormat
 
 class OfflineGuardFilesTest {
     @Test
+    fun confidentialAmendmentProbeBindsRecipientAndOpaqueTargetWithoutDisclosingContent() {
+        val request = UUID.randomUUID()
+        val change = JSONObject().put("entryId", "private").put("expectedVersion", "base").put("kind", "corrected")
+        val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
+            .put("expectedRecipient", "named").put("route", "entry").put("content", "synthetic observation")
+        val capture = JSONObject().put("record", record).put("amendment", change).put("membership", "named")
+            .put("routeRevision", "base").put("target", "opaque")
+        val submission = JSONObject().put("ticket", "ticket").put("signature", "proof")
+            .put("payload", Base64.getEncoder().encodeToString(capture.toString().toByteArray()))
+        val item = JSONObject().put("submission", submission).put("amendment", change)
+            .put("recipient", "named").put("confidential", true)
+        val probe = privateProbe(request, item, true)
+        assertEquals("opaque", probe.getString("target"))
+        assertFalse(probe.toString().contains("synthetic observation"))
+        assertFalse(probe.has("amendment"))
+        val receipt = JSONObject().put("request", request.toString()).put("digest", probe.getString("digest"))
+        assertEquals("archived", privateReceiptState(probe, receipt.put("state", "archived")))
+        assertThrows(IllegalStateException::class.java) { privateProbe(request, item.put("recipient", "other"), false) }
+    }
+
+    @Test
     fun changesRespectCreatorAndNeverDependOnCreate() {
         val read = (1L shl 18) or (1L shl 24)
         val editOwn = read or (1L shl 26)

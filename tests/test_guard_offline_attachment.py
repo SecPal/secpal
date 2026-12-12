@@ -173,7 +173,52 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "target"):
             verifier.leaf_hash(doc, self.nonce)
 
-    def test_changes_bind_reasons_and_cannot_be_confidential(self):
+    def test_private_attachment_only_supplement_and_separate_sealed_custody(self):
+        doc = self.document
+        previous = copy.deepcopy(doc[:24])
+        previous[0], previous[5], previous[11], previous[23] = verifier.FORMAT, str(uuid.uuid4()), "android-work", str(uuid.uuid4())
+        previous[8], previous[9] = str(uuid.uuid4()), str(uuid.uuid4())
+        previous[17] = doc[17] = doc[9]
+        doc[6:8] = ["2", "supplemented"]
+        self.signed["record"].update(confidential=True, expectedRecipient=doc[9], route="entry", openMatter=False)
+        self.signed.update(target="protected private target", routeRevision=previous[5])
+        self.signed["originalMember"] = doc[24]["originalMember"] = previous[9]
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": doc[4], "expectedVersion": previous[5], "kind": "supplemented"}
+        doc[24]["confidentialRoute"] = {"revision": previous[5], "recipient": doc[9], "route": "entry"}
+        self.encode_capture()
+
+        def restored():
+            rows, append = self.stream()
+            append(previous)
+            append(doc)
+            return verifier.verified_streams(rows, doc[1])
+
+        self.assertEqual(len(restored()[doc[4]]), 2)
+        previous[9] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "membership"):
+            restored()
+        previous[9] = self.signed["originalMember"]
+        previous[5] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "base"):
+            restored()
+        doc[4], doc[6], doc[7] = str(uuid.uuid4()), "1", "recorded"
+        doc[24]["sealedArchive"] = {"approval": str(uuid.uuid4()), "reviewer": str(uuid.uuid4()),
+                                    "approvedAt": doc[14], "reason": "Version superseded"}
+        rows, append = self.stream()
+        append(doc)
+        for action in ("held", "released"):
+            hold = copy.deepcopy(doc[:24])
+            hold[0], hold[5], hold[6], hold[7] = verifier.FORMAT, str(uuid.uuid4()), str(len(rows)+1), action
+            hold[8:12] = [str(uuid.uuid4()), str(uuid.uuid4()), None, "synthetic-browser-work"]
+            hold[13], hold[20], hold[21], hold[23] = None, "Synthetic custody", None, str(uuid.uuid4())
+            append(hold)
+        self.assertEqual(len(verifier.verified_streams(rows, doc[1])[doc[4]]), 3)
+        doc[24]["sealedArchive"]["reviewer"] = previous[9]
+        with self.assertRaisesRegex(ValueError, "archive decision"):
+            verifier.leaf_hash(doc, self.nonce)
+
+    def test_changes_bind_reasons_and_cannot_use_new_report_routes(self):
         doc = self.document
         doc.pop()
         doc[0] = verifier.OFFLINE_FORMAT
