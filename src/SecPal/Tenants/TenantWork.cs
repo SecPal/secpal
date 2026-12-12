@@ -55,16 +55,17 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
-    private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false)
+    private async Task<TenantMembership[]> MembershipsAsync(bool activeOnly = false, bool includePendingBadge = false)
     {
         await using var command = connection.Command("""
             SELECT m.id, m.account_id, u.display_name,
                 CASE WHEN m.state = 'active' AND m.tenant_epoch <> t.authority_epoch THEN 'review' ELSE m.state END
             FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
             JOIN secpal.tenant t ON t.id = m.tenant_id
-            WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND u.state = 'active' AND m.tenant_epoch = t.authority_epoch))
+            WHERE m.tenant_id = $1 AND (NOT $2 OR (m.state = 'active' AND m.tenant_epoch = t.authority_epoch
+                AND (u.state = 'active' OR ($3 AND u.state = 'pending'))))
             ORDER BY u.display_name, m.id
-            """, tenant, activeOnly);
+            """, tenant, activeOnly, includePendingBadge && await CanPrepareBadgeMembershipAsync());
         return await TenantStore.ReadAsync(command, row => new TenantMembership(row.GetGuid(0), row.GetGuid(1),
             row.GetString(2), row.GetString(3)), cancellationToken);
     }
@@ -81,9 +82,9 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         await using var command = connection.Command("""
             INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
             SELECT t.installation_id, t.id, u.account_id, t.authority_epoch FROM secpal.tenant t JOIN secpal.user_identity u ON u.installation_id = t.installation_id
-            WHERE t.id = $1 AND u.account_id = $2 AND u.state = 'active'
+            WHERE t.id = $1 AND u.account_id = $2 AND (u.state = 'active' OR ($3 AND u.state = 'pending'))
             ON CONFLICT DO NOTHING
-            """, tenant, target);
+            """, tenant, target, await CanPrepareBadgeMembershipAsync());
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
@@ -216,7 +217,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         var assignments = rows.Where(row => row.Grant.SiteId is null || MayReviewSiteAssignment(row.Grant, row.Mask))
             .Select(row => row.Grant).ToArray();
         var historicalSites = assignments.Where(grant => grant.SiteId.HasValue).Select(grant => grant.SiteId!.Value).ToHashSet();
-        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true), roles,
+        return Results.Ok(new TenantAssignmentDirectory(await MembershipsAsync(activeOnly: true, includePendingBadge: true), roles,
             assignments, await EstablishmentsAsync(null), sites.Where(site => site.Active || historicalSites.Contains(site.Id)).ToArray()));
     }
 
@@ -235,7 +236,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             return Results.BadRequest();
         }
 
-        var found = await FindMembershipAsync(assignment.MembershipId);
+        var found = await FindMembershipAsync(assignment.MembershipId, allowPendingBadge: assignment.SiteId.HasValue);
         if (found is not { } membership || membership.Account == actor || !membership.Active)
         {
             return TargetUnavailable();
@@ -247,6 +248,10 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         if (await role.ExecuteScalarAsync(cancellationToken) is not long permissions)
         {
             return TargetUnavailable();
+        }
+        if (!membership.AccountActive && (permissions & ~(long)OrdinaryBadgePermissions) != 0)
+        {
+            return TenantStore.Denied("delegation");
         }
 
         if (!MayDelegate(TenantPermission.ManageAssignments, permissions, from, until))
@@ -349,19 +354,36 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         return await revoke.ExecuteNonQueryAsync(cancellationToken) == 1 ? Results.NoContent() : TargetUnavailable();
     }
 
-    private async Task<(Guid Account, Guid IdentityEpoch, bool Active, bool AccountActive)?> FindMembershipAsync(Guid membership)
+    private async Task<(Guid Account, Guid IdentityEpoch, bool Active, bool AccountActive)?> FindMembershipAsync(
+        Guid membership, bool allowPendingBadge = false)
     {
         await using var command = connection.Command("""
-            SELECT m.account_id, u.authority_epoch, m.state = 'active' AND u.state = 'active' AND m.tenant_epoch = t.authority_epoch,
+            SELECT m.account_id, u.authority_epoch, m.state = 'active' AND m.tenant_epoch = t.authority_epoch
+                AND (u.state = 'active' OR ($3 AND u.state = 'pending')),
                 u.state = 'active'
             FROM secpal.tenant_membership m JOIN secpal.user_identity u ON u.account_id = m.account_id
             JOIN secpal.tenant t ON t.id = m.tenant_id
             WHERE m.tenant_id = $1 AND m.id = $2
-            """, tenant, membership);
+            """, tenant, membership, allowPendingBadge && await CanPrepareBadgeMembershipAsync());
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         return await row.ReadAsync(cancellationToken)
             ? (row.GetGuid(0), row.GetGuid(1), row.GetBoolean(2), row.GetBoolean(3)) : null;
     }
+
+    internal const TenantPermission OrdinaryBadgePermissions = TenantPermission.ReadSites | TenantPermission.ReadGuardLog
+        | TenantPermission.CreateGuardEntry | TenantPermission.CorrectOwnGuardEntry | TenantPermission.ReadGuardHistory;
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+    private async Task<bool> CanPrepareBadgeMembershipAsync()
+    {
+        await using var query = connection.Command("""
+            SELECT EXISTS (SELECT FROM secpal.work_nfc_policy WHERE tenant_id = $1 AND enabled)
+            """, tenant);
+        return await query.ExecuteScalarAsync(cancellationToken) is true;
+    }
+#else
+    private static Task<bool> CanPrepareBadgeMembershipAsync() => Task.FromResult(false);
+#endif
 
     private bool MayDelegate(TenantPermission required, long permissions, DateTime from, DateTime? until) =>
         grants.Any(grant => grant.IsActive(now) && grant.Covers(required, permissions, from, until));

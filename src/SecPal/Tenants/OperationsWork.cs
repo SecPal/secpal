@@ -8,6 +8,8 @@ namespace SecPal.Tenants;
 
 internal sealed partial class TenantWork
 {
+    internal Guid? StaticNfcSite { get; set; }
+
     internal async Task<IResult> CustomersAsync(string search, bool includeInactive, int offset)
     {
         await using var query = connection.Command("""
@@ -145,21 +147,21 @@ internal sealed partial class TenantWork
             return TenantStore.Denied("permission");
         }
 
-        object[] visibility = [tenant, today, all, sites, units, PersonnelInput.Db(customer)];
-        const string customerFilter = "AND ($6::uuid IS NULL OR s.customer_id = $6)";
+        object[] visibility = [tenant, today, all, sites, units, PersonnelInput.Db(customer), PersonnelInput.Db(StaticNfcSite)];
+        const string filtersForSite = "AND ($6::uuid IS NULL OR s.customer_id = $6) AND ($7::uuid IS NULL OR s.id = $7)";
         await using var query = connection.Command($"""
             SELECT {SiteSummaryColumns}
-            {VisibleSiteRows} {customerFilter}
-                AND ($7::uuid IS NULL OR unit.id = $7)
-                AND ($8::text IS NULL OR (s.deactivated_at IS NULL) = ($8 = 'active'))
-                AND strpos(lower(s.reference || ' ' || s.name || ' ' || s.city || ' ' || c.legal_name), lower($9)) > 0
-            ORDER BY s.name, s.id LIMIT 51 OFFSET $10
+            {VisibleSiteRows} {filtersForSite}
+                AND ($8::uuid IS NULL OR unit.id = $8)
+                AND ($9::text IS NULL OR (s.deactivated_at IS NULL) = ($9 = 'active'))
+                AND strpos(lower(s.reference || ' ' || s.name || ' ' || s.city || ' ' || c.legal_name), lower($10)) > 0
+            ORDER BY s.name, s.id LIMIT 51 OFFSET $11
             """, [.. visibility, PersonnelInput.Db(establishment), PersonnelInput.Db(state), search, offset]);
         var rows = await TenantStore.ReadAsync(query, ReadSiteSummary, cancellationToken);
 
         await using var filters = connection.Command($"""
             SELECT DISTINCT unit.id, unit.name
-            {VisibleSiteRows} {customerFilter} AND unit.id IS NOT NULL ORDER BY unit.name, unit.id
+            {VisibleSiteRows} {filtersForSite} AND unit.id IS NOT NULL ORDER BY unit.name, unit.id
             """, visibility);
         var establishments = await TenantStore.ReadAsync(filters, row => new OperationsEstablishmentOption(row.GetGuid(0),
             row.GetString(1)), cancellationToken);

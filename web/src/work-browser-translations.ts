@@ -3,6 +3,29 @@
 
 export const workBrowserTranslations = {
   en: {
+    workNfcMode: "Manage static NFC badges",
+    workNfcAssurance:
+      "A static NFC badge can be copied. Presenting it identifies the assigned employee without cryptographic proof of possession or personal verification.",
+    workNfcChooseOrganization:
+      "Select your organization before managing badges.",
+    workNfcDevice: "Shared device",
+    workNfcChooseDevice: "Choose an approved device",
+    workNfcSite: "Site",
+    workNfcChooseSite: "Choose a site",
+    workNfcEmployee: "Employee",
+    workNfcChooseEmployee: "Choose the employee",
+    workNfcAssigned: "Badge assigned",
+    workNfcReplace:
+      "To replace this badge, revoke it permanently and assign the replacement to the employee.",
+    workNfcConfirm:
+      "I confirm this change for the selected device, site and employee where applicable.",
+    workNfcEnable: "Allow static NFC at this site",
+    workNfcDisable: "Disable static NFC on this device",
+    workNfcPrepare: "Prepare badge assignment",
+    workNfcResume: "Reactivate the badge",
+    workNfcPresent:
+      "Scan the employee’s badge on the selected WORK device within two minutes. Refresh this page to see the assignment.",
+    workNfcSaved: "NFC settings updated.",
     workSignInTitle: "Sign in to SecPal WORK",
     workSignInBrowser:
       "Use your existing personal passkey. The browser will return you to the Android app.",
@@ -33,6 +56,29 @@ export const workBrowserTranslations = {
     workSaved: "Endpoint approval updated.",
   },
   de: {
+    workNfcMode: "Statische NFC-Ausweise verwalten",
+    workNfcAssurance:
+      "Ein statischer NFC-Ausweis ist kopierbar. Durch Vorhalten wird die zugeordnete Person erkannt, ohne kryptografischen Besitznachweis oder persönliche Verifikation.",
+    workNfcChooseOrganization:
+      "Wähle dein Unternehmen aus, um Ausweise zu verwalten.",
+    workNfcDevice: "Gemeinsam genutztes Gerät",
+    workNfcChooseDevice: "Freigegebenes Gerät auswählen",
+    workNfcSite: "Objekt",
+    workNfcChooseSite: "Objekt auswählen",
+    workNfcEmployee: "Mitarbeiter",
+    workNfcChooseEmployee: "Mitarbeiter auswählen",
+    workNfcAssigned: "Ausweis zugeordnet",
+    workNfcReplace:
+      "Widerrufe diesen Ausweis dauerhaft und ordne dem Mitarbeiter den Ersatzausweis zu.",
+    workNfcConfirm:
+      "Ich bestätige diese Änderung für das gewählte Gerät, Objekt und gegebenenfalls den Mitarbeiter.",
+    workNfcEnable: "Statisches NFC an diesem Objekt zulassen",
+    workNfcDisable: "Statisches NFC auf diesem Gerät deaktivieren",
+    workNfcPrepare: "Ausweiszuordnung vorbereiten",
+    workNfcResume: "Ausweis wieder freigeben",
+    workNfcPresent:
+      "Halte den Ausweis des Mitarbeiters innerhalb von zwei Minuten an das ausgewählte WORK-Gerät. Aktualisiere diese Seite, um die Zuordnung zu sehen.",
+    workNfcSaved: "NFC-Einstellungen aktualisiert.",
     workSignInTitle: "Bei SecPal WORK anmelden",
     workSignInBrowser:
       "Verwende deinen persönlichen Passkey. Der Browser öffnet danach wieder die Android-App.",

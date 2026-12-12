@@ -47,6 +47,9 @@ const messages = {
   en: {
     ...offlineMessages.en,
     workTitle: "SecPal WORK",
+    workOfflineBadge: "Sign in offline with NFC badge",
+    workBadge: "Sign in with NFC badge",
+    workAssignBadge: "Scan the badge for the pending assignment",
     workEnroll: "Enroll this device",
     workEnrolling:
       "SecPal will verify this device’s hardware and software before your organization can approve it.",
@@ -73,6 +76,9 @@ const messages = {
   de: {
     ...offlineMessages.de,
     workTitle: "SecPal WORK",
+    workOfflineBadge: "Offline mit NFC-Ausweis anmelden",
+    workBadge: "Mit NFC-Ausweis anmelden",
+    workAssignBadge: "Ausweis für ausstehende Zuordnung vorhalten",
     workEnroll: "Dieses Gerät registrieren",
     workEnrolling:
       "SecPal prüft Hardware und Software dieses Geräts, bevor dein Unternehmen es freigeben kann.",
@@ -109,6 +115,7 @@ type LocalEndpoint = Partial<Endpoint> & {
   sessionId?: string;
   noDefaultNetwork?: boolean;
   offline?: OfflineStatus;
+  nfc?: { enabled?: boolean; enrollment?: string | null };
 };
 type Session = { sessionId: string };
 type GuardSite = { siteId: string; viewId: string };
@@ -117,9 +124,11 @@ const native = registerPlugin<{
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
   signIn(): Promise<void>;
+  signInNfc(): Promise<void>;
+  enrollNfc(): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
-  signInOffline(): Promise<OfflineStatus>;
+  signInOffline(input?: { method: "static-nfc" }): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
   importOfflineGuardOriginal(
@@ -333,19 +342,51 @@ function MobileWork() {
             >
               {t("signIn")}
             </Button>
-            {local.data.offline?.ready ? (
+            {local.data.nfc?.enabled && !local.data.noDefaultNetwork && (
               <Button
                 variant="light"
                 disabled={action.isPending}
-                onClick={() => action.mutate(native.signInOffline)}
+                onClick={() => action.mutate(native.signInNfc)}
+              >
+                {t("workBadge")}
+              </Button>
+            )}
+            {local.data.nfc?.enrollment && !local.data.noDefaultNetwork && (
+              <Button
+                variant="default"
+                disabled={action.isPending}
+                onClick={() => action.mutate(native.enrollNfc)}
+              >
+                {t("workAssignBadge")}
+              </Button>
+            )}
+            {local.data.offline?.ready && (
+              <Button
+                variant="light"
+                disabled={action.isPending}
+                onClick={() => action.mutate(() => native.signInOffline())}
               >
                 {t("offlineSignIn")}
               </Button>
-            ) : (
+            )}
+            {local.data.offline?.nfcReady && (
+              <Button
+                variant="light"
+                disabled={action.isPending}
+                onClick={() =>
+                  action.mutate(() =>
+                    native.signInOffline({ method: "static-nfc" }),
+                  )
+                }
+              >
+                {t("workOfflineBadge")}
+              </Button>
+            )}
+            {!local.data.offline?.ready &&
+              !local.data.offline?.nfcReady &&
               (local.data.noDefaultNetwork || !navigator.onLine) && (
                 <Text>{t("offlineNoAuthority")}</Text>
-              )
-            )}
+              )}
           </>
         ))}
     </Stack>

@@ -11,7 +11,7 @@ DECLARE
     company uuid;
     epoch uuid;
     guard uuid := gen_random_uuid();
-    identity_epoch uuid;
+    guard_epoch uuid;
     member uuid;
     no_employment uuid := gen_random_uuid();
     other_epoch uuid;
@@ -21,9 +21,26 @@ DECLARE
     site uuid;
     alternate uuid;
     role_id uuid;
+    membership_manager_role uuid;
+    site_manager_role uuid;
+    authority_set uuid := gen_random_uuid();
+    hardware_model uuid := gen_random_uuid();
+    hardware_first bytea := sha256('synthetic tenant hardware first'::bytea);
+    hardware_second bytea := sha256('synthetic tenant hardware second'::bytea);
     category uuid := gen_random_uuid();
     template uuid := gen_random_uuid();
     endpoint uuid;
+    badge uuid;
+    badge_lookup bytea := sha256('synthetic badge lookup'::bytea);
+    badge_grant record;
+    other_company uuid;
+    other_member uuid;
+    other_site uuid;
+    browser_session bytea := sha256('synthetic badge operator session'::bytea);
+    other_session bytea := sha256('synthetic other operator session'::bytea);
+    native_process uuid := gen_random_uuid();
+    native_session bytea := sha256('synthetic native session'::bytea);
+    native_code bytea := sha256('synthetic native code'::bytea);
     policy uuid := gen_random_uuid();
     admission uuid := gen_random_uuid();
     zone text := 'Europe/Berlin';
@@ -48,7 +65,7 @@ BEGIN
     INSERT INTO secpal.identity_account (id, kind, activated_at)
     VALUES (guard, 'user', statement_timestamp()), (no_employment, 'user', statement_timestamp());
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
-    VALUES (guard, installation, 'Synthetic guard', 'active') RETURNING authority_epoch INTO identity_epoch;
+    VALUES (guard, installation, 'Synthetic guard', 'active') RETURNING authority_epoch INTO guard_epoch;
     INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
     VALUES (no_employment, installation, 'Synthetic unlinked user', 'active') RETURNING authority_epoch INTO other_epoch;
     INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
@@ -99,6 +116,203 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.work_offline_people('https://other.invalid', key_digest))
         OR EXISTS (SELECT FROM secpal.work_offline_people(origin, other_credential))
     THEN RAISE EXCEPTION 'Employment, credential, scope or known expiry was not enforced'; END IF;
+
+    INSERT INTO secpal.work_nfc_credential
+        (tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by)
+    SELECT company, member, guard_epoch, epoch, link.id, badge_lookup, 'synthetic encrypted badge', member
+    FROM secpal.employee_membership link WHERE link.membership_id = member
+    RETURNING id INTO badge;
+
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Static NFC was available before explicit employer authorization'; END IF;
+
+    INSERT INTO secpal.tenant (installation_id, legal_name, legal_form, street, postal_code, city, country)
+    VALUES (installation, 'Synthetic second tenant', 'GmbH', 'Teststraße 1', '10115', 'Berlin', 'DE')
+    RETURNING id INTO other_company;
+    INSERT INTO secpal.tenant_continuity VALUES (other_company);
+    INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+    SELECT installation, t.id, no_employment, t.authority_epoch FROM secpal.tenant t WHERE t.id = other_company
+    RETURNING id INTO other_member;
+    INSERT INTO secpal.customer (tenant_id, reference, legal_name, street, postal_code, city, country)
+    VALUES (other_company, 'OTHER', 'Synthetic second customer', 'Teststraße 1', '10115', 'Berlin', 'DE') RETURNING id INTO customer;
+    INSERT INTO secpal.customer_site (tenant_id, customer_id, reference, name, street, postal_code, city, country)
+    VALUES (other_company, customer, 'OTHER', 'Synthetic second tenant site', 'Teststraße 1', '10115', 'Berlin', 'DE') RETURNING id INTO other_site;
+    INSERT INTO secpal.identity_session (credential_id, hash, account_id, process_id, expires_at, generation)
+    SELECT c.id, CASE WHEN u.account_id = guard THEN browser_session ELSE other_session END, u.account_id,
+        native_process, statement_timestamp() + interval '10 minutes', u.generation
+    FROM secpal.user_identity u JOIN secpal.identity_credential c ON c.account_id = u.account_id
+    WHERE u.account_id IN (guard, no_employment);
+    INSERT INTO secpal.tenant_selection (session_hash, tenant_id, membership_id)
+    VALUES (browser_session, company, member), (other_session, other_company, other_member);
+    PERFORM set_config('secpal.process', replace(native_process::text, '-', ''), true);
+    PERFORM set_config('secpal.origin', origin, true);
+
+    INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+    VALUES (installation, company, member, endpoint, 'approved', guard);
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES (company, 'Synthetic membership management', 4)
+    RETURNING id INTO membership_manager_role;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
+    VALUES (company, member, membership_manager_role, company, guard_epoch, epoch, statement_timestamp());
+    INSERT INTO secpal.tenant_role (tenant_id, name, permissions) VALUES (company, 'Synthetic site management', 524288)
+    RETURNING id INTO site_manager_role;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    VALUES (company, member, site_manager_role, company, guard_epoch, epoch, site, statement_timestamp());
+
+    PERFORM set_config('secpal.tenant', other_company::text, true);
+    PERFORM set_config('secpal.session', encode(other_session, 'hex'), true);
+    SET LOCAL ROLE secpal_runtime;
+    IF secpal.tenant_context() IS DISTINCT FROM other_company
+        OR secpal.work_nfc_enable_policy(other_session, native_process, origin, endpoint, other_site, other_member)
+    THEN RAISE EXCEPTION 'Another tenant approval allowed the first policy claim'; END IF;
+
+    PERFORM set_config('secpal.tenant', company::text, true);
+    PERFORM set_config('secpal.session', encode(browser_session, 'hex'), true);
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
+    THEN RAISE EXCEPTION 'NFC policy activation bypassed the tenant hardware proof'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    UPDATE secpal.fido_metadata SET serial = 1, signed_blob = 'synthetic fixture',
+        payload_digest = sha256('synthetic fixture'::bytea), next_update = current_date + 1,
+        checked_at = statement_timestamp(), database_oid = (SELECT oid FROM pg_database WHERE datname = current_database()),
+        known_models = ARRAY[hardware_model], outcome = 'accepted';
+    INSERT INTO secpal.identity_credential
+        (id, account_id, public_key, signature_counter, account_kind, aaguid, metadata_serial, attested_at)
+    VALUES (hardware_first, guard, hardware_first, 0, 'user', hardware_model, 1, statement_timestamp()),
+        (hardware_second, guard, hardware_second, 0, 'user', hardware_model, 1, statement_timestamp());
+    INSERT INTO secpal.tenant_hardware_set (account_id, id, first_key, second_key)
+    VALUES (guard, authority_set, hardware_first, hardware_second);
+    INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, set_id, expires_at)
+    VALUES (browser_session, hardware_first, authority_set, statement_timestamp() + interval '5 minutes');
+    SET LOCAL ROLE secpal_runtime;
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, alternate, member)
+    THEN RAISE EXCEPTION 'NFC policy activation bypassed site management authority'; END IF;
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, other_site, member)
+        OR NOT secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
+    THEN RAISE EXCEPTION 'The policy enable failed to enforce the approved tenant and site'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    INSERT INTO secpal.tenant_assignment
+        (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, site_id, valid_from)
+    VALUES (company, member, site_manager_role, company, guard_epoch, epoch, alternate, statement_timestamp());
+    SET LOCAL ROLE secpal_runtime;
+    IF secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, alternate, member)
+        OR NOT EXISTS (SELECT FROM secpal.work_nfc_active_policy(origin, endpoint) p WHERE p.site_id = site)
+    THEN RAISE EXCEPTION 'An issued badge carried over to a different endpoint site'; END IF;
+    SET LOCAL ROLE secpal_migration;
+
+    UPDATE secpal.work_endpoint_approval SET state = 'suspended'
+    WHERE (tenant_id, membership_id, endpoint_id) = (company, member, endpoint);
+    SET LOCAL ROLE secpal_runtime;
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Static NFC bypassed the personal endpoint approval'; END IF;
+    UPDATE secpal.work_nfc_policy SET enabled = false WHERE tenant_id = secpal.tenant_context() AND endpoint_id = endpoint;
+    IF NOT FOUND OR secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
+    THEN RAISE EXCEPTION 'Suspension prevented withdrawal or allowed re-enabling the policy'; END IF;
+    SET LOCAL ROLE secpal_migration;
+
+    INSERT INTO secpal.work_endpoint_approval (installation_id, tenant_id, membership_id, endpoint_id, state, actor_id)
+    VALUES (installation, other_company, other_member, endpoint, 'approved', no_employment);
+    PERFORM set_config('secpal.tenant', other_company::text, true);
+    PERFORM set_config('secpal.session', encode(other_session, 'hex'), true);
+    SET LOCAL ROLE secpal_runtime;
+    IF secpal.work_nfc_enable_policy(other_session, native_process, origin, endpoint, other_site, other_member)
+    THEN RAISE EXCEPTION 'A second tenant took ownership of a disabled policy'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    IF NOT EXISTS (SELECT FROM secpal.work_nfc_policy p WHERE (p.endpoint_id, p.tenant_id, p.site_id) = (endpoint, company, site)
+        AND NOT p.enabled)
+    THEN RAISE EXCEPTION 'The rejected change modified the original policy'; END IF;
+
+    UPDATE secpal.work_endpoint_approval SET state = 'approved'
+    WHERE (tenant_id, membership_id, endpoint_id) = (company, member, endpoint);
+    PERFORM set_config('secpal.tenant', company::text, true);
+    PERFORM set_config('secpal.session', encode(browser_session, 'hex'), true);
+    SET LOCAL ROLE secpal_runtime;
+    IF NOT secpal.work_nfc_enable_policy(browser_session, native_process, origin, endpoint, site, member)
+    THEN RAISE EXCEPTION 'The policy owner could not re-enable after restoring approval'; END IF;
+    SET LOCAL ROLE secpal_migration;
+    PERFORM set_config('secpal.tenant', '', true);
+    PERFORM set_config('secpal.session', '', true);
+    PERFORM set_config('secpal.process', '', true);
+    PERFORM set_config('secpal.origin', '', true);
+    DELETE FROM secpal.identity_session WHERE hash IN (browser_session, other_session);
+
+    SELECT * INTO STRICT badge_grant FROM secpal.work_nfc_people(origin, endpoint, statement_timestamp(),
+        statement_timestamp() + interval '15 minutes');
+    IF badge_grant.account_id <> guard OR badge_grant.credential_id <> badge OR badge_grant.permissions <> 50593792
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p
+            WHERE p.credential_id = badge AND p.membership_id = member AND p.permissions = badge_grant.permissions)
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_people(origin, key_digest) p WHERE p.credential_id = credential)
+        OR EXISTS (SELECT FROM secpal.work_offline_nfc_people('https://other.invalid', key_digest))
+    THEN RAISE EXCEPTION 'Static NFC changed ordinary permissions, mixed credentials or origin isolation'; END IF;
+
+    IF NOT secpal.work_nfc_start_session(origin, endpoint, company, badge, member, guard, badge_grant.credential_authority,
+        badge_grant.policy_authority, badge_grant.authority_revision, native_process, native_session, native_code)
+    THEN RAISE EXCEPTION 'The authorized static badge did not establish a native session'; END IF;
+    IF NOT EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process) s
+            WHERE (s.account_id, s.tenant_id, s.membership_id, s.site_id) = (guard, company, member, site))
+        OR EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, gen_random_uuid()))
+        OR EXISTS (SELECT FROM secpal.selected_tenant(native_session, native_process, origin))
+        OR secpal.active_tenant_session(native_session, native_process, origin) IS NOT NULL
+    THEN RAISE EXCEPTION 'The native session lost its site/process boundary or acquired USER authority'; END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', replace(endpoint::text, '-', ''), true);
+    PERFORM set_config('secpal.tenant', company::text, true);
+    PERFORM set_config('secpal.session', encode(native_session, 'hex'), true);
+    PERFORM set_config('secpal.process', replace(native_process::text, '-', ''), true);
+    PERFORM set_config('secpal.origin', origin, true);
+    IF secpal.tenant_context() IS DISTINCT FROM company THEN
+        RAISE EXCEPTION 'The authorized badge session could not activate its tenant context';
+    END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', replace(gen_random_uuid()::text, '-', ''), true);
+    IF secpal.tenant_context() IS NOT NULL THEN
+        RAISE EXCEPTION 'The tenant context survived an endpoint change';
+    END IF;
+    PERFORM set_config('secpal.static_nfc_endpoint', '', true);
+    PERFORM set_config('secpal.tenant', '', true);
+    PERFORM set_config('secpal.session', '', true);
+    PERFORM set_config('secpal.process', '', true);
+    PERFORM set_config('secpal.origin', '', true);
+    IF secpal.work_nfc_start_session(origin, endpoint, company, badge, member, guard, badge_grant.credential_authority,
+        badge_grant.policy_authority, badge_grant.authority_revision, native_process, native_session, native_code)
+    THEN RAISE EXCEPTION 'The same OAuth code established a second native session'; END IF;
+
+    -- Personal enrollment remains pending. Badge authority does not depend on
+    -- issuance of a FIDO2 credential, and cannot activate personal access.
+    UPDATE secpal.user_identity SET state = 'pending', generation = gen_random_uuid() WHERE account_id = guard;
+    UPDATE secpal.identity_account SET activated_at = NULL WHERE id = guard;
+    DELETE FROM secpal.identity_credential WHERE id = credential;
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p WHERE p.credential_id = badge)
+        OR EXISTS (SELECT FROM secpal.work_offline_people(origin, key_digest))
+        OR EXISTS (SELECT FROM secpal.live_user_session WHERE account_id = guard)
+    THEN RAISE EXCEPTION 'Badge-only authority depended on or activated personal sign-in'; END IF;
+    UPDATE secpal.user_identity SET state = 'active', generation = gen_random_uuid() WHERE account_id = guard;
+    UPDATE secpal.identity_account SET activated_at = statement_timestamp() WHERE id = guard;
+    INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
+    VALUES (credential, guard, credential, 0, 'user');
+
+    UPDATE secpal.work_nfc_credential SET suspended_at = statement_timestamp(), authority = gen_random_uuid()
+    WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process))
+        OR EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+    THEN RAISE EXCEPTION 'Suspension left static NFC authority active'; END IF;
+    BEGIN
+        INSERT INTO secpal.work_nfc_credential
+            (tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by)
+        SELECT tenant_id, membership_id, identity_epoch, tenant_epoch, assignment, lookup, protected_identifier, assigned_by
+        FROM secpal.work_nfc_credential WHERE (tenant_id, id) = (company, badge);
+        RAISE EXCEPTION 'A suspended badge allowed a duplicate assignment';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    UPDATE secpal.work_nfc_credential SET suspended_at = NULL, authority = gen_random_uuid()
+    WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_nfc_scope(origin, endpoint, native_session, native_process))
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest) p
+            WHERE p.credential_authority <> badge_grant.credential_authority)
+    THEN RAISE EXCEPTION 'Resuming a badge restored earlier authority'; END IF;
+    UPDATE secpal.work_nfc_credential SET revoked_at = statement_timestamp(), authority = gen_random_uuid(),
+        protected_identifier = NULL, lookup = NULL WHERE (tenant_id, id) = (company, badge);
+    IF EXISTS (SELECT FROM secpal.work_offline_nfc_people(origin, key_digest))
+        OR secpal.work_offline_nfc_author(origin, company, member, badge) IS DISTINCT FROM guard
+    THEN RAISE EXCEPTION 'Revocation lost original authorship or left admission active'; END IF;
 
     PERFORM set_config('secpal.offline_origin', origin, true);
     PERFORM set_config('secpal.offline_certificate', encode(key_digest, 'hex'), true);

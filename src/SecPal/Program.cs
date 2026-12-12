@@ -146,6 +146,8 @@ if (androidWork is not null)
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     builder.Services.AddWorkOAuth(androidWork, builder.Configuration);
     builder.Services.AddSingleton<WorkOffline>();
+    builder.Services.AddSingleton<WorkNfcIdentifier>();
+    builder.Services.AddSingleton<WorkNfc>();
 #endif
 }
 
@@ -242,6 +244,8 @@ if (androidWork is not null)
     app.MapWorkSignIn(identitySettings!);
     app.MapWorkOfflineApproval(identitySettings!);
     WorkOffline.Map(app);
+    WorkNfc.Map(app);
+    app.MapWorkNfcManagement(identitySettings!);
 #endif
 }
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
