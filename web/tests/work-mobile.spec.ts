@@ -382,7 +382,11 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(openCamera).toBeEnabled();
   await expect(captured).toHaveCount(0);
 
-  await page.locator('input[type="file"]').setInputFiles({
+  const [originalChooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Choose files" }).click(),
+  ]);
+  await originalChooser.setFiles({
     name: "prior-session-original.pdf",
     mimeType: "application/pdf",
     buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),

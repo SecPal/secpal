@@ -32,7 +32,7 @@ internal sealed partial class TenantWork
 
     internal async Task<IResult> RecordGuardEntryAsync(Guid site, GuardRecord input,
         GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null,
-        OfflineGuardProvenance? offline = null)
+        OfflineGuardProvenance? offline = null, OfflineGuardOriginal[]? signedOriginals = null)
     {
         if (offline is null && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateGuardEntry))
         {
@@ -53,13 +53,18 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        if (offline is not null && (WorkEndpoint is null || input.Confidential != false || input.OpenMatter
-            || input.MatterId.HasValue || input.CapturedAt is null || uploads is not null))
+        var confidentialOffline = offline?.ConfidentialRoute;
+        if (offline is not null && (WorkEndpoint is null || input.OpenMatter
+            || input.MatterId.HasValue || input.CapturedAt is null
+            || (input.Confidential == true) != (confidentialOffline is not null)
+            || confidentialOffline is not null && (offline.WithholdingReason is not null || offline.Custody is not null
+                || (input.Route, input.ExpectedRecipient) != (confidentialOffline.Route, (Guid?)confidentialOffline.Recipient))))
         {
             return Results.BadRequest();
         }
 
-        if (input.Confidential == true && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateConfidentialGuardEntry))
+        if (input.Confidential == true && offline is null
+            && !await CanChangeSiteAsync(site, TenantPermission.ReadSites | TenantPermission.CreateConfidentialGuardEntry))
         {
             return GuardUnavailable();
         }
@@ -70,7 +75,8 @@ internal sealed partial class TenantWork
         }
 
         var files = uploads is null ? [] : DescribeGuardUploads(uploads);
-        if (files is null)
+        if (files is null || offline is not null && ((signedOriginals?.Length ?? 0) != files.Length
+            || files.Where((file, index) => signedOriginals![index]?.Matches(file.Original) != true).Any()))
         {
             return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
         }
@@ -92,8 +98,12 @@ internal sealed partial class TenantWork
         }
 
         var template = (await GuardTemplatesAsync(site)).SingleOrDefault(option => option.CategoryId == input.CategoryId && option.Enabled);
-        if (offline is not null && (bookState is not true || template?.Version != input.TemplateVersion
-            || template.ConfidentialDefault || template.Form.AttachmentsRequired))
+        if (confidentialOffline is not null && (bookState is not true || template?.Version != input.TemplateVersion))
+        {
+            return Changed();
+        }
+        if (offline is not null && confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
+            || template.ConfidentialDefault))
         {
             offline = offline with { WithholdingReason = offline.WithholdingReason ?? "logbook-changed" };
             await using var original = connection.Command("""
@@ -105,7 +115,7 @@ internal sealed partial class TenantWork
             await using var row = await original.ExecuteReaderAsync(cancellationToken);
             template = await row.ReadAsync(cancellationToken) ? ReadGuardTemplate(row) : null;
         }
-        if (template is null || offline is not null && (!template.Enabled || template.ConfidentialDefault))
+        if (template is null || offline is not null && (!template.Enabled || confidentialOffline is null && template.ConfidentialDefault))
         {
             return GuardUnavailable();
         }
@@ -127,7 +137,7 @@ internal sealed partial class TenantWork
         await using var rule = connection.Command("SELECT secpal.guard_retention_days($1, $2, $3)", tenant, site, input.CategoryId);
         if (await rule.ExecuteScalarAsync(cancellationToken) is not int)
         {
-            if (offline is null)
+            if (offline is null || confidentialOffline is not null)
             {
                 return Results.Json(new TenantDenial("guard_retention"), statusCode: StatusCodes.Status409Conflict);
             }
@@ -160,7 +170,7 @@ internal sealed partial class TenantWork
                     return GuardUnavailable();
                 }
             }
-            else
+            else if (confidentialOffline is null)
             {
                 if (input.Route is not ("primary" or "alternate") || input.ExpectedRecipient is null)
                 {
@@ -387,7 +397,9 @@ internal sealed partial class TenantWork
         OfflineGuardProvenance? offline = null)
     {
         var position = history.LongLength + 1;
-        var format = offline is not null ? GuardIntegrity.OfflineFormat : files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat;
+        var format = offline is not null
+            ? files.Length == 0 ? GuardIntegrity.OfflineFormat : GuardIntegrity.OfflineAttachmentFormat
+            : files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat;
         var source = offline is not null ? "android-work-offline" : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
         object?[] fields =
         [
@@ -397,8 +409,15 @@ internal sealed partial class TenantWork
             stream.Occurred, captured, GuardInput.Instant(now), stream.Category, stream.Template, stream.Recipient, stream.Matter,
             stream.MatterState, reason, content, stream.Form, requestId
         ];
-        var document = JsonSerializer.SerializeToElement(offline is not null ? [.. fields, offline] : files.Length == 0 ? fields
-            : [.. fields, files.Select(file => file.Original).ToArray()], GuardInput.Json);
+        if (offline is not null)
+        {
+            fields = [.. fields, offline];
+        }
+        if (files.Length != 0)
+        {
+            fields = [.. fields, files.Select(file => file.Original).ToArray()];
+        }
+        var document = JsonSerializer.SerializeToElement(fields, GuardInput.Json);
         var nonce = RandomNumberGenerator.GetBytes(32);
         var leaf = GuardIntegrity.Leaf(document, nonce);
         var root = GuardIntegrity.Root([.. history.Select(item => item.Leaf), leaf]);
@@ -591,8 +610,7 @@ internal sealed partial class TenantWork
                 item.Document[13].GetString(),
                 canViewReviewReasons || !IsOfflineReviewDecision(item) ? item.Document[GuardReason].GetString() : null,
                 item.Document[GuardBody].Deserialize<GuardContent>(GuardInput.Json),
-                item.Document.GetArrayLength() > GuardManifest ? ReadGuardManifest(item.Document)
-                    .Select(file => new GuardAttachmentView(file.Id, file.Type, file.Source, file.CapturedAt)).ToArray() : null))
+                item.Document.GetArrayLength() > GuardManifest ? GuardAttachmentViews(item.Document) : null))
                 .ToArray(), page.Length > 10 ? page[9].Id : null));
         }
 

@@ -3,9 +3,20 @@
 
 pluginManagement {
     repositories {
-        mavenCentral()
+        // Resolve the AGP and Data Binding families from Google Maven.
+        mavenCentral {
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
+        }
         google()
-        gradlePluginPortal()
+        gradlePluginPortal {
+            content {
+                excludeGroupAndSubgroups('com.android')
+                excludeGroupAndSubgroups('androidx.databinding')
+            }
+        }
     }
 }
 

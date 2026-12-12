@@ -13,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import { AuthenticatorInventory } from "./authenticator-management";
 import {
   assertWithKey,
@@ -24,7 +24,7 @@ import {
   write,
 } from "./identity-client";
 
-type Progress = components["schemas"]["BootstrapProgress"];
+type Progress = ApiModels.BootstrapProgress;
 
 export function SetupIdentity() {
   const { t } = useTranslation();

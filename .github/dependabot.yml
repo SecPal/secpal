@@ -20,7 +20,7 @@ updates:
       react-types:
         patterns: ["@types/react", "@types/react-dom"]
   - package-ecosystem: nuget
-    directory: /
+    directory: /src/SecPal
     schedule:
       interval: weekly
     cooldown:
@@ -55,6 +55,6 @@ updates:
   - package-ecosystem: gradle
     directories: [/work/android, /work/android/verifier]
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 3

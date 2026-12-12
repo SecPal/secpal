@@ -235,19 +235,8 @@ internal sealed partial class TenantWork
         // Routing intentionally recognizes named recipients holding live explicit
         // site grants. Organization and establishment grants never qualify a route.
         await using var command = connection.Command("""
-            SELECT m.id, u.display_name
-            FROM secpal.tenant_membership m
-            JOIN secpal.tenant t ON t.id = m.tenant_id AND t.authority_epoch = m.tenant_epoch
-            JOIN secpal.live_user_identity u ON u.account_id = m.account_id
-            WHERE m.tenant_id = $1 AND m.state = 'active' AND u.state = 'active'
-                AND EXISTS (SELECT 1 FROM secpal.tenant_assignment a JOIN secpal.tenant_role r
-                    ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
-                    WHERE a.tenant_id = m.tenant_id AND a.scope_tenant_id = m.tenant_id AND a.membership_id = m.id
-                    AND a.tenant_epoch = m.tenant_epoch AND a.identity_epoch = u.authority_epoch AND a.site_id = $2
-                    AND a.revoked_at IS NULL AND a.valid_from <= $3 AND (a.valid_until IS NULL OR a.valid_until > $3)
-                    AND secpal.employment_assignment_active(a, $4) AND (r.permissions & $5) = $5)
-            ORDER BY u.display_name, m.id
-            """, tenant, site, now, today, GuardRecipientGrant);
+            SELECT membership_id, name FROM secpal.guard_route_candidates($1, $2, $3, $4)
+            """, tenant, site, now, today);
         return await TenantStore.ReadAsync(command, row => new GuardRoute(row.GetGuid(0), row.GetString(1)), cancellationToken);
     }
 

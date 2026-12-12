@@ -103,34 +103,55 @@ internal sealed partial class TenantWork
         }
     }
 
-    private static GuardAttachmentOriginal[] ReadGuardManifest(JsonElement document) =>
-        document[0].GetString() == GuardIntegrity.AttachmentFormat
-            ? document[GuardManifest].Deserialize<GuardAttachmentOriginal[]>(GuardInput.Json)!
-            : [];
+    private static GuardAttachmentOriginal[] ReadGuardManifest(JsonElement document) => document[0].GetString() switch
+    {
+        GuardIntegrity.AttachmentFormat => document[GuardManifest].Deserialize<GuardAttachmentOriginal[]>(GuardInput.Json)!,
+        GuardIntegrity.OfflineAttachmentFormat => document[GuardManifest + 1].Deserialize<GuardAttachmentOriginal[]>(GuardInput.Json)!,
+        _ => [],
+    };
+
+    private static GuardAttachmentView[] GuardAttachmentViews(JsonElement document) => ReadGuardManifest(document)
+        .Select(file => new GuardAttachmentView(file.Id, file.Type, file.Source, file.CapturedAt)).ToArray();
 
     internal async Task<IResult> ReadGuardAttachmentAsync(Guid site, GuardAttachmentTarget target, GuardAttachmentProtection protection,
         GuardAttachmentStorage storage, bool checkOnly)
     {
-        var access = await GuardPermissionsAsync(site);
-        if (!Allows(access, TenantPermission.ReadGuardHistory))
+        if (target.OfflineReview)
         {
-            return GuardUnavailable();
+            if (!await BeginOfflineGuardReviewAsync(site) || await OfflineGuardReviewStateAsync(site, target.EntryId) is null)
+            {
+                return GuardUnavailable();
+            }
         }
-        if (!await GuardAdmittedAsync())
+        else
         {
-            return GuardLocked();
+            var access = await GuardPermissionsAsync(site);
+            if (!Allows(access, TenantPermission.ReadGuardHistory))
+            {
+                return GuardUnavailable();
+            }
+            if (!await GuardAdmittedAsync())
+            {
+                return GuardLocked();
+            }
+            if (await ReadGuardStreamAsync(site, target.EntryId, access) is null)
+            {
+                return GuardUnavailable();
+            }
         }
-        if (await ReadGuardStreamAsync(site, target.EntryId, access) is null)
-        {
-            return GuardUnavailable();
-        }
+        return await ReadGuardOriginalAsync(site, target, protection, storage, checkOnly);
+    }
 
+    private async Task<IResult> ReadGuardOriginalAsync(Guid site, GuardAttachmentTarget target, GuardAttachmentProtection protection,
+        GuardAttachmentStorage storage, bool checkOnly)
+    {
         await using var lookup = connection.Command("""
             SELECT e.document, a.wrapped_key, a.ciphertext_length, a.ciphertext_digest FROM secpal.guard_evidence e
             LEFT JOIN secpal.guard_attachment a
                 ON (a.tenant_id, a.site_id, a.entry_id, a.event_id, a.id) = (e.tenant_id, e.site_id, e.entry_id, e.id, $5)
             WHERE (e.tenant_id, e.site_id, e.entry_id, e.id) = ($1, $2, $3, $4)
-            """, tenant, site, target.EntryId, target.Version, target.AttachmentId);
+                AND (NOT $6 OR e.position = 1 AND e.document->>0 = $7)
+            """, tenant, site, target.EntryId, target.Version, target.AttachmentId, target.OfflineReview, GuardIntegrity.OfflineAttachmentFormat);
         await using var row = await lookup.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken) || ReadGuardManifest(row.GetFieldValue<JsonElement>(0))
             .SingleOrDefault(original => original.Id == target.AttachmentId) is not { } original)

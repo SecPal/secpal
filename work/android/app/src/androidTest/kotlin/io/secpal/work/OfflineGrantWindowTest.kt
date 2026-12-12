@@ -3,6 +3,9 @@
 
 package io.secpal.work
 
+import org.json.JSONObject
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -23,6 +26,32 @@ class OfflineGrantWindowTest {
         assertEquals(grant.at(shift), afterProcessRestart.at(shift))
         assertEquals(expiry - 1, checkNotNull(grant.at(WorkBootTime(71, 3_000 + 24 * hours - 1))).latestEpochMillis)
         assertNull(grant.at(WorkBootTime(71, 3_000 + 24 * hours)))
+    }
+
+    @Test
+    fun privateTransferRequiresFreshMatchingAuthorityRouteAndOriginalDeadline() {
+        val response = JSONObject("""
+            {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":20000,
+             "attachments":true,"credentials":[{"membership":"author","confidential":{
+             "authority":"current","expiresAt":16000,
+             "routes":[{"route":"primary","membershipId":"recipient"}]}}]}
+        """)
+        val item = JSONObject("""
+            {"membership":"author","authority":"current","expiresAt":14000,
+             "route":"primary","recipient":"recipient","submission":{"attachments":[]}}
+        """)
+        val fresh = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
+        val now = WorkBootTime(71, 3999)
+        assertTrue(fresh.permitsPrivateTransfer(item, now))
+        assertFalse(fresh.permitsPrivateTransfer(item, WorkBootTime(71, 4000)))
+        assertFalse(fresh.permitsPrivateTransfer(item, WorkBootTime(72, 200)))
+        for (field in listOf("membership", "authority", "route", "recipient")) {
+            assertFalse(fresh.permitsPrivateTransfer(JSONObject(item.toString()).put(field, "different"), now))
+        }
+        assertFalse(fresh.permitsPrivateTransfer(item.put("expiresAt", 10000), now))
+        assertFalse(fresh.permitsPrivateTransfer(item.put("expiresAt", 18000), WorkBootTime(71, 6000)))
+        response.put("attachments", false)
+        assertFalse(fresh.permitsPrivateTransfer(item, now))
     }
 
     @Test

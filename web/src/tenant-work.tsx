@@ -22,7 +22,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   readTenantProfile,
   TenantProfileFields,
@@ -49,8 +49,6 @@ import {
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
-
-type Schema = components["schemas"];
 
 function PermissionList({ mask }: { mask: number }) {
   const { t } = useTranslation();
@@ -130,7 +128,7 @@ function Panel({
   path: string;
 }) {
   const { t } = useTranslation();
-  const profile = useTenantQuery<Schema["TenantProfile"]>(
+  const profile = useTenantQuery<ApiModels.TenantProfile>(
     path,
     Boolean(permission & 1),
   );
@@ -178,7 +176,7 @@ function Panel({
 
 function Memberships({ path, mine }: { path: string; mine: string }) {
   const { t } = useTranslation();
-  const members = useTenantQuery<Schema["TenantMembership"][]>(path);
+  const members = useTenantQuery<ApiModels.TenantMembership[]>(path);
   const change = useTenantWrite();
   function add(event: FormEvent<HTMLElement>) {
     event.preventDefault();
@@ -272,7 +270,7 @@ function Memberships({ path, mine }: { path: string; mine: string }) {
 
 function Roles({ path }: { path: string }) {
   const { t } = useTranslation();
-  const roles = useTenantQuery<Schema["TenantRole"][]>(path);
+  const roles = useTenantQuery<ApiModels.TenantRole[]>(path);
   const change = useTenantWrite();
   function define(event: FormEvent<HTMLElement>) {
     event.preventDefault();
@@ -382,7 +380,7 @@ function Assignments({
   canBindEmployment: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const directory = useTenantQuery<Schema["TenantAssignmentDirectory"]>(
+  const directory = useTenantQuery<ApiModels.TenantAssignmentDirectory>(
     path,
     true,
     20000,
@@ -410,7 +408,7 @@ function Assignments({
     roleMask &&
     !(BigInt(roleMask) & ~(scopedPermissions | 1n)),
   );
-  const employment = useTenantQuery<Schema["AssignmentEmploymentOption"][]>(
+  const employment = useTenantQuery<ApiModels.AssignmentEmploymentOption[]>(
     `${path}/employment/${encodeURIComponent(target)}`,
     periodOptions,
   );
@@ -638,7 +636,7 @@ function TenantGuardLog({
   );
   const [site, setSite] = useState("");
   const [offset, setOffset] = useState(0);
-  const sites = useTenantQuery<Schema["SiteDirectory"]>(
+  const sites = useTenantQuery<ApiModels.SiteDirectory>(
     `${path}/sites?state=active&offset=${offset}`,
     true,
     15000,
@@ -705,7 +703,7 @@ function TenantGuardLog({
           hardwareControl={control}
           authorityAvailable={available && !sites.isError}
           exportProof={async (entryId, version, current) => {
-            const pack = await request<Schema["GuardProof"]>("proof", {
+            const pack = await request<ApiModels.GuardProof>("proof", {
               entryId,
               version,
             });
@@ -738,12 +736,12 @@ export function TenantWorkArea() {
   const { membershipId } = useParams();
   const id = membershipId ?? "";
   const path = `/api/work/tenants/${encodeURIComponent(id)}`;
-  const access = useTenantQuery<Schema["EffectiveTenantPermission"]>(
+  const access = useTenantQuery<ApiModels.EffectiveTenantPermission>(
     `${path}/effective`,
     Boolean(id),
     15000,
   );
-  const personal = useTenantQuery<Schema["PersonalTenant"][]>(
+  const personal = useTenantQuery<ApiModels.PersonalTenant[]>(
     "/api/identity/tenants",
     access.isSuccess,
   );

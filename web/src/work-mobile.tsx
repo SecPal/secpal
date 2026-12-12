@@ -29,7 +29,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
@@ -122,6 +122,9 @@ const native = registerPlugin<{
   signInOffline(): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
+  importOfflineGuardOriginal(
+    input: Session,
+  ): Promise<{ type?: string; bytes?: string } | undefined>;
   recordOfflineGuardEntry(
     input: Session & { record: OfflineRecord },
   ): Promise<void>;
@@ -138,7 +141,7 @@ const native = registerPlugin<{
       membershipId: string;
       offset: number;
     },
-  ): Promise<components["schemas"]["SiteDirectory"]>;
+  ): Promise<ApiModels.SiteDirectory>;
   guard<T>(
     input: GuardScope & {
       operation: string;
@@ -153,7 +156,7 @@ const native = registerPlugin<{
   ): Promise<void>;
   exportGuardAttachment(
     input: GuardScope &
-      components["schemas"]["GuardAttachmentTarget"] & {
+      ApiModels.GuardAttachmentTarget & {
         type: string;
       },
   ): Promise<void>;
@@ -162,7 +165,7 @@ const native = registerPlugin<{
       membershipId: string;
       siteId: string;
     },
-  ): Promise<components["schemas"]["SiteDetails"]>;
+  ): Promise<ApiModels.SiteDetails>;
 }>("WorkEndpoint");
 
 const queryClient = new QueryClient({
@@ -288,6 +291,23 @@ function MobileWork() {
             key={offlineSession}
             sessionId={offlineSession}
             read={() => native.offlineLogbook({ sessionId: offlineSession })}
+            importOriginal={async () => {
+              const original = await native.importOfflineGuardOriginal({
+                sessionId: offlineSession,
+              });
+              if (!original?.bytes) return;
+              if (
+                !original.type ||
+                !["image/jpeg", "application/pdf"].includes(original.type)
+              )
+                throw new Error("Unsupported original");
+              const bytes = Uint8Array.from(atob(original.bytes), (byte) =>
+                byte.charCodeAt(0),
+              );
+              const file = new Blob([bytes], { type: original.type });
+              bytes.fill(0);
+              return file;
+            }}
             record={(record) =>
               native.recordOfflineGuardEntry({
                 sessionId: offlineSession,

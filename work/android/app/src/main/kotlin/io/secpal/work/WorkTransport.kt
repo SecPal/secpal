@@ -47,7 +47,9 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
                 val encoded = body.toString().toByteArray(Charsets.UTF_8)
                 try {
                     request.setFixedLengthStreamingMode(encoded.size)
-                    if (path.endsWith("-with-attachments")) request.readTimeout = 60_000
+                    if (path.endsWith("-with-attachments") || path.endsWith("/offline/submit") && body.has("attachments")) {
+                        request.readTimeout = 60_000
+                    }
                     request.outputStream.use { it.write(encoded) }
                 } finally {
                     encoded.fill(0)
@@ -72,7 +74,7 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             }
             if (status == 204) return JSONObject()
             val limit = when {
-                path.endsWith("/offline/grant") -> 524_288
+                Uri.parse(path).path?.endsWith("/offline/grant") == true -> 524_288
                 path.endsWith("/guard-log/attachment") -> 5_593_000
                 "/guard-log/" in path -> 2_097_152
                 else -> 262_144

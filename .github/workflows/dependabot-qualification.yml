@@ -46,7 +46,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-yaml
       - name: Qualify the exact signed change
         id: policy
-        if: steps.review.outcome == 'success'
+        if: >-
+          steps.review.outcome == 'success' ||
+          (steps.metadata.outputs.package-ecosystem != 'npm_and_yarn' &&
+           steps.metadata.outputs.package-ecosystem != 'nuget')
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -62,3 +65,9 @@ jobs:
       - name: Eligible dependency update
         if: steps.policy.outputs.eligible == 'true'
         run: true
+      - name: Android buildscript candidate identified
+        if: steps.policy.outputs.qualification == 'gradle_candidate'
+        run: echo 'The signed version change still requires exact Android CI and classpath evidence.'
+      - name: Individual qualification required
+        if: steps.policy.outputs.qualification == 'manual_review'
+        run: echo 'See the policy step for the reason automatic qualification stopped.'

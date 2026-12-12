@@ -210,18 +210,28 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Build upstream-backed verifier
+        id: verifier-build
         run: |
           for attempt in 1 2; do
-            if work/android/build-verifier "$RUNNER_TEMP/work-attestation" > "$RUNNER_TEMP/work-verifier.log" 2>&1; then
+            scratch="$(mktemp -d "$RUNNER_TEMP/work-attestation.XXXXXX")"
+            log="$RUNNER_TEMP/work-verifier-attempt-$attempt.log"
+            if work/android/build-verifier "$scratch" > "$log" 2>&1; then
               exit 0
             fi
-            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$RUNNER_TEMP/work-verifier.log"; then
-              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$RUNNER_TEMP/work-verifier.log" | base64 -w0)"
+            if [[ "$attempt" == 2 ]] || ! grep -Fq 'Received status code 429' "$log"; then
+              printf '::error title=Attestation verifier diagnostic::%s\n' "$(tail -c 2300 "$log" | base64 -w0)"
               exit 1
             fi
             echo 'The dependency repository rate-limited the download. Retrying once.'
             sleep 30
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.verifier-build.outcome == 'failure'
+        with:
+          name: android-work-verifier-diagnostics
+          path: ${{ runner.temp }}/work-verifier-attempt-*.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: Record verifier source revision
         run: git rev-parse HEAD > work/android/verifier/build/install/secpal-verify-android-attestation/source-revision.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

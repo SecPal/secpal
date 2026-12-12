@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 
-export type GuardSchema = components["schemas"];
 export type GuardRequest = <T>(
   operation: string,
   value?: unknown,
@@ -51,7 +50,7 @@ export function guardHasAny(mask: number | string) {
   return Boolean(BigInt(mask) & guardMask);
 }
 
-export function guardLabel(label: GuardSchema["GuardLabel"], language: string) {
+export function guardLabel(label: ApiModels.GuardLabel, language: string) {
   return (language.startsWith("de") ? label.de : label.en) || label.original;
 }
 

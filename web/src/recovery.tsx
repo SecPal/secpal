@@ -17,7 +17,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import type { components } from "./api.schema";
+import type * as ApiModels from "./api.schema";
 import {
   assertWithKey,
   createWithKey,
@@ -28,7 +28,7 @@ import {
 } from "./identity-client";
 import styles from "./main.module.css";
 
-type Progress = components["schemas"]["RecoveryProgress"];
+type Progress = ApiModels.RecoveryProgress;
 
 export function Recovery() {
   const { t } = useTranslation();

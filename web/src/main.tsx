@@ -24,11 +24,14 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { AlertCircle, Check, KeyRound } from "lucide-react";
-import createClient from "openapi-fetch";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router";
-import type { paths } from "./api.schema";
+import {
+  getGetInstallationUrl,
+  type getInstallationResponseSuccess,
+} from "./api.installation";
+import { apiRequest } from "./identity-client";
 import { Administration, SetupIdentity, SignIn } from "./identity";
 import { Recovery } from "./recovery";
 import {
@@ -48,7 +51,6 @@ import styles from "./main.module.css";
 import { theme } from "./theme";
 import { WorkBrowserApproval, WorkBrowserSignIn } from "./work-browser";
 
-const api = createClient<paths>();
 const queryClient = new QueryClient();
 
 function Preferences() {
@@ -95,7 +97,9 @@ function Installation() {
   const status = useQuery({
     queryKey: ["installation"],
     queryFn: async ({ signal }) => {
-      const { data } = await api.GET("/api/installation", { signal });
+      const response = await apiRequest(getGetInstallationUrl(), { signal });
+      const data = (await response.json()) as
+        getInstallationResponseSuccess["data"] | null;
       if (!data) throw new Error("Installation status unavailable");
       return data;
     },

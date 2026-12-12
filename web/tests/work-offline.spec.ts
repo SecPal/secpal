@@ -4,18 +4,31 @@
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-test("offline guard can submit and hand over without transferring a draft", async ({
+test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
   page,
 }) => {
   let session: string | undefined;
   let signIns = 0;
-  let submitted: string | undefined;
+  const original = {
+    type: "application/pdf",
+    bytes: Buffer.from("%PDF-1.4 Synthetic offline original\n%%EOF").toString(
+      "base64",
+    ),
+  };
+  let releaseImport = () => {};
+  const lateImport = new Promise<typeof original>((resolve) => {
+    releaseImport = () => resolve(original);
+  });
+  let imports = 0;
+  let submitted:
+    | { title: string; attachments?: { source: string; bytes: string }[] }
+    | undefined;
   await page.exposeFunction(
     "offlineFixture",
     (
       method: string,
-      input: { sessionId?: string; record?: { title: string } },
+      input: { sessionId?: string; record?: typeof submitted },
     ) => {
       if (method === "localStatus")
         return {
@@ -31,16 +44,22 @@ test("offline guard can submit and hand over without transferring a draft", asyn
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "signOutOffline") session = undefined;
-      if (method === "recordOfflineGuardEntry") submitted = input.record?.title;
+      if (method === "importOfflineGuardOriginal")
+        return ++imports === 1 ? original : lateImport;
+      if (method === "recordOfflineGuardEntry") submitted = input.record;
       if (method === "offlineLogbook")
         return {
           siteName: "Synthetic approved site",
           timeZone: "Europe/Berlin",
+          attachments: true,
           books: [{ id: "general", name: "General" }],
           templates: [
             {
               version: "information",
-              form: { label: { original: "Information" } },
+              form: {
+                label: { original: "Information" },
+                attachmentsRequired: true,
+              },
             },
           ],
           pending:
@@ -52,7 +71,7 @@ test("offline guard can submit and hand over without transferring a draft", asyn
                 {
                   id: "pending",
                   occurredAt: "2026-12-09T12:15:00Z",
-                  content: { title: submitted },
+                  content: { title: submitted.title },
                   pending: true,
                 },
               ]
@@ -68,19 +87,35 @@ test("offline guard can submit and hand over without transferring a draft", asyn
   await signIn.click();
   await expect(page.getByText("Synthetic approved site")).toBeVisible();
   await event.fill("Submitted ordinary entry");
-  await page.getByRole("button", { name: "Save on this device" }).click();
+  const save = page.getByRole("button", { name: "Save on this device" });
+  const choose = page.getByRole("button", { name: "Choose files" });
+  const draftOriginal = page.getByText("Imported PDF original");
+  await expect(save).toBeDisabled();
+  await choose.click();
+  await expect(draftOriginal).toBeVisible();
+  await save.click();
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
   await event.fill("Private unsubmitted draft");
+  await choose.click();
+  await expect.poll(() => imports).toBe(2);
   await page.getByRole("button", { name: "Sign out" }).click();
   await signIn.click();
   await expect(event).toHaveValue("");
+  releaseImport();
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
+  await expect(draftOriginal).toHaveCount(0);
+  await expect(save).toBeDisabled();
   await expect(
     page.getByText("Your entries awaiting confirmation"),
   ).toHaveCount(0);
-  expect(submitted).toBe("Submitted ordinary entry");
+  expect(submitted).toEqual(
+    expect.objectContaining({
+      title: "Submitted ordinary entry",
+      attachments: [{ source: "imported", bytes: original.bytes }],
+    }),
+  );
 });
 
 test("WORK shows unavailable offline authority when Android reports no default network", async ({
@@ -119,6 +154,7 @@ async function openWorkPage(page: Page) {
               "prepareOffline",
               "signInOffline",
               "offlineLogbook",
+              "importOfflineGuardOriginal",
               "recordOfflineGuardEntry",
               "signOutOffline",
               "removeListener",
@@ -152,3 +188,158 @@ async function openWorkPage(page: Page) {
   });
   await page.goto("https://work-offline.test/");
 }
+
+test("confidential capture binds the selected person and keeps private state out of handover", async ({
+  context,
+  page,
+}) => {
+  let session: string | undefined;
+  let employee = 0;
+  const submissions: unknown[] = [];
+  const original = {
+    type: "application/pdf",
+    bytes: Buffer.from("%PDF-1.4 Synthetic medical incident\n%%EOF").toString(
+      "base64",
+    ),
+  };
+  let release = () => {};
+  const late = new Promise<typeof original>((resolve) => {
+    release = () => resolve(original);
+  });
+  let imports = 0;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { sessionId?: string; record?: unknown }) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "prepareOffline" || method === "addListener") return {};
+      if (method === "signInOffline") {
+        session = "employee-" + ++employee;
+        return { sessionId: session };
+      }
+      if (!session || session !== input.sessionId)
+        throw new Error("Old session");
+      if (method === "signOutOffline") session = undefined;
+      if (method === "importOfflineGuardOriginal")
+        return ++imports <= 2 ? original : late;
+      if (method === "recordOfflineGuardEntry") submissions.push(input.record);
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Synthetic site",
+          timeZone: "Europe/Berlin",
+          attachments: true,
+          books: [{ id: "general", name: "General" }],
+          templates: [
+            {
+              version: "ordinary",
+              form: { label: { original: "Information" } },
+            },
+          ],
+          entries: [],
+          pending: [],
+          confidential:
+            employee === 1
+              ? {
+                  validForMillis: 60000,
+                  pending: submissions.length > 0,
+                  held: false,
+                  routes: [
+                    {
+                      route: "primary",
+                      membershipId: "first",
+                      name: "Synthetic primary",
+                    },
+                    {
+                      route: "alternate",
+                      membershipId: "second",
+                      name: "Synthetic alternate",
+                    },
+                  ],
+                  templates: [
+                    {
+                      version: "sensitive",
+                      form: {
+                        label: { original: "Restricted observation" },
+                        attachmentsRequired: true,
+                        fields: [
+                          {
+                            key: "observed",
+                            kind: "short",
+                            required: true,
+                            label: { original: "Observation" },
+                            choices: [],
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }
+              : undefined,
+        };
+      return {};
+    },
+  );
+  await page.clock.install();
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const login = page.getByRole("button", { name: "Sign in offline" });
+  await login.click();
+  const confidential = page.getByRole("button", {
+    name: "Confidential report",
+  });
+  await confidential.click();
+  await expect(page.getByText(/Saving here does not deliver/)).toBeVisible();
+  const route = page.getByRole("combobox", { name: /Recipient route/ });
+  const save = page.getByRole("button", { name: "Save on this device" });
+  const choose = page.getByRole("button", { name: "Choose files" });
+  const title = page.getByRole("textbox", { name: "Event", exact: true });
+  for (const [choice, recipient, incident] of [
+    ["primary", "first", "Medical assistance"],
+    ["alternate", "second", "Workplace misconduct observation"],
+  ] as const) {
+    await title.fill(incident);
+    await expect(save).toBeDisabled();
+    await route.selectOption(choice + ":" + recipient);
+    await expect(save).toBeDisabled();
+    await choose.click();
+    await page
+      .getByRole("textbox", { name: /Observation/ })
+      .fill("Synthetic facts");
+    await save.click();
+    await expect(title).toHaveValue("");
+    await expect(route).toHaveValue("");
+    await expect(
+      page.getByText(/confidential report awaiting synchronization/),
+    ).toBeVisible();
+    expect(submissions.at(-1)).toMatchObject({
+      title: incident,
+      route: choice,
+      recipient,
+      answers: { observed: "Synthetic facts" },
+      attachments: [{ source: "imported", bytes: original.bytes }],
+    });
+  }
+  await title.fill("Unsubmitted observation");
+  await choose.click();
+  await expect.poll(() => imports).toBe(3);
+  await page.clock.fastForward(61000);
+  await expect(
+    page.getByText(/requires a refreshed route approval/),
+  ).toBeVisible();
+  await expect(route).toHaveCount(0);
+  await page.getByRole("button", { name: "Ordinary entry" }).click();
+  await expect(title).toHaveValue("");
+  await expect(confidential).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await login.click();
+  await expect(title).toHaveValue("");
+  release();
+  await expect(confidential).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(
+    /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported PDF original|Your entries awaiting/,
+  );
+  expect(submissions).toHaveLength(2);
+});
