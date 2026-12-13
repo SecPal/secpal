@@ -619,9 +619,9 @@ class WorkPlugin : Plugin() {
         val site = if (company) "" else "/sites/${view.site}"
         val valid = when {
             company -> name in setOf("templates", "retention")
-            body == null -> name in setOf("setup", "routes", "retention")
+            body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("equipment", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)

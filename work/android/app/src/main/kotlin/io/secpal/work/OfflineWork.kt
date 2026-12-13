@@ -217,7 +217,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -362,6 +362,7 @@ internal class OfflineWork(
         for (request in store.pendingRequests()) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
+            if (item.has("movement")) continue
             PendingBase.from(item, grant.response, memberId)?.let(bases::add)
             val member = item.getString("membership")
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
@@ -414,6 +415,7 @@ internal class OfflineWork(
             grant.deadline(current.credential.getJSONObject("matters").getLong("expiresAt")).remainingMillis(now())
         } else 0L
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
+            .put("equipment", stock(current))
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
             .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
@@ -465,8 +467,102 @@ internal class OfflineWork(
             (objects(response.getJSONObject("logbook"), "entries") + matterTargets(response)).any { "supplemented" in actions(current, it) })
     }
 
+    private fun envelope(current: PersonalSession, capture: OfflineCaptureWindow, record: JSONObject): JSONObject {
+        val grant = current.attempt.grant
+        val credential = current.credential
+        val proof = current.assertion
+        return JSONObject().put("grant", grant.id.toString())
+            .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
+            .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
+            .put("policy", grant.response.getString("policy"))
+            .put("membership", credential.getString("membership"))
+            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
+            .put("timing", JSONObject().put("roundTripMillis", current.window.roundTripMillis)
+                .put("proofAgeMillis", current.proofTime.ageMillis).put("captureAgeMillis", capture.ageMillis))
+            .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
+            .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
+            .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
+            .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
+            .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
+    }
+
+    private fun seal(payloadData: JSONObject, credential: JSONObject): JSONObject {
+        val payload = payloadData.toString().toByteArray(Charsets.UTF_8)
+        try {
+            require(payload.size <= 65_536)
+            val signature = Signature.getInstance("SHA256withECDSA").run {
+                initSign(key.privateKey)
+                update(payload)
+                sign()
+            }
+            return JSONObject().put("ticket", credential.getString("ticket")).put("payload", b64(payload))
+                .put("signature", b64(signature))
+        } finally {
+            payload.fill(0)
+        }
+    }
+
+    private fun stock(current: PersonalSession): JSONObject? {
+        val grant = current.attempt.grant
+        val rights = current.credential.optJSONObject("equipment") ?: return null
+        val catalog = grant.response.optJSONObject("equipment") ?: return null
+        val window = grant.deadline(rights.getLong("expiresAt"))
+        val time = now()
+        val capture = window.at(time) ?: return null
+        val view = JSONObject(catalog.toString()).put("permissions", rights.getLong("permissions"))
+            .put("validForMillis", window.remainingMillis(time)).put("now", capture.earliestEpochMillis)
+            .put("latest", capture.latestEpochMillis)
+        val blocked = current.credential.optJSONArray("blocked") ?: JSONArray()
+        for (item in objects(view,"items")) {
+            if ((0 until blocked.length()).any { blocked.getString(it)==item.getString("id") })
+                item.getJSONObject("rules").remove("emergency")
+        }
+        val pending = mutableListOf<JSONObject>()
+        for (request in store.pendingRequests()) {
+            val item = readPending(request)
+            if (!item.has("movement") || !store.canShowPending(request) ||
+                listOf("installation", "tenant", "site", "endpoint", "policy").any {
+                    item.getString(it) != grant.response.getString(it)
+                }) continue
+            pending.add(item.getJSONObject("movement"))
+        }
+        projectEquipment(view, pending)
+        return view
+    }
+
+    private fun recordMovement(current: PersonalSession, move: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
+        val grant = current.attempt.grant
+        val id = UUID.fromString(move.getString("id"))
+        require(id.version() == 4)
+        val view = checkNotNull(stock(current))
+        val capture = checkNotNull(current.window.at(now()))
+        check(capture.ageMillis >= current.proofTime.ageMillis)
+        val projection = checkMovement(view, move, capture)
+        val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
+        val record = JSONObject().put("requestId", id.toString()).put("capturedAt", instant)
+            .put("occurredAt", instant).put("confidential", false)
+        val submission = seal(envelope(current, capture, record).put("movement", move), current.credential)
+        val item = JSONObject().put("membership", current.credential.getString("membership"))
+            .put("movement", projection).put("submission", submission)
+        for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
+            item.put(field, grant.response.getString(field))
+        if (!move.isNull("previous")) item.put("matterAfter", move.getString("previous"))
+        val stored = item.toString().toByteArray(Charsets.UTF_8)
+        try {
+            persist {
+                active(current.id)
+                check(grant.deadline(current.credential.getJSONObject("equipment").getLong("expiresAt")).at(now()) != null)
+                store.append(id, stored)
+            }
+        } finally {
+            stored.fill(0)
+        }
+        return JSONObject().put("requestId", id.toString()).put("state", "pending")
+    }
+
     fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val current = active(id)
+        request.optJSONObject("movement")?.let { return recordMovement(current, it, persist) }
         val credential = current.credential
         val grant = current.attempt.grant
         val snapshot = grant.response.getJSONObject("logbook")
@@ -574,20 +670,7 @@ internal class OfflineWork(
         if (personal || addressed) record.put("confidential", true).put("route", if (addressed) "matter" else "entry")
             .put("expectedRecipient", credential.getString("membership"))
         if (route != null) record.put("route", route.getString("route")).put("expectedRecipient", route.getString("membershipId"))
-        val proof = current.assertion
-        val payloadData = JSONObject().put("grant", grant.id.toString())
-            .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
-            .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
-            .put("policy", grant.response.getString("policy"))
-            .put("membership", credential.getString("membership"))
-            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
-            .put("timing", JSONObject().put("roundTripMillis", current.window.roundTripMillis)
-                .put("proofAgeMillis", current.proofTime.ageMillis).put("captureAgeMillis", capture.ageMillis))
-            .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
-            .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
-            .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
-            .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
-            .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
+        val payloadData = envelope(current, capture, record)
         if (matter != null) {
             val op = JSONObject().put("kind", operation).put("entryId", root?.getString("id") ?: requestId.toString())
                 .put("expectedVersion", root?.getString("version") ?: requestId.toString())
@@ -628,73 +711,61 @@ internal class OfflineWork(
         }
         if (hasFiles) payloadData.put("originals", files.originals)
         if (options != null) payloadData.put("routeRevision", options.getString("revision"))
-        val payload = payloadData.toString().toByteArray(Charsets.UTF_8)
-        try {
-            require(payload.size <= 65_536)
-            val signature = Signature.getInstance("SHA256withECDSA").run {
-                initSign(key.privateKey)
-                update(payload)
-                sign()
-            }
-            val submission = JSONObject().put("ticket", credential.getString("ticket")).put("payload", b64(payload))
-                .put("signature", b64(signature))
-            if (hasFiles) submission.put("attachments", files.uploads)
-            val stored = JSONObject().put("site", grant.response.getString("site"))
-                .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
-                .put("tenant", grant.response.getString("tenant"))
-                .put("policy", grant.response.getString("policy"))
-                .put("membership", credential.getString("membership")).put("submission", submission)
-                .apply {
-                    if (matter != null) {
-                        put("matterGrant", grant.id.toString())
-                        if (privateMatter) {
-                            val recipient = record.getString("expectedRecipient")
-                            val approval = options ?: credential.getJSONObject("privateMatters")
-                            put("confidential", true)
-                            put("recipient", recipient)
-                            put("authority", approval.getString("authority"))
-                            put("expiresAt", if (route != null) minOf(approval.getLong("expiresAt"),
-                                credential.getJSONObject("matters").getLong("expiresAt")) else approval.getLong("expiresAt"))
-                            if (route != null) {
-                                put("openingTarget", credential.getJSONObject("openingTargets").getString(recipient))
-                                put("route", route.getString("route"))
-                            }
-                        }
-                        put("visibleRecord", record)
-                        put("amendment", payloadData.getJSONObject("amendment"))
-                        if (payloadData.has("matterAfter")) put("matterAfter", payloadData.getString("matterAfter"))
-                    } else if (target != null) {
-                        put("amendment", payloadData.getJSONObject("amendment"))
-                        if (personal) {
-                            val approval = credential.getJSONObject("privateChanges")
-                            put("confidential", true)
-                            put("authority", approval.getString("authority"))
-                            put("expiresAt", approval.getLong("expiresAt"))
-                            put("recipient", credential.getString("membership"))
-                        }
-                    } else if (route == null) {
-                        put("visibleRecord", record)
-                    } else {
+        val submission = seal(payloadData, credential)
+        if (hasFiles) submission.put("attachments", files.uploads)
+        val stored = JSONObject().put("site", grant.response.getString("site"))
+            .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
+            .put("tenant", grant.response.getString("tenant"))
+            .put("policy", grant.response.getString("policy"))
+            .put("membership", credential.getString("membership")).put("submission", submission)
+            .apply {
+                if (matter != null) {
+                    put("matterGrant", grant.id.toString())
+                    if (privateMatter) {
+                        val recipient = record.getString("expectedRecipient")
+                        val approval = options ?: credential.getJSONObject("privateMatters")
                         put("confidential", true)
-                        val approval = checkNotNull(options)
+                        put("recipient", recipient)
+                        put("authority", approval.getString("authority"))
+                        put("expiresAt", if (route != null) minOf(approval.getLong("expiresAt"),
+                            credential.getJSONObject("matters").getLong("expiresAt")) else approval.getLong("expiresAt"))
+                        if (route != null) {
+                            put("openingTarget", credential.getJSONObject("openingTargets").getString(recipient))
+                            put("route", route.getString("route"))
+                        }
+                    }
+                    put("visibleRecord", record)
+                    put("amendment", payloadData.getJSONObject("amendment"))
+                    if (payloadData.has("matterAfter")) put("matterAfter", payloadData.getString("matterAfter"))
+                } else if (target != null) {
+                    put("amendment", payloadData.getJSONObject("amendment"))
+                    if (personal) {
+                        val approval = credential.getJSONObject("privateChanges")
+                        put("confidential", true)
                         put("authority", approval.getString("authority"))
                         put("expiresAt", approval.getLong("expiresAt"))
-                        put("route", route.getString("route"))
-                        put("recipient", route.getString("membershipId"))
+                        put("recipient", credential.getString("membership"))
                     }
-                }.toString().toByteArray(Charsets.UTF_8)
-            try {
-                persist {
-                    active(id)
-                    if (route != null) check(confidentialOptions(current) != null)
-                    if (matter != null) check(canManage(current, addressed, operation == "linked")) else if (target != null) check(kind in actions(current, target))
-                    store.append(requestId, stored, shared = matter != null || route == null && target == null)
+                } else if (route == null) {
+                    put("visibleRecord", record)
+                } else {
+                    put("confidential", true)
+                    val approval = checkNotNull(options)
+                    put("authority", approval.getString("authority"))
+                    put("expiresAt", approval.getLong("expiresAt"))
+                    put("route", route.getString("route"))
+                    put("recipient", route.getString("membershipId"))
                 }
-            } finally {
-                stored.fill(0)
+            }.toString().toByteArray(Charsets.UTF_8)
+        try {
+            persist {
+                active(id)
+                if (route != null) check(confidentialOptions(current) != null)
+                if (matter != null) check(canManage(current, addressed, operation == "linked")) else if (target != null) check(kind in actions(current, target))
+                store.append(requestId, stored, shared = matter != null || route == null && target == null)
             }
         } finally {
-            payload.fill(0)
+            stored.fill(0)
         }
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
@@ -741,7 +812,10 @@ internal class OfflineWork(
                 UUID.fromString(receipt.getString("version"))
                 val state = receipt.optString("state", "accepted")
                 when (state) {
-                    "accepted", "declined" -> store.removeAccepted(request)
+                    "accepted", "declined", "purged" -> {
+                        store.removeAccepted(request)
+                        if (item.has("movement")) changed = true
+                    }
                     "withheld", "clarification" -> saveDisposition(request, item, state)
                     else -> break
                 }

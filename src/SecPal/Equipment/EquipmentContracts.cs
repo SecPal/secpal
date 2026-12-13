@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Numerics;
+using System.Text.Json.Serialization;
+
+namespace SecPal.Tenants;
+
+internal sealed record Place(Guid Id, string Name, string Control);
+internal sealed record Party(Guid Id, string Name, string Kind, Guid? Employee = null);
+internal sealed record Individual(string Name, string Kind, Guid Home, string Owner, string ManagedBy,
+    string? Inventory, string? Serial, string? Mark);
+internal sealed record RecipientWindow(Guid Party, long? From, long? Until)
+{
+    internal bool Covers(long first, long last) => (!From.HasValue || From <= first) && (!Until.HasValue || last < Until);
+}
+internal sealed record Emergency(string Mode, string Reason, RecipientWindow Recipient, string Receipt, bool Review, Guid Approval);
+internal sealed record IssueRule(string Mode, RecipientWindow[] Allowed, string? Receipt = null,
+    bool Purpose = false, bool Deadline = false, Emergency? Emergency = null)
+{
+    internal static IssueRule Closed => new("closed", []);
+    internal bool Valid(Party[] parties)
+    {
+        bool Known(RecipientWindow? window) => window is not null && parties.Any(p => p.Id == window.Party)
+            && (window.From is null || window.Until is null || window.From < window.Until);
+        return (Mode is "any" or "listed" or "closed") && Allowed is { Length: <= 100 }
+            && Allowed.All(Known) && (Mode == "listed") == (Allowed.Length > 0)
+            && (Receipt is null or "none" or "optional" or "required")
+            && (Emergency is null || Emergency is
+            {
+                Mode: "prior" or "once", Receipt: "none" or "required" or "optional",
+                Recipient: { From: not null, Until: not null }
+            } e && Known(e.Recipient) && Equipment.Valid(e.Reason, 160)
+                && e.Approval != Guid.Empty);
+    }
+}
+
+internal sealed record EquipmentPolicy(string? Receipt, int? Days, Dictionary<string, int>? Categories,
+    string Purpose, bool Journal = false)
+{
+    internal static readonly string[] Kinds = ["movement", "person", "proof", "signature"];
+    internal bool Valid(bool standard) => (Receipt is "none" or "required" or "optional" || !standard && Receipt is null)
+        && Equipment.Valid(Purpose, 160) && (Days is >= 1 and <= 36500 || !standard && Days is null)
+        && (Categories is null || Categories.All(p => Kinds.Contains(p.Key) && p.Value is >= 1 and <= 36500));
+
+    internal EquipmentPolicy? Effective(EquipmentPolicy? site)
+    {
+        var result = new Dictionary<string, int>();
+        foreach (var kind in Kinds)
+        {
+            var category = Categories?.GetValueOrDefault(kind) ?? 0;
+            var combined = site?.Categories?.GetValueOrDefault(kind) ?? 0;
+            if (combined == 0 && category > 0 && site?.Days is int days && days != category) return null;
+            result[kind] = combined > 0 ? combined : category > 0 ? category : site?.Days ?? Days!.Value;
+        }
+        return new(site?.Receipt ?? Receipt, site?.Days ?? Days, result, site?.Purpose ?? Purpose, site?.Journal ?? false);
+    }
+}
+internal sealed record Custody(string Status = "unchecked", Guid? Place = null, string Condition = "unchecked",
+    bool Usable = false, Guid? Loan = null, long? Due = null, Guid? Case = null, Guid? Last = null,
+    long? Earliest = null, long? Latest = null, Guid? UsedApproval = null);
+internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
+    string? Recipient = null);
+internal sealed record EquipmentView(long Permissions, long Now, string Zone, Guid Revision, EquipmentPolicy? Policy,
+    Place[] Places, Party[] Parties, EquipmentItem[] Items, EquipmentPolicy? Standard = null, EquipmentPolicy? Local = null, Guid[]? Blocked = null);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, Guid? Previous, string Kind, bool Confirmed,
+    Guid? Place = null, string? Condition = null, bool? Usable = null, Guid? Person = null, string? Visitor = null,
+    Guid? Company = null, bool Affiliation = false, string? Purpose = null, long? Due = null, string? Reason = null,
+    bool Emergency = false, string? Declaration = null, byte[]? Ink = null, Guid? Target = null,
+    long? Occurred = null, bool Late = false, string? Missing = null);
+internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
+internal static class Equipment
+{
+    internal static bool Valid(string? text, int limit = 100) => TenantProfile.Label(text, limit) == text && text is not null;
+    internal static bool Optional(string? text, int limit = 100) => text is null || Valid(text, limit);
+
+    internal static TenantPermission Required(string kind) => kind switch
+    {
+        "issue" => TenantPermission.IssueEquipment,
+        "return" => TenantPermission.ReceiveEquipment,
+        "found" or "observe" or "discrepancy" or "correct" or "verify" => TenantPermission.DocumentEquipment,
+        "resolve" or "decline" => TenantPermission.ResolveEquipment,
+        _ => TenantPermission.Catalog
+    };
+
+    // The raster is the original. No timing, pressure, stroke ordering or device coordinates.
+    internal static bool Marked(byte[]? ink) => ink is { Length: 5120 } && ink.Sum(b => BitOperations.PopCount(b)) is >= 16 and < 40960;
+
+    internal static string Declaration(EquipmentItem item, Movement m, string recipient) =>
+        $"Ich bestätige den Empfang von {item.Details.Name} ({item.Id:D}) als {recipient}. Zweck: {m.Purpose ?? "–"}. Rückgabe (UTC): " +
+        (m.Due is long due ? DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) : "–")
+        + $". Ausnahme: {(m.Emergency ? item.Rules.Emergency?.Reason : "–")}. Vorgang: {m.Id:D}.";
+
+    internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
+    {
+        var c = item.Current;
+        if (view.Policy is null || !m.Confirmed || m.Item != item.Id || m.Id == Guid.Empty || m.Id == m.Previous
+            || m.Revision != item.Revision || m.Policy != view.Revision || first > last
+            || (view.Permissions & (long)Required(m.Kind)) != (long)Required(m.Kind)
+            || !Optional(m.Reason, 250) || !Optional(m.Purpose, 160) || !Optional(m.Visitor)
+            || m.Due is < 1 or > 253402300799999 || m.Occurred is < 1 || m.Occurred > last
+            || m.Late != m.Occurred.HasValue || m.Late && (m.Kind == "issue" || m.Reason is null)
+            || m.Condition is not (null or "good" or "damaged" or "unchecked" or "defective")
+            || m.Place is Guid place && !view.Places.Any(p => p.Id == place)) return null;
+        var outgoing = m.Kind is "issue" or "discrepancy";
+        if (m.Kind is "issue" or "discrepancy" && (m.Condition != null || m.Usable != null)
+            || m.Kind is "observe" or "correct" or "decline" && (m.Condition != null || m.Usable != null || m.Place != null)) return null;
+        if (!outgoing && (m.Person != null || m.Company != null || m.Visitor != null || m.Affiliation || m.Emergency
+            || m.Purpose != null || m.Due != null || m.Ink != null || m.Declaration != null || m.Missing != null)) return null;
+        if ((m.Kind is "correct" or "resolve" or "decline") != m.Target.HasValue) return null;
+        if (m.Kind is "correct" or "observe" or "resolve" or "decline" or "discrepancy" && m.Reason is null) return null;
+        var from = m.Occurred ?? first;
+        var to = m.Occurred ?? last;
+        var condition = m.Condition ?? c.Condition;
+        var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
+        var next = c with { Last = m.Id, Earliest = from, Latest = to, Condition = condition, Usable = usable };
+        if (m.Previous != c.Last || from < c.Earliest && m.Late)
+        {
+            // A late observation preceding a confirmed later intake adds history only.
+            if (to < c.Earliest && c.Status == "stored" && m.Kind is "found" or "return" && m.Place.HasValue)
+                return new(c);
+            return new(c with { Status = "uncertain", Case = c.Case ?? m.Id }, "concurrent");
+        }
+        switch (m.Kind)
+        {
+            case "observe":
+                return new(next with { Status = "uncertain", Case = c.Case ?? m.Id });
+            case "correct":
+                return new(c);
+            case "decline":
+                return new(c);
+            case "resolve" when c.Case == m.Target && m.Place is null && c.Status != "uncertain":
+                return new(c with { Case = null });
+            case "return" when c.Loan == null:
+                return null;
+            case "verify" when c.Status != "unchecked":
+                return null;
+            case "return" or "found" or "verify" or "resolve":
+                if (m.Place is null || m.Kind == "resolve" && c.Case != m.Target) return null;
+                return new(next with
+                {
+                    Status = "stored",
+                    Place = m.Place,
+                    Loan = null,
+                    Due = null,
+                    Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" ? m.Id : null)
+                });
+        }
+        if (!outgoing || m.Place.HasValue || m.Person.HasValue && m.Visitor != null || m.Company.HasValue != m.Affiliation
+            || m.Kind == "issue" && m.Emergency && view.Blocked?.Contains(item.Id) == true || m.Due <= to || m.Missing is not (null or "refused" or "cancelled" or "unavailable")) return null;
+        var person = view.Parties.SingleOrDefault(p => p.Id == m.Person && p.Kind != "company");
+        var company = view.Parties.SingleOrDefault(p => p.Id == m.Company && p.Kind == "company");
+        if (m.Person.HasValue && person is null || m.Company.HasValue && company is null) return null;
+        string? recipient = person?.Name ?? m.Visitor;
+        if (company != null && recipient != null) recipient += " · " + company.Name;
+        var rule = item.Rules;
+        bool Match(RecipientWindow w) => (w.Party == person?.Id || w.Party == company?.Id) && w.Covers(first, last);
+        var exception = m.Emergency ? rule.Emergency : null;
+        if (m.Kind == "issue" && (recipient is null || c.Status != "stored" || !c.Usable || !usable
+            || rule.Purpose && m.Purpose is null || rule.Deadline && !m.Due.HasValue
+            || (m.Emergency ? exception is null || !Match(exception.Recipient)
+                || exception.Mode == "once" && c.UsedApproval == exception.Approval
+                : rule.Mode == "closed" || rule.Mode == "listed" && !rule.Allowed.Any(Match)))) return null;
+        var receipt = exception?.Receipt ?? rule.Receipt ?? view.Policy.Receipt;
+        if (m.Ink != null ? !Marked(m.Ink) || receipt == "none" || m.Missing != null || recipient == null
+                || m.Declaration != Declaration(item, m, recipient)
+            : m.Declaration != null || m.Kind == "issue" && receipt == "required") return null;
+        return new(next with
+        {
+            Status = "issued",
+            Place = null,
+            Loan = m.Id,
+            Due = m.Due,
+            UsedApproval = exception?.Mode == "once" ? exception.Approval : c.UsedApproval,
+            Case = c.Case ?? (m.Kind == "discrepancy" || exception?.Review == true ? m.Id : null)
+        }, null, recipient);
+    }
+}

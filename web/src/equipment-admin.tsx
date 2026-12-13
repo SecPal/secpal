@@ -1,0 +1,646 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Group,
+  NativeSelect,
+  Stack,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { useState, type ReactNode } from "react";
+import { date, options, useLanguage, type View } from "./equipment";
+import { guardCan, type GuardRequest } from "./guard-client";
+import type { EquipmentChange, EquipmentItem, Movement } from "./api.schema";
+
+type Props = {
+  view: View;
+  request: GuardRequest;
+  refresh: () => Promise<void>;
+};
+const empty = "00000000-0000-0000-0000-000000000000";
+const categories = ["movement", "signature", "person", "proof"];
+export function EquipmentAdmin({
+  view,
+  request,
+  refresh,
+  control,
+}: Props & { control: ReactNode }) {
+  const l = useLanguage(),
+    can = (bit: number) => guardCan(view.permissions, bit);
+  const [action, choose] = useState("");
+  const [selected, select] = useState("");
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [kind, change] = useState("person");
+  const actions = [
+    ["place", l("Verwahrungsort", "Storage location"), 45],
+    ["item", l("Gegenstand", "Item"), 45],
+    ["party", l("Empfänger oder Firma", "Recipient or company"), 46],
+    ["forget", l("Empfänger entfernen", "Remove recipient"), 46],
+    ["rule", l("Ausgaberegel", "Issue rule"), 46],
+    ["exception", l("Ausnahme", "Exception"), 47],
+    ["standard", l("Unternehmensstandard", "Company default"), 52],
+    ["local", l("Objektregel", "Site policy"), 52],
+  ] as const;
+  const receipt = [
+    { value: "none", label: l("Keine Unterschrift", "No signature") },
+    { value: "optional", label: l("Optional", "Optional") },
+    { value: "required", label: l("Pflicht", "Required") },
+  ];
+  const inherit = [
+    { value: "", label: l("Übernehmen", "Inherit") },
+    ...receipt,
+  ];
+  const item = view.items.find((i) => i.id === selected);
+  const rule = item?.rules;
+  const policy = action === "standard" ? view.standard : view.local;
+  const timeHint = "2026-12-14T08:30+01:00";
+  if (!actions.some((a) => can(a[2]))) return null;
+  return (
+    <details>
+      <summary>{l("Verwaltung", "Administration")}</summary>
+      <Stack pt="sm">
+        {control}
+        {view.policy?.categories && (
+          <Text>
+            {l("Wirksame Tage ab Eingang", "Effective days from intake")} ·{" "}
+            {Object.entries(view.policy.categories)
+              .map(([k, v]) => k + " " + v)
+              .join(" · ")}
+          </Text>
+        )}
+        <NativeSelect
+          label={l("Einrichtung", "Setup")}
+          data={[
+            { value: "", label: "–" },
+            ...actions
+              .filter((a) => can(a[2]))
+              .map(([value, label]) => ({ value, label })),
+          ]}
+          value={action}
+          onChange={(e) => {
+            choose(e.currentTarget.value);
+            select("");
+            setError(false);
+          }}
+        />
+        {action && (
+          <form
+            key={action}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const values = new FormData(e.currentTarget);
+              const v = (key: string) => String(values.get(key) ?? "").trim();
+              const opt = (key: string) => v(key) || null;
+              const flag = (key: string) => !!v(key);
+              const time = (key: string) => {
+                if (!v(key)) return null;
+                const t = date(v(key));
+                if (!t) throw Error();
+                return t;
+              };
+              const input: EquipmentChange = { action };
+              setError(false);
+              setBusy(true);
+              try {
+                if (action === "place")
+                  input.place = {
+                    id: empty,
+                    name: v("name"),
+                    control: v("control"),
+                  };
+                if (action === "item")
+                  input.item = {
+                    kind: v("kind"),
+                    name: v("name"),
+                    owner: v("owner"),
+                    managedBy: v("managedBy"),
+                    home: v("home"),
+                    serial: opt("serial"),
+                    inventory: opt("inventory"),
+                    mark: opt("mark"),
+                  };
+                if (action === "party")
+                  input.party = {
+                    id: empty,
+                    name: v("name"),
+                    kind,
+                    employee: opt("employee"),
+                  };
+                if (action === "forget") input.id = v("party");
+                if (action === "standard" || action === "local") {
+                  const days = Object.fromEntries(
+                    categories.filter(flag).map((k) => [k, Number(v(k))]),
+                  );
+                  input.policy = {
+                    purpose: v("purpose"),
+                    days: flag("days") ? Number(v("days")) : null,
+                    receipt: opt("receipt"),
+                    categories: days,
+                    journal: flag("journal"),
+                  };
+                }
+                if (action === "rule" || action === "exception") {
+                  input.id = item!.id;
+                  input.revision = item!.revision;
+                  const from = time("from"),
+                    until = time("until");
+                  if (action === "rule")
+                    input.rule = {
+                      mode: v("mode"),
+                      receipt: opt("receipt"),
+                      purpose: flag("purpose"),
+                      deadline: flag("deadline"),
+                      allowed:
+                        v("mode") === "listed"
+                          ? values
+                              .getAll("party")
+                              .map((p) => ({ party: String(p), from, until }))
+                          : [],
+                    };
+                  else
+                    input.emergency =
+                      v("mode") === "off"
+                        ? null
+                        : {
+                            mode: v("mode"),
+                            reason: v("reason"),
+                            receipt: v("receipt"),
+                            approval: empty,
+                            review: flag("review"),
+                            recipient: { party: v("party"), from, until },
+                          };
+                }
+                await request("equipment-admin", input);
+                choose("");
+                await refresh();
+              } catch {
+                setError(true);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Stack>
+              {action === "place" && (
+                <NativeSelect
+                  name="control"
+                  label={l("Tatsächliche Kontrolle", "Actual control")}
+                  data={[
+                    {
+                      value: "exclusive",
+                      label: l("Ausschließlich", "Exclusive"),
+                    },
+                    {
+                      value: "shared",
+                      label: l("Gemeinsam dokumentiert", "Shared and recorded"),
+                    },
+                    {
+                      value: "partial",
+                      label: l(
+                        "Teilweise undokumentierter Zugriff",
+                        "Partly undocumented access",
+                      ),
+                    },
+                  ]}
+                />
+              )}
+              {action === "item" && (
+                <>
+                  <NativeSelect
+                    name="kind"
+                    label={l("Art", "Type")}
+                    data={[
+                      { value: "key", label: l("Schlüssel", "Key") },
+                      { value: "radio", label: l("Funkgerät", "Radio") },
+                    ]}
+                  />
+                  <NativeSelect
+                    name="home"
+                    label={l("Übliche Verwahrung", "Usual storage")}
+                    data={options(view.places)}
+                    required
+                  />
+                  <TextInput
+                    name="owner"
+                    required
+                    label={l("Eigentümer", "Owner")}
+                  />
+                  <TextInput
+                    name="managedBy"
+                    required
+                    label={l("Verantwortliche Verwaltung", "Managed by")}
+                  />
+                  <TextInput
+                    name="serial"
+                    label={l("Seriennummer", "Serial number")}
+                  />
+                  <TextInput
+                    name="inventory"
+                    label={l("Inventarnummer", "Inventory number")}
+                  />
+                  <TextInput
+                    name="mark"
+                    label={l("Weiteres Kennzeichen", "Other identifier")}
+                  />
+                </>
+              )}
+              {action === "party" && (
+                <NativeSelect
+                  label={l("Referenz", "Reference")}
+                  value={kind}
+                  onChange={(e) => change(e.currentTarget.value)}
+                  data={["person", "company", "employee"]}
+                />
+              )}
+              {action === "forget" && (
+                <NativeSelect
+                  name="party"
+                  required
+                  label={l("Referenz", "Reference")}
+                  data={options(view.parties)}
+                />
+              )}
+              {action === "party" && kind === "employee" ? (
+                <TextInput
+                  name="employee"
+                  label={l("Personal-ID", "Employee ID")}
+                  required
+                />
+              ) : (
+                ["party", "item", "place"].includes(action) && (
+                  <TextInput
+                    name="name"
+                    label="Name"
+                    required
+                    maxLength={100}
+                  />
+                )
+              )}
+              {(action === "standard" || action === "local") && (
+                <>
+                  <NativeSelect
+                    name="receipt"
+                    label={l("Empfang bei Ausgabe", "Issue receipt")}
+                    data={action === "standard" ? receipt : inherit}
+                    defaultValue={policy?.receipt ?? ""}
+                  />
+                  <TextInput
+                    name="purpose"
+                    label={l("Aufbewahrungszweck", "Retention purpose")}
+                    required
+                    defaultValue={policy?.purpose}
+                  />
+                  <TextInput
+                    name="days"
+                    label={l("Tage ab Eingang", "Days from intake")}
+                    type="number"
+                    min={1}
+                    required={action === "standard"}
+                    defaultValue={policy?.days ?? ""}
+                  />
+                  {categories.map((k, i) => (
+                    <TextInput
+                      key={k}
+                      name={k}
+                      type="number"
+                      min={1}
+                      label={l(
+                        ["Bewegung", "Unterschrift", "Person", "Nachweis"][i]! +
+                          " · Tage",
+                        k + " · days",
+                      )}
+                      defaultValue={policy?.categories?.[k] ?? ""}
+                    />
+                  ))}
+                  {action === "local" && can(33) && (
+                    <Checkbox
+                      name="journal"
+                      label={l(
+                        "Automatisch ins allgemeine Wachbuch",
+                        "Post to the general logbook",
+                      )}
+                      defaultChecked={policy?.journal}
+                    />
+                  )}
+                </>
+              )}
+              {(action === "rule" || action === "exception") && (
+                <>
+                  <NativeSelect
+                    label={l("Gegenstand", "Item")}
+                    data={options(
+                      view.items.map((i) => ({
+                        id: i.id,
+                        name: i.details.name,
+                      })),
+                    )}
+                    value={selected}
+                    onChange={(e) => select(e.currentTarget.value)}
+                    required
+                  />
+                  {rule && (
+                    <Stack key={selected}>
+                      {action === "rule" ? (
+                        <>
+                          <NativeSelect
+                            name="mode"
+                            label={l("Ausgabe", "Issue")}
+                            defaultValue={rule.mode}
+                            data={[
+                              {
+                                value: "closed",
+                                label: l("Keine reguläre Ausgabe", "No issue"),
+                              },
+                              {
+                                value: "any",
+                                label: l(
+                                  "Ohne Empfängerbeschränkung",
+                                  "Unrestricted recipients",
+                                ),
+                              },
+                              {
+                                value: "listed",
+                                label: l("Nur Auswahl", "Listed only"),
+                              },
+                            ]}
+                          />
+                          {view.parties.map((p) => (
+                            <Checkbox
+                              key={p.id}
+                              name="party"
+                              value={p.id}
+                              label={
+                                p.kind + " · " + p.name + " · " + p.id.slice(-6)
+                              }
+                              defaultChecked={rule.allowed.some(
+                                (a) => a.party === p.id,
+                              )}
+                            />
+                          ))}
+                          <Checkbox
+                            name="purpose"
+                            label={l("Zweck erforderlich", "Require purpose")}
+                            defaultChecked={rule.purpose}
+                          />
+                          <Checkbox
+                            name="deadline"
+                            label={l("Frist erforderlich", "Require deadline")}
+                            defaultChecked={rule.deadline}
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <NativeSelect
+                            name="mode"
+                            label={l("Ausnahme", "Exception")}
+                            defaultValue={rule.emergency?.mode ?? "off"}
+                            data={[
+                              { value: "off", label: l("Keine", "None") },
+                              {
+                                value: "prior",
+                                label: l("Vorab definiert", "Predefined"),
+                              },
+                              {
+                                value: "once",
+                                label: l("Einmalig genehmigen", "Approve once"),
+                              },
+                            ]}
+                          />
+                          <NativeSelect
+                            name="party"
+                            label={l("Empfängerkreis", "Recipient")}
+                            data={options(view.parties)}
+                            defaultValue={rule.emergency?.recipient.party}
+                          />
+                          <TextInput
+                            name="reason"
+                            label={l("Anlass", "Reason")}
+                            defaultValue={rule.emergency?.reason}
+                          />
+                          <Checkbox
+                            name="review"
+                            label={l("Nachprüfung", "Review required")}
+                            defaultChecked={rule.emergency?.review}
+                          />
+                        </>
+                      )}
+                      {(["from", "until"] as const).map((k) => {
+                        const ms = (
+                          action === "rule"
+                            ? rule.allowed[0]
+                            : rule.emergency?.recipient
+                        )?.[k];
+                        return (
+                          <TextInput
+                            key={k}
+                            name={k}
+                            label={
+                              k === "from"
+                                ? l("Von", "From")
+                                : l("Bis ausschließlich", "Until, exclusive")
+                            }
+                            placeholder={timeHint}
+                            defaultValue={
+                              ms
+                                ? new Date(Number(ms))
+                                    .toISOString()
+                                    .replace(".000Z", "Z")
+                                : ""
+                            }
+                          />
+                        );
+                      })}
+                      <NativeSelect
+                        name="receipt"
+                        label={l("Empfangsnachweis", "Receipt")}
+                        data={action === "rule" ? inherit : receipt}
+                        defaultValue={
+                          action === "rule"
+                            ? (rule.receipt ?? "")
+                            : (rule.emergency?.receipt ?? "required")
+                        }
+                      />
+                    </Stack>
+                  )}
+                </>
+              )}
+              {error && (
+                <Alert color="red">
+                  {l(
+                    "Eingaben, Rechte, Hardwarebestätigung, Fristen und Wachbuch prüfen.",
+                    "Check inputs, permissions, hardware proof, retention and journal.",
+                  )}
+                </Alert>
+              )}
+              <Button type="submit" loading={busy}>
+                {l("Speichern", "Save")}
+              </Button>
+            </Stack>
+          </form>
+        )}
+      </Stack>
+    </details>
+  );
+}
+
+type Entry = {
+  id: string;
+  kind: string;
+  received: string;
+  state: string;
+  reason?: string;
+  journal?: string;
+};
+export function History({
+  view,
+  item,
+  request,
+  refresh,
+  save,
+}: Props & { item: EquipmentItem; save: (m: Movement) => Promise<void> }) {
+  const l = useLanguage();
+  const [rows, list] = useState<Entry[]>([]),
+    [id, select] = useState(""),
+    [text, show] = useState(""),
+    [error, fail] = useState(false);
+  const [reason, write] = useState(""),
+    [until, setUntil] = useState("");
+  const can = (bit: number) => guardCan(view.permissions, bit);
+  async function run(action: string) {
+    fail(false);
+    show("");
+    try {
+      if (action === "history") {
+        list(
+          await request<Entry[]>("equipment-admin", { action, id: item.id }),
+        );
+        select("");
+        return;
+      }
+      if (action === "correct" || action === "decline") {
+        await save({
+          kind: action,
+          id: crypto.randomUUID(),
+          item: item.id,
+          policy: view.revision,
+          revision: item.revision,
+          previous: item.current.last ?? null,
+          confirmed: true,
+          target: id,
+          reason,
+        });
+        await run("history");
+        return;
+      }
+      const value = await request("equipment-admin", {
+        action,
+        id,
+        reason: reason || undefined,
+        until: until ? date(until) : 0,
+      });
+      if (action === "hold") {
+        await refresh();
+        return;
+      }
+      const json = JSON.stringify(value, null, 2);
+      if (action === "export") {
+        const url = URL.createObjectURL(
+            new Blob([json], { type: "application/json" }),
+          ),
+          a = document.createElement("a");
+        a.href = url;
+        a.download = "equipment-" + id + ".json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else show(json);
+    } catch {
+      fail(true);
+    }
+  }
+  return (
+    <Stack>
+      <Button variant="light" onClick={() => run("history")}>
+        {l("Historie anzeigen", "Show history")}
+      </Button>
+      {rows.length > 0 && (
+        <NativeSelect
+          label={l("Beleg", "Record")}
+          value={id}
+          onChange={(e) => {
+            select(e.currentTarget.value);
+            show("");
+          }}
+          data={options(
+            rows.map((r) => ({
+              id: r.id,
+              name: [r.received, r.kind, r.state, r.reason].join(" "),
+            })),
+          )}
+        />
+      )}
+      {id && (
+        <>
+          {can(50) && (
+            <Group>
+              <Button onClick={() => run("proof")}>
+                {l("Nachweis ansehen", "View proof")}
+              </Button>
+              {can(51) && <Button onClick={() => run("export")}>Export</Button>}
+            </Group>
+          )}
+          {text && (
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {text}
+            </pre>
+          )}
+          <TextInput
+            label={l("Grund / Richtigstellung", "Reason / correction")}
+            value={reason}
+            onChange={(e) => write(e.currentTarget.value)}
+          />
+          {can(44) && (
+            <Button disabled={!reason} onClick={() => run("correct")}>
+              {l("Eigenen Beleg berichtigen", "Correct own record")}
+            </Button>
+          )}
+          {can(48) && rows.find((r) => r.id === id)?.state === "withheld" && (
+            <Button disabled={!reason} onClick={() => run("decline")}>
+              {l("Begründet zurückweisen", "Decline with reason")}
+            </Button>
+          )}
+          {can(52) && (
+            <>
+              <TextInput
+                label={l(
+                  "Sperre bis, leer zum Aufheben",
+                  "Hold until, blank to release",
+                )}
+                value={until}
+                onChange={(e) => setUntil(e.currentTarget.value)}
+              />
+              <Button
+                disabled={!reason || (!!until && !date(until))}
+                onClick={() => run("hold")}
+              >
+                {l("Löschsperre dokumentieren", "Record hold decision")}
+              </Button>
+            </>
+          )}
+        </>
+      )}
+      {error && (
+        <Alert color="red">
+          {l(
+            "Aktion nicht möglich. Rechte und Beleg prüfen.",
+            "Unable to complete. Check permissions and record.",
+          )}
+        </Alert>
+      )}
+    </Stack>
+  );
+}

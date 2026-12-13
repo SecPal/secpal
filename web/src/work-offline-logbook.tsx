@@ -24,6 +24,7 @@ import {
   type GuardDraftFile,
 } from "./guard-attachments";
 import { guardLabel, type Answers } from "./guard-client";
+import { Stock, type View } from "./equipment";
 import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
@@ -53,6 +54,7 @@ type Matter = MatterEvent & {
   events: MatterEvent[];
 };
 export type OfflineSnapshot = {
+  equipment?: View;
   matters?: Matter[];
   manageMattersForMillis?: number;
   changesForMillis?: number;
@@ -116,6 +118,7 @@ export type OfflineSnapshot = {
   };
 };
 export type OfflineRecord = {
+  movement?: ApiModels.Movement;
   bookId: string;
   templateVersion: string;
   title: string;
@@ -292,6 +295,11 @@ export function OfflineLogbook({
       const started = performance.now();
       const current = await read();
       signal.throwIfAborted();
+      if (current.equipment?.validForMillis)
+        current.equipment.validForMillis = Math.max(
+          0,
+          current.equipment.validForMillis - (performance.now() - started),
+        );
       const until = started + (current.manageMattersForMillis ?? 0);
       const changesUntil =
         current.changesForMillis === undefined
@@ -489,6 +497,24 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
+          {snapshot.data.equipment && !personal && !confidential && !edit && (
+            <Stock
+              view={snapshot.data.equipment}
+              refresh={async () => {
+                await snapshot.refetch();
+              }}
+              save={async (movement) => {
+                await record({
+                  movement,
+                  bookId: "",
+                  templateVersion: "",
+                  title: "",
+                  notes: "",
+                });
+                await snapshot.refetch();
+              }}
+            />
+          )}
           {(inbox || addressed) && !edit && !confidential && (
             <Button variant="light" onClick={() => setPersonal(!personal)}>
               {t(personal ? "offlineOrdinary" : "offlineInbox")}

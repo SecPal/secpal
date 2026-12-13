@@ -38,6 +38,7 @@ import {
 } from "./tenant-client";
 import { apiRequest, apiWrite } from "./identity-client";
 import { GuardLogbook, saveBrowserProof } from "./guard-logbook";
+import { EquipmentPanel, equipmentMask } from "./equipment";
 import { GuardSettings } from "./guard-admin";
 import {
   guardCan,
@@ -392,7 +393,8 @@ function Assignments({
     directory.data?.roles.find((option) => option.id === role)?.permissions ??
       0,
   );
-  const sitePermissions = BigInt(262144 | 524288 | 8388608) | guardMask;
+  const sitePermissions =
+    BigInt(262144 | 524288 | 8388608) | guardMask | equipmentMask;
   const scopedPermissions =
     BigInt(32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768) |
     sitePermissions;
@@ -611,11 +613,13 @@ function TenantGuardLog({
   mask,
   hardware,
   available,
+  equipment = false,
 }: {
   path: string;
   mask: number;
   hardware: boolean;
   available: boolean;
+  equipment?: boolean;
 }) {
   const { t } = useTranslation();
   const query = useQueryClient();
@@ -695,7 +699,18 @@ function TenantGuardLog({
           )}
         </Group>
       )}
-      {site && !guardDenied(sites.error) ? (
+      {equipment ? (
+        site &&
+        available &&
+        !sites.isError && (
+          <EquipmentPanel
+            key={site}
+            scope={path + "/" + site}
+            control={control}
+            request={request}
+          />
+        )
+      ) : site && !guardDenied(sites.error) ? (
         <GuardLogbook
           key={site}
           scope={`${path}/${site}`}
@@ -862,6 +877,27 @@ export function TenantWorkArea() {
           mask={Number(guardAccess.permissions)}
           hardware={guardAccess.hardwareVerified}
           available={access.isSuccess}
+        />
+      ),
+    });
+  }
+  if (
+    guardAccess &&
+    [guardAccess, ...guardAccess.establishments, ...guardAccess.sites].some(
+      (a) => guardCan(a.permissions, 41),
+    )
+  ) {
+    panels.push({
+      key: "equipment",
+      label: "equipmentTitle",
+      content: (
+        <TenantGuardLog
+          key={id}
+          path={path}
+          mask={Number(guardAccess.permissions)}
+          hardware={guardAccess.hardwareVerified}
+          available={access.isSuccess}
+          equipment
         />
       ),
     });

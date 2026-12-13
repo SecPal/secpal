@@ -479,13 +479,13 @@ internal sealed partial class TenantWork
 
     private async Task AppendGuardEvidenceAsync(Guid site, GuardStream stream, Guid version, GuardEvidence[] history, string kind,
         string? captured, string? reason, GuardContent? content, Guid requestId, JsonElement request, GuardOriginalUpload[] files,
-        OfflineGuardProvenance? offline = null)
+        OfflineGuardProvenance? offline = null, bool equipment = false)
     {
         var position = history.LongLength + 1;
         var format = offline is not null
             ? files.Length == 0 ? GuardIntegrity.OfflineFormat : GuardIntegrity.OfflineAttachmentFormat
             : files.Length == 0 ? GuardIntegrity.Format : GuardIntegrity.AttachmentFormat;
-        var source = offline is not null ? "android-work-offline" : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
+        var source = equipment ? "equipment" : offline is not null ? "android-work-offline" : WorkEndpoint.HasValue ? "android-work" : "synthetic-browser-work";
         object?[] fields =
         [
             format,
@@ -527,6 +527,7 @@ internal sealed partial class TenantWork
         evidence.Parameters[8].NpgsqlDbType = NpgsqlDbType.Jsonb;
         await evidence.ExecuteNonQueryAsync(cancellationToken);
 
+        if (equipment) return;
         var requestNonce = RandomNumberGenerator.GetBytes(32);
         await using var registration = connection.Command("""
             INSERT INTO secpal.guard_request (tenant_id, membership_id, request_id, site_id, entry_id, event_id, nonce, fingerprint)

@@ -115,6 +115,18 @@ export const permissions = [
   [4194304, "operationsManageAssignments"],
   [8388608, "operationsManageSiteActivities"],
   ...guardPermissions,
+  [2 ** 41, "equipment41"],
+  [2 ** 42, "equipment42"],
+  [2 ** 43, "equipment43"],
+  [2 ** 44, "equipment44"],
+  [2 ** 45, "equipment45"],
+  [2 ** 46, "equipment46"],
+  [2 ** 47, "equipment47"],
+  [2 ** 48, "equipment48"],
+  [2 ** 49, "equipment49"],
+  [2 ** 50, "equipment50"],
+  [2 ** 51, "equipment51"],
+  [2 ** 52, "equipment52"],
 ] as const;
 
 export const states = {

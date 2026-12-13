@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using Microsoft.AspNetCore.DataProtection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SecPal.Identity;
+using SecPal.GuardLog;
+using static SecPal.Tenants.TenantPermission;
+
+namespace SecPal.Tenants;
+
+internal sealed partial class TenantWork
+{
+    private IDataProtector PartKey(IDataProtectionProvider keys, Guid site, Guid id, string kind) =>
+        keys.CreateProtector("SecPal.Equipment.v1", tenant.ToString(), site.ToString(), id.ToString(), kind);
+
+    private static byte[] EquipmentDigest(byte[] nonce, string value) =>
+        GuardIntegrity.RequestFingerprint(JsonSerializer.SerializeToElement(value), nonce);
+
+    private async Task<(Guid Book, GuardTemplate Template)?> JournalTarget(Guid site)
+    {
+        var category = new Guid(0x5ec00000, 0x20, 0x40, new byte[8]);
+        var template = (await GuardTemplatesAsync(site)).SingleOrDefault(t => t.CategoryId == category);
+        if (template is not { Enabled: true, ConfidentialDefault: false, Form: { Fields.Length: 0, AttachmentsRequired: false } }) return null;
+        await using var q = connection.Command("""
+            SELECT id FROM secpal.guard_book WHERE tenant_id=$1 AND site_id=$2 AND general AND archived_at IS NULL
+              AND secpal.guard_retention_days($1,$2,$3) IS NOT NULL
+            """, tenant, site, category);
+        return await q.ExecuteScalarAsync(cancellationToken) is Guid book ? (book, template) : null;
+    }
+
+    private async Task MapMovement(Guid site, Movement m, Guid entry, long at, Guid book, GuardTemplate template)
+    {
+        var occurrence = DateTimeOffset.FromUnixTimeMilliseconds(at);
+        var version = Guid.NewGuid();
+        var content = new GuardContent("Bestandsbewegung", $"SecPal · {m.Kind} · {m.Id:D}", JsonSerializer.SerializeToElement(new { }));
+        var stream = new GuardStream(entry, book, template.CategoryId, template.Version, actor, null, version, null, null, false, false,
+            GuardInput.WithOffset(occurrence), content, template.Form);
+        await EquipmentSql("""
+            INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,
+                creator_membership,occurred_at,last_event,last_change,last_received)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10)
+            """, tenant, site, entry, book, template.CategoryId, template.Version, membershipId, occurrence.UtcDateTime, version, now);
+        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", null, null, content, m.Id,
+            JsonSerializer.SerializeToElement(new { movement = m.Id }), [], equipment: true);
+    }
+
+    internal async Task<IResult> BookEquipment(Guid site, EquipmentView view, IDataProtectionProvider keys, Movement m,
+        OfflineGuardProvenance? offline)
+    {
+        if ((await EquipmentRows("SELECT true FROM secpal.equipment_spent WHERE tenant_id=$1 AND site_id=$2 AND token=sha256(uuid_send($3))",
+            r => r.GetBoolean(0), tenant, site, m.Id)).Any()) return Results.Ok(new GuardReceipt(m.Id, m.Id, "purged"));
+        var body = Encode(new { membershipId, actor, WorkEndpoint, m, offline?.EndpointPayloadDigest });
+        var replay = (await EquipmentRows("""
+            SELECT nonce,fingerprint,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
+                WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline')
+                THEN 'declined' ELSE state END FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+            """, r => (Nonce: r.GetFieldValue<byte[]>(0), Fingerprint: r.GetFieldValue<byte[]>(1), State: r.GetString(2)), tenant, site, m.Id)).SingleOrDefault();
+        if (replay.Nonce != null)
+            return CryptographicOperations.FixedTimeEquals(EquipmentDigest(replay.Nonce, body), replay.Fingerprint)
+                ? Results.Ok(new GuardReceipt(m.Id, m.Id, replay.State)) : Changed();
+        var item = view.Items.SingleOrDefault(i => i.Id == m.Item);
+        if (item == null || view.Policy?.Categories is not { } days) return GuardUnavailable();
+        var first = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureEarliest).ToUnixTimeMilliseconds();
+        var last = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureLatest).ToUnixTimeMilliseconds();
+        if (m.Emergency) view = view with { Blocked = await OwnExceptions(site, membershipId) };
+        var decision = Equipment.Decide(view, item, m, first, last);
+        if (offline == null && decision == null) return Results.UnprocessableEntity();
+        if (offline?.WithholdingReason != null || decision == null)
+            decision = new(item.Current, offline?.WithholdingReason ?? "policy-or-evidence");
+        if (m.Target is Guid target && decision.Hold == null)
+        {
+            var owner = (await EquipmentRows("""
+                SELECT p.ciphertext FROM secpal.equipment_part p JOIN secpal.equipment_event e
+                ON (e.tenant_id,e.site_id,e.id)=(p.tenant_id,p.site_id,p.event_id)
+                WHERE p.tenant_id=$1 AND p.site_id=$2 AND p.event_id=$3 AND e.item_id=$4 AND p.kind='person'
+                """, r => r.GetFieldValue<byte[]>(0), tenant, site, target, m.Item)).SingleOrDefault();
+            if (m.Kind == "correct" && (owner == null || JsonSerializer.Deserialize<JsonElement>(
+                PartKey(keys, site, target, "person").Unprotect(owner)).GetProperty("membershipId").GetGuid() != membershipId))
+                return GuardUnavailable();
+            if (m.Kind == "decline" && !(await EquipmentRows("""
+                SELECT true FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3 AND id=$4 AND state='withheld'
+                  AND NOT EXISTS (SELECT FROM secpal.equipment_event d WHERE d.tenant_id=$1 AND d.site_id=$2
+                      AND d.document->>'target'=$4::uuid::text AND d.document->>'kind'='decline')
+                """, r => r.GetBoolean(0), tenant, site, m.Item, target)).Any()) return GuardUnavailable();
+        }
+        var state = decision.Hold == null ? "accepted" : "withheld";
+        var journal = state == "accepted" && view.Policy.Journal ? Guid.NewGuid() : (Guid?)null;
+        var mapping = journal != null ? await JournalTarget(site) : null;
+        if (journal.HasValue && mapping == null) return Changed();
+        var nonce = RandomNumberGenerator.GetBytes(32);
+        var fingerprint = EquipmentDigest(nonce, body);
+        var parts = new Dictionary<string, string>
+        {
+            ["person"] = Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, decision.Recipient }),
+            ["movement"] = Encode(new
+            {
+                m.Id,
+                m.Item,
+                m.Kind,
+                m.Previous,
+                m.Target,
+                m.Revision,
+                m.Policy,
+                m.Place,
+                m.Condition,
+                m.Usable,
+                m.Due,
+                m.Emergency,
+                m.Affiliation,
+                m.Late,
+                m.Occurred,
+                m.Missing,
+                decision.Next
+            }),
+            ["proof"] = Encode(new { m.Confirmed, m.Reason, m.Purpose, WorkEndpoint, offline, item.Rules, view.Policy })
+        };
+        if (m.Ink != null) parts["signature"] = Encode(new { m.Id, m.Item, m.Declaration, m.Ink });
+        // The signed envelope contains both recipient and (sometimes) ink. It cannot
+        // outlive either. Keep the salted commitment independent of disclosure.
+        var durations = new Dictionary<string, int>(days);
+        durations["proof"] = Math.Min(days["person"], days["proof"]);
+        if (offline != null)
+        {
+            if (m.Ink != null) durations["proof"] = Math.Min(durations["proof"], days["signature"]);
+        }
+        durations["signature"] = Math.Min(days["signature"], days["person"]);
+        var seals = parts.ToDictionary(x => x.Key, x => Convert.ToHexStringLower(EquipmentDigest(nonce, x.Value)));
+        var accepted = decision.Hold == null ? (await EquipmentRows("SELECT statement_timestamp()", r => r.GetDateTime(0))).Single() : (DateTime?)null;
+        if (offline != null && accepted is DateTime stamp && !SecPal.Work.OfflineTiming.Reliable(stamp)) return GuardLocked();
+        var document = JsonSerializer.SerializeToElement(new
+        {
+            format = "secpal-equipment-v1",
+            tenant,
+            site,
+            m.Item,
+            m.Id,
+            m.Kind,
+            m.Previous,
+            m.Target,
+            state,
+            decision.Hold,
+            first = first.ToString(),
+            last = last.ToString(),
+            received = GuardInput.Instant(now),
+            accepted = accepted.HasValue ? GuardInput.Instant(accepted.Value) : null,
+            journal,
+            seals,
+            digest = Convert.ToHexStringLower(fingerprint)
+        }, GuardInput.Json);
+        var checkpoint = GuardIntegrity.Checkpoint(m.Id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis);
+        await EquipmentSql("""
+            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10)
+            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal));
+        foreach (var (kind, value) in parts)
+            await EquipmentSql("""
+                INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)
+                """, tenant, site, m.Id, kind, PartKey(keys, site, m.Id, kind).Protect(Encoding.UTF8.GetBytes(value)), now.AddDays(durations[kind]));
+        if (item.Current != decision.Next && await EquipmentSql("""
+            UPDATE secpal.equipment_item SET projection=$4::jsonb,latest=$5 WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+                AND latest IS NOT DISTINCT FROM $6::uuid
+            """, tenant, site, item.Id, Encode(decision.Next), PersonnelInput.Db(decision.Next.Last), PersonnelInput.Db(item.Current.Last)) != 1)
+            return Changed();
+        if (mapping is { } destination) await MapMovement(site, m, journal!.Value, m.Occurred ?? first, destination.Book, destination.Template);
+        return Results.Ok(new GuardReceipt(m.Id, m.Id, state));
+    }
+
+    private async Task<IResult> EquipmentHistoryAsync(Guid site, EquipmentView view, IDataProtectionProvider keys, EquipmentChange input)
+    {
+        if (!Allows(view.Permissions, EquipmentHistory) || input.Id is not Guid id) return GuardUnavailable();
+        if (input.Action == "history")
+            return Results.Ok(await EquipmentRows("""
+                SELECT id,received,state,document->>'kind',document->>'hold',journal FROM secpal.equipment_event
+                WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3 ORDER BY received DESC,id LIMIT 100
+                """, r => new
+            {
+                id = r.GetGuid(0),
+                received = r.GetDateTime(1),
+                state = r.GetString(2),
+                kind = r.GetString(3),
+                reason = r.IsDBNull(4) ? null : r.GetString(4),
+                journal = r.IsDBNull(5) ? null : r.GetGuid(5).ToString()
+            }, tenant, site, id));
+        if (!Allows(view.Permissions, EquipmentEvidence) || input.Action == "export" && !Allows(view.Permissions, EquipmentExport)
+            || !GuardCriticalHardwareVerified) return GuardUnavailable();
+        var row = (await EquipmentRows("""
+            SELECT nonce,document,checkpoint FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+            """, r => (Nonce: r.GetFieldValue<byte[]>(0), Document: r.GetFieldValue<JsonElement>(1), Checkpoint: r.GetFieldValue<byte[]>(2)),
+            tenant, site, id)).SingleOrDefault();
+        if (row.Nonce == null) return GuardUnavailable();
+        if (!GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(row.Document, row.Nonce), GuardIntegrity.Genesis)
+            .SequenceEqual(row.Checkpoint)) return GuardLocked();
+        var parts = await EquipmentRows("""
+            SELECT kind,ciphertext,expires FROM secpal.equipment_part WHERE tenant_id=$1 AND site_id=$2 AND event_id=$3
+            """, r =>
+        {
+            var kind = r.GetString(0);
+            var value = Encoding.UTF8.GetString(PartKey(keys, site, id, kind).Unprotect(r.GetFieldValue<byte[]>(1)));
+            if (Convert.ToHexStringLower(EquipmentDigest(row.Nonce, value)) != row.Document.GetProperty("seals").GetProperty(kind).GetString())
+                throw new CryptographicException();
+            return new { kind, value, expires = r.GetDateTime(2) };
+        }, tenant, site, id);
+        return Results.Ok(new { row.Document, row.Nonce, row.Checkpoint, parts });
+    }
+}

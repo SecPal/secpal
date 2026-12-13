@@ -20,6 +20,30 @@ verifier = importlib.util.module_from_spec(spec)
 loader.exec_module(verifier)
 
 
+class MovementProofTests(unittest.TestCase):
+    def test_receipt_disclosure_and_expiry(self):
+        nonce = bytes(range(32))
+        def commitment(value):
+            return verifier.sha(b"SecPal guard request v1\0" + nonce + verifier.canonical(value))
+
+        event, item = str(uuid.uuid4()), str(uuid.uuid4())
+        signature = json.dumps({"item": item, "id": event, "ink": base64.b64encode(b"a" * 5120).decode()})
+        doc = {"format": "secpal-equipment-v1", "id": event, "item": item,
+               "seals": {"signature": commitment(signature).hex()}}
+        trusted = verifier.checkpoint(event, 1, commitment(doc), verifier.GENESIS)
+        package = {"document": doc, "nonce": base64.b64encode(nonce).decode(),
+                   "checkpoint": base64.b64encode(trusted).decode(),
+                   "parts": [{"kind": "signature", "value": signature}]}
+        self.assertEqual(verifier.check_equipment(package, trusted.hex()), [])
+        package["parts"][0]["value"] += " "
+        with self.assertRaises(ValueError):
+            verifier.check_equipment(package, trusted.hex())
+        package["parts"] = []
+        self.assertEqual(verifier.check_equipment(package, trusted.hex()), ["signature"])
+        with self.assertRaises(ValueError):
+            verifier.check_equipment(package, "00" * 32)
+
+
 class OfflineAttachmentProofTests(unittest.TestCase):
     def setUp(self):
         tenant, site, book, entry, event, actor, member, device, category, template, request, grant, policy, installation, file = (
