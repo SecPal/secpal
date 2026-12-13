@@ -351,6 +351,10 @@ internal class OfflineWork(
                     .put("pending", true))
             }
         }
+        // Management can end before writing or the confidential route.
+        val managementMillis = if (canManage(current)) {
+            grant.deadline(current.credential.getJSONObject("matters").getLong("expiresAt")).remainingMillis(now())
+        } else 0L
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
             .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
@@ -358,7 +362,7 @@ internal class OfflineWork(
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries)
             .put("matters", matters?.view())
-            .put("canManageMatters", canManage(current))
+            .put("manageMattersForMillis", managementMillis)
             .put("mattersTruncated", read && current.attempt.grant.response.optBoolean("mattersTruncated"))
             .put("pending", pending).also { result ->
                 current.credential.optJSONObject("privateChanges")?.let { authority ->

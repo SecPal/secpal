@@ -258,6 +258,7 @@ test("confidential capture binds the selected person and keeps private state out
           ],
           entries: [],
           pending: [],
+          manageMattersForMillis: employee === 1 ? 60000 : 0,
           privateMatters:
             employee === 2
               ? {
@@ -804,7 +805,7 @@ test("a missing barrier key stays open across handover and subsequent work uses 
               form: { label: { original: "Fault" }, fields: [] },
             },
           ],
-          canManageMatters: true,
+          manageMattersForMillis: 60000,
           pending: [],
           entries: [],
           matters: sent.length
@@ -888,3 +889,122 @@ test("a missing barrier key stays open across handover and subsequent work uses 
       },
     ]);
 });
+
+for (const draft of ["independent", "linked", "confidential"] as const) {
+  test(`matter management expires in the open offline view (${draft} draft)`, async ({
+    page,
+    context,
+  }) => {
+    let signIns = 0;
+    let reads = 0;
+    const sent: unknown[] = [];
+    const templates = [
+      { version: "fault", form: { label: { original: "Fault" }, fields: [] } },
+    ];
+    await page.exposeFunction(
+      "offlineFixture",
+      (method: string, input: { record?: unknown }) => {
+        if (method === "localStatus")
+          return {
+            id: "qualified",
+            offline: signIns ? { sessionId: "one" } : { ready: true },
+          };
+        if (method === "signInOffline") {
+          signIns++;
+          return { sessionId: "one" };
+        }
+        if (method === "recordOfflineGuardEntry") sent.push(input.record);
+        if (method !== "offlineLogbook") return {};
+        reads++;
+        return {
+          siteName: "Synthetic depot",
+          timeZone: "Europe/Berlin",
+          books: [{ id: "general", name: "General" }],
+          templates,
+          entries: [],
+          pending: [],
+          manageMattersForMillis: reads === 1 ? 30000 : 0,
+          matters: ["open", "closed"].map((state) => ({
+            id: state,
+            bookId: "general",
+            templateVersion: "fault",
+            version: "root",
+            content: { title: "Gate", answers: {} },
+            occurredAt: "2026-10-12T12:15:00Z",
+            state,
+            events: [],
+          })),
+          confidential: {
+            validForMillis: draft === "confidential" ? 90000 : 12000,
+            canOpenMatter: true,
+            pending: false,
+            held: false,
+            routes: [
+              { route: "primary", membershipId: "first", name: "Guard" },
+            ],
+            templates,
+          },
+        };
+      },
+    );
+    await page.clock.install();
+    await openWorkPage(page);
+    await context.setOffline(true);
+    await page.getByRole("button", { name: "Sign in offline" }).click();
+    const select = page.getByRole("combobox", { name: "Ongoing matter" });
+    const event = page.getByRole("textbox", { name: "Event", exact: true });
+    const save = page.getByRole("button", { name: "Save on this device" });
+    const transitions = page.getByRole("button", {
+      name: /Close matter|Reopen matter/,
+    });
+    const route = page.getByRole("combobox", { name: /Recipient route/ });
+    await expect(transitions).toHaveCount(2);
+    if (draft === "confidential") {
+      await page.getByRole("button", { name: "Confidential report" }).click();
+      await route.selectOption("primary:first");
+      await select.selectOption("opened");
+    } else {
+      if (draft === "linked") await select.selectOption("open");
+      await page.getByRole("button", { name: "Reopen matter" }).click();
+      await page.getByRole("textbox", { name: "Reason" }).fill("Recheck");
+    }
+    await event.fill("Keep this draft");
+    await expect(save).toBeEnabled();
+    await page.clock.fastForward(14000);
+    if (draft !== "confidential") {
+      await expect(
+        page.getByRole("button", { name: "Confidential report" }),
+      ).toHaveCount(0);
+      await expect(transitions).toHaveCount(2);
+      await expect(page.getByRole("textbox", { name: "Reason" })).toHaveValue(
+        "Recheck",
+      );
+    }
+    await expect(select).toBeVisible();
+    await page.clock.fastForward(17000);
+    await expect(transitions).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Reason" })).toHaveCount(0);
+    await expect(select).toHaveCount(0);
+    await expect(event).toHaveValue("Keep this draft");
+    if (draft !== "independent") {
+      await expect(save).toBeDisabled();
+      await page
+        .getByRole("button", { name: "Continue without a matter" })
+        .click();
+    }
+    if (draft === "confidential")
+      await expect(route).toHaveValue("primary:first");
+    else
+      await expect(
+        page.getByText("Gate · Closed", { exact: true }),
+      ).toBeVisible();
+    expect([signIns, reads, sent.length]).toEqual([1, 1, 0]);
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toMatchObject({ title: "Keep this draft" });
+    expect(sent[0]).not.toHaveProperty("matter");
+    if (draft === "confidential")
+      expect(sent[0]).toMatchObject({ route: "primary", recipient: "first" });
+  });
+}
