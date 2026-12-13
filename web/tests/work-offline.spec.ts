@@ -195,6 +195,8 @@ test("confidential capture binds the selected person and keeps private state out
 }) => {
   let session: string | undefined;
   let employee = 0;
+  let privateVersion = "restricted";
+  let failNextLink = true;
   const submissions: unknown[] = [];
   const original = {
     type: "application/pdf",
@@ -209,7 +211,10 @@ test("confidential capture binds the selected person and keeps private state out
   let imports = 0;
   await page.exposeFunction(
     "offlineFixture",
-    (method: string, input: { sessionId?: string; record?: unknown }) => {
+    (
+      method: string,
+      input: { sessionId?: string; record?: { matter?: { kind: string } } },
+    ) => {
       if (method === "localStatus")
         return {
           id: "qualified",
@@ -225,7 +230,15 @@ test("confidential capture binds the selected person and keeps private state out
       if (method === "signOutOffline") session = undefined;
       if (method === "importOfflineGuardOriginal")
         return ++imports <= 2 ? original : late;
-      if (method === "recordOfflineGuardEntry") submissions.push(input.record);
+      if (method === "recordOfflineGuardEntry") {
+        const kind = input.record?.matter?.kind;
+        if (kind === "linked" && failNextLink) {
+          failNextLink = false;
+          throw new Error("Synthetic storage failure");
+        }
+        if (kind === "closed" || kind === "reopened") privateVersion = kind;
+        submissions.push(input.record);
+      }
       if (method === "offlineLogbook")
         return {
           siteName: "Synthetic site",
@@ -258,15 +271,15 @@ test("confidential capture binds the selected person and keeps private state out
                       id: "restricted",
                       bookId: "general",
                       templateVersion: "sensitive",
-                      version: "restricted",
-                      after: "restricted",
+                      version: privateVersion,
+                      after: privateVersion,
                       occurredAt: "2026-10-12T12:15:00Z",
                       content: {
                         title: "Workplace misconduct observation",
                         answers: {},
                       },
                       pending: true,
-                      state: "open",
+                      state: privateVersion === "closed" ? "closed" : "open",
                       events: [],
                     },
                   ],
@@ -390,13 +403,30 @@ test("confidential capture binds the selected person and keeps private state out
     page.getByText("Workplace misconduct observation · Open", { exact: true }),
   ).toBeVisible();
   await expect(route).toHaveCount(0);
+  const storageError = page.getByText(
+    /The entry could not be saved on this device/,
+  );
+  const staleSelection = page.getByText(
+    /The selected matter is no longer current/,
+  );
+  await expect(storageError).toHaveCount(0);
+  await expect(staleSelection).toHaveCount(0);
   await title.fill("Confidential follow-up");
   await expect(save).toBeDisabled();
   const select = page.getByRole("combobox", { name: "Ongoing matter" });
   await expect(select.locator("option")).toHaveCount(2);
   await select.selectOption("restricted");
   await save.click();
+  await expect(storageError).toBeVisible();
+  await expect(title).toHaveValue("Confidential follow-up");
+  await expect(select).toHaveValue("restricted");
+  expect(submissions).toHaveLength(2);
+  await save.click();
   await expect(title).toHaveValue("");
+  await expect(select).toHaveValue("");
+  await expect(storageError).toHaveCount(0);
+  await expect(staleSelection).toHaveCount(0);
+  await expect(save).toBeDisabled();
   expect(submissions[2]).toMatchObject({
     privateMatter: true,
     matter: {
@@ -416,6 +446,34 @@ test("confidential capture binds the selected person and keeps private state out
     privateMatter: true,
     matter: { kind: "closed", entryId: "restricted" },
   });
+  await expect(
+    page.getByRole("button", { name: "Reopen matter", exact: true }),
+  ).toBeVisible();
+  await expect(storageError).toHaveCount(0);
+  await expect(staleSelection).toHaveCount(0);
+  await title.fill("Follow-up on a closed matter");
+  await expect(save).toBeDisabled();
+  await select.selectOption("restricted");
+  await expect(save).toBeEnabled();
+  await page
+    .getByRole("button", { name: "Reopen matter", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Reopen matter · Save change on this device" })
+    .click();
+  await expect(staleSelection).toBeVisible();
+  await expect(storageError).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await title.press("Enter");
+  expect(submissions).toHaveLength(5);
+  await select.selectOption("restricted");
+  await expect(staleSelection).toHaveCount(0);
+  await save.click();
+  await expect(title).toHaveValue("");
+  expect(submissions[5]).toMatchObject({
+    matter: { kind: "linked", expectedVersion: "reopened", after: "reopened" },
+  });
+  await expect(storageError).toHaveCount(0);
   await page.clock.fastForward(61000);
   await expect(page.locator("body")).not.toContainText("Workplace misconduct");
   await expect(inbox).toHaveCount(0);

@@ -136,6 +136,8 @@ export const offlineMessages = {
     offlinePrivateMatters: "Confidential matters addressed to me",
     offlineFollowUp: "Confidential follow-up · addressed to you",
     offlineChooseMatter: "Select an existing confidential matter",
+    offlineMatterChanged:
+      "The selected matter is no longer current. Review the list and choose again.",
     offlineMatters: "Ongoing matters across shifts",
     offlinePartial:
       "Only part of the list is stored here. Check the full history online.",
@@ -192,6 +194,8 @@ export const offlineMessages = {
     offlinePrivateMatters: "Vertrauliche Sachverhalte an mich",
     offlineFollowUp: "Vertrauliches Folgeereignis · an dich gerichtet",
     offlineChooseMatter: "Bestehenden vertraulichen Sachverhalt wählen",
+    offlineMatterChanged:
+      "Die Auswahl ist nicht mehr aktuell. Prüfe die Liste und wähle den Sachverhalt erneut.",
     offlineMatters: "Sachverhalte über Schichtgrenzen hinweg",
     offlinePartial:
       "Hier ist nur ein Teil der Liste gespeichert. Der vollständige Verlauf ist online verfügbar.",
@@ -827,17 +831,18 @@ function OfflineDraft({
   const roots = confidential
     ? []
     : (snapshot.matters?.filter((row) => !row.cancelled) ?? []);
+  const staleRelation =
+    relation !== undefined &&
+    ((confidential ? !options?.canOpenMatter : !snapshot.canManageMatters) ||
+      (relation.kind !== "opened" &&
+        !roots.some(
+          (row) =>
+            row.id === relation.entryId &&
+            row.version === relation.expectedVersion &&
+            row.after === relation.after,
+        )));
   const invalidRelation =
-    (followUp && relation?.kind !== "linked") ||
-    (relation &&
-      ((confidential ? !options?.canOpenMatter : !snapshot.canManageMatters) ||
-        (relation.kind !== "opened" &&
-          !roots.some(
-            (row) =>
-              row.id === relation.entryId &&
-              row.version === relation.expectedVersion &&
-              row.after === relation.after,
-          ))));
+    (followUp && relation?.kind !== "linked") || staleRelation;
   // Bind the choice to both route and recipient. A refresh cannot substitute a
   // different person while the same route name remains selected.
   const choice = options?.routes.find(
@@ -958,8 +963,14 @@ function OfflineDraft({
           : snapshot.canManageMatters) && (
           <NativeSelect
             label={t("guardMatter")}
+            required={followUp}
+            error={staleRelation ? t("offlineMatterChanged") : undefined}
             value={
-              relation?.kind === "opened" ? "opened" : (relation?.entryId ?? "")
+              staleRelation
+                ? "stale"
+                : relation?.kind === "opened"
+                  ? "opened"
+                  : (relation?.entryId ?? "")
             }
             onChange={(event) => {
               const value = event.currentTarget.value;
@@ -978,6 +989,9 @@ function OfflineDraft({
               );
             }}
             data={[
+              ...(staleRelation
+                ? [{ value: "stale", label: t("guardChoose"), disabled: true }]
+                : []),
               {
                 value: "",
                 label: t(followUp ? "offlineChooseMatter" : "guardNoMatter"),
@@ -999,7 +1013,6 @@ function OfflineDraft({
             ]}
           />
         )}
-        {invalidRelation && <Alert>{t("offlineRecordFailed")}</Alert>}
         <TextInput
           label={t("offlineEventTitle")}
           value={title}
