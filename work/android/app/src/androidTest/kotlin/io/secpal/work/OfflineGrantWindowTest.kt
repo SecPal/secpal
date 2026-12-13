@@ -12,6 +12,37 @@ import org.junit.Test
 
 class OfflineGrantWindowTest {
     @Test
+    fun namedEditorNeedsMatchingVersionAuthorityAndDirectReadForPrivateTransfer() {
+        val response = JSONObject("""
+            {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":20000,
+             "attachments":true,"credentials":[{"membership":"named","privateChanges":{
+             "ownerToken":"editor","permissions":4429447168,"authority":"current","expiresAt":16000}}],
+             "privateEntries":[{"id":"private","version":"base","recipient":"named","ownerToken":"creator"},
+                {"id":"hidden","version":"base","recipient":"other","ownerToken":"creator"}]}
+        """)
+        val item = JSONObject("""
+            {"membership":"named","authority":"current","expiresAt":14000,
+             "recipient":"named","submission":{"attachments":[]},
+             "amendment":{"entryId":"private","expectedVersion":"base","kind":"supplemented"}}
+        """)
+        val grant = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
+        val now = WorkBootTime(71, 3999)
+        val credential = grant.credentials.getJSONObject(0)
+        assertEquals("private", grant.privateTargets(credential, now).single().getString("id"))
+        assertTrue(grant.permitsPrivateTransfer(item, now))
+        assertFalse(grant.permitsPrivateTransfer(item, WorkBootTime(71, 4000)))
+        assertFalse(grant.permitsPrivateTransfer(item, WorkBootTime(72, 200)))
+        assertTrue(grant.privateTargets(credential, WorkBootTime(71, 6000)).isEmpty())
+        val change = item.getJSONObject("amendment")
+        change.put("expectedVersion", "stale")
+        assertFalse(grant.permitsPrivateTransfer(item, now))
+        change.put("expectedVersion", "base").put("kind", "cancelled")
+        assertFalse(grant.permitsPrivateTransfer(item, now))
+        credential.getJSONObject("privateChanges").put("permissions", (1L shl 18) or (1L shl 24) or (1L shl 27))
+        assertTrue(grant.privateTargets(credential, now).isEmpty())
+    }
+
+    @Test
     fun fullRoundTripCountsAgainstAuthorityAcrossTwelveHourShift() {
         val started = WorkBootTime(71, 3_000)
         val received = WorkBootTime(71, 4_000)

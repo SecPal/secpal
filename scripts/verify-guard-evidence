@@ -118,6 +118,17 @@ def offline_payload(document):
             for key, value in {"bookId": document[3], "categoryId": document[15],
                                "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
+    change = evidence.get("amendment")
+    private_change = document[17] is not None and isinstance(change, dict)
+    if private_change:
+        creator = evidence.get("originalMember")
+        if (document[9] != document[17] or record.get("route") != "entry"
+                or original.get("routeRevision") != change.get("expectedVersion")
+                or not isinstance(creator, str) or str(uuid.UUID(creator)) != creator
+                or uuid.UUID(creator).int == 0 or original.get("originalMember") != creator):
+            raise ValueError("Invalid confidential amendment binding")
+    elif "originalMember" in evidence or original.get("originalMember") is not None:
+        raise ValueError("Unexpected amendment author")
     if document[17] is None:
         if ("confidentialRoute" in evidence or "sealedArchive" in evidence or original.get("routeRevision") is not None
                 or record.get("confidential") is True or record.get("expectedRecipient") is not None
@@ -128,7 +139,7 @@ def offline_payload(document):
         revision = original.get("routeRevision")
         if (not isinstance(route, dict) or set(route) != {"revision", "route", "recipient"}
                 or record.get("confidential") is not True or record.get("expectedRecipient") != document[17]
-                or route.get("recipient") != document[17] or route.get("route") not in {"primary", "alternate"}
+                or route.get("recipient") != document[17] or route.get("route") not in ({"entry"} if private_change else {"primary", "alternate"})
                 or route.get("route") != record.get("route") or not isinstance(revision, str)
                 or str(uuid.UUID(revision)) != route.get("revision") or uuid.UUID(revision).int == 0
                 or "withholdingReason" in evidence or "custody" in evidence):
@@ -139,24 +150,23 @@ def offline_payload(document):
                     or not isinstance(decision["reason"], str) or not 1 <= len(decision["reason"].strip()) <= 1000
                     or any(not isinstance(decision[k], str) or uuid.UUID(decision[k]).int == 0
                            or str(uuid.UUID(decision[k])) != decision[k] for k in ("approval", "reviewer"))
-                    or decision["reviewer"] in (document[9], document[17])
+                    or decision["reviewer"] in (document[9], document[17], evidence.get("originalMember"))
                     or not isinstance(decision["approvedAt"], str)):
                 raise ValueError("Invalid confidential archive decision")
             approved = datetime.datetime.fromisoformat(decision["approvedAt"])
             if approved.tzinfo is None or approved > datetime.datetime.fromisoformat(document[14]):
                 raise ValueError("Invalid confidential archive approval time")
     content = record.get("content")
-    change = evidence.get("amendment")
     if not isinstance(content, dict):
         raise ValueError("Offline guard content mismatch")
     if change is not None:
-        proposal = "withholdingReason" in evidence
+        proposal = "withholdingReason" in evidence or "sealedArchive" in evidence
         if (not isinstance(change, dict) or not isinstance(original.get("amendment"), dict)
                 or dict(original["amendment"], reason=original["amendment"].get("reason")) !=
                    dict(change, reason=change.get("reason"))
                 or not isinstance(original.get("target"), str) or not original["target"]
-                or document[17] is not None or document[18] is not None
-                or record.get("confidential") is not False or record.get("openMatter") is not False
+                or document[18] is not None
+                or record.get("confidential") is not private_change or record.get("openMatter") is not False
                 or record.get("matterId") is not None
                 or any(not isinstance(change.get(key), str) or uuid.UUID(change[key]).int == 0
                        or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
@@ -353,7 +363,8 @@ def verified_streams(rows, tenant):
             offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
             sealed = doc[0] in OFFLINE_FORMATS and "sealedArchive" in doc[24]
             held = False
-            proposal = doc[0] in OFFLINE_FORMATS and "amendment" in doc[24]
+            proposal = not sealed and doc[0] in OFFLINE_FORMATS and "amendment" in doc[24]
+            sealed_creator = doc[24].get("originalMember") if sealed else None
             cancelled = False
             occurrence = doc[12]
             author_member = doc[9]
@@ -364,6 +375,8 @@ def verified_streams(rows, tenant):
         if count > 1 and doc[0] in OFFLINE_FORMATS:
             if cancelled or "amendment" not in doc[24] or doc[7] == "recorded":
                 raise ValueError("Invalid offline amendment sequence")
+            if doc[17] is not None and doc[24].get("originalMember") != author_member:
+                raise ValueError("Confidential amendment changed original membership")
             verify_change(doc, previous_event, current_content)
         if doc[7] == "flagged" and doc[8] == author:
             raise ValueError("Author flagged their own entry")
@@ -373,7 +386,7 @@ def verified_streams(rows, tenant):
             cancelled = True
         previous_event = doc[5]
         if sealed and count > 1:
-            if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17])
+            if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17], sealed_creator)
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
                 raise ValueError("Invalid sealed archive retention transition")
             held = not held

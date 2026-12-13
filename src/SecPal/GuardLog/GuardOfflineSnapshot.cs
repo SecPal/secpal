@@ -8,8 +8,11 @@ using SecPal.Identity;
 
 namespace SecPal.GuardLog
 {
+    internal delegate (Guid OwnerToken, string Target) ProtectGuardTarget(Guid entry, Guid version, Guid creator,
+        Guid book, Guid category, Guid template, Guid? recipient, Guid? originalMember);
+
     internal sealed record OfflineGuardEntry(Guid Id, Guid BookId, string OccurredAt, GuardContent Content,
-        Guid Version, Guid OwnerToken, Guid CategoryId, Guid TemplateVersion, GuardForm Form, string Target);
+        Guid Version, Guid OwnerToken, Guid CategoryId, Guid TemplateVersion, GuardForm Form, string Target, Guid? Recipient = null, Guid? OriginalMember = null);
     internal sealed record OfflineGuardSnapshot(GuardBook[] Books, GuardTemplate[] Templates, OfflineGuardEntry[] Entries,
         GuardTemplate[] ConfidentialTemplates);
 }
@@ -18,7 +21,8 @@ namespace SecPal.Tenants
 {
     internal sealed partial class TenantWork
     {
-        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments, bool confidential, Func<Guid, Guid, Guid, Guid, Guid, Guid, (Guid OwnerToken, string Target)> protect)
+        internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments,
+            bool confidential, ProtectGuardTarget protect)
         {
             if (!read && !write)
             {
@@ -42,19 +46,27 @@ namespace SecPal.Tenants
                 return new(books, templates, [], confidentialTemplates);
             }
 
-            await using var query = connection.Command("""
-                SELECT entry, book, occurred, content, version, creator_account, category, template, form
-                FROM secpal.guard_offline_targets($1,$2)
-                """, tenant, site);
-            var entries = await TenantStore.ReadAsync(query, row =>
+            var entries = await OfflineTargetsAsync(site, false, protect);
+            return new(books, templates, entries, confidentialTemplates);
+        }
+
+        internal async Task<OfflineGuardEntry[]> OfflineTargetsAsync(Guid site, bool confidential,
+            ProtectGuardTarget protect)
+        {
+            await using var query = connection.Command(confidential
+                ? "SELECT * FROM secpal.guard_private_targets($1,$2)"
+                : "SELECT * FROM secpal.guard_offline_targets($1,$2)", tenant, site);
+            return await TenantStore.ReadAsync(query, row =>
             {
-                var target = protect(row.GetGuid(0), row.GetGuid(4), row.GetGuid(5), row.GetGuid(1), row.GetGuid(6), row.GetGuid(7));
+                Guid? recipient = confidential ? row.GetGuid(9) : null;
+                Guid? creator = confidential ? row.GetGuid(10) : null;
+                var target = protect(row.GetGuid(0), row.GetGuid(4), row.GetGuid(5), row.GetGuid(1), row.GetGuid(6), row.GetGuid(7),
+                    recipient, creator);
                 return new OfflineGuardEntry(row.GetGuid(0), row.GetGuid(1), row.GetString(2),
                     row.GetFieldValue<JsonElement>(3).Deserialize<GuardContent>(GuardInput.Json)!,
                     row.GetGuid(4), target.OwnerToken, row.GetGuid(6), row.GetGuid(7),
-                    row.GetFieldValue<JsonElement>(8).Deserialize<GuardForm>(GuardInput.Json)!, target.Target);
+                    row.GetFieldValue<JsonElement>(8).Deserialize<GuardForm>(GuardInput.Json)!, target.Target, recipient, creator);
             }, cancellationToken);
-            return new(books, templates, entries, confidentialTemplates);
         }
     }
 }

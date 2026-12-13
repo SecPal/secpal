@@ -460,3 +460,113 @@ test("amend an older confirmed version offline without rewriting the shared text
     attachments: [{ bytes }],
   });
 });
+
+test("only the recipient can open private versions, amend and see their pending state", async ({
+  context,
+  page,
+}) => {
+  let session = "";
+  let employee = 0;
+  const changes: unknown[] = [];
+  const bytes = Buffer.from(
+    "%PDF-1.4 Synthetic incident report\n%%EOF",
+  ).toString("base64");
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { sessionId?: string; record?: unknown }) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "prepareOffline" || method === "addListener") return {};
+      if (method === "signInOffline")
+        return { sessionId: (session = "employee-" + ++employee) };
+      if (!session || input.sessionId !== session)
+        throw new Error("Old session");
+      if (method === "signOutOffline") session = "";
+      if (method === "importOfflineGuardOriginal")
+        return { type: "application/pdf", bytes };
+      if (method === "recordOfflineGuardEntry") changes.push(input.record);
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          privateChanges:
+            employee !== 1
+              ? undefined
+              : {
+                  validForMillis: 60000,
+                  attachments: true,
+                  entries: [
+                    {
+                      id: "private",
+                      version: "exact-base",
+                      bookId: "gate",
+                      templateVersion: "template",
+                      form: { fields: [] },
+                      occurredAt: "2024-01-02T03:04:05Z",
+                      content: {
+                        title: "Synthetic medical report",
+                        notes: "First aid",
+                        answers: {},
+                      },
+                      actions: ["corrected", "supplemented"],
+                    },
+                  ],
+                  pending: changes.map(() => ({
+                    kind: "supplemented",
+                    state: "held",
+                  })),
+                },
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const inbox = button("Confidential entries addressed to me");
+  const secret =
+    /Synthetic medical report|First aid|confidential custody|Unsubmitted change/;
+  await button("Sign in offline").click();
+  await expect(page.getByText(secret)).toHaveCount(0);
+  await inbox.click();
+  await expect(page.getByText("Synthetic medical report")).toBeVisible();
+  await expect(button("Cancellation")).toHaveCount(0);
+  await button("Supplement").click();
+  await button("Choose files").click();
+  await button("Save change on this device").click();
+  await expect(
+    page.getByText(/Supplement · Change held for confidential custody/),
+  ).toBeVisible();
+  expect(changes).toMatchObject([
+    {
+      privateChange: true,
+      amendment: {
+        entryId: "private",
+        expectedVersion: "exact-base",
+        kind: "supplemented",
+      },
+      attachments: [{ bytes }],
+    },
+  ]);
+  await button("Ordinary entry").click();
+  await expect(page.getByText(secret)).toHaveCount(0);
+  await inbox.click();
+  await button("Correction").click();
+  await page.getByLabel("Short description").fill("Unsubmitted change");
+  await button("Sign out").click();
+  await button("Sign in offline").click();
+  await expect(page.getByText("Gate")).toBeVisible();
+  await expect(inbox).toHaveCount(0);
+  await expect(page.getByText(secret)).toHaveCount(0);
+  await expect(page.locator("input[value='Unsubmitted change']")).toHaveCount(
+    0,
+  );
+});

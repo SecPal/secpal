@@ -56,6 +56,15 @@ export type OfflineSnapshot = {
       | "clarification"
       | "rejected";
   }[];
+  privateChanges?: {
+    validForMillis: number;
+    attachments: boolean;
+    entries: OfflineSnapshot["entries"];
+    pending: {
+      kind: ChangeKind;
+      state: OfflineSnapshot["pending"][number]["state"];
+    }[];
+  };
   confidential?: {
     validForMillis: number;
     templates: ApiModels.GuardTemplate[];
@@ -71,6 +80,7 @@ export type OfflineRecord = {
   title: string;
   notes: string;
   occurredAt?: string;
+  privateChange?: boolean;
   amendment?: Omit<ApiModels.OfflineAmendment, "reason"> & { reason?: string };
   route?: string;
   recipient?: string;
@@ -80,6 +90,11 @@ export type OfflineRecord = {
 
 export const offlineMessages = {
   en: {
+    offlineInbox: "Confidential entries addressed to me",
+    offlineInboxLimit:
+      "Last confirmed versions only. Changes stay private. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
+    offlinePrivateHeld:
+      "Change held for confidential custody. It has not been applied.",
     offlineConfirmed: "Last confirmed version",
     offlineSaveChange: "Save change on this device",
 
@@ -125,6 +140,11 @@ export const offlineMessages = {
       "Confidential reporting requires a refreshed route approval.",
   },
   de: {
+    offlineInbox: "Vertrauliche Einträge an mich",
+    offlineInboxLimit:
+      "Nur zuletzt bestätigte Fassungen. Änderungen bleiben vertraulich. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
+    offlinePrivateHeld:
+      "Änderung zur vertraulichen Verwahrung zurückgehalten. Sie wurde nicht angewendet.",
     offlineConfirmed: "Zuletzt bestätigte Fassung",
     offlineSaveChange: "Änderung auf diesem Gerät speichern",
 
@@ -198,13 +218,32 @@ export function OfflineLogbook({
     },
   });
   const [confidential, setConfidential] = useState(false);
+  const [personal, setPersonal] = useState(false);
   const [edit, setEdit] = useState<{
     id: string;
+    personal: boolean;
     version: string;
     kind: ChangeKind;
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const inbox = snapshot.data?.privateChanges;
+  useEffect(() => {
+    if (!inbox) return;
+    const timer = window.setTimeout(() => {
+      client.setQueryData<OfflineSnapshot>(
+        ["offline-logbook", sessionId],
+        (current) => {
+          if (current?.privateChanges !== inbox) return current;
+          const { privateChanges: expired, ...ordinary } = current;
+          return ordinary;
+        },
+      );
+      setEdit((current) => (current?.personal ? undefined : current));
+      setPersonal(false);
+    }, inbox.validForMillis);
+    return () => window.clearTimeout(timer);
+  }, [client, inbox, sessionId]);
   const options = snapshot.data?.confidential;
   // A separate site assignment may expire before the ordinary session.
   // Remove the private draft and choices even without a network event.
@@ -250,185 +289,233 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
-          {held > 0 && (
-            <Alert color="orange">
-              {t("offlineHeld")} ({held})
-            </Alert>
-          )}
-          {withheld > 0 && (
-            <Alert color="orange">
-              {t("offlineWithheld")} ({withheld})
-            </Alert>
-          )}
-          {clarification > 0 && (
-            <Alert color="orange">
-              {t("offlineClarification")} ({clarification})
-            </Alert>
-          )}
-          {rejected > 0 && (
-            <Alert color="orange">
-              {t("offlineAttachmentRejected")} ({rejected})
-            </Alert>
-          )}
-          {pending > 0 && (
-            <Text>
-              {t("offlinePending")} ({pending})
-            </Text>
-          )}
-          {snapshot.data.pending
-            .filter((item) => item.kind)
-            .map((item) => {
-              const target = snapshot.data.entries.find(
-                (entry) => entry.id === item.entryId,
-              );
-              const states = {
-                pending: "offlineEntryPending",
-                uncertain: "offlineChangeUncertain",
-                held: "offlineHeld",
-                withheld: "offlineWithheld",
-                clarification: "offlineClarification",
-                rejected: "offlineAttachmentRejected",
-              };
-              return (
-                <Text role="status" key={item.requestId}>
-                  {t(actions[item.kind!])} ·{" "}
-                  {target?.content.title ?? item.entryId?.slice(0, 8)} ·{" "}
-                  {t(states[item.state])}
-                </Text>
-              );
-            })}
-          {snapshot.data.entries.map((entry) => (
-            <Stack key={entry.id} gap={4}>
-              <Text fw={600}>{entry.content.title}</Text>
-              {entry.pending && (
-                <Text size="sm">{t("offlineEntryPending")}</Text>
-              )}
-              <Text size="sm">
-                {new Intl.DateTimeFormat(i18n.language, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                  timeZone: snapshot.data.timeZone,
-                }).format(new Date(entry.occurredAt))}
-              </Text>
-              {entry.form ? (
-                <ContentView form={entry.form} content={entry.content} />
-              ) : (
-                entry.content.notes && <Text>{entry.content.notes}</Text>
-              )}
-              {entry.version && (
-                <Text size="sm">
-                  {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
-                </Text>
-              )}
-              {!edit &&
-              !confidential &&
-              entry.version &&
-              entry.actions?.length ? (
-                <Group>
-                  {entry.actions.map((kind) => (
-                    <Button
-                      variant="light"
-                      key={kind}
-                      onClick={() =>
-                        setEdit({ id: entry.id, version: entry.version!, kind })
-                      }
-                    >
-                      {t(actions[kind])}
-                    </Button>
-                  ))}
-                </Group>
-              ) : null}
-              {edit &&
-                edit.id === entry.id &&
-                edit.version === entry.version &&
-                entry.form &&
-                entry.templateVersion && (
-                  <>
-                    <EditEntry
-                      key={sessionId + edit.version + edit.kind}
-                      kind={edit.kind}
-                      entry={{
-                        ...entry,
-                        version: edit.version,
-                        form: entry.form,
-                      }}
-                      onSending={() => setSending(true)}
-                      onSaved={() => {
-                        setEdit(undefined);
-                        void snapshot.refetch();
-                      }}
-                      offline={{
-                        importOriginal: snapshot.data.attachments
-                          ? importOriginal
-                          : undefined,
-                        save: async (change, files, authority) => {
-                          try {
-                            const attachments = await encodeGuardDraft(
-                              files,
-                              authority,
-                            );
-                            authority.throwIfAborted();
-                            await record({
-                              bookId: entry.bookId,
-                              templateVersion: entry.templateVersion!,
-                              title: entry.content.title,
-                              notes: change.content?.notes ?? "",
-                              ...(change.content
-                                ? {
-                                    title: change.content.title,
-                                    answers: change.content.answers as Answers,
-                                  }
-                                : {}),
-                              occurredAt: change.occurredAt ?? undefined,
-                              attachments: attachments.length
-                                ? attachments
-                                : undefined,
-                              amendment: {
-                                entryId: edit.id,
-                                expectedVersion: edit.version,
-                                kind: edit.kind,
-                                reason: change.reason?.trim() || undefined,
-                              },
-                            });
-                          } finally {
-                            setSending(false);
-                          }
-                        },
-                      }}
-                    />
-                    <Button
-                      variant="default"
-                      disabled={sending}
-                      onClick={() => setEdit(undefined)}
-                    >
-                      {t("offlineDiscard")}
-                    </Button>
-                  </>
-                )}
-            </Stack>
-          ))}
-          {!edit && (snapshot.data.confidential || confidential) && (
-            <Button
-              variant="subtle"
-              onClick={() => setConfidential(!confidential)}
-            >
-              {t(confidential ? "offlineOrdinary" : "offlineConfidential")}
+          {inbox && !edit && !confidential && (
+            <Button variant="light" onClick={() => setPersonal(!personal)}>
+              {t(personal ? "offlineOrdinary" : "offlineInbox")}
             </Button>
           )}
-          <div hidden={!!edit}>
-            {confidential && !snapshot.data.confidential ? (
-              <Alert role="status">{t("offlineConfidentialUnavailable")}</Alert>
-            ) : (
-              <OfflineDraft
-                key={confidential ? "confidential" : "ordinary"}
-                snapshot={snapshot.data}
-                confidential={confidential}
-                record={record}
-                importOriginal={importOriginal}
-                saved={() => void snapshot.refetch()}
-              />
+          {personal && inbox && (
+            <>
+              <Alert>{t("offlineInboxLimit")}</Alert>
+              {inbox.pending.map((item, index) => (
+                <Text key={index} role="status">
+                  {t(actions[item.kind])} ·{" "}
+                  {t(
+                    item.state === "pending"
+                      ? "offlineEntryPending"
+                      : item.state === "uncertain"
+                        ? "offlineChangeUncertain"
+                        : item.state === "rejected"
+                          ? "offlineAttachmentRejected"
+                          : "offlinePrivateHeld",
+                  )}
+                </Text>
+              ))}
+            </>
+          )}
+          {!personal && (
+            <>
+              {held > 0 && (
+                <Alert color="orange">
+                  {t("offlineHeld")} ({held})
+                </Alert>
+              )}
+              {withheld > 0 && (
+                <Alert color="orange">
+                  {t("offlineWithheld")} ({withheld})
+                </Alert>
+              )}
+              {clarification > 0 && (
+                <Alert color="orange">
+                  {t("offlineClarification")} ({clarification})
+                </Alert>
+              )}
+              {rejected > 0 && (
+                <Alert color="orange">
+                  {t("offlineAttachmentRejected")} ({rejected})
+                </Alert>
+              )}
+              {pending > 0 && (
+                <Text>
+                  {t("offlinePending")} ({pending})
+                </Text>
+              )}
+              {snapshot.data.pending
+                .filter((item) => item.kind)
+                .map((item) => {
+                  const target = snapshot.data.entries.find(
+                    (entry) => entry.id === item.entryId,
+                  );
+                  const states = {
+                    pending: "offlineEntryPending",
+                    uncertain: "offlineChangeUncertain",
+                    held: "offlineHeld",
+                    withheld: "offlineWithheld",
+                    clarification: "offlineClarification",
+                    rejected: "offlineAttachmentRejected",
+                  };
+                  return (
+                    <Text role="status" key={item.requestId}>
+                      {t(actions[item.kind!])} ·{" "}
+                      {target?.content.title ?? item.entryId?.slice(0, 8)} ·{" "}
+                      {t(states[item.state])}
+                    </Text>
+                  );
+                })}
+            </>
+          )}
+          {(personal ? (inbox?.entries ?? []) : snapshot.data.entries).map(
+            (entry) => (
+              <Stack key={entry.id} gap={4}>
+                <Text fw={600}>{entry.content.title}</Text>
+                {entry.pending && (
+                  <Text size="sm">{t("offlineEntryPending")}</Text>
+                )}
+                <Text size="sm">
+                  {new Intl.DateTimeFormat(i18n.language, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                    timeZone: snapshot.data.timeZone,
+                  }).format(new Date(entry.occurredAt))}
+                </Text>
+                {entry.form ? (
+                  <ContentView form={entry.form} content={entry.content} />
+                ) : (
+                  entry.content.notes && <Text>{entry.content.notes}</Text>
+                )}
+                {entry.version && (
+                  <Text size="sm">
+                    {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
+                  </Text>
+                )}
+                {!edit &&
+                !confidential &&
+                entry.version &&
+                entry.actions?.length ? (
+                  <Group>
+                    {entry.actions.map((kind) => (
+                      <Button
+                        variant="light"
+                        key={kind}
+                        onClick={() =>
+                          setEdit({
+                            personal,
+                            id: entry.id,
+                            version: entry.version!,
+                            kind,
+                          })
+                        }
+                      >
+                        {t(actions[kind])}
+                      </Button>
+                    ))}
+                  </Group>
+                ) : null}
+                {edit &&
+                  edit.personal === personal &&
+                  edit.id === entry.id &&
+                  edit.version === entry.version &&
+                  entry.form &&
+                  entry.templateVersion && (
+                    <>
+                      <EditEntry
+                        key={sessionId + edit.version + edit.kind}
+                        kind={edit.kind}
+                        entry={{
+                          ...entry,
+                          version: edit.version,
+                          form: entry.form,
+                        }}
+                        onSending={() => setSending(true)}
+                        onSaved={() => {
+                          setEdit(undefined);
+                          void snapshot.refetch();
+                        }}
+                        offline={{
+                          importOriginal: (
+                            personal
+                              ? inbox?.attachments
+                              : snapshot.data.attachments
+                          )
+                            ? importOriginal
+                            : undefined,
+                          save: async (change, files, authority) => {
+                            try {
+                              const attachments = await encodeGuardDraft(
+                                files,
+                                authority,
+                              );
+                              authority.throwIfAborted();
+                              await record({
+                                bookId: entry.bookId,
+                                templateVersion: entry.templateVersion!,
+                                title: entry.content.title,
+                                notes: change.content?.notes ?? "",
+                                ...(change.content
+                                  ? {
+                                      title: change.content.title,
+                                      answers: change.content
+                                        .answers as Answers,
+                                    }
+                                  : {}),
+                                occurredAt: change.occurredAt ?? undefined,
+                                attachments: attachments.length
+                                  ? attachments
+                                  : undefined,
+                                privateChange: personal || undefined,
+                                amendment: {
+                                  entryId: edit.id,
+                                  expectedVersion: edit.version,
+                                  kind: edit.kind,
+                                  reason: change.reason?.trim() || undefined,
+                                },
+                              });
+                            } finally {
+                              setSending(false);
+                            }
+                          },
+                        }}
+                      />
+                      <Button
+                        variant="default"
+                        disabled={sending}
+                        onClick={() => setEdit(undefined)}
+                      >
+                        {t("offlineDiscard")}
+                      </Button>
+                    </>
+                  )}
+              </Stack>
+            ),
+          )}
+          {!personal &&
+            !edit &&
+            (snapshot.data.confidential || confidential) && (
+              <Button
+                variant="subtle"
+                onClick={() => setConfidential(!confidential)}
+              >
+                {t(confidential ? "offlineOrdinary" : "offlineConfidential")}
+              </Button>
             )}
-          </div>
+          {!personal && (
+            <div hidden={!!edit}>
+              {confidential && !snapshot.data.confidential ? (
+                <Alert role="status">
+                  {t("offlineConfidentialUnavailable")}
+                </Alert>
+              ) : (
+                <OfflineDraft
+                  key={confidential ? "confidential" : "ordinary"}
+                  snapshot={snapshot.data}
+                  confidential={confidential}
+                  record={record}
+                  importOriginal={importOriginal}
+                  saved={() => void snapshot.refetch()}
+                />
+              )}
+            </div>
+          )}
         </>
       )}
     </Stack>
