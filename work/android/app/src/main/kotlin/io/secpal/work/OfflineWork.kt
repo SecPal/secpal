@@ -69,6 +69,19 @@ internal class OfflineWork(
             }
         }
 
+        // A fresh device/site approval permits transport of this sealed
+        // original. No credential, inbox or session is recreated for its author.
+        fun permitsLateTransfer(item: JSONObject, now: WorkBootTime): Boolean {
+            if (!item.optBoolean("confidential") || item.optString("state") == "held" ||
+                !item.has("installation")) return false
+            val time = window.at(now) ?: return false
+            if (item.getJSONObject("submission").has("attachments") && !response.optBoolean("attachments")) return false
+            return item.optLong("expiresAt") in 1L..time.latestEpochMillis &&
+                listOf("installation", "endpoint", "tenant", "site", "policy").all {
+                    item.getString(it) == response.getString(it)
+                }
+        }
+
         fun permitsPrivateTransfer(item: JSONObject, now: WorkBootTime): Boolean {
             val authority = item.optString("authority")
             if (authority.isEmpty() || window.at(now) == null) return false
@@ -154,9 +167,12 @@ internal class OfflineWork(
     private fun refresh(): Grant {
         val started = now()
         try {
-            val response = sendRequest("${WorkTransport.API}/offline/grant?attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true", "GET", null)
+            val challenge = UUID.randomUUID().toString()
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true", "GET", null)
             val received = now()
             checkResponse(response)
+            if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
+                received.elapsedMillis - started.elapsedMillis !in 0L..30_000L) throw WorkRequestException(412)
             val grant = Grant(response, started, received)
             clear()
             val persisted = JSONObject().put("boot", started.bootCount)
@@ -169,7 +185,7 @@ internal class OfflineWork(
                 persisted.fill(0)
             }
         } catch (failure: WorkRequestException) {
-            if (failure.status in setOf(401, 403, 404, 409)) {
+            if (failure.status in setOf(401, 403, 404, 409, 412)) {
                 clear()
                 store.invalidateAuthority()
             }
@@ -211,6 +227,7 @@ internal class OfflineWork(
         check(attempt.fido.verifies(key, assertion))
         val window = attempt.grant.deadline(credential.getLong("expiresAt"))
         val time = checkNotNull(window.at(now()))
+        check(time.earliestEpochMillis > attempt.grant.response.getLong("issuedAt"))
         session = PersonalSession(UUID.randomUUID().toString(), attempt, credential, assertion, window, time)
         return status()
     }
@@ -468,6 +485,7 @@ internal class OfflineWork(
         // Check the deadline again after validating the form and before sealing
         // the record. The submitted request ID is never replaced on retry.
         val capture = checkNotNull(current.window.at(now()))
+        check(capture.ageMillis >= current.proofTime.ageMillis)
         val requestId = UUID.randomUUID()
         val content = JSONObject().put("title", title).put("notes", notes).put("answers", answers)
         require(content.toString().toByteArray(Charsets.UTF_8).size <= 40960)
@@ -485,6 +503,8 @@ internal class OfflineWork(
             .put("policy", grant.response.getString("policy"))
             .put("membership", credential.getString("membership"))
             .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
+            .put("timing", JSONObject().put("roundTripMillis", current.window.roundTripMillis)
+                .put("proofAgeMillis", current.proofTime.ageMillis).put("captureAgeMillis", capture.ageMillis))
             .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
             .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
             .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
@@ -541,6 +561,8 @@ internal class OfflineWork(
                 .put("signature", b64(signature))
             if (hasFiles) submission.put("attachments", files.uploads)
             val stored = JSONObject().put("site", grant.response.getString("site"))
+                .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
+                .put("tenant", grant.response.getString("tenant"))
                 .put("policy", grant.response.getString("policy"))
                 .put("membership", credential.getString("membership")).put("submission", submission)
                 .apply {
@@ -552,7 +574,8 @@ internal class OfflineWork(
                             put("confidential", true)
                             put("recipient", recipient)
                             put("authority", approval.getString("authority"))
-                            put("expiresAt", approval.getLong("expiresAt"))
+                            put("expiresAt", if (route != null) minOf(approval.getLong("expiresAt"),
+                                credential.getJSONObject("matters").getLong("expiresAt")) else approval.getLong("expiresAt"))
                             if (route != null) {
                                 put("openingTarget", credential.getJSONObject("openingTargets").getString(recipient))
                                 put("route", route.getString("route"))
@@ -645,7 +668,7 @@ internal class OfflineWork(
             } catch (failure: WorkRequestException) {
                 blocked.add(request)
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
-                if (item.optBoolean("confidential") && item.has("amendment") && failure.status in setOf(403, 409)) {
+                if (item.optBoolean("confidential") && failure.status in setOf(403, 409)) {
                     saveDisposition(request, item, "held")
                 } else if (failure.status == 422) saveDisposition(request, item, "rejected")
                 else if (!item.has("state") || item.has("amendment") && failure.status == 403) saveDisposition(request, item, "held")
@@ -658,8 +681,9 @@ internal class OfflineWork(
 
     private fun reconcilePrivate(request: UUID, item: JSONObject, refreshed: Grant?, withdrawn: Boolean) {
         val submission = item.getJSONObject("submission")
-        val permitted = refreshed?.permitsPrivateTransfer(item, now()) == true &&
-            !(item.has("amendment") && item.optString("state") == "held")
+        fun maySend(): Boolean = refreshed != null && item.optString("state") != "held" &&
+            (refreshed.permitsLateTransfer(item, now()) || refreshed.permitsPrivateTransfer(item, now()))
+        val permitted = maySend()
         // A transport failure alone is not a custody decision.
         val registration = item.optBoolean("confidential") && (withdrawn || refreshed != null && !permitted)
         val probe = try {
@@ -696,7 +720,7 @@ internal class OfflineWork(
         val transfer = JSONObject(submission.toString())
         if (state == "authorized") {
             transfer.put("archive", UUID.fromString(receipt.getString("approval")).toString())
-        } else if (!permitted || refreshed?.permitsPrivateTransfer(item, now()) != true) {
+        } else if (!permitted || !maySend()) {
             saveDisposition(request, item, "held")
             return
         }
@@ -753,6 +777,8 @@ internal class OfflineWork(
             val persisted = JSONObject(encoded.toString(Charsets.UTF_8))
             val boot = persisted.getInt("boot")
             val response = persisted.getJSONObject("grant")
+            // Upgrade retires only the prior clock contract, never its outbox.
+            if (!response.has("timeChallenge")) return null
             checkResponse(response)
             return Grant(response, WorkBootTime(boot, persisted.getLong("started")), WorkBootTime(boot, persisted.getLong("received")))
         } finally {

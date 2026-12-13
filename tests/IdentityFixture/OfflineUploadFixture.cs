@@ -47,6 +47,19 @@ internal static class OfflineUploadFixture
             if (!condition) throw new InvalidOperationException("Offline upload admission invariant failed");
         }
 
+        // The same millisecond vector is exercised by Android and the proof reader.
+        var timing = new OfflineTiming(100, 2000, 5000);
+        Check(timing.Matches(10_000, 16_007, 10_897, 13_003, 13_894, 16_006));
+        Check(!timing.Matches(10_000, 16_006, 10_897, 13_003, 13_894, 16_006));
+        Check(!timing.Matches(10_000, 16_007, 10_897, 13_003, 13_895, 16_006));
+        Check(!new OfflineTiming(100, 5000, 2000).Matches(10_000, 16_007, 13_894, 16_006, 10_897, 13_003));
+        Check(!new OfflineTiming(30_001, 32_000, 33_000).Matches(10_000, 50_000, 10_966, 43_033, 11_965, 44_034));
+        Check(OfflineTiming.WithinBudget(0, 750_000, 100, 249));
+        Check(!OfflineTiming.WithinBudget(5, 0, 0, 0));
+        Check(!OfflineTiming.WithinBudget(0, 750_001, 0, 0));
+        Check(!OfflineTiming.WithinBudget(0, 0, 0, -1));
+        Check(!OfflineTiming.WithinBudget(0, 0, 0, 250));
+
         async Task RejectUnread(X509Certificate2? client, int status, bool known = true, long? size = null)
         {
             var http = Context(client);

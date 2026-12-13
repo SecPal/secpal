@@ -16,7 +16,7 @@ internal data class WorkBootTime(val bootCount: Int, val elapsedMillis: Long) {
     }
 }
 
-internal data class OfflineCaptureWindow(val earliestEpochMillis: Long, val latestEpochMillis: Long)
+internal data class OfflineCaptureWindow(val earliestEpochMillis: Long, val latestEpochMillis: Long, val ageMillis: Long)
 
 // The server time was sampled during the authenticated request. Count the
 // whole round trip against authority; a slow response cannot extend it.
@@ -32,16 +32,25 @@ internal class OfflineGrantWindow(
         require(issuedEpochMillis > 0 && expiresEpochMillis > issuedEpochMillis)
     }
 
+    val roundTripMillis = response.elapsedMillis - request.elapsedMillis
+
     fun at(now: WorkBootTime): OfflineCaptureWindow? {
         if (now.bootCount != request.bootCount || now.elapsedMillis < response.elapsedMillis) return null
         val latestAge = now.elapsedMillis - request.elapsedMillis
-        if (latestAge >= expiresEpochMillis - issuedEpochMillis) return null
+        val duration = expiresEpochMillis - issuedEpochMillis
+        if (roundTripMillis > 30_000 || duration > 86_400_000 || latestAge >= duration) return null
+        // Shared with OfflineTiming.Matches. Never infer UTC across boots.
+        val allowance = 1001 + (latestAge + 999) / 1000
+        if (latestAge + allowance >= duration) return null
         return OfflineCaptureWindow(
-            issuedEpochMillis + (now.elapsedMillis - response.elapsedMillis),
-            issuedEpochMillis + latestAge,
+            issuedEpochMillis + (now.elapsedMillis - response.elapsedMillis) - allowance,
+            issuedEpochMillis + latestAge + allowance, latestAge,
         )
     }
 
     fun remainingMillis(now: WorkBootTime): Long =
-        at(now)?.let { expiresEpochMillis - it.latestEpochMillis } ?: 0
+        at(now)?.let {
+            // Reserve drift through the UI timeout as well.
+            (expiresEpochMillis - it.latestEpochMillis) * 1000 / 1001
+        } ?: 0
 }

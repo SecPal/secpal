@@ -110,6 +110,9 @@ internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Gui
     string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AcceptedAt { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineAmendment? Amendment { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

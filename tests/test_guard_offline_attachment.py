@@ -67,6 +67,25 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         return rows, append
 
+    def test_signed_bounds_survive_expiry_and_delay_with_original(self):
+        self.signed.update(timing=dict(roundTripMillis=100, proofAgeMillis=2000, captureAgeMillis=5000),
+                           proofEarliest=10897, proofLatest=13003, captureEarliest=13894, captureLatest=16006)
+        evidence = self.document[24]
+        evidence.update(authority=dict(issuedAt="1970-01-01T00:00:10Z", expiresAt="1970-01-01T00:00:16.007Z"),
+                        captureEarliest="1970-01-01T00:00:13.894Z", captureLatest="1970-01-01T00:00:16.006Z",
+                        personalProofAt="1970-01-01T00:00:13.003Z", acceptedAt="1970-01-02T00:00:01Z")
+        self.document[13] = self.signed["record"]["capturedAt"] = "1970-01-01T00:00:15Z"
+        self.document[14] = "1970-01-02T00:00:00Z"
+        self.encode_capture()
+        verifier.offline_payload(self.document)
+        evidence["authority"]["expiresAt"] = "1970-01-01T00:00:16.006Z"
+        with self.assertRaisesRegex(ValueError, "signed interval"):
+            verifier.offline_payload(self.document)
+        evidence["authority"]["expiresAt"] = "1970-01-01T00:00:16.007Z"
+        evidence["acceptedAt"] = "1970-01-01T00:00:17Z"
+        with self.assertRaisesRegex(ValueError, "precedes"):
+            verifier.offline_payload(self.document)
+
     def test_matter_cohort_handover_replay_and_isolated_restore(self):
         self.matter_cohort(False)
 

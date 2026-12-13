@@ -495,6 +495,16 @@ internal sealed partial class TenantWork
         ];
         if (offline is not null)
         {
+            // The admission decision becomes effective only if the entire
+            // transaction (including any originals) commits. Keep intake at [14].
+            if (offline is { WithholdingReason: null, SealedArchive: null })
+            {
+                await using var clock = connection.Command("SELECT statement_timestamp()");
+                var accepted = (DateTime)(await clock.ExecuteScalarAsync(cancellationToken))!;
+                if (accepted < now || !SecPal.Work.OfflineTiming.Reliable(accepted))
+                    throw new IOException("Unconfirmed offline acceptance time");
+                offline = offline with { AcceptedAt = GuardInput.Instant(accepted) };
+            }
             fields = [.. fields, offline];
         }
         if (files.Length != 0)
