@@ -68,10 +68,20 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         return rows, append
 
     def test_matter_cohort_handover_replay_and_isolated_restore(self):
+        self.matter_cohort(False)
+
+    def test_named_matter_handover_replay_and_isolated_restore(self):
+        self.matter_cohort(True)
+
+    def matter_cohort(self, private):
         doc = self.document
+        creator, recipient = doc[9], str(uuid.uuid4())
         root, link, closed, reopened = (str(uuid.uuid4()) for _ in range(4))
         doc[14] = "2026-12-11T00:00:00.000000Z"
         self.signed["record"].update(confidential=False, openMatter=False)
+        if private:
+            doc[17] = recipient
+            self.signed["record"].update(confidential=True, expectedRecipient=recipient)
         doc[4] = doc[18] = root
         rows, append = self.stream()
         linked, follow = self.stream()
@@ -81,6 +91,15 @@ class OfflineAttachmentProofTests(unittest.TestCase):
             doc[19] = state
             self.signed["amendment"] = doc[24]["amendment"] = {
                 "entryId": root, "expectedVersion": base, "kind": kind}
+            if private:
+                route = "matter" if after else "alternate"
+                revision = base if after else str(uuid.uuid4())
+                self.signed["routeRevision"] = revision
+                self.signed["record"]["route"] = route
+                doc[24]["confidentialRoute"] = {"revision": revision, "recipient": recipient, "route": route}
+                if after:
+                    self.signed["target"] = "bound root"
+                    self.signed["originalMember"] = doc[24]["originalMember"] = creator
             if after:
                 self.signed["matterAfter"] = doc[24]["matterAfter"] = after
             self.encode_capture()
@@ -88,7 +107,7 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         doc[21]["title"] = "Barrier key missing"
         append(event("opened", root, root, "open"))
-        doc[8], doc[9] = str(uuid.uuid4()), str(uuid.uuid4())
+        doc[8], doc[9] = str(uuid.uuid4()), recipient
         self.signed["membership"] = doc[9]
         doc[4], doc[25][0]["id"] = str(uuid.uuid4()), str(uuid.uuid4())
         doc[21]["title"] = "Replacement key found"
@@ -108,6 +127,16 @@ class OfflineAttachmentProofTests(unittest.TestCase):
                                              verifier.parse_instant("2027-03-01T00:00:00Z"), 10)
 
         self.assertEqual([root, root], [x["cohort"] for x in eligible(rows + linked)])
+        if private:
+            for field in ("recipient", "originalMember"):
+                changed = copy.deepcopy(linked)
+                event = changed[0]["document"]
+                if field == "recipient":
+                    event[17] = creator
+                else:
+                    event[24][field] = recipient
+                with self.assertRaisesRegex(ValueError, "recipient or original"):
+                    verifier.verify_matter_dependencies(changed + rows)
         with self.assertRaisesRegex(ValueError, "predecessor"):
             eligible(rows)
         with self.assertRaisesRegex(ValueError, "base mismatch"):
@@ -349,8 +378,26 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         return recipient
 
     def test_sealed_retention_and_restore_follow_the_original_checkpoint(self):
+        self.sealed_restore(False)
+
+    def test_undeliverable_private_link_stays_separate_on_restore(self):
+        self.sealed_restore(True)
+
+    def sealed_restore(self, link):
         self.route_to_alternate()
         doc = self.document
+        if link:
+            base = str(uuid.uuid4())
+            doc[17] = doc[9]
+            self.signed["record"].update(route="matter", expectedRecipient=doc[9], openMatter=False)
+            self.signed["routeRevision"] = base
+            self.signed["originalMember"] = doc[24]["originalMember"] = str(uuid.uuid4())
+            self.signed["target"] = "bound target"
+            self.signed["matterAfter"] = doc[24]["matterAfter"] = base
+            self.signed["amendment"] = doc[24]["amendment"] = {
+                "entryId": base, "expectedVersion": base, "kind": "linked"}
+            doc[24]["confidentialRoute"] = {"revision": base, "recipient": doc[9], "route": "matter"}
+            self.encode_capture()
         doc[14] = "2026-12-11T00:00:00.000000Z"
         doc[24]["sealedArchive"] = {"approval": str(uuid.uuid4()), "reviewer": str(uuid.uuid4()),
                                     "approvedAt": doc[14], "reason": "Synthetic route withdrawn"}

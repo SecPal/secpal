@@ -76,17 +76,31 @@ internal class OfflineWork(
             for (credential in objects(response, "credentials")) {
                 if (credential.getString("membership") != item.getString("membership")) continue
                 val amendment = item.optJSONObject("amendment")
-                val options = credential.optJSONObject(if (amendment == null) "confidential" else "privateChanges") ?: continue
+                val scope = when {
+                    amendment == null || amendment.getString("kind") == "opened" -> "confidential"
+                    item.has("matterGrant") -> "privateMatters"
+                    else -> "privateChanges"
+                }
+                val options = credential.optJSONObject(scope) ?: continue
                 if (options.optString("authority") != authority) continue
                 val expires = minOf(item.optLong("expiresAt"), options.getLong("expiresAt"))
                 if (expires <= response.getLong("issuedAt") || deadline(expires).at(now) == null) return false
-                if (amendment != null) {
+                if (scope == "privateMatters") {
+                    return item.getString("recipient") == credential.getString("membership") &&
+                        privateMatterPermission(options, checkNotNull(amendment).getString("kind") == "linked")
+                }
+                if (scope == "privateChanges" && amendment != null) {
                     return item.getString("recipient") == credential.getString("membership") &&
                         privateTargets(credential, now).any {
                             it.getString("id") == amendment.getString("entryId") &&
                                 it.getString("version") == amendment.getString("expectedVersion") &&
                                 amendment.getString("kind") in offlineActions(options, it)
                         }
+                }
+                if (amendment?.optString("kind") == "opened") {
+                    val manager = credential.optJSONObject("matters") ?: return false
+                    if (manager.getLong("permissions") and (1L shl 30) == 0L ||
+                        deadline(manager.getLong("expiresAt")).at(now) == null) return false
                 }
                 return objects(options, "routes").any {
                     it.getString("route") == item.getString("route") &&
@@ -140,7 +154,7 @@ internal class OfflineWork(
     private fun refresh(): Grant {
         val started = now()
         try {
-            val response = sendRequest("${WorkTransport.API}/offline/grant?attachments=true&confidential=true&privateChanges=true&matters=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true", "GET", null)
             val received = now()
             checkResponse(response)
             val grant = Grant(response, started, received)
@@ -214,7 +228,12 @@ internal class OfflineWork(
         return offlineActions(changes, entry)
     }
 
-    private fun canManage(current: PersonalSession): Boolean {
+    private fun canManage(current: PersonalSession, addressed: Boolean = false, link: Boolean = false): Boolean {
+        if (addressed) {
+            val authority = current.credential.optJSONObject("privateMatters") ?: return false
+            return privateMatterPermission(authority, link) &&
+                current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
+        }
         val authority = current.credential.optJSONObject("matters") ?: return false
         return authority.getLong("permissions") and (1L shl 30) != 0L &&
             current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
@@ -257,6 +276,13 @@ internal class OfflineWork(
         val policy = current.attempt.grant.response.getString("policy")
         val members = (0 until current.attempt.grant.credentials.length())
             .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
+        val memberId = current.credential.getString("membership")
+        val grant = current.attempt.grant
+        val privateScope = current.credential.optJSONObject("privateMatters")?.takeIf {
+            grant.deadline(it.getLong("expiresAt")).at(now()) != null
+        }
+        val addressed = privateScope?.let { OfflineMatters(grant.response, memberId) }
+        val matterPending = JSONArray()
         val matters = if (read) OfflineMatters(current.attempt.grant.response) else null
         for (request in store.pendingRequests()) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
@@ -264,9 +290,14 @@ internal class OfflineWork(
             val member = item.getString("membership")
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
             if (item.optBoolean("confidential")) {
-                if (member != current.credential.getString("membership")) continue
+                val matter = item.has("matterGrant")
+                if (matter && addressed != null && item.getString("recipient") == memberId)
+                    addressed.include(request, item, store.canShowPending(request))
+                if (member != memberId) continue
                 val amendment = item.optJSONObject("amendment")
-                if (amendment != null) {
+                if (matter && item.getString("recipient") == memberId) {
+                    matterPending.put(JSONObject().put("state", storedState).put("kind", checkNotNull(amendment).getString("kind")))
+                } else if (!matter && amendment != null) {
                     privatePending.put(JSONObject().put("state", storedState).put("kind", amendment.getString("kind")))
                 } else if (confidential != null) {
                     when (storedState) {
@@ -315,12 +346,22 @@ internal class OfflineWork(
                         .put("entries", privateEntries).put("pending", privatePending).put("validForMillis", remaining)
                         .put("attachments", current.attempt.grant.response.optBoolean("attachments")))
                 }
+                if (privateScope != null && addressed != null) {
+                    val remaining = grant.deadline(privateScope.getLong("expiresAt")).remainingMillis(now())
+                    val canLink = write && canManage(current, true, true)
+                    if (remaining > 0) result.put("privateMatters", JSONObject()
+                        .put("validForMillis", remaining).put("matters", addressed.view())
+                        .put("mattersTruncated", grant.response.getJSONObject("privateMatters").getJSONObject(memberId).getBoolean("truncated"))
+                        .put("pending", matterPending).put("canManageMatters", canManage(current, true))
+                        .put("templates", if (canLink) snapshot.getJSONArray("confidentialTemplates") else JSONArray()))
+                }
                 if (confidential != null) {
                     val remaining = current.attempt.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
                     if (remaining == 0L) return@also
                     result.put("confidential", JSONObject()
                         .put("validForMillis", remaining)
                         .put("routes", confidential.getJSONArray("routes"))
+                        .put("canOpenMatter", canManage(current) && current.credential.has("openingTargets"))
                         .put("templates", snapshot.getJSONArray("confidentialTemplates"))
                         .put("pending", confidentialPending)
                         .put("uncertain", uncertain)
@@ -349,12 +390,18 @@ internal class OfflineWork(
         check(!personal || change != null)
         val matter = request.optJSONObject("matter")
         val operation = matter?.getString("kind")
+        val privateMatter = request.optBoolean("privateMatter")
+        check(!privateMatter || matter != null)
+        val addressed = privateMatter && operation != "opened"
         val transition = operation == "closed" || operation == "reopened"
         val root = matter?.let { intent ->
-            check(change == null && !personal && !request.has("route") && !request.has("recipient") && canManage(current))
+            check(change == null && !personal && canManage(current, addressed, operation == "linked"))
+            val opening = privateMatter && operation == "opened"
+            check(request.has("route") == opening && request.has("recipient") == opening)
             if (operation == "opened") return@let null
-            check(credential.getBoolean("canRead") && (transition || operation == "linked"))
-            objects(this.snapshot(id), "matters").single {
+            check((addressed || credential.getBoolean("canRead")) && (transition || operation == "linked"))
+            val view = this.snapshot(id)
+            objects(if (addressed) view.getJSONObject("privateMatters") else view, "matters").single {
                 it.getString("id") == intent.getString("entryId") && !it.optBoolean("cancelled") &&
                     it.getString("version") == intent.getString("expectedVersion") &&
                     it.optString("after") == intent.optString("after")
@@ -382,7 +429,7 @@ internal class OfflineWork(
                     && choice.getString("membershipId") == request.getString("recipient")
             }
         }
-        val template = target ?: objects(snapshot, if (route == null) "templates" else "confidentialTemplates")
+        val template = target ?: objects(snapshot, if (route == null && !addressed) "templates" else "confidentialTemplates")
             .single { it.getString("version") == request.getString("templateVersion") }
         val form = if (transition) JSONObject() else template.getJSONObject("form")
         val prior = target?.getJSONObject("content")
@@ -428,7 +475,7 @@ internal class OfflineWork(
             .put("categoryId", template.getString("categoryId")).put("templateVersion", target?.getString("templateVersion") ?: template.getString("version"))
             .put("occurredAt", OCCURRED_FORMAT.format(occurs)).put("capturedAt", OCCURRED_FORMAT.format(captured))
             .put("content", content).put("confidential", route != null).put("openMatter", false)
-        if (personal) record.put("confidential", true).put("route", "entry")
+        if (personal || addressed) record.put("confidential", true).put("route", if (addressed) "matter" else "entry")
             .put("expectedRecipient", credential.getString("membership"))
         if (route != null) record.put("route", route.getString("route")).put("expectedRecipient", route.getString("membershipId"))
         val proof = current.assertion
@@ -454,7 +501,19 @@ internal class OfflineWork(
             payloadData.put("amendment", op)
             if (root != null) {
                 if (root.has("after")) payloadData.put("matterAfter", root.getString("after"))
-                else payloadData.put("target", objects(grant.response, "matters").single {
+                if (addressed) {
+                    val roots = grant.response.getJSONObject("privateMatters").getJSONObject(credential.getString("membership"))
+                    val confirmed = objects(roots, "entries").singleOrNull { it.getString("id") == root.getString("id") }
+                    payloadData.put("routeRevision", op.getString("expectedVersion"))
+                    if (confirmed != null) {
+                        payloadData.put("target", confirmed.getString("target"))
+                            .put("originalMember", confirmed.getString("originalMember"))
+                    } else {
+                        val original = readPending(UUID.fromString(root.getString("id")))
+                        payloadData.put("target", original.getString("openingTarget"))
+                            .put("originalMember", original.getString("membership"))
+                    }
+                } else if (!root.has("after")) payloadData.put("target", objects(grant.response, "matters").single {
                     it.getString("id") == root.getString("id")
                 }.getString("target"))
             }
@@ -487,6 +546,18 @@ internal class OfflineWork(
                 .apply {
                     if (matter != null) {
                         put("matterGrant", grant.id.toString())
+                        if (privateMatter) {
+                            val recipient = record.getString("expectedRecipient")
+                            val approval = options ?: credential.getJSONObject("privateMatters")
+                            put("confidential", true)
+                            put("recipient", recipient)
+                            put("authority", approval.getString("authority"))
+                            put("expiresAt", approval.getLong("expiresAt"))
+                            if (route != null) {
+                                put("openingTarget", credential.getJSONObject("openingTargets").getString(recipient))
+                                put("route", route.getString("route"))
+                            }
+                        }
                         put("visibleRecord", record)
                         put("amendment", payloadData.getJSONObject("amendment"))
                         if (payloadData.has("matterAfter")) put("matterAfter", payloadData.getString("matterAfter"))
@@ -514,7 +585,7 @@ internal class OfflineWork(
                 persist {
                     active(id)
                     if (route != null) check(confidentialOptions(current) != null)
-                    if (matter != null) check(canManage(current)) else if (target != null) check(kind in actions(current, target))
+                    if (matter != null) check(canManage(current, addressed, operation == "linked")) else if (target != null) check(kind in actions(current, target))
                     store.append(requestId, stored, shared = matter != null || route == null && target == null)
                 }
             } finally {
@@ -724,6 +795,11 @@ internal fun recoveryPath(path: String): String = when (path) {
     else -> error("Unsupported historical operation")
 }
 
+internal fun privateMatterPermission(authority: JSONObject, link: Boolean): Boolean {
+    val required = (1L shl 18) or (1L shl 32) or (1L shl 30) or (if (link) (1L shl 31) or (1L shl 25) else 0L)
+    return authority.getLong("permissions") and required == required
+}
+
 private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"
 
 internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): JSONObject {
@@ -739,12 +815,17 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
                 change.getString(it) == item.getJSONObject("amendment").getString(it)
             })
         }
+        val opening = item.optJSONObject("amendment")?.optString("kind") == "opened"
         val recipient = if (item.has("amendment") && !item.optBoolean("confidential")) {
             check(!register && !record.getBoolean("confidential") && !record.has("expectedRecipient"))
             NO_RECIPIENT
         } else {
-            if (item.has("amendment")) {
-                check(record.getString("route") == "entry" && item.getString("recipient") == capture.getString("membership"))
+            if (opening) {
+                check(item.has("matterGrant") && !capture.has("target") &&
+                    record.getString("route") in setOf("primary", "alternate"))
+            } else if (item.has("amendment")) {
+                val route = if (item.has("matterGrant")) "matter" else "entry"
+                check(record.getString("route") == route && item.getString("recipient") == capture.getString("membership"))
                 check(capture.getString("routeRevision") == capture.getJSONObject("amendment").getString("expectedVersion"))
             }
             check(record.getBoolean("confidential") && record.getString("expectedRecipient") == item.getString("recipient"))
@@ -760,7 +841,7 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
         }
         return JSONObject().put("request", request.toString()).put("recipient", recipient)
             .apply {
-                if (item.has("amendment") && recipient != NO_RECIPIENT) put("target", capture.getString("target"))
+                if (!opening && item.has("amendment") && recipient != NO_RECIPIENT) put("target", capture.getString("target"))
             }
             .put("ticket", submission.getString("ticket")).put("signature", submission.getString("signature"))
             .put("digest", Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload)))

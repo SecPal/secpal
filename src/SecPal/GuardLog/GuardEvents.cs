@@ -202,7 +202,7 @@ internal sealed partial class TenantWork
         }
 
         // Withheld proposals are separate streams, never members of the live cohort.
-        var publishMatter = matterEvent && offline!.WithholdingReason is null;
+        var publishMatter = matterEvent && offline is { WithholdingReason: null, SealedArchive: null };
         var opening = publishMatter && offline!.Amendment!.Kind == "opened";
         var entry = opening ? input.RequestId : Guid.NewGuid();
         var version = publishMatter ? input.RequestId : Guid.NewGuid();
