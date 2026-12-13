@@ -526,6 +526,8 @@ export type OfflineAmendment = {
   kind: string;
   /** @nullable */
   reason: string | null;
+  /** @nullable */
+  matterId?: string | null;
 };
 
 export type GuardOfflineReviewDetail = {
