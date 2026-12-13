@@ -13,6 +13,7 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.util.Base64
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -69,6 +70,74 @@ class OfflineStartupTest {
             work.prepare { }
             assertFalse(store.canShowPending(id))
             assertArrayEquals(payload, store.readPending(id))
+        }
+    }
+
+    @Test
+    fun latePrivateOriginalSurvivesUnavailableStorageAndLostReceiptWithoutALogin() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            val store = OfflineWorkStore(context, endpoint)
+            val recipient = UUID.randomUUID().toString()
+            val pdf = Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
+            val files = OfflineGuardFiles.prepare(JSONArray().put(JSONObject().put("source", "imported").put("bytes", pdf)))
+            val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
+                .put("expectedRecipient", recipient)
+            val payload = JSONObject().put("record", record).put("originals", files.originals)
+            val original = Base64.getEncoder().encodeToString(payload.toString().toByteArray())
+            val envelope = JSONObject().put("ticket", "original").put("signature", "proof")
+                .put("payload", original).put("attachments", files.uploads)
+            val scope = JSONObject().put("installation", "app").put("endpoint", endpoint.toString())
+                .put("tenant", "org").put("site", "site").put("policy", "active")
+            val item = JSONObject(scope.toString()).put("membership", "prior").put("expiresAt", 9999L)
+                .put("confidential", true).put("recipient", recipient).put("submission", envelope)
+            val before = item.toString().toByteArray()
+            store.append(request, before, shared = false)
+            var fresh = false
+            var available = false
+            var uploads = 0
+            fun start() = OfflineWork(context, endpoint, key, noDefaultNetwork = { false }) { path, method, data ->
+                if (method == "GET") {
+                    val challenge = checkNotNull(android.net.Uri.parse(path).getQueryParameter("timeChallenge"))
+                    JSONObject(scope.toString()).put("timeChallenge", if (fresh) challenge else "stale")
+                        .put("id", UUID.randomUUID().toString()).put("rpId", WorkTransport.HOST)
+                        .put("issuedAt", 10000L).put("expiresAt", 70000L)
+                        .put("attachments", available).put("credentials", JSONArray())
+                } else {
+                    val body = checkNotNull(data)
+                    if (path.endsWith("/submit")) {
+                        assertTrue(fresh && available)
+                        assertFalse(body.has("archive"))
+                        assertEquals(original, body.getString("payload"))
+                        assertEquals(pdf, body.getJSONArray("attachments").getJSONObject(0).getString("bytes"))
+                        uploads++
+                        throw IOException("Synthetic commit followed by a lost receipt")
+                    }
+                    assertTrue(path.endsWith("/receipt"))
+                    assertFalse(body.getBoolean("register"))
+                    assertFalse(body.has("payload") || body.has("attachments"))
+                    JSONObject().put("request", request.toString()).put("digest", body.getString("digest"))
+                        .put("state", if (uploads == 0) "unconfirmed" else "accepted")
+                }
+            }.prepare {
+                assertEquals(1, it.length())
+                assertFalse(it.getBoolean("ready"))
+            }
+
+            start()
+            assertTrue(store.readAuthority() == null)
+            assertArrayEquals(before, store.readPending(request))
+            fresh = true
+            start()
+            assertArrayEquals(before, store.readPending(request))
+            available = true
+            start()
+            assertEquals(1, uploads)
+            assertFalse(store.canShowPending(request))
+            assertEquals(listOf(request), store.pendingRequests())
+            start()
+            assertEquals(1, uploads)
+            assertTrue(store.pendingRequests().isEmpty())
         }
     }
 
@@ -196,6 +265,7 @@ class OfflineStartupTest {
             test(context, endpoint, keys.getEntry(alias, null) as KeyStore.PrivateKeyEntry, request)
         } finally {
             keys.deleteEntry(alias)
+            keys.deleteEntry("secpal.offline.$endpoint.authority")
             keys.deleteEntry("secpal.offline.$endpoint.pending")
             keys.deleteEntry("secpal.offline.$endpoint.visible.$request")
             File(context.noBackupFilesDir, "work-offline-$endpoint").deleteRecursively()
