@@ -117,7 +117,7 @@ END;
 $$;
 
 -- Construct the verified transaction input in this rollback-only fixture.
-CREATE FUNCTION secpal.test_elapsed_capture(member uuid, named boolean, expiry timestamptz)
+CREATE FUNCTION secpal.test_elapsed_capture(member uuid, named boolean, expiry timestamptz, editing boolean DEFAULT false)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
     origin text := current_setting('secpal.offline_origin');
@@ -130,7 +130,7 @@ DECLARE
 BEGIN
     SELECT * INTO STRICT site FROM secpal.work_offline_site(origin,cert);
     SELECT * INTO STRICT actor FROM secpal.work_offline_people(origin,cert) p WHERE p.membership_id=member;
-    SELECT * INTO STRICT manager FROM secpal.work_offline_people(origin,cert,named,false,true) p WHERE p.membership_id=member;
+    SELECT * INTO STRICT manager FROM secpal.work_offline_people(origin,cert,named,editing,NOT editing) p WHERE p.membership_id=member;
     SELECT * INTO STRICT sender FROM secpal.work_offline_people(origin,cert,true) p WHERE p.membership_id=member;
     RETURN jsonb_build_object(
         'installation',site.installation_id,'endpoint',site.endpoint_id,'tenant',site.tenant_id,'site',site.site_id,
@@ -141,6 +141,105 @@ BEGIN
         'authorRevision',sender.authority_revision,'request',gen_random_uuid(),'grant',gen_random_uuid(),'digest','synthetic');
 END;
 $$;
+
+-- A correction uses its own stream even when the root has advanced.
+-- Reuse both completed chains and their elapsed grant under runtime RLS.
+CREATE FUNCTION secpal.test_matter_change(matter uuid, named boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    claim jsonb := current_setting('secpal.test_edit')::jsonb;
+    org uuid := (claim->>'tenant')::uuid;
+    site uuid := (claim->>'site')::uuid;
+    actor uuid := (claim->>'membership')::uuid;
+    recipient uuid := CASE WHEN named THEN actor END;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    grant_id uuid := (claim->>'grant')::uuid;
+    proof bytea := sha256('synthetic amendment'::bytea);
+    stamp timestamptz := statement_timestamp();
+    target record;
+    a record;
+    action text;
+    event uuid;
+    request uuid;
+    attachment uuid;
+    doc jsonb;
+    tested integer := 0;
+BEGIN
+    PERFORM set_config('secpal.matter_after','',true);
+    FOR target IN
+        SELECT x.entry,x.version,x.creator_account,x.content,x.state,x.creator
+            FROM secpal.guard_private_matters(org,site,recipient) x WHERE named AND x.root=matter
+        UNION ALL
+        SELECT x.entry,x.version,x.creator_account,x.content,x.state,actor
+            FROM secpal.guard_offline_matters(org,site) x WHERE NOT named AND x.root=matter
+    LOOP
+        SET CONSTRAINTS ALL DEFERRED;
+        action := CASE WHEN target.entry=matter THEN 'corrected' ELSE 'supplemented' END;
+        IF (target.creator_account::text=claim->>'account') IS DISTINCT FROM (NOT named OR target.entry<>matter)
+            OR target.creator IS DISTINCT FROM (CASE WHEN named AND target.entry=matter
+                THEN current_setting('secpal.test_member')::uuid ELSE actor END)
+        THEN RAISE EXCEPTION 'Matter authorship mismatch'; END IF;
+        event := gen_random_uuid();
+        request := gen_random_uuid();
+        attachment := gen_random_uuid();
+        PERFORM set_config('secpal.offline_member',actor::text,true),
+            set_config('secpal.offline_capture',(claim || jsonb_build_object('request',request))::text,true),
+            set_config('secpal.amend_kind',action,true),set_config('secpal.amend_entry',target.entry::text,true),
+            set_config('secpal.amend_base',target.version::text,true),set_config('secpal.amend_creator',target.creator::text,true),
+            set_config('secpal.amend_matter','',true);
+        IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Unbound change'; END IF;
+        PERFORM set_config('secpal.amend_matter',gen_random_uuid()::text,true);
+        IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Wrong matter'; END IF;
+        PERFORM set_config('secpal.amend_matter',matter::text,true);
+        SELECT * INTO STRICT a FROM secpal.guard_amendable();
+        SELECT jsonb_build_array('secpal-guard-evidence-v3',org,site,v.document->3,a.entry,event,(v.position+1)::text,
+            action,claim->>'account',actor,a.endpoint,'android-work-offline',v.document->12,stamp,stamp,
+            v.document->15,v.document->16,recipient,matter,target.state,'Checked',
+            CASE WHEN action='corrected' THEN target.content || '{"title":"Corrected"}' ELSE target.content END,
+            v.document->22,request,jsonb_strip_nulls(jsonb_build_object(
+                'amendment',jsonb_build_object('kind',action,'entryId',a.entry,'expectedVersion',a.base,'matterId',matter,'reason','Checked'),
+                'originalMember',CASE WHEN named THEN target.creator END,
+                'confidentialRoute',CASE WHEN named THEN jsonb_build_object('recipient',recipient,'route','entry','revision',a.base) END,
+                'grant',grant_id,'endpointPayloadDigest','synthetic','endpointSignature','signature')))
+        INTO STRICT doc FROM secpal.guard_evidence v WHERE v.entry_id=a.entry AND v.id=a.base;
+        IF action='supplemented' THEN
+            doc := jsonb_set(doc,'{0}','"secpal-guard-evidence-v4"') ||
+                jsonb_build_array(jsonb_build_array(jsonb_build_object('id',attachment,'length','32')));
+        END IF;
+        INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,recipient_membership,position,received_at,kind,
+            document,nonce,leaf,root,predecessor,checkpoint)
+        SELECT org,site,a.entry,event,recipient,v.position+1,stamp,action,doc,proof,proof,proof,v.checkpoint,proof
+        FROM secpal.guard_evidence v WHERE v.entry_id=a.entry AND v.id=a.base;
+        INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+        VALUES (org,actor,request,site,a.entry,event,proof,proof);
+        IF action='supplemented' THEN
+            INSERT INTO secpal.guard_attachment (tenant_id,site_id,entry_id,event_id,id,wrapped_key,ciphertext_length,ciphertext_digest)
+            VALUES (org,site,a.entry,event,attachment,proof,60,proof);
+        END IF;
+        IF NOT secpal.guard_finish_amendment(event)
+        THEN RAISE EXCEPTION 'Matter amendment failed'; END IF;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        IF EXISTS (SELECT FROM secpal.guard_amendable()) OR secpal.guard_finish_amendment(event) THEN RAISE EXCEPTION 'Applied twice'; END IF;
+        PERFORM set_config('secpal.offline_capture','',true),set_config('secpal.offline_member','',true);
+        IF named THEN
+            IF NOT EXISTS (SELECT FROM secpal.private_receipt(origin,cert,org,site,a.endpoint,actor,recipient,request,grant_id,
+                'synthetic','signature',false,target.creator) x WHERE x.state='accepted')
+                OR NOT EXISTS (SELECT FROM secpal.guard_private_matters(org,site,recipient) x
+                    WHERE x.entry=a.entry AND x.root=matter AND x.version=event AND x.state IS NOT DISTINCT FROM target.state
+                    AND x.creator=target.creator AND x.content=doc->21)
+            THEN RAISE EXCEPTION 'Private amendment lost recipient, state or receipt'; END IF;
+        ELSIF secpal.guard_amendment_receipt(origin,cert,org,site,a.endpoint,actor,request,grant_id,'synthetic','signature')
+            IS DISTINCT FROM 'accepted' OR NOT EXISTS (SELECT FROM secpal.guard_offline_matters(org,site) x
+                WHERE x.entry=a.entry AND x.root=matter AND x.version=event AND x.state IS NOT DISTINCT FROM target.state
+                AND x.content=doc->21)
+        THEN RAISE EXCEPTION 'Shared amendment lost state or receipt'; END IF;
+        tested := tested+1;
+    END LOOP;
+    IF tested<>2 THEN RAISE EXCEPTION 'Missing matter targets'; END IF;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION secpal.test_matter_change(uuid,boolean) TO secpal_runtime;
 
 -- The original assignment ends normally between issuance and ingestion.
 -- Neither the grant nor an old session is a current transport credential.
@@ -380,7 +479,7 @@ BEGIN
 END;
 $$;
 SET LOCAL ROLE secpal_migration;
-UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
+UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 67108864 WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
 -- Reconcile the chain after the short grant expires, under runtime RLS.
 DO $$
 DECLARE
@@ -388,6 +487,8 @@ DECLARE
 BEGIN
     PERFORM set_config('secpal.test_capture',secpal.test_elapsed_capture(
         current_setting('secpal.test_member')::uuid,false,expiry)::text,true);
+    PERFORM set_config('secpal.test_edit',secpal.test_elapsed_capture(
+        current_setting('secpal.test_member')::uuid,false,expiry,true)::text,true);
     PERFORM pg_sleep_until(expiry);
 END;
 $$;
@@ -486,6 +587,7 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.guard_offline_matters(a.org,gen_random_uuid()))
         OR EXISTS (SELECT FROM secpal.guard_offline_targets(a.org,a.location) t WHERE t.entry=matter)
     THEN RAISE EXCEPTION 'Shared matter projection or site boundary failed'; END IF;
+    PERFORM secpal.test_matter_change(matter,false);
     PERFORM set_config('secpal.offline_custody_recovery',gen_random_uuid()::text,true);
     IF EXISTS (SELECT FROM secpal.guard_matter_actor()) THEN RAISE EXCEPTION 'Historical custody implied management'; END IF;
 END;
@@ -799,7 +901,7 @@ END;
 $$;
 
 SAVEPOINT named_matter;
-UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 2147483648 | 33554432
+UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 2147483648 | 33554432 | 67108864
 WHERE tenant_id::text=current_setting('secpal.test_tenant')
     AND name IN ('Synthetic ordinary guard','Synthetic named confidential recipient');
 -- Reconcile the chain after the short grant expires, under runtime RLS.
@@ -811,6 +913,8 @@ BEGIN
         current_setting('secpal.test_member')::uuid,false,expiry)::text,true);
     PERFORM set_config('secpal.test_named',secpal.test_elapsed_capture(
         current_setting('secpal.test_alternate')::uuid,true,expiry)::text,true);
+    PERFORM set_config('secpal.test_edit',secpal.test_elapsed_capture(
+        current_setting('secpal.test_alternate')::uuid,true,expiry,true)::text,true);
     PERFORM pg_sleep_until(expiry);
 END;
 $$;
@@ -929,6 +1033,7 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.guard_private_targets(org,site) x WHERE x.entry=matter)
         OR EXISTS (SELECT FROM secpal.guard_entry WHERE matter_id=matter)
     THEN RAISE EXCEPTION 'Named matter visibility failed'; END IF;
+    PERFORM secpal.test_matter_change(matter,true);
 END;
 $$;
 SET LOCAL ROLE secpal_migration;

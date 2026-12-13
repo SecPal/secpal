@@ -1008,3 +1008,138 @@ for (const draft of ["independent", "linked", "confidential"] as const) {
       expect(sent[0]).toMatchObject({ route: "primary", recipient: "first" });
   });
 }
+
+test("amend the selected confirmed matter stream independently of management", async ({
+  context,
+  page,
+}) => {
+  await page.clock.install();
+  const changes: unknown[] = [];
+  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
+    "base64",
+  );
+  const entry = (id: string, actions: string[]) => ({
+    id,
+    version: id + "-version",
+    bookId: "gate",
+    templateVersion: "form",
+    form: { fields: [] },
+    occurredAt: "2026-02-02T03:04:05Z",
+    content: { title: id, notes: "Initial observation", answers: {} },
+    actions,
+  });
+  const matter = (name: string) => ({
+    ...entry(name, ["cancelled"]),
+    state: "closed",
+    confirmedState: "closed",
+    confirmedVersion: name + "-version",
+    events: [
+      entry(name + "-child", ["corrected", "supplemented"]),
+      { ...entry("Pending", ["corrected"]), pending: true },
+      { ...entry("Cancelled", ["corrected"]), cancelled: true },
+    ],
+  });
+  let session = "";
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { sessionId?: string; record?: unknown }) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "signInOffline")
+        return { sessionId: (session = "worker") };
+      if (method === "prepareOffline" || method === "addListener") return {};
+      if (!session || input.sessionId !== session)
+        throw new Error("Old session");
+      if (method === "importOfflineGuardOriginal")
+        return { type: "application/pdf", bytes };
+      if (method === "recordOfflineGuardEntry") changes.push(input.record);
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          changesForMillis: 60000,
+          matters: [matter("Shared")],
+          privateChanges: {
+            validForMillis: 60000,
+            entries: [],
+            pending: [],
+            attachments: true,
+          },
+          privateMatters: {
+            validForMillis: 90000,
+            canManageMatters: false,
+            templates: [],
+            pending: [],
+            matters: [matter("Personal")],
+          },
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Sign in offline").click();
+  await page.locator("summary").click();
+  await expect(button("Correction")).toHaveCount(1);
+  await button("Correction").click();
+  await page.getByLabel("Short description").fill("Revised");
+  await page.getByLabel("Reason").fill("Checked");
+  const save = button("Save change on this device");
+  await save.click();
+  await page.locator("summary").click();
+  expect(changes[0]).toMatchObject({
+    title: "Revised",
+    amendment: {
+      entryId: "Shared-child",
+      expectedVersion: "Shared-child-version",
+      kind: "corrected",
+    },
+  });
+  expect(changes[0]).not.toHaveProperty("matter");
+  await button("Cancellation").click();
+  await page.getByLabel("Reason").fill("Duplicate");
+  await save.click();
+  await button("Confidential entries addressed to me").click();
+  expect(changes[1]).toMatchObject({
+    amendment: {
+      entryId: "Shared",
+      expectedVersion: "Shared-version",
+      kind: "cancelled",
+    },
+  });
+  await page.locator("summary").click();
+  await button("Supplement").click();
+  await button("Choose files").click();
+  await save.click();
+  await page.locator("summary").click();
+  expect(changes[2]).toMatchObject({
+    privateChange: true,
+    amendment: {
+      entryId: "Personal-child",
+      expectedVersion: "Personal-child-version",
+      kind: "supplemented",
+    },
+    attachments: [{ bytes }],
+  });
+  expect(changes[2]).not.toHaveProperty("privateMatter");
+  await button("Correction").click();
+  await page.clock.fastForward(61000);
+  await expect(save).toHaveCount(0);
+  await page.locator("summary").click();
+  await expect(page.getByText("Personal-child", { exact: true })).toBeVisible();
+  await expect(button("Correction")).toHaveCount(0);
+  await page.clock.fastForward(31000);
+  await expect(page.locator("body")).not.toContainText("Personal-child");
+  await page.locator("summary").click();
+  await expect(page.getByText("Shared-child", { exact: true })).toBeVisible();
+  await expect(button("Correction")).toHaveCount(0);
+});

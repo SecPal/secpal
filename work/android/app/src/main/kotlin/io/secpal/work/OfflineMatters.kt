@@ -25,20 +25,35 @@ internal fun causalOrder(requests: List<UUID>, predecessors: Map<UUID, UUID>): L
     return result
 }
 
+private fun matterRows(grant: JSONObject, recipient: String?): List<JSONObject> {
+    val rows = (if (recipient == null) grant.optJSONArray("matters")
+        else grant.optJSONObject("privateMatters")?.optJSONObject(recipient)?.optJSONArray("entries")) ?: return emptyList()
+    return (0 until rows.length()).map(rows::getJSONObject)
+}
+
+private fun JSONObject.amendableFor(recipient: String?): Boolean =
+    !optBoolean("cancelled") && !isNull("target") && !isNull("ownerToken") &&
+        (if (recipient == null) isNull("recipient") else optString("recipient") == recipient)
+
+internal fun matterTargets(grant: JSONObject, recipient: String? = null): List<JSONObject> =
+    matterRows(grant, recipient).filter { it.amendableFor(recipient) }
+
 // Never mix the shared projection with the personally addressed projection.
 // A link advances the causal cursor but does not change the root stream version.
-internal class OfflineMatters(private val grant: JSONObject, private val recipient: String? = null) {
+internal class OfflineMatters(
+    private val grant: JSONObject,
+    private val recipient: String? = null,
+    edits: (JSONObject) -> List<String> = { emptyList() },
+) {
     private val roots = linkedMapOf<String, JSONObject>()
     private val pending = mutableMapOf<UUID, JSONObject>()
     private val predecessors = mutableMapOf<UUID, UUID>()
 
     init {
-        val entries = (if (recipient == null) grant.optJSONArray("matters")
-            else grant.optJSONObject("privateMatters")?.optJSONObject(recipient)?.optJSONArray("entries")) ?: JSONArray()
-        for (index in 0 until entries.length()) {
-            val row = JSONObject(entries.getJSONObject(index).toString())
-            row.remove("target")
-            row.remove("originalMember")
+        for (entry in matterRows(grant, recipient)) {
+            val row = JSONObject(entry.toString())
+            if (entry.amendableFor(recipient)) row.put("actions", JSONArray(edits(entry)))
+            for (field in listOf("target", "originalMember", "ownerToken", "recipient")) row.remove(field)
             val root = row.getString("root")
             if (row.getString("id") == root) {
                 roots[root] = row.put("confirmedState", row.getString("state"))
@@ -94,6 +109,7 @@ internal class OfflineMatters(private val grant: JSONObject, private val recipie
                 "closed", "reopened" -> {
                     val state = if (kind == "closed") "closed" else "open"
                     if (matter.getString("state") == state) continue
+                    matter.remove("actions")
                     matter.put("state", state).put("version", request)
                 }
                 "linked" -> Unit

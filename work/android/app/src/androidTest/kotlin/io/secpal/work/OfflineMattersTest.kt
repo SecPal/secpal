@@ -182,4 +182,60 @@ class OfflineMattersTest {
         scope.put("authority", "changed")
         assertFalse(live.permitsPrivateTransfer(pending, now))
     }
+
+    @Test
+    fun onlyConfirmedEntriesUseTheirOwnAuthorAndVersionWithoutLeakingTargets() {
+        fun row(id: UUID, owner: String) = JSONObject().put("id", id.toString()).put("root", root.toString())
+            .put("version", UUID.randomUUID().toString()).put("state", "open")
+            .put("ownerToken", owner).put("target", "protected").put("originalMember", "historical")
+        val opening = row(root, "A")
+        val child = row(link, "B")
+        val rows = JSONArray().put(opening).put(child).put(row(UUID.randomUUID(), "B").put("cancelled", true))
+        grant.put("matters", rows)
+        val changes = JSONObject().put("ownerToken", "B").put("permissions", (1L shl 18) or (1L shl 24) or (1L shl 26))
+        val shared = OfflineMatters(grant) { offlineActions(changes, it) }.view().getJSONObject(0)
+        assertEquals(0, shared.getJSONArray("actions").length())
+        val events = shared.getJSONArray("events")
+        assertEquals("corrected", events.getJSONObject(0).getJSONArray("actions").getString(0))
+        assertEquals(child.getString("version"), events.getJSONObject(0).getString("version"))
+        assertFalse(events.getJSONObject(1).has("actions"))
+        grant.remove("matters")
+        grant.put("privateMatters", JSONObject().put("B", JSONObject().put("entries", rows)))
+        opening.put("recipient", "B")
+        child.put("recipient", "B")
+        changes.put("permissions", (1L shl 18) or (1L shl 32) or (1L shl 27))
+        val inbox = OfflineMatters(grant, "B") { offlineActions(changes, it) }.view().getJSONObject(0)
+        assertEquals("supplemented", inbox.getJSONArray("actions").getString(1))
+        assertEquals(0, inbox.getJSONArray("events").getJSONObject(0).getJSONArray("actions").length())
+        assertEquals(0, matterTargets(grant, "A").size)
+        for (key in listOf("ownerToken", "target", "recipient", "originalMember")) {
+            assertFalse(inbox.toString().contains(key))
+            assertFalse(shared.toString().contains(key))
+        }
+        assertEquals("protected", opening.getString("target"))
+    }
+
+    @Test
+    fun addressedAmendmentTransferChecksTheChildBaseAndMatterWithoutManagement() {
+        val response = JSONObject("""
+            {"id":"$root","issuedAt":10000,"expiresAt":20000,"attachments":true,"privateEntries":[],
+             "credentials":[{"membership":"named","privateMatters":{"permissions":4295229440,"expiresAt":16000},
+                "privateChanges":{"permissions":4362338304,"ownerToken":"self","authority":"edit","expiresAt":16000}}],
+             "privateMatters":{"named":{"entries":[{"id":"$link","root":"$root","version":"base",
+                "ownerToken":"self","recipient":"named","target":"protected"}]}}}
+        """)
+        val item = JSONObject("""
+            {"membership":"named","recipient":"named","authority":"edit","expiresAt":14000,
+             "submission":{"attachments":[]},"amendment":{"kind":"supplemented","matterId":"$root",
+                "entryId":"$link","expectedVersion":"base"}}
+        """)
+        val live = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
+        val now = WorkBootTime(71, 1500)
+        assertEquals(true, live.permitsPrivateTransfer(item, now))
+        val change = item.getJSONObject("amendment")
+        change.put("matterId", link.toString())
+        assertFalse(live.permitsPrivateTransfer(item, now))
+        change.put("matterId", root.toString()).put("expectedVersion", "stale")
+        assertFalse(live.permitsPrivateTransfer(item, now))
+    }
 }

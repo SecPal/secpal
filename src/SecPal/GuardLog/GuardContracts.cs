@@ -104,7 +104,8 @@ internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State = null);
-internal sealed record OfflineAmendment(Guid EntryId, Guid ExpectedVersion, string Kind, string? Reason);
+internal sealed record OfflineAmendment(Guid EntryId, Guid ExpectedVersion, string Kind, string? Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MatterId = null);
 internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
     string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
     string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey)

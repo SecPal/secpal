@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Fido2NetLib;
 using Fido2NetLib.Objects;
 using Microsoft.AspNetCore.DataProtection;
@@ -34,7 +35,7 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
     DateTime? Sample = null);
 internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template,
-    Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false);
+    Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false, Guid? BoundMatter = null);
 
 internal sealed record OfflineConfidentialAuthority(Guid Revision, string AuthorRevision, long ExpiresAt, Guid? Primary, Guid? Alternate)
 {
@@ -56,7 +57,9 @@ internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid End
 internal sealed record MatterView(OfflineMatter[] Entries, bool Truncated);
 
 internal sealed record OfflineMatter(Guid Id, Guid BookId, string OccurredAt, GuardContent Content,
-    Guid Version, Guid CategoryId, Guid TemplateVersion, Guid Root, string? State, bool Cancelled, GuardForm Form, string? Target, Guid? OriginalMember);
+    Guid Version, Guid CategoryId, Guid TemplateVersion, Guid Root, string? State, bool Cancelled, GuardForm Form, string? Target, Guid? OriginalMember,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? OwnerToken,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Recipient);
 
 internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, Guid Membership,
     string CredentialFingerprint, long ProofEarliest, long ProofLatest,
@@ -95,8 +98,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        group.MapGet("/grant", (HttpContext http, WorkOffline offline, Guid timeChallenge, bool attachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false) =>
-            offline.GrantAsync(http.Connection.ClientCertificate, timeChallenge, attachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, http.RequestAborted)).ExcludeFromDescription();
+        group.MapGet("/grant", (HttpContext http, WorkOffline offline, Guid timeChallenge, bool attachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false, bool matterChanges = false) =>
+            offline.GrantAsync(http.Connection.ClientCertificate, timeChallenge, attachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, matters && matterChanges, http.RequestAborted)).ExcludeFromDescription();
         group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
@@ -121,7 +124,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         return new(qualification.Known, await recovery.ExecuteScalarAsync(token) as Guid?);
     }
 
-    private async Task<IResult> GrantAsync(X509Certificate2? certificate, Guid timeChallenge, bool attachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, CancellationToken token)
+    private async Task<IResult> GrantAsync(X509Certificate2? certificate, Guid timeChallenge, bool attachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, bool matterChanges, CancellationToken token)
     {
         if (certificate is null || timeChallenge == Guid.Empty)
         {
@@ -168,19 +171,19 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             ? await PeopleAsync(connection, hash, null, null, token, confidential: true) : [];
         var routes = confidentialPeople.Any(CanWriteConfidential) ? await ConfidentialRoutesAsync(connection, token) : [];
         const int limit = 524_000;
-        var encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, confidentialPeople, routes, attachments, matters, privateMatters, token);
+        var encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, confidentialPeople, routes, attachments, matters, privateMatters, matterChanges, token);
         if (encoded.Length > limit && routes.Length > 0)
         {
             // Reissue ordinary tickets in the same locked context. Dropping only
             // the catalog would leave private authority inside protected tickets.
-            encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, [], [], attachments, matters, privateMatters, token);
+            encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, [], [], attachments, matters, privateMatters, matterChanges, token);
         }
         return encoded.Length <= limit ? Results.Bytes(encoded, "application/json")
             : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
     }
 
     private async Task<byte[]> EncodeGrantAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid timeChallenge, OfflineMember[] people,
-        OfflineMember[] recipients, OfflineMember[] readers, OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, bool matters, bool privateMatters, CancellationToken token)
+        OfflineMember[] recipients, OfflineMember[] readers, OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, bool matters, bool privateMatters, bool matterChanges, CancellationToken token)
     {
         var managers = matters ? await PeopleAsync(connection, hash, null, null, token, matters: true) : [];
         var editors = await PeopleAsync(connection, hash, null, null, token, changes: true);
@@ -270,6 +273,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         // Reserve room when recipient authority exists. Shared list length
         // must never depend on the presence, count or size of private reports.
         var remaining = 524_000 - baseline.Length;
+        var ordinaryEdits = credentials.Any(c => c.Changes is not null);
         var addressedReaders = credentials.Where(c => c.PrivateMatters is not null).Select(c => c.Membership).Distinct().ToArray();
         var reserve = eligible.Count == 0 && addressedReaders.Length == 0 ? 0 : remaining / 3;
         // Open roots first regardless of shift. Never include a child without its root.
@@ -285,14 +289,20 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             {
                 var id = reader.GetGuid(0);
                 var root = reader.GetGuid(7);
-                Guid? creator = recipient.HasValue && id == root ? reader.GetGuid(11) : null;
-                var target = id == root ? TargetProtector.Protect(JsonSerializer.Serialize(new ConfirmedTarget(
-                    grantId, id, reader.GetGuid(4), Guid.Empty, reader.GetGuid(1), reader.GetGuid(5), reader.GetGuid(6),
-                    recipient, creator, Matter: true), GuardInput.Json)) : null;
+                // Reuse a single protected reference for the root. A linked
+                // entry has its own author and version and is never a root.
+                var editable = matterChanges && !reader.GetBoolean(9)
+                    && (recipient is Guid member ? eligible.Contains(member) : ordinaryEdits);
+                Guid? creator = recipient.HasValue && (id == root || editable) ? reader.GetGuid(11) : null;
+                var account = editable ? reader.GetGuid(recipient.HasValue ? 12 : 11) : Guid.Empty;
+                Guid? owner = editable ? owners.GetValueOrDefault(account, Guid.NewGuid()) : null;
+                var target = id == root || editable ? TargetProtector.Protect(JsonSerializer.Serialize(new ConfirmedTarget(
+                    grantId, id, reader.GetGuid(4), account, reader.GetGuid(1), reader.GetGuid(5), reader.GetGuid(6),
+                    recipient, creator, Matter: id == root, BoundMatter: editable ? root : null), GuardInput.Json)) : null;
                 var row = new OfflineMatter(id, reader.GetGuid(1), reader.GetString(2),
                     reader.GetFieldValue<JsonElement>(3).Deserialize<GuardContent>(GuardInput.Json)!,
                     reader.GetGuid(4), reader.GetGuid(5), reader.GetGuid(6), root, reader.IsDBNull(8) ? null : reader.GetString(8),
-                    reader.GetBoolean(9), reader.GetFieldValue<JsonElement>(10).Deserialize<GuardForm>(GuardInput.Json)!, target, creator);
+                    reader.GetBoolean(9), reader.GetFieldValue<JsonElement>(10).Deserialize<GuardForm>(GuardInput.Json)!, target, creator, owner, editable ? recipient : null);
                 var size = JsonSerializer.SerializeToUtf8Bytes(row, GuardInput.Json).Length + 1;
                 if (rows.Count == 200 || size > budget)
                 {
@@ -537,7 +547,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var matter = amendment?.Kind is "opened" or "linked" or "closed" or "reopened";
         var changes = personal ? (matter ? ticket.PrivateMatters : ticket.PrivateChanges)
             : matter ? ticket.Matters : ticket.Changes;
-        if (!matter && (capture.MatterAfter.HasValue || target?.Matter == true)) return Results.BadRequest();
+        if (!matter && capture.MatterAfter.HasValue) return Results.BadRequest();
         if (matter)
         {
             if (!ValidMatter(ticket, capture, target, submission.Attachments is not null)) return Results.BadRequest();
@@ -546,6 +556,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         {
             var record = capture.Record;
             if (changes is not { } authority || target is null || capture.CaptureLatest >= authority.ExpiresAt
+                || target.BoundMatter != amendment.MatterId || target.Matter != (amendment.MatterId == amendment.EntryId)
+                || target.CreatorAccount == Guid.Empty || amendment.MatterId == Guid.Empty
                 || (target.Grant, target.Entry, target.Version, target.Book, target.Category, target.Template)
                     != (ticket.Id, amendment.EntryId, amendment.ExpectedVersion, record.BookId, record.CategoryId, record.TemplateVersion)
                 || record.Confidential != personal || record.MatterId is not null || record.OpenMatter
@@ -835,7 +847,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var personal = record.Confidential == true && op.Kind != "opened";
         if ((personal ? ticket.PrivateMatters : ticket.Matters) is not { } authority || capture.CaptureLatest >= authority.ExpiresAt
             || !MayManage(authority.Permissions, op.Kind, personal) || record.Confidential is null || record.MatterId.HasValue
-            || record.OpenMatter || !personal && capture.OriginalMember.HasValue
+            || record.OpenMatter || op.MatterId.HasValue || !personal && capture.OriginalMember.HasValue
             || record.Confidential == false && (record.Route is not null || record.ExpectedRecipient.HasValue)
             || record.RequestId.Version != 4 || op.EntryId == Guid.Empty || op.ExpectedVersion == Guid.Empty
             || record.Content?.IsValid() != true || !GuardInput.Timestamp(record.CapturedAt, out _)

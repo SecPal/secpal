@@ -115,7 +115,14 @@ class OfflineAttachmentProofTests(unittest.TestCase):
     def test_named_matter_handover_replay_and_isolated_restore(self):
         self.matter_cohort(True)
 
-    def matter_cohort(self, private):
+    def test_confirmed_matter_amendments_after_expiry_and_restore(self):
+        for private in (False, True):
+            with self.subTest(private=private):
+                self.setUp()
+                self.late_capture()
+                self.matter_cohort(private, amend=True)
+
+    def matter_cohort(self, private, amend=False):
         doc = self.document
         creator, recipient = doc[9], str(uuid.uuid4())
         root, link, closed, reopened = (str(uuid.uuid4()) for _ in range(4))
@@ -167,6 +174,61 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         def eligible(restored):
             return verifier.eligible_targets({"evidence": copy.deepcopy(restored)}, doc[1], [(None, None, 30)],
                                              verifier.parse_instant("2027-03-01T00:00:00Z"), 10)
+
+        if amend:
+            self.signed.pop("matterAfter")
+            doc[24].pop("matterAfter")
+            self.signed["target"] = "bound confirmed entry"
+
+            def amendment(stream, kind):
+                original = stream[0]["document"]
+                base = stream[-1]["event"]
+                doc[4], doc[19] = original[4], stream[-1]["document"][19]
+                doc[5], doc[6], doc[7] = str(uuid.uuid4()), str(len(stream)+1), kind
+                doc[23] = self.signed["record"]["requestId"] = str(uuid.uuid4())
+                self.signed["amendment"] = doc[24]["amendment"] = {
+                    "entryId": doc[4], "expectedVersion": base, "matterId": root, "kind": kind}
+                if private:
+                    self.signed["record"]["route"] = "entry"
+                    self.signed["routeRevision"] = base
+                    self.signed["originalMember"] = doc[24]["originalMember"] = original[9]
+                    doc[24]["confidentialRoute"].update(route="entry", revision=base)
+                content = copy.deepcopy(original[21])
+                doc[20] = None
+                if kind == "supplemented":
+                    doc[0] = verifier.OFFLINE_ATTACHMENT_FORMAT
+                    doc.append(copy.deepcopy(original[25]))
+                    doc[25][0]["id"] = str(uuid.uuid4())
+                    self.signed["originals"] = [{k: v for k, v in doc[25][0].items() if k != "id"}]
+                else:
+                    doc[0] = verifier.OFFLINE_FORMAT
+                    del doc[25:]
+                    self.signed.pop("originals", None)
+                    doc[20] = self.signed["amendment"]["reason"] = "Checked again"
+                if kind == "corrected":
+                    content["title"] = "Updated description"
+                self.signed["record"]["content"] = content
+                doc[21] = None if kind == "cancelled" else content
+                self.encode_capture()
+                return copy.deepcopy(doc)
+
+            append(amendment(rows, "corrected"))
+            follow(amendment(linked, "supplemented"))
+            follow(amendment(linked, "cancelled"))
+            self.assertEqual([root, root], [x["cohort"] for x in eligible(rows + linked)])
+            changed = copy.deepcopy(linked[-2]["document"])
+            changed[18] = str(uuid.uuid4())
+            with self.assertRaisesRegex(ValueError, "matter binding"):
+                verifier.offline_payload(changed)
+            changed = copy.deepcopy(rows[-1]["document"])
+            changed[19] = "closed"
+            append_stream, replay = self.stream()
+            for item in rows[:-1]:
+                replay(item["document"])
+            replay(changed)
+            with self.assertRaisesRegex(ValueError, "matter state"):
+                eligible(append_stream + linked)
+            return
 
         self.assertEqual([root, root], [x["cohort"] for x in eligible(rows + linked)])
         if private:
