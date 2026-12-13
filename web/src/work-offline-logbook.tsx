@@ -893,6 +893,12 @@ function OfflineDraft({
       saved();
     },
   });
+  // Only edits end the confirmation. Resetting fields after a successful
+  // save and refreshing the snapshot must leave it visible.
+  function clearConfirmation() {
+    if (save.isSuccess) save.reset();
+  }
+
   const blocked =
     invalidRelation ||
     !authority ||
@@ -902,12 +908,18 @@ function OfflineDraft({
   if (!bookId || !category) return null;
   return (
     <form
+      onChange={clearConfirmation}
       onSubmit={(event) => {
         event.preventDefault();
         if (!save.isPending && !blocked && title.trim()) save.mutate();
       }}
     >
-      <Stack>
+      <Stack
+        renderRoot={(props) => (
+          <fieldset {...props} disabled={save.isPending} />
+        )}
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+      >
         {followUp && <Title order={4}>{t("offlineFollowUp")}</Title>}
         {confidential && <Title order={3}>{t("offlineConfidential")}</Title>}
         {options?.pending && (
@@ -1024,7 +1036,10 @@ function OfflineDraft({
           <GuardFields
             form={category.form}
             answers={answers}
-            onChange={setAnswers}
+            onChange={(next) => {
+              clearConfirmation();
+              setAnswers(next);
+            }}
           />
         )}
         <Textarea
@@ -1042,7 +1057,10 @@ function OfflineDraft({
         {snapshot.attachments && (
           <GuardFilePicker
             files={files}
-            onChange={setFiles}
+            onChange={(next) => {
+              clearConfirmation();
+              setFiles(next);
+            }}
             required={required}
             offlineImport={importOriginal}
             disabled={save.isPending}
