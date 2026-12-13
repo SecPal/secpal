@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package io.secpal.work
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+// Keep the rotating outbox order for unrelated work. A child always brings
+// its outstanding ancestors into the batch first, even after process death.
+internal fun causalOrder(requests: List<UUID>, predecessors: Map<UUID, UUID>): List<UUID> {
+    val remaining = requests.toMutableSet()
+    val result = mutableListOf<UUID>()
+    for (request in requests) {
+        val chain = mutableListOf<UUID>()
+        var next: UUID? = request
+        while (next != null && remaining.remove(next)) {
+            chain.add(next)
+            next = predecessors[next]
+        }
+        check(next == null || next !in chain)
+        result.addAll(chain.asReversed())
+    }
+    return result
+}
+
+// Only ordinary, still shareable records from this grant reach this projection.
+// A link advances the causal cursor but does not change the root stream version.
+internal class OfflineMatters(private val grant: JSONObject) {
+    private val roots = linkedMapOf<String, JSONObject>()
+    private val pending = mutableMapOf<UUID, JSONObject>()
+    private val predecessors = mutableMapOf<UUID, UUID>()
+
+    init {
+        val entries = grant.optJSONArray("matters") ?: JSONArray()
+        for (index in 0 until entries.length()) {
+            val row = JSONObject(entries.getJSONObject(index).toString())
+            row.remove("target")
+            val root = row.getString("root")
+            if (row.getString("id") == root) {
+                roots[root] = row.put("confirmedState", row.getString("state"))
+                    .put("confirmedVersion", row.getString("version")).put("events", JSONArray())
+            } else {
+                roots[root]?.getJSONArray("events")?.put(row)
+            }
+        }
+    }
+
+    fun include(id: UUID, item: JSONObject, visible: Boolean) {
+        if (!visible || item.optBoolean("confidential") || item.has("state") ||
+            item.optString("matterGrant") != grant.getString("id") ||
+            item.getString("site") != grant.getString("site") || item.getString("policy") != grant.getString("policy")) return
+        val operation = item.getJSONObject("amendment")
+        val row = item.getJSONObject("visibleRecord")
+        val templates = grant.optJSONObject("logbook")?.optJSONArray("templates")
+        if (templates != null && operation.getString("kind") in setOf("opened", "linked")) {
+            (0 until templates.length()).map(templates::getJSONObject).firstOrNull {
+                it.getString("version") == row.getString("templateVersion")
+            }?.let { row.put("form", it.getJSONObject("form")) }
+        } else if (row.has("capturedAt")) {
+            row.put("occurredAt", row.getString("capturedAt"))
+        }
+        check(!row.getBoolean("confidential") && row.getString("requestId") == id.toString())
+        pending[id] = row.put("operation", operation).put("pending", true)
+        if (item.has("matterAfter")) predecessors[id] = UUID.fromString(item.getString("matterAfter"))
+    }
+
+    fun view(): JSONArray {
+        for (id in causalOrder(pending.keys.toList(), predecessors)) {
+            val row = pending.getValue(id)
+            val operation = row.getJSONObject("operation")
+            val kind = operation.getString("kind")
+            val root = operation.getString("entryId")
+            val request = id.toString()
+            if (kind == "opened") {
+                if (root != request || root in roots || id in predecessors) continue
+                roots[root] = row.put("id", root).put("state", "open").put("version", request)
+                    .put("after", request).put("events", JSONArray())
+                continue
+            }
+            val matter = roots[root] ?: continue
+            if (matter.optBoolean("cancelled") || matter.getString("version") != operation.getString("expectedVersion") ||
+                matter.optString("after") != (predecessors[id]?.toString() ?: "")) continue
+            when (kind) {
+                "closed", "reopened" -> {
+                    val state = if (kind == "closed") "closed" else "open"
+                    if (matter.getString("state") == state) continue
+                    matter.put("state", state).put("version", request)
+                }
+                "linked" -> Unit
+                else -> continue
+            }
+            matter.getJSONArray("events").put(row)
+            matter.put("after", request)
+        }
+        return JSONArray(roots.values.sortedBy { it.getString("state") != "open" })
+    }
+}

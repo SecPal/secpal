@@ -570,3 +570,139 @@ test("only the recipient can open private versions, amend and see their pending 
     0,
   );
 });
+
+test("a missing barrier key stays open across handover and subsequent work uses the exact local version", async ({
+  page,
+  context,
+}) => {
+  let user = 0;
+  let active = false;
+  const sent: {
+    kind: string;
+    entryId?: string;
+    expectedVersion?: string;
+    after?: string;
+  }[] = [];
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { sessionId?: string; record?: { matter: (typeof sent)[number] } },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: active ? { sessionId: String(user) } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        active = true;
+        return { sessionId: String(++user) };
+      }
+      if (
+        method === "prepareOffline" ||
+        method === "addListener" ||
+        method === "removeListener"
+      )
+        return {};
+      if (!active || input.sessionId !== String(user))
+        throw new Error("Old session");
+      if (method === "signOutOffline") active = false;
+      if (method === "recordOfflineGuardEntry") sent.push(input.record!.matter);
+      if (method === "offlineLogbook") {
+        const closed = sent.at(-1)?.kind === "closed";
+        const version = sent.length >= 3 ? "closure" : "root";
+        const after = ["", "root", "follow", "closure", "reopen"][sent.length];
+        return {
+          siteName: "Synthetic depot",
+          timeZone: "Europe/Berlin",
+          books: [{ id: "general", name: "General" }],
+          templates: [
+            {
+              version: "fault",
+              form: { label: { original: "Fault" }, fields: [] },
+            },
+          ],
+          canManageMatters: true,
+          pending: [],
+          entries: [],
+          matters: sent.length
+            ? [
+                {
+                  id: "root",
+                  bookId: "general",
+                  templateVersion: "fault",
+                  after,
+                  version,
+                  content: {
+                    title: "Barrier key missing",
+                    notes: "Gate cannot be operated",
+                    answers: {},
+                  },
+                  occurredAt: "2026-10-12T12:15:00Z",
+                  pending: true,
+                  state: closed ? "closed" : "open",
+                  events: [],
+                },
+              ]
+            : [],
+        };
+      }
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const enter = page.getByRole("button", { name: "Sign in offline" });
+  const event = page.getByRole("textbox", { name: "Event", exact: true });
+  const select = page.getByRole("combobox", { name: "Ongoing matter" });
+  const save = page.getByRole("button", { name: "Save on this device" });
+  await enter.click();
+  await select.selectOption("opened");
+  await event.fill("Barrier key missing");
+  await save.click();
+  await expect(
+    page.getByText("Barrier key missing · Open", { exact: true }),
+  ).toBeVisible();
+  await event.fill("Unsubmitted private note");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await enter.click();
+  await expect(event).toHaveValue("");
+  await select.selectOption("root");
+  await event.fill("Replacement key found");
+  await save.click();
+  await expect(event).toHaveValue("");
+  for (const action of ["Close matter", "Reopen matter"]) {
+    await page.getByRole("button", { name: action, exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Reason" })
+      .fill("Recurring equipment failure");
+    await page
+      .getByRole("button", { name: action + " · Save change on this device" })
+      .click();
+  }
+  await expect
+    .poll(() => sent)
+    .toEqual([
+      { kind: "opened" },
+      {
+        kind: "linked",
+        entryId: "root",
+        expectedVersion: "root",
+        after: "root",
+      },
+      {
+        kind: "closed",
+        entryId: "root",
+        expectedVersion: "root",
+        after: "follow",
+        reason: "Recurring equipment failure",
+      },
+      {
+        kind: "reopened",
+        entryId: "root",
+        expectedVersion: "closure",
+        after: "closure",
+        reason: "Recurring equipment failure",
+      },
+    ]);
+});

@@ -254,6 +254,119 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT offline_matters;
+SET CONSTRAINTS ALL DEFERRED;
+SET LOCAL ROLE secpal_migration;
+INSERT INTO secpal.guard_retention_policy (tenant_id,days) VALUES (current_setting('secpal.test_tenant')::uuid,30);
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    PERFORM set_config('secpal.offline_custody_site',current_setting('secpal.test_site'),true);
+    PERFORM set_config('secpal.offline_custodian_author',current_setting('secpal.test_member'),true);
+    PERFORM set_config('secpal.offline_custody_recovery','',true);
+    IF EXISTS (SELECT FROM secpal.guard_matter_actor()) THEN RAISE EXCEPTION 'Creation implied matter management'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    a record;
+    book uuid;
+    category uuid := current_setting('secpal.test_category')::uuid;
+    template uuid := current_setting('secpal.test_template')::uuid;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    grant_id uuid := gen_random_uuid();
+    matter uuid := gen_random_uuid();
+    entry uuid;
+    event uuid;
+    attachment uuid := gen_random_uuid();
+    after_id uuid;
+    base uuid := matter;
+    stamp timestamptz := statement_timestamp();
+    proof bytea := sha256('synthetic matter'::bytea);
+    genesis bytea := decode(repeat('00',32),'hex');
+    action text;
+    state text;
+    seq integer := 1;
+    doc jsonb;
+BEGIN
+    SELECT * INTO STRICT a FROM secpal.guard_matter_actor();
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_people(origin,cert) p WHERE p.permissions=50593792)
+    THEN RAISE EXCEPTION 'Matter authority changed unrelated grants'; END IF;
+    SELECT id INTO STRICT book FROM secpal.guard_book WHERE tenant_id=a.org AND site_id=a.location;
+    PERFORM set_config('secpal.amend_private','false',true),set_config('secpal.matter_grant',grant_id::text,true);
+    PERFORM set_config('secpal.amend_entry',matter::text,true);
+    FOREACH action IN ARRAY ARRAY['opened','linked','closed','reopened'] LOOP
+        SET CONSTRAINTS ALL DEFERRED;
+        event := CASE WHEN action='opened' THEN matter ELSE gen_random_uuid() END;
+        entry := CASE WHEN action='linked' THEN gen_random_uuid() ELSE matter END;
+        state := CASE action WHEN 'closed' THEN 'closed' WHEN 'linked' THEN NULL ELSE 'open' END;
+        PERFORM set_config('secpal.amend_kind',action,true),set_config('secpal.amend_base',base::text,true);
+        PERFORM set_config('secpal.offline_member',CASE WHEN action IN ('opened','linked') THEN a.author::text ELSE '' END,true);
+        PERFORM set_config('secpal.matter_after',gen_random_uuid()::text,true);
+        IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Missing predecessor accepted'; END IF;
+        PERFORM set_config('secpal.matter_after',coalesce(after_id::text,''),true);
+        IF action<>'opened' THEN
+            IF NOT EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Failed causal step %',action; END IF;
+            PERFORM set_config('secpal.amend_base',gen_random_uuid()::text,true);
+            IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Competing root version accepted'; END IF;
+            PERFORM set_config('secpal.amend_base',base::text,true),set_config('secpal.matter_grant',gen_random_uuid()::text,true);
+            IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Unrelated grant predecessor'; END IF;
+            PERFORM set_config('secpal.matter_grant',grant_id::text,true);
+        END IF;
+        IF action IN ('opened','linked') THEN
+            INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
+                occurred_at,last_event,last_change,last_received,matter_id,matter_state)
+            VALUES (a.org,a.location,entry,book,category,template,a.author,stamp,event,event,stamp,matter,state);
+        ELSE
+            seq := seq+1;
+        END IF;
+        doc := jsonb_build_array('secpal-guard-evidence-v3',a.org,a.location,book,entry,event,seq::text,
+            CASE WHEN seq=1 THEN 'recorded' ELSE action END,current_setting('secpal.test_guard'),a.author,a.endpoint,
+            'android-work-offline',stamp,stamp,stamp,category,template,null,matter,state,null,
+            CASE WHEN seq=1 THEN '{"title":"Missing barrier key","answers":{}}'::jsonb END,
+            '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb,event,
+            jsonb_strip_nulls(jsonb_build_object('amendment',jsonb_build_object('entryId',matter,'expectedVersion',base,'kind',action),
+                'grant',grant_id,'matterAfter',after_id,'endpointPayloadDigest','digest','endpointSignature','signature')));
+        IF action='linked' THEN
+            doc := jsonb_set(doc,'{0}','"secpal-guard-evidence-v4"') ||
+                jsonb_build_array(jsonb_build_array(jsonb_build_object('id',attachment,'length','32')));
+        END IF;
+        INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,position,received_at,kind,document,
+            nonce,leaf,root,predecessor,checkpoint)
+        VALUES (a.org,a.location,entry,event,seq,stamp,doc->>7,doc,proof,proof,proof,CASE WHEN seq=1 THEN genesis ELSE proof END,proof);
+        INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+        VALUES (a.org,a.author,event,a.location,entry,event,proof,proof);
+        IF action='linked' THEN
+            INSERT INTO secpal.guard_attachment (tenant_id,site_id,entry_id,event_id,id,wrapped_key,ciphertext_length,ciphertext_digest)
+            VALUES (a.org,a.location,entry,event,attachment,proof,60,proof);
+        ELSIF seq>1 THEN
+            IF NOT secpal.guard_finish_amendment(event) THEN RAISE EXCEPTION 'Matter update refused %',action; END IF;
+            IF EXISTS (SELECT FROM secpal.guard_amendable())
+            THEN RAISE EXCEPTION 'Matter version did not advance exactly once'; END IF;
+            base := event;
+        END IF;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        IF secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,event,grant_id,'digest','signature')
+            IS DISTINCT FROM 'accepted' OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,event,
+                grant_id,'different','signature') IS NOT NULL THEN RAISE EXCEPTION 'Invalid matter receipt %',action; END IF;
+        after_id := event;
+    END LOOP;
+    PERFORM set_config('secpal.offline_member','',true);
+    IF (SELECT count(*) FROM secpal.guard_offline_matters(a.org,a.location))<>2
+        OR NOT EXISTS (SELECT FROM secpal.guard_offline_matters(a.org,a.location) x WHERE x.entry=matter AND x.state='open' AND x.version=base)
+        OR EXISTS (SELECT FROM secpal.guard_offline_matters(a.org,gen_random_uuid()))
+        OR EXISTS (SELECT FROM secpal.guard_offline_targets(a.org,a.location) t WHERE t.entry=matter)
+    THEN RAISE EXCEPTION 'Shared matter projection or site boundary failed'; END IF;
+    PERFORM set_config('secpal.offline_custody_recovery',gen_random_uuid()::text,true);
+    IF EXISTS (SELECT FROM secpal.guard_matter_actor()) THEN RAISE EXCEPTION 'Historical custody implied management'; END IF;
+END;
+$$;
+ROLLBACK TO offline_matters;
+
 SAVEPOINT offline_changes;
 SET CONSTRAINTS ALL DEFERRED;
 SET LOCAL ROLE secpal_migration;
@@ -589,6 +702,7 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.work_offline_people(origin,cert) p WHERE p.membership_id=editor)
         OR EXISTS (SELECT FROM secpal.guard_private_targets(org_id,gen_random_uuid()))
         OR EXISTS (SELECT FROM secpal.guard_offline_targets(org_id,location_id) o WHERE o.entry=t.entry)
+        OR EXISTS (SELECT FROM secpal.guard_offline_matters(org_id,location_id) o WHERE o.entry=t.entry OR o.root=t.entry)
     THEN RAISE EXCEPTION 'Named edit authority escaped its scope'; END IF;
     PERFORM set_config('secpal.offline_custody_recovery','',true);
     PERFORM set_config('secpal.amend_kind','corrected',true);

@@ -67,6 +67,82 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         return rows, append
 
+    def test_matter_cohort_handover_replay_and_isolated_restore(self):
+        doc = self.document
+        root, link, closed, reopened = (str(uuid.uuid4()) for _ in range(4))
+        doc[14] = "2026-12-11T00:00:00.000000Z"
+        self.signed["record"].update(confidential=False, openMatter=False)
+        doc[4] = doc[18] = root
+        rows, append = self.stream()
+        linked, follow = self.stream()
+
+        def event(kind, request, base, state, after=None):
+            doc[5] = doc[23] = self.signed["record"]["requestId"] = request
+            doc[19] = state
+            self.signed["amendment"] = doc[24]["amendment"] = {
+                "entryId": root, "expectedVersion": base, "kind": kind}
+            if after:
+                self.signed["matterAfter"] = doc[24]["matterAfter"] = after
+            self.encode_capture()
+            return copy.deepcopy(doc)
+
+        doc[21]["title"] = "Barrier key missing"
+        append(event("opened", root, root, "open"))
+        doc[8], doc[9] = str(uuid.uuid4()), str(uuid.uuid4())
+        self.signed["membership"] = doc[9]
+        doc[4], doc[25][0]["id"] = str(uuid.uuid4()), str(uuid.uuid4())
+        doc[21]["title"] = "Replacement key found"
+        follow(event("linked", link, root, None, root))
+        doc.pop()
+        self.signed.pop("originals")
+        self.signed["record"]["content"]["title"] = "Barrier key missing"
+        doc[0], doc[4], doc[21] = verifier.OFFLINE_FORMAT, root, None
+        doc[6], doc[7] = "2", "closed"
+        append(event("closed", closed, root, "closed", link))
+        doc[6], doc[7] = "3", "reopened"
+        append(event("reopened", reopened, closed, "open", closed))
+        self.assertNotEqual(rows[0]["document"][9], linked[0]["document"][9])
+
+        def eligible(restored):
+            return verifier.eligible_targets({"evidence": copy.deepcopy(restored)}, doc[1], [(None, None, 30)],
+                                             verifier.parse_instant("2027-03-01T00:00:00Z"), 10)
+
+        self.assertEqual([root, root], [x["cohort"] for x in eligible(rows + linked)])
+        with self.assertRaisesRegex(ValueError, "predecessor"):
+            eligible(rows)
+        with self.assertRaisesRegex(ValueError, "base mismatch"):
+            verifier.verify_change(doc, root, self.signed["record"]["content"])
+        for action in ("held", "released"):
+            hold = copy.deepcopy(doc[:24])
+            hold[0], hold[5], hold[6], hold[7] = verifier.FORMAT, str(uuid.uuid4()), str(len(rows)+1), action
+            hold[10], hold[11], hold[13] = None, "synthetic-browser-work", None
+            hold[20], hold[23] = "Check equipment history", str(uuid.uuid4())
+            append(hold)
+            self.assertEqual(len(eligible(rows + linked)), 0 if action == "held" else 2)
+        doc[24]["matterAfter"] = root
+        with self.assertRaisesRegex(ValueError, "predecessor"):
+            verifier.leaf_hash(doc, self.nonce)
+        linked[0]["document"][18] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, "matter binding"):
+            eligible(rows + linked)
+
+    def test_stale_matter_event_keeps_its_original_outside_the_cohort(self):
+        doc = self.document
+        self.signed["record"].update(confidential=False, openMatter=False)
+        self.signed["target"] = "confirmed synthetic target"
+        self.signed["amendment"] = doc[24]["amendment"] = {
+            "entryId": str(uuid.uuid4()), "expectedVersion": str(uuid.uuid4()), "kind": "linked"}
+        doc[24]["withholdingReason"] = "target-changed"
+        self.encode_capture()
+        verifier.leaf_hash(doc, self.nonce)
+        doc[18] = doc[24]["amendment"]["entryId"]
+        with self.assertRaisesRegex(ValueError, "custody"):
+            verifier.leaf_hash(doc, self.nonce)
+        doc[18] = None
+        doc[17] = str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            verifier.leaf_hash(doc, self.nonce)
+
     def test_proposal_hold_survives_decline_and_requires_a_reasoned_release(self):
         doc = self.document
         doc[14] = "2026-12-11T00:00:00.000000Z"

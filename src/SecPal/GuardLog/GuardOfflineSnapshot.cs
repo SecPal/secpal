@@ -22,7 +22,7 @@ namespace SecPal.Tenants
     internal sealed partial class TenantWork
     {
         internal async Task<OfflineGuardSnapshot> OfflineGuardSnapshotAsync(Guid site, bool read, bool write, bool attachments,
-            bool confidential, ProtectGuardTarget protect)
+            bool confidential, ProtectGuardTarget protect, bool structured)
         {
             if (!read && !write)
             {
@@ -39,7 +39,7 @@ namespace SecPal.Tenants
             var available = write ? (await GuardTemplatesAsync(site)).Where(template => template.Enabled
                 && (attachments || !template.Form.AttachmentsRequired)).ToArray() : [];
             var templates = available.Where(template => !template.ConfidentialDefault
-                && !template.Form.Fields.Any(field => field.Required)).ToArray();
+                && (structured || !template.Form.Fields.Any(field => field.Required))).ToArray();
             var confidentialTemplates = confidential ? available : [];
             if (!read)
             {
