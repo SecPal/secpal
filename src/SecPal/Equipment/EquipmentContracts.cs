@@ -115,11 +115,24 @@ internal static class Equipment
         var condition = m.Condition ?? c.Condition;
         var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
         var next = c with { Last = m.Id, Earliest = from, Latest = to, Condition = condition, Usable = usable };
-        if (m.Previous != c.Last || from < c.Earliest && m.Late)
+        if (m.Previous != c.Last || to < c.Earliest || m.Late && from < c.Latest)
         {
-            // A late observation preceding a confirmed later intake adds history only.
-            if (to < c.Earliest && c.Status == "stored" && m.Kind is "found" or "return" && m.Place.HasValue)
-                return new(c);
+            // A physically identified intake separated in time from the current
+            // observation can be ordered without using server arrival time.
+            if (m.Kind is "found" or "return" && m.Place.HasValue)
+            {
+                if (to < c.Earliest && c.Status is "stored" or "issued") return new(c);
+                if (from > c.Latest && c.Status != "uncertain")
+                    return new(next with
+                    {
+                        Status = "stored",
+                        Place = m.Place,
+                        Loan = null,
+                        Due = null,
+                        Case = c.Case ?? m.Id,
+                        Usable = m.Usable == true && usable
+                    });
+            }
             return new(c with { Status = "uncertain", Case = c.Case ?? m.Id }, "concurrent");
         }
         switch (m.Kind)

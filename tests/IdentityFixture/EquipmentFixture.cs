@@ -48,6 +48,10 @@ internal static class EquipmentFixture
             var take = Change("return") with { Place = place.Id };
             Check(Apply(take with { Visitor = "Never" }) == null && Apply(take with { Person = person.Id }) == null);
             Check(Apply(take with { Condition = "defective", Usable = true })!.Next is { Loan: null, Usable: false });
+            var independent = take with { Previous = prior.Current.Last, Condition = "good", Usable = true };
+            Check(Apply(independent) is { Hold: "concurrent", Next.Status: "uncertain" });
+            Check(Equipment.Decide(view, item, independent, 90, 99) is { Hold: null, Next.Status: "issued" });
+            Check(Equipment.Decide(view, item, independent, 106, 109) is { Hold: null, Next.Status: "stored", Next.Loan: null, Next.Usable: true });
             var found = Apply(Change("found") with { Place = place.Id })!.Next;
             Check(found.Case != null && found.Loan == null && found.Status == "stored");
             item = item with { Current = found, Rules = new("any", [], "none") };

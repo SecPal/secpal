@@ -14,7 +14,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   EquipmentItem,
@@ -33,6 +33,13 @@ export function useLanguage() {
 }
 export function date(text: string) {
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(text))
+    return null;
+  const day = new Date(text.slice(0, 10) + "T00:00:00Z");
+  if (
+    !Number.isFinite(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== text.slice(0, 10) ||
+    Number(text.slice(11, 13)) > 23
+  )
     return null;
   const ms = Date.parse(text);
   return Number.isFinite(ms) ? ms : null;
@@ -409,7 +416,13 @@ function Capture({
           {!f.missing && (person || m.visitor) && (!issue || allowed) && (
             <Paper withBorder p="sm">
               <Text style={{ overflowWrap: "anywhere" }}>{label}</Text>
-              <Signature key={version} onChange={setInk} />
+              <Signature
+                key={version}
+                onChange={(value) => {
+                  setInk(value);
+                  confirm(false);
+                }}
+              />
             </Paper>
           )}
           {issue && receipt === "required" && !ink && (
@@ -504,8 +517,10 @@ export function EquipmentPanel({
       }
       request={control ? request : undefined}
       save={async (move) => {
-        await request("equipment", move);
+        const receipt = await request<{ state: string }>("equipment", move);
         await refresh();
+        if (receipt.state !== "accepted")
+          throw Error("Stock change not accepted");
       }}
       refresh={refresh}
     />
@@ -529,19 +544,6 @@ export function Stock({
   const [filter, search] = useState("");
   const [selected, select] = useState("");
   const [kind, pick] = useState("");
-  const [expired, expire] = useState(false);
-  useEffect(() => {
-    expire(false);
-    if (view.validForMillis == null) return;
-    const timer = window.setTimeout(() => expire(true), view.validForMillis);
-    return () => clearTimeout(timer);
-  }, [view]);
-  if (expired)
-    return (
-      <Alert>
-        {l("Offline-Berechtigung abgelaufen", "Offline authority expired")}
-      </Alert>
-    );
   const rows = view.items.filter((i) =>
     [
       i.details.name,
@@ -630,6 +632,12 @@ export function Stock({
               {item.details.name} · {item.details.mark} {item.details.inventory}{" "}
               {item.details.serial}
             </Text>
+            {item.details.owner && (
+              <Text>
+                {l("Eigentümer", "Owner")} · {item.details.owner} ·{" "}
+                {l("Verwaltung", "Managed by")} · {item.details.managedBy}
+              </Text>
+            )}
             <Text>
               {
                 (
@@ -689,6 +697,7 @@ export function Stock({
             )}
             {request && guardCan(view.permissions, 49) && (
               <History
+                key={view.permissions}
                 view={view}
                 item={item}
                 request={request}

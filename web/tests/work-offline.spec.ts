@@ -1354,3 +1354,38 @@ test("equipment receipt is invalidated on edit and key intake collects no return
   for (const k of ["person", "visitor", "company", "ink", "declaration"])
     expect(captured[1]).not.toHaveProperty(k);
 });
+
+test("equipment authority expires independently of the offline journal", async ({
+  page,
+}) => {
+  await page.exposeFunction("offlineFixture", (method: string) => {
+    if (method === "localStatus")
+      return { id: "qualified", offline: { sessionId: "offline-stock-timed" } };
+    if (method === "offlineLogbook")
+      return {
+        siteName: "Test site",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41,
+          now: 1800000000000,
+          validForMillis: 1300,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: { receipt: "none" },
+          parties: [],
+          places: [],
+          items: [],
+        },
+      };
+    return {};
+  });
+  await openWorkPage(page);
+  const title = page.getByRole("heading", { name: "Keys and equipment" });
+  await expect(title).toBeVisible();
+  await expect(title).toHaveCount(0, { timeout: 4000 });
+  await expect(page.getByText("Test site", { exact: true })).toBeVisible();
+});

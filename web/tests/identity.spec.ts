@@ -6557,6 +6557,16 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     SELECT t.id,m.id,role.id,t.id,u.authority_epoch,t.authority_epoch,statement_timestamp()
     FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
     JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN role WHERE m.id='${aMember}'`);
+  sql(`SET ROLE secpal_migration;
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic equipment intake', ${2 ** 41 + 2 ** 43 + siteRead}) RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,site_id,identity_epoch,tenant_epoch,valid_from)
+    SELECT t.id,m.id,role.id,t.id,'${site}',u.authority_epoch,t.authority_epoch,statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN role WHERE m.id='${primaryMember}'`);
   const stock = async () =>
     (await readOperations(
       a.page,
@@ -6694,11 +6704,51 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     place: home,
     confirmed: true,
   };
-  await book({ ...intake, visitor: "Unexpected" }, 422);
-  await book(intake);
+  const successor = (await readOperations(
+    primary.page,
+    `${root(primaryWork)}/equipment`,
+  )) as ApiModels.EquipmentView;
+  expect(successor.items.find((i) => i.id === key.id)?.recipient).toBe(
+    "External",
+  );
+  expect(successor.parties).toEqual([]);
+  expect(JSON.stringify(successor)).not.toContain(issue.ink!);
+  expect(
+    (
+      await primary.page.request.get(`${root(primaryWork, other)}/equipment`)
+    ).status(),
+  ).toBe(404);
+  for (const action of ["history", "proof", "export"]) {
+    await post(
+      primary.page,
+      primaryWork,
+      "equipment-admin",
+      { action, id: action === "history" ? key.id : issue.id },
+      404,
+    );
+  }
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment",
+    { ...intake, visitor: "Unexpected" },
+    422,
+  );
+  await post(primary.page, primaryWork, "equipment", intake);
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment",
+    { ...issue, id: randomUUID(), previous: intake.id },
+    422,
+  );
   expect(
     (await stock()).items.find((i) => i.id === key.id)!.current.status,
   ).toBe("stored");
+
+  // This combined fixture has two independent suites of authenticated operations.
+  // Leave the normal one-minute management window intact for the review suite.
+  await new Promise((resolve) => setTimeout(resolve, 61_000));
 
   sql(`UPDATE secpal.tenant_hardware_proof SET expires_at = now() - interval '1 minute'
     WHERE session_hash = decode('${aSession}', 'hex')`);
@@ -6781,6 +6831,11 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       `SELECT journal FROM secpal.equipment_event WHERE id='${id}'`,
     );
     expect(allVisible.filter((visible) => visible === journal)).toHaveLength(1);
+    const mapped = sql(
+      `SELECT document::text FROM secpal.guard_evidence WHERE entry_id='${journal}'`,
+    );
+    for (const privateValue of [key.id, id, "External", issue.ink!])
+      expect(mapped).not.toContain(privateValue);
   }
   expect(new Set(allVisible).size).toBe(30);
   expect(allVisible).not.toContain(secret.entryId);

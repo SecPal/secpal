@@ -59,7 +59,8 @@ export function EquipmentAdmin({
   const rule = item?.rules;
   const policy = action === "standard" ? view.standard : view.local;
   const timeHint = "2026-12-14T08:30+01:00";
-  if (!actions.some((a) => can(a[2]))) return null;
+  if (!actions.some((a) => can(a[2])))
+    return can(49) && can(50) ? control : null;
   return (
     <details>
       <summary>{l("Verwaltung", "Administration")}</summary>
@@ -344,7 +345,7 @@ export function EquipmentAdmin({
                     required
                   />
                   {rule && (
-                    <Stack key={selected}>
+                    <Stack key={selected + item?.revision}>
                       {action === "rule" ? (
                         <>
                           <NativeSelect

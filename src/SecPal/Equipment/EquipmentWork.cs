@@ -82,7 +82,10 @@ internal sealed partial class TenantWork
             var custody = Decode<Custody>(r.GetString(4));
             VerifyProjection(keys, tenant, site, r.GetGuid(0), custody, r.IsDBNull(7) ? null : r.GetFieldValue<byte[]>(7));
             if (custody.Loan.HasValue && r.IsDBNull(5)) throw new CryptographicException("Missing open custody");
-            return new EquipmentItem(r.GetGuid(0), Decode<Individual>(r.GetString(1)), r.GetGuid(2), Decode<IssueRule>(r.GetString(3)),
+            var details = Decode<Individual>(r.GetString(1));
+            if (!browser || !Allows(mask, ManageEquipment))
+                details = details with { Owner = "", ManagedBy = "" };
+            return new EquipmentItem(r.GetGuid(0), details, r.GetGuid(2), Decode<IssueRule>(r.GetString(3)),
             custody, r.IsDBNull(5) ? null : JsonSerializer.Deserialize<JsonElement>(
                 PartKey(keys, site, r.GetGuid(5), "person").Unprotect(r.GetFieldValue<byte[]>(6))).GetProperty("recipient").GetString());
         }, tenant, site);
@@ -93,7 +96,7 @@ internal sealed partial class TenantWork
         var revision = new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { config.Revision, policy })).AsSpan(0, 16));
         return new(mask, new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
             admin || processing ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal), places,
-            rules || (mask & (long)(IssueEquipment | DocumentEquipment)) != 0 ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null);
+            rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null);
     }
 
     internal async Task<IResult> EquipmentAsync(Guid site, IDataProtectionProvider keys, Movement? m, EquipmentChange? input, bool browser)

@@ -295,11 +295,38 @@ export function OfflineLogbook({
       const started = performance.now();
       const current = await read();
       signal.throwIfAborted();
-      if (current.equipment?.validForMillis)
-        current.equipment.validForMillis = Math.max(
-          0,
-          current.equipment.validForMillis - (performance.now() - started),
-        );
+      const stock = current.equipment;
+      const stockUntil = stock ? started + (stock.validForMillis ?? 0) : 0;
+      // Refresh at the next rule boundary or due date using a fresh native
+      // interval. The browser only schedules the read, never grants authority.
+      let nextStockRead = stockUntil;
+      if (stock) {
+        const earliest = Number(stock.now),
+          latest = Number(stock.latest ?? stock.now);
+        function boundary(
+          at: number | string | null | undefined,
+          base: number,
+        ) {
+          if (at != null && Number(at) > base)
+            nextStockRead = Math.min(
+              nextStockRead,
+              started +
+                (Number(at) - base) *
+                  (base === latest ? 1000 / 1001 : 1001 / 1000),
+            );
+        }
+        for (const row of stock.items) {
+          boundary(row.current.due, earliest);
+          for (const window of [
+            ...row.rules.allowed,
+            row.rules.emergency?.recipient,
+          ]) {
+            boundary(window?.from, earliest);
+            boundary(window?.until, latest);
+          }
+        }
+        if (stockUntil <= performance.now()) delete current.equipment;
+      }
       const until = started + (current.manageMattersForMillis ?? 0);
       const changesUntil =
         current.changesForMillis === undefined
@@ -307,6 +334,8 @@ export function OfflineLogbook({
           : started + current.changesForMillis;
       return {
         ...current,
+        stockUntil,
+        nextStockRead,
         changesUntil,
         manageUntil: until > performance.now() ? until : 0,
       };
@@ -323,6 +352,33 @@ export function OfflineLogbook({
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const stockUntil = snapshot.data?.stockUntil;
+  const nextStockRead = snapshot.data?.nextStockRead;
+  useEffect(() => {
+    if (!stockUntil) return;
+    const key = ["offline-logbook", sessionId];
+    const expiry = window.setTimeout(
+      () => {
+        client.setQueryData<typeof snapshot.data>(key, (current) => {
+          if (current?.stockUntil !== stockUntil) return current;
+          const { equipment: expired, ...rest } = current;
+          return { ...rest, stockUntil: 0, nextStockRead: 0 };
+        });
+      },
+      Math.max(0, stockUntil - performance.now()),
+    );
+    const boundary =
+      nextStockRead && nextStockRead < stockUntil
+        ? window.setTimeout(
+            () => void client.invalidateQueries({ queryKey: key }),
+            Math.max(100, nextStockRead - performance.now()),
+          )
+        : undefined;
+    return () => {
+      window.clearTimeout(expiry);
+      window.clearTimeout(boundary);
+    };
+  }, [client, sessionId, stockUntil, nextStockRead]);
   const manageUntil = snapshot.data?.manageUntil;
   useEffect(() => {
     if (!manageUntil) return;

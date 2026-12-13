@@ -41,6 +41,16 @@ class OfflineEquipmentTest {
     }
 
     @Test
+    fun interruptedTransferCannotShowOldAvailability() {
+        val view = JSONObject(catalog)
+        projectEquipment(view, listOf(JSONObject("""{"item":"key","unconfirmed":true}""")))
+        val item = view.getJSONArray("items").getJSONObject(0)
+        assertEquals("uncertain", item.getJSONObject("current").getString("status"))
+        assertFalse(item.has("recipient"))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, issue(), interval) }
+    }
+
+    @Test
     fun successorReceivesSharedLoanWithoutOriginalOrReturner() {
         val projection = checkMovement(JSONObject(catalog), issue(), interval)
         assertFalse(projection.has("ink") || projection.has("declaration"))

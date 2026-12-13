@@ -197,12 +197,16 @@ internal class OfflineWork(
         onStatus(result)
         // The sender is the endpoint. Each record carries the original proof,
         // independent of the person currently using the phone.
-        val changed = reconcile(refreshed, withdrawn)
+        val acknowledged = mutableListOf<UUID>()
+        val changed = reconcile(refreshed, withdrawn, acknowledged)
         // The pre-transfer snapshot predates this batch. Only a live, approved
         // endpoint can replace it. A receipt never supplies a new grant.
         if (changed && refreshed != null && !noDefaultNetwork()) {
             try {
                 refresh()
+                // If this refresh or the process fails, a retry obtains the same receipt.
+                // Never drop the last local indication of an obsolete stock snapshot.
+                for (id in acknowledged) store.removeAccepted(id)
             } catch (_: IOException) {
                 // Keep the last confirmed snapshot unless refresh invalidated it.
             }
@@ -520,11 +524,16 @@ internal class OfflineWork(
         val pending = mutableListOf<JSONObject>()
         for (request in store.pendingRequests()) {
             val item = readPending(request)
-            if (!item.has("movement") || !store.canShowPending(request) ||
-                listOf("installation", "tenant", "site", "endpoint", "policy").any {
+            if (!item.has("movement") || listOf("installation", "tenant", "site", "endpoint").any {
                     item.getString(it) != grant.response.getString(it)
                 }) continue
-            pending.add(item.getJSONObject("movement"))
+            val move = item.getJSONObject("movement")
+            if (store.canShowPending(request) && item.getString("policy") == grant.response.getString("policy")) {
+                pending.add(move)
+            } else if (item.optString("state") !in setOf("withheld", "clarification")) {
+                // A missing receipt is not evidence that an issued object is available.
+                pending.add(JSONObject().put("item", move.getString("item")).put("unconfirmed", true))
+            }
         }
         projectEquipment(view, pending)
         return view
@@ -770,7 +779,7 @@ internal class OfflineWork(
         return JSONObject().put("requestId", requestId.toString()).put("state", "pending")
     }
 
-    private fun reconcile(refreshed: Grant?, withdrawn: Boolean): Boolean {
+    private fun reconcile(refreshed: Grant?, withdrawn: Boolean, acknowledged: MutableList<UUID>? = null): Boolean {
         if (noDefaultNetwork()) return false
         var changed = false
         val requests = store.pendingRequests().sorted()
@@ -813,10 +822,16 @@ internal class OfflineWork(
                 val state = receipt.optString("state", "accepted")
                 when (state) {
                     "accepted", "declined", "purged" -> {
-                        store.removeAccepted(request)
-                        if (item.has("movement")) changed = true
+                        if (item.has("movement") && acknowledged != null) {
+                            require(receipt.getString("entryId") == request.toString() && receipt.getString("version") == request.toString())
+                            acknowledged.add(request)
+                            changed = true
+                        } else store.removeAccepted(request)
                     }
-                    "withheld", "clarification" -> saveDisposition(request, item, state)
+                    "withheld", "clarification" -> {
+                        if (item.has("movement")) changed = item.optString("state") != state || changed
+                        saveDisposition(request, item, state)
+                    }
                     else -> break
                 }
             } catch (failure: WorkRequestException) {

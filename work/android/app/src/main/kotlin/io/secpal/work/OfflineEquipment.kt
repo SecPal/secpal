@@ -21,9 +21,15 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
         if (!view.allows(42)) item.put("rules", JSONObject().put("mode", "closed").put("allowed", org.json.JSONArray()))
         val moves = pending.filter { it.getString("item") == item.getString("id") }.toMutableList()
         val state = item.getJSONObject("current")
+        if (moves.any { it.optBoolean("unconfirmed") }) {
+            item.put("pending", true)
+            state.put("status", "uncertain")
+            continue
+        }
         while (moves.isNotEmpty()) {
             val next = moves.singleOrNull { it.field("previous") == state.field("last") }
             if (next == null) {
+                item.put("pending", true)
                 state.put("status", "uncertain")
                 break
             }

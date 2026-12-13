@@ -35,7 +35,7 @@ internal sealed partial class TenantWork
     {
         var occurrence = DateTimeOffset.FromUnixTimeMilliseconds(at);
         var version = Guid.NewGuid();
-        var content = new GuardContent("Bestandsbewegung", $"SecPal · {m.Kind} · {m.Id:D}", JsonSerializer.SerializeToElement(new { }));
+        var content = new GuardContent("Bestandsbewegung", $"SecPal · {m.Kind}", JsonSerializer.SerializeToElement(new { }));
         var stream = new GuardStream(entry, book, template.CategoryId, template.Version, actor, null, version, null, null, false, false,
             GuardInput.WithOffset(occurrence), content, template.Form);
         await EquipmentSql("""
@@ -43,8 +43,8 @@ internal sealed partial class TenantWork
                 creator_membership,occurred_at,last_event,last_change,last_received)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10)
             """, tenant, site, entry, book, template.CategoryId, template.Version, membershipId, occurrence.UtcDateTime, version, now);
-        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", null, null, content, m.Id,
-            JsonSerializer.SerializeToElement(new { movement = m.Id }), [], equipment: true);
+        await AppendGuardEvidenceAsync(site, stream, version, [], "recorded", null, null, content, entry,
+            JsonSerializer.SerializeToElement(new { entry }), [], equipment: true);
     }
 
     internal async Task<IResult> BookEquipment(Guid site, EquipmentView view, IDataProtectionProvider keys, Movement m,
