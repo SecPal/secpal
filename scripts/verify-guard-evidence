@@ -206,10 +206,17 @@ def offline_payload(document):
                        or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
                 or (original.get("target") is not None if kind == "opened" or after is not None and not private_change
                     else not isinstance(original.get("target"), str) or not original["target"])
-                or not matter and (document[18] is not None or kind not in {"corrected","supplemented","flagged","cancelled"}
+                or not matter and (kind not in {"corrected","supplemented","flagged","cancelled"}
                     or kind != "supplemented" and (not isinstance(change.get("reason"), str)
                         or not change["reason"].strip() or document[0] == OFFLINE_ATTACHMENT_FORMAT))):
             raise ValueError("Invalid signed amendment")
+        binding = change.get("matterId")
+        if binding is not None and (matter or not isinstance(binding, str)
+                or str(uuid.UUID(binding)) != binding or uuid.UUID(binding).int == 0):
+            raise ValueError("Invalid signed matter reference")
+        if not matter and not proposal and (binding != document[18] or (
+                document[19] not in ("open", "closed") if binding == document[4] else document[19] is not None)):
+            raise ValueError("Amendment changed matter binding")
         if matter:
             root, base = change["entryId"], change["expectedVersion"]
             state = {"opened": "open", "closed": "closed", "reopened": "open"}.get(kind)
@@ -435,6 +442,8 @@ def verified_streams(rows, tenant):
                 if (previous_state != ("open" if doc[7] == "closed" else "closed")
                         or signed["content"]["title"] != current_content["title"] or doc[12] != previous_occurrence):
                     raise ValueError("Unexpected offline matter transition")
+            elif doc[19] != previous_state:
+                raise ValueError("Amendment changed matter state")
             verify_change(doc, previous_event, current_content)
         if doc[7] == "flagged" and doc[8] == author:
             raise ValueError("Author flagged their own entry")
@@ -601,16 +610,24 @@ def verify_matter_dependencies(rows):
     for doc in local.values():
         change = doc[24]["amendment"]
         base = change["expectedVersion"]
+        root = roots.get(doc[18])
+        if not root or root[2] != doc[2] or root[17] != doc[17]:
+            raise ValueError("Matter recipient or original membership changed")
+        if change.get("matterId") is not None:
+            # verified_streams checked this entry's own predecessor and author.
+            # The opening can have a different author and a newer version.
+            if (doc[4], base) not in events or change["matterId"] != doc[18]:
+                raise ValueError("Missing matter amendment base")
+            continue
         if (doc[18], base) not in events:
             raise ValueError("Missing matter base")
-        root = roots.get(doc[18])
-        if (not root or root[17] != doc[17] or doc[17] is not None and change["kind"] != "opened"
-                and doc[24].get("originalMember") != root[9]):
+        if doc[17] is not None and change["kind"] != "opened" and doc[24].get("originalMember") != root[9]:
             raise ValueError("Matter recipient or original membership changed")
         after = doc[24].get("matterAfter")
         if after is not None:
             parent = local.get((doc[10], doc[24]["grant"], after))
-            if (not parent or parent[18] != doc[18] or parent[2] != doc[2] or parent[17] != doc[17]
+            if (not parent or parent[24]["amendment"].get("matterId") is not None
+                    or parent[18] != doc[18] or parent[2] != doc[2] or parent[17] != doc[17]
                     or (parent[5] if parent[4] == doc[18] else parent[24]["amendment"]["expectedVersion"]) != base):
                 raise ValueError("Missing matter predecessor")
 

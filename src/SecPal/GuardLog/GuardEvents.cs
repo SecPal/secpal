@@ -274,9 +274,11 @@ internal sealed partial class TenantWork
                 SELECT set_config('secpal.amend_entry',$1::uuid::text,true),
                     set_config('secpal.amend_base',$2::uuid::text,true),set_config('secpal.amend_kind',$3,true),
                     set_config('secpal.amend_private',$4,true),set_config('secpal.amend_creator',$5,true),
-                    set_config('secpal.matter_after',$6,true),set_config('secpal.matter_grant',$7::uuid::text,true)
+                    set_config('secpal.matter_after',$6,true),set_config('secpal.matter_grant',$7::uuid::text,true),
+                    set_config('secpal.amend_matter',$8,true)
                 """, change.EntryId, change.ExpectedVersion, change.Kind, recipient.HasValue ? "true" : "false",
-                evidence.OriginalMember?.ToString("D") ?? "", evidence.MatterAfter?.ToString("D") ?? "", evidence.Grant);
+                evidence.OriginalMember?.ToString("D") ?? "", evidence.MatterAfter?.ToString("D") ?? "", evidence.Grant,
+                change.MatterId?.ToString("D") ?? "");
             await scope.ExecuteNonQueryAsync(cancellationToken);
             await using var allowed = connection.Command("SELECT EXISTS (SELECT FROM secpal.guard_amendable())");
             var eligible = change.Kind == "opened" || await allowed.ExecuteScalarAsync(cancellationToken) is true;
@@ -284,10 +286,9 @@ internal sealed partial class TenantWork
                 return await RecordGuardEntryAsync(site, record, uploads, protection, storage, evidence, originals);
             if (eligible && await ReadGuardStreamAsync(site, change.EntryId, access, recipient == membershipId) is { } current
                 && current.Latest == change.ExpectedVersion && !current.Cancelled
-                && current.Recipient == recipient && (change.Kind is "closed" or "reopened"
-                    ? current.Matter == change.EntryId && (current.Book, current.Category, current.Template)
-                        == (record.BookId, record.CategoryId, record.TemplateVersion)
-                    : current.Matter is null))
+                && current.Recipient == recipient && (current.Book, current.Category, current.Template)
+                    == (record.BookId, record.CategoryId, record.TemplateVersion)
+                && current.Matter == (change.Kind is "closed" or "reopened" ? change.EntryId : change.MatterId))
             {
                 var content = change.Kind is "corrected" or "supplemented" ? record.Content : null;
                 var input = new GuardChange(record.RequestId, change.ExpectedVersion, change.Kind, change.Reason,

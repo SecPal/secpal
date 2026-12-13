@@ -38,6 +38,46 @@ internal fun offlineActions(permissions: Long, own: Boolean, confidential: Boole
     if (!own && has(29)) add("flagged")
 }
 
+// Derived during the existing outbox scan. Never persist an additional index
+// or make another employee's pending work observable through action availability.
+internal data class PendingBase(val entry: String, val version: String, val personal: Boolean) {
+    fun requireAvailable(bases: Set<PendingBase>) = check(this !in bases)
+
+    companion object {
+        // Links refer to a root but append a new stream. Only operations
+        // advancing the selected version compete with a pending edit.
+        fun forChange(change: JSONObject, personal: Boolean): PendingBase? =
+            when (change.getString("kind")) {
+                "opened", "linked" -> null
+                else -> PendingBase(change.getString("entryId"), change.getString("expectedVersion"), personal)
+            }
+
+        fun from(item: JSONObject, grant: JSONObject, member: String): PendingBase? {
+            val change = item.optJSONObject("amendment") ?: return null
+            val personal = item.optBoolean("confidential")
+            val state = item.optString("state", "pending")
+            if (state != "pending" && state != "uncertain" || item.optBoolean("held") ||
+                item.getString("membership") != member || personal && item.optString("recipient") != member ||
+                listOf("installation", "endpoint", "tenant", "site").any { item.optString(it) != grant.getString(it) }
+            ) return null
+            return forChange(change, personal)
+        }
+    }
+}
+
+internal fun JSONArray.markOwnChanges(bases: Set<PendingBase>, personal: Boolean): JSONArray {
+    if (bases.isEmpty()) return this
+    for (index in 0 until length()) {
+        val row = getJSONObject(index)
+        if (!row.optBoolean("pending") && PendingBase(row.optString("id"), row.optString("version"), personal) in bases) {
+            row.remove("actions")
+            row.put("ownChangePending", true)
+        }
+        row.optJSONArray("events")?.markOwnChanges(bases, personal)
+    }
+    return this
+}
+
 internal class OfflineWork(
     private val context: Context,
     private val endpoint: UUID,
@@ -64,7 +104,11 @@ internal class OfflineWork(
             val authority = credential.optJSONObject("privateChanges") ?: return emptyList()
             if (deadline(authority.getLong("expiresAt")).at(now) == null) return emptyList()
             val recipient = credential.getString("membership")
-            return objects(response, "privateEntries").filter {
+            val addressed = credential.optJSONObject("privateMatters")?.takeIf {
+                deadline(it.getLong("expiresAt")).at(now) != null
+            }
+            val matters = if (addressed == null) emptyList() else matterTargets(response, recipient)
+            return (objects(response, "privateEntries") + matters).filter {
                 it.getString("recipient") == recipient && offlineActions(authority, it).isNotEmpty()
             }
         }
@@ -110,6 +154,7 @@ internal class OfflineWork(
                         privateTargets(credential, now).any {
                             it.getString("id") == amendment.getString("entryId") &&
                                 it.getString("version") == amendment.getString("expectedVersion") &&
+                                it.optString("root") == amendment.optString("matterId") &&
                                 amendment.getString("kind") in offlineActions(options, it)
                         }
                 }
@@ -172,7 +217,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -243,6 +288,10 @@ internal class OfflineWork(
     private fun actions(current: PersonalSession, entry: JSONObject): List<String> {
         val personal = !entry.isNull("recipient")
         if (personal && entry.getString("recipient") != current.credential.getString("membership")) return emptyList()
+        if (personal && entry.has("root")) {
+            val addressed = current.credential.optJSONObject("privateMatters") ?: return emptyList()
+            if (current.attempt.grant.deadline(addressed.getLong("expiresAt")).at(now()) == null) return emptyList()
+        }
         val changes = current.credential.optJSONObject(if (personal) "privateChanges" else "changes") ?: return emptyList()
         if ((!personal && !current.credential.getBoolean("canRead")) || !entry.has("target") ||
             current.attempt.grant.deadline(changes.getLong("expiresAt")).at(now()) == null) return emptyList()
@@ -260,8 +309,9 @@ internal class OfflineWork(
             current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
     }
 
-    fun snapshot(id: String): JSONObject {
-        val current = active(id)
+    fun snapshot(id: String): JSONObject = snapshot(active(id))
+
+    private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null): JSONObject {
         val snapshot = current.attempt.grant.response.getJSONObject("logbook")
         val read = current.credential.getBoolean("canRead")
         val write = current.credential.getBoolean("canWrite")
@@ -280,6 +330,7 @@ internal class OfflineWork(
         val privateEntries = JSONArray()
         val privatePending = JSONArray()
         for (target in current.attempt.grant.privateTargets(current.credential, now())) {
+            if (target.has("root")) continue
             val allowed = actions(current, target)
             if (allowed.isEmpty()) continue
             // Explicit projection. No recipient, historical member, capability or grant crosses the bridge.
@@ -302,12 +353,16 @@ internal class OfflineWork(
         val privateScope = current.credential.optJSONObject("privateMatters")?.takeIf {
             grant.deadline(it.getLong("expiresAt")).at(now()) != null
         }
-        val addressed = privateScope?.let { OfflineMatters(grant.response, memberId) }
+        val addressed = privateScope?.let { OfflineMatters(grant.response, memberId) { actions(current, it) } }
         val matterPending = JSONArray()
-        val matters = if (read) OfflineMatters(current.attempt.grant.response) else null
+        val matters = if (read) OfflineMatters(grant.response) { entry ->
+            actions(current, entry).also { supplement = supplement || "supplemented" in it }
+        } else null
+        val bases = mutableSetOf<PendingBase>()
         for (request in store.pendingRequests()) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
+            PendingBase.from(item, grant.response, memberId)?.let(bases::add)
             val member = item.getString("membership")
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
             if (item.optBoolean("confidential")) {
@@ -351,6 +406,9 @@ internal class OfflineWork(
                     .put("pending", true))
             }
         }
+        // The serialized transport executor rebuilds this view before signing.
+        // Never trust a stale editor or a bridge-supplied pending flag.
+        requiredBase?.requireAvailable(bases)
         // Management can end before writing or the confidential route.
         val managementMillis = if (canManage(current)) {
             grant.deadline(current.credential.getJSONObject("matters").getLong("expiresAt")).remainingMillis(now())
@@ -360,22 +418,25 @@ internal class OfflineWork(
             .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
-            .put("entries", entries)
-            .put("matters", matters?.view())
+            .put("entries", entries.markOwnChanges(bases, false))
+            .put("matters", matters?.view()?.markOwnChanges(bases, false))
+            .put("changesForMillis", current.credential.optJSONObject("changes")?.let {
+                grant.deadline(it.getLong("expiresAt")).remainingMillis(now())
+            } ?: 0L)
             .put("manageMattersForMillis", managementMillis)
             .put("mattersTruncated", read && current.attempt.grant.response.optBoolean("mattersTruncated"))
             .put("pending", pending).also { result ->
                 current.credential.optJSONObject("privateChanges")?.let { authority ->
                     val remaining = current.attempt.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
                     if (remaining > 0) result.put("privateChanges", JSONObject()
-                        .put("entries", privateEntries).put("pending", privatePending).put("validForMillis", remaining)
+                        .put("entries", privateEntries.markOwnChanges(bases, true)).put("pending", privatePending).put("validForMillis", remaining)
                         .put("attachments", current.attempt.grant.response.optBoolean("attachments")))
                 }
                 if (privateScope != null && addressed != null) {
                     val remaining = grant.deadline(privateScope.getLong("expiresAt")).remainingMillis(now())
                     val canLink = write && canManage(current, true, true)
                     if (remaining > 0) result.put("privateMatters", JSONObject()
-                        .put("validForMillis", remaining).put("matters", addressed.view())
+                        .put("validForMillis", remaining).put("matters", addressed.view().markOwnChanges(bases, true))
                         .put("mattersTruncated", grant.response.getJSONObject("privateMatters").getJSONObject(memberId).getBoolean("truncated"))
                         .put("pending", matterPending).put("canManageMatters", canManage(current, true))
                         .put("templates", if (canLink) snapshot.getJSONArray("confidentialTemplates") else JSONArray()))
@@ -401,7 +462,7 @@ internal class OfflineWork(
         check(response.optBoolean("attachments"))
         check(current.credential.getBoolean("canWrite") ||
             current.attempt.grant.privateTargets(current.credential, now()).any { "supplemented" in actions(current, it) } ||
-            objects(response.getJSONObject("logbook"), "entries").any { "supplemented" in actions(current, it) })
+            (objects(response.getJSONObject("logbook"), "entries") + matterTargets(response)).any { "supplemented" in actions(current, it) })
     }
 
     fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
@@ -425,7 +486,7 @@ internal class OfflineWork(
             check(request.has("route") == opening && request.has("recipient") == opening)
             if (operation == "opened") return@let null
             check((addressed || credential.getBoolean("canRead")) && (transition || operation == "linked"))
-            val view = this.snapshot(id)
+            val view = this.snapshot(current, PendingBase.forChange(intent, addressed))
             objects(if (addressed) view.getJSONObject("privateMatters") else view, "matters").single {
                 it.getString("id") == intent.getString("entryId") && !it.optBoolean("cancelled") &&
                     it.getString("version") == intent.getString("expectedVersion") &&
@@ -436,11 +497,20 @@ internal class OfflineWork(
         }
         val target = if (transition) checkNotNull(root) else change?.let {
             check(!request.has("route") && !request.has("recipient"))
-            val targets = if (personal) grant.privateTargets(credential, now()) else objects(snapshot, "entries")
+            val targets = if (personal) grant.privateTargets(credential, now()) else objects(snapshot, "entries") + matterTargets(grant.response)
             targets.single { entry ->
                 entry.getString("id") == it.getString("entryId") &&
                     entry.getString("version") == it.getString("expectedVersion")
-            }.also { entry -> check(kind in actions(current, entry)) }
+            }.also { entry ->
+                check(kind in actions(current, entry))
+                val view = this.snapshot(current, PendingBase.forChange(it, personal))
+                if (entry.optString("root") == entry.getString("id")) {
+                    // A local transition may already have advanced the root.
+                    check(objects(if (personal) view.getJSONObject("privateMatters") else view, "matters").any { row ->
+                        row.getString("id") == entry.getString("id") && row.getString("version") == entry.getString("version")
+                    })
+                }
+            }
         }
         val book = target?.getString("bookId") ?: request.getString("bookId")
         if (target == null) {
@@ -462,7 +532,7 @@ internal class OfflineWork(
             target == null || kind == "corrected" -> guardAnswers(form, request.optJSONObject("answers") ?: JSONObject())
             kind == "supplemented" -> {
                 val combined = JSONObject(checkNotNull(prior).getJSONObject("answers").toString())
-                val delta = request.getJSONObject("answers")
+                val delta = request.optJSONObject("answers") ?: JSONObject()
                 for (field in delta.keys()) {
                     check(!combined.has(field))
                     combined.put(field, delta.get(field))
@@ -550,6 +620,7 @@ internal class OfflineWork(
             require(reason.length <= 2000 && '\u0000' !in reason && (kind == "supplemented" || reason.isNotBlank()))
             val amendment = JSONObject().put("entryId", target.getString("id"))
                 .put("expectedVersion", target.getString("version")).put("kind", kind)
+            if (target.has("root")) amendment.put("matterId", target.getString("root"))
             if (reason.isNotEmpty()) amendment.put("reason", reason)
             payloadData.put("amendment", amendment).put("target", target.getString("target"))
             if (personal) payloadData.put("originalMember", target.getString("originalMember"))
@@ -654,9 +725,10 @@ internal class OfflineWork(
                 if (item.has("amendment") || item.optBoolean("confidential")) {
                     if (item.has("matterGrant")) store.hidePending(request)
                     reconcilePrivate(request, item, refreshed, withdrawn)
-                    if (item.has("matterGrant")) {
+                    if (item.has("amendment")) {
                         if (request !in store.pendingRequests()) changed = true
-                        else if (item.optString("state") !in setOf("withheld", "clarification")) blocked.add(request)
+                        else if (item.has("matterGrant") && item.optString("state") !in setOf("withheld", "clarification"))
+                            blocked.add(request)
                     }
                     continue
                 }
@@ -847,6 +919,7 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
         check(record.getString("requestId") == request.toString())
         if (item.has("amendment")) {
             val change = capture.getJSONObject("amendment")
+            check(change.optString("matterId") == item.getJSONObject("amendment").optString("matterId"))
             check(listOf("entryId", "expectedVersion", "kind").all {
                 change.getString(it) == item.getJSONObject("amendment").getString(it)
             })

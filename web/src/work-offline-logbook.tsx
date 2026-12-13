@@ -14,7 +14,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import {
@@ -30,8 +30,14 @@ export type OfflineStatus = { ready?: boolean; sessionId?: string };
 type ChangeKind = "corrected" | "supplemented" | "cancelled" | "flagged";
 type MatterKind = "opened" | "linked" | "closed" | "reopened";
 type MatterEvent = Pick<ApiModels.GuardEntry, "occurredAt" | "content"> & {
+  id?: string;
+  bookId?: string;
+  version?: string;
+  templateVersion?: string;
+  actions?: ChangeKind[];
   form?: ApiModels.GuardForm;
   cancelled?: boolean;
+  ownChangePending?: boolean;
   pending?: boolean;
   operation?: { kind: MatterKind; reason?: string };
 };
@@ -49,6 +55,7 @@ type Matter = MatterEvent & {
 export type OfflineSnapshot = {
   matters?: Matter[];
   manageMattersForMillis?: number;
+  changesForMillis?: number;
   mattersTruncated?: boolean;
   siteName: string;
   timeZone: string;
@@ -60,6 +67,7 @@ export type OfflineSnapshot = {
     "id" | "bookId" | "occurredAt" | "content"
   > & {
     pending?: boolean;
+    ownChangePending?: boolean;
     version?: string;
     form?: ApiModels.GuardForm;
     templateVersion?: string;
@@ -148,6 +156,8 @@ export const offlineMessages = {
       "Local changes remain confidential and pending until confirmed. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
     offlinePrivateHeld:
       "Change held for confidential custody. It has not been applied.",
+    offlineOwnChange:
+      "Your change is awaiting confirmation. Sync and check the current version before making another change.",
     offlineConfirmed: "Last confirmed version",
     offlineSaveChange: "Save change on this device",
 
@@ -209,6 +219,8 @@ export const offlineMessages = {
       "Lokale Änderungen bleiben vertraulich und bis zur Bestätigung ausstehend. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
     offlinePrivateHeld:
       "Änderung zur vertraulichen Verwahrung zurückgehalten. Sie wurde nicht angewendet.",
+    offlineOwnChange:
+      "Deine Änderung wartet auf Bestätigung. Synchronisiere und prüfe die aktuelle Fassung vor einer weiteren Änderung.",
     offlineConfirmed: "Zuletzt bestätigte Fassung",
     offlineSaveChange: "Änderung auf diesem Gerät speichern",
 
@@ -281,7 +293,15 @@ export function OfflineLogbook({
       const current = await read();
       signal.throwIfAborted();
       const until = started + (current.manageMattersForMillis ?? 0);
-      return { ...current, manageUntil: until > performance.now() ? until : 0 };
+      const changesUntil =
+        current.changesForMillis === undefined
+          ? undefined
+          : started + current.changesForMillis;
+      return {
+        ...current,
+        changesUntil,
+        manageUntil: until > performance.now() ? until : 0,
+      };
     },
   });
   const [confidential, setConfidential] = useState(false);
@@ -289,6 +309,7 @@ export function OfflineLogbook({
   const [edit, setEdit] = useState<{
     id: string;
     personal: boolean;
+    inMatter: boolean;
     version: string;
     kind: ChangeKind;
   }>();
@@ -311,6 +332,24 @@ export function OfflineLogbook({
     );
     return () => window.clearTimeout(timer);
   }, [client, manageUntil, sessionId]);
+  const changesUntil = snapshot.data?.changesUntil;
+  useEffect(() => {
+    if (changesUntil === undefined || changesUntil === 0) return;
+    const timer = window.setTimeout(
+      () => {
+        client.setQueryData<typeof snapshot.data>(
+          ["offline-logbook", sessionId],
+          (current) =>
+            current?.changesUntil === changesUntil
+              ? { ...current, changesUntil: 0 }
+              : current,
+        );
+        setEdit((current) => (current?.personal ? current : undefined));
+      },
+      Math.max(0, changesUntil - performance.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [client, changesUntil, sessionId]);
   const addressed = snapshot.data?.privateMatters;
   useEffect(() => {
     if (!addressed) return;
@@ -322,6 +361,9 @@ export function OfflineLogbook({
           const { privateMatters: expired, ...rest } = current;
           return rest;
         },
+      );
+      setEdit((current) =>
+        current?.personal && current.inMatter ? undefined : current,
       );
       if (
         !client.getQueryData<OfflineSnapshot>(["offline-logbook", sessionId])
@@ -384,6 +426,56 @@ export function OfflineLogbook({
     snapshot.data?.pending.filter((item) => item.state === "rejected").length ??
     0;
 
+  const matterEntries =
+    (personal ? addressed?.matters : snapshot.data?.matters)?.flatMap((row) => [
+      row,
+      ...row.events,
+    ]) ?? [];
+  const selected =
+    edit?.inMatter && edit.personal === personal
+      ? matterEntries.find(
+          (event) =>
+            event.id === edit.id &&
+            event.version === edit.version &&
+            event.actions?.includes(edit.kind),
+        )
+      : undefined;
+  const entries =
+    selected?.id && selected.bookId
+      ? [{ ...selected, id: selected.id, bookId: selected.bookId }]
+      : ((personal ? inbox?.entries : snapshot.data?.entries) ?? []);
+  function buttons(entry: MatterEvent, inMatter = false) {
+    const { id, version, actions: allowed } = entry;
+    if (
+      edit ||
+      confidential ||
+      entry.ownChangePending ||
+      entry.cancelled ||
+      entry.pending ||
+      !id ||
+      !version ||
+      !entry.form ||
+      !entry.templateVersion ||
+      !entry.bookId ||
+      !allowed?.length ||
+      (personal ? !inbox : changesUntil === 0)
+    )
+      return null;
+    return (
+      <Group>
+        {allowed.map((kind) => (
+          <Button
+            variant="light"
+            key={kind}
+            onClick={() => setEdit({ personal, inMatter, id, version, kind })}
+          >
+            {t(actions[kind])}
+          </Button>
+        ))}
+      </Group>
+    );
+  }
+
   return (
     <Stack>
       <Group justify="space-between">
@@ -442,6 +534,7 @@ export function OfflineLogbook({
               ))}
               {addressed.matters.map((row) => (
                 <MatterRow
+                  buttons={buttons}
                   key={row.id + row.version + row.after}
                   row={row}
                   privateMatter
@@ -504,6 +597,7 @@ export function OfflineLogbook({
                   )}
                   {snapshot.data.matters?.map((row) => (
                     <MatterRow
+                      buttons={buttons}
                       key={row.id + row.version + row.after}
                       row={row}
                       manage={!!manageUntil}
@@ -518,9 +612,7 @@ export function OfflineLogbook({
                 .filter((item) => item.kind)
                 .map((item) => {
                   const target =
-                    snapshot.data.matters?.find(
-                      (row) => row.id === item.entryId,
-                    ) ??
+                    matterEntries.find((row) => row.id === item.entryId) ??
                     snapshot.data.entries.find(
                       (entry) => entry.id === item.entryId,
                     );
@@ -542,130 +634,108 @@ export function OfflineLogbook({
                 })}
             </>
           )}
-          {(personal ? (inbox?.entries ?? []) : snapshot.data.entries).map(
-            (entry) => (
-              <Stack key={entry.id} gap={4}>
-                <Text fw={600}>{entry.content.title}</Text>
-                {entry.pending && (
-                  <Text size="sm">{t("offlineEntryPending")}</Text>
-                )}
+          {entries.map((entry) => (
+            <Stack key={entry.id} gap={4}>
+              <Text fw={600}>{entry.content.title}</Text>
+              {entry.pending && (
+                <Text size="sm">{t("offlineEntryPending")}</Text>
+              )}
+              <Text size="sm">
+                {new Intl.DateTimeFormat(i18n.language, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                  timeZone: snapshot.data.timeZone,
+                }).format(new Date(entry.occurredAt))}
+              </Text>
+              {entry.form ? (
+                <ContentView form={entry.form} content={entry.content} />
+              ) : (
+                entry.content.notes && <Text>{entry.content.notes}</Text>
+              )}
+              {entry.version && (
                 <Text size="sm">
-                  {new Intl.DateTimeFormat(i18n.language, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                    timeZone: snapshot.data.timeZone,
-                  }).format(new Date(entry.occurredAt))}
+                  {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
                 </Text>
-                {entry.form ? (
-                  <ContentView form={entry.form} content={entry.content} />
-                ) : (
-                  entry.content.notes && <Text>{entry.content.notes}</Text>
+              )}
+              {entry.ownChangePending && (
+                <Text role="status">{t("offlineOwnChange")}</Text>
+              )}
+              {buttons(entry)}
+              {edit &&
+                edit.personal === personal &&
+                edit.id === entry.id &&
+                edit.version === entry.version &&
+                entry.form &&
+                entry.templateVersion && (
+                  <>
+                    <EditEntry
+                      key={sessionId + edit.version + edit.kind}
+                      kind={edit.kind}
+                      entry={{
+                        ...entry,
+                        version: edit.version,
+                        form: entry.form,
+                      }}
+                      onSending={() => setSending(true)}
+                      onSaved={async () => {
+                        await snapshot.refetch();
+                        setEdit(undefined);
+                      }}
+                      offline={{
+                        importOriginal: (
+                          personal
+                            ? inbox?.attachments
+                            : snapshot.data.attachments
+                        )
+                          ? importOriginal
+                          : undefined,
+                        save: async (change, files, authority) => {
+                          try {
+                            const attachments = await encodeGuardDraft(
+                              files,
+                              authority,
+                            );
+                            authority.throwIfAborted();
+                            await record({
+                              bookId: entry.bookId,
+                              templateVersion: entry.templateVersion!,
+                              title: entry.content.title,
+                              notes: change.content?.notes ?? "",
+                              ...(change.content
+                                ? {
+                                    title: change.content.title,
+                                    answers: change.content.answers as Answers,
+                                  }
+                                : {}),
+                              occurredAt: change.occurredAt ?? undefined,
+                              attachments: attachments.length
+                                ? attachments
+                                : undefined,
+                              privateChange: personal || undefined,
+                              amendment: {
+                                entryId: edit.id,
+                                expectedVersion: edit.version,
+                                kind: edit.kind,
+                                reason: change.reason?.trim() || undefined,
+                              },
+                            });
+                          } finally {
+                            setSending(false);
+                          }
+                        },
+                      }}
+                    />
+                    <Button
+                      variant="default"
+                      disabled={sending}
+                      onClick={() => setEdit(undefined)}
+                    >
+                      {t("offlineDiscard")}
+                    </Button>
+                  </>
                 )}
-                {entry.version && (
-                  <Text size="sm">
-                    {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
-                  </Text>
-                )}
-                {!edit &&
-                !confidential &&
-                entry.version &&
-                entry.actions?.length ? (
-                  <Group>
-                    {entry.actions.map((kind) => (
-                      <Button
-                        variant="light"
-                        key={kind}
-                        onClick={() =>
-                          setEdit({
-                            personal,
-                            id: entry.id,
-                            version: entry.version!,
-                            kind,
-                          })
-                        }
-                      >
-                        {t(actions[kind])}
-                      </Button>
-                    ))}
-                  </Group>
-                ) : null}
-                {edit &&
-                  edit.personal === personal &&
-                  edit.id === entry.id &&
-                  edit.version === entry.version &&
-                  entry.form &&
-                  entry.templateVersion && (
-                    <>
-                      <EditEntry
-                        key={sessionId + edit.version + edit.kind}
-                        kind={edit.kind}
-                        entry={{
-                          ...entry,
-                          version: edit.version,
-                          form: entry.form,
-                        }}
-                        onSending={() => setSending(true)}
-                        onSaved={() => {
-                          setEdit(undefined);
-                          void snapshot.refetch();
-                        }}
-                        offline={{
-                          importOriginal: (
-                            personal
-                              ? inbox?.attachments
-                              : snapshot.data.attachments
-                          )
-                            ? importOriginal
-                            : undefined,
-                          save: async (change, files, authority) => {
-                            try {
-                              const attachments = await encodeGuardDraft(
-                                files,
-                                authority,
-                              );
-                              authority.throwIfAborted();
-                              await record({
-                                bookId: entry.bookId,
-                                templateVersion: entry.templateVersion!,
-                                title: entry.content.title,
-                                notes: change.content?.notes ?? "",
-                                ...(change.content
-                                  ? {
-                                      title: change.content.title,
-                                      answers: change.content
-                                        .answers as Answers,
-                                    }
-                                  : {}),
-                                occurredAt: change.occurredAt ?? undefined,
-                                attachments: attachments.length
-                                  ? attachments
-                                  : undefined,
-                                privateChange: personal || undefined,
-                                amendment: {
-                                  entryId: edit.id,
-                                  expectedVersion: edit.version,
-                                  kind: edit.kind,
-                                  reason: change.reason?.trim() || undefined,
-                                },
-                              });
-                            } finally {
-                              setSending(false);
-                            }
-                          },
-                        }}
-                      />
-                      <Button
-                        variant="default"
-                        disabled={sending}
-                        onClick={() => setEdit(undefined)}
-                      >
-                        {t("offlineDiscard")}
-                      </Button>
-                    </>
-                  )}
-              </Stack>
-            ),
-          )}
+            </Stack>
+          ))}
           {!personal &&
             !edit &&
             (snapshot.data.confidential || confidential) && (
@@ -704,6 +774,7 @@ export function OfflineLogbook({
 }
 
 function MatterRow({
+  buttons,
   privateMatter,
   row,
   manage,
@@ -711,6 +782,7 @@ function MatterRow({
   record,
   saved,
 }: {
+  buttons: (event: MatterEvent, inMatter: boolean) => ReactNode;
   privateMatter?: boolean;
   row: Matter;
   manage: boolean;
@@ -763,6 +835,9 @@ function MatterRow({
           {row.confirmedVersion.slice(0, 8)}
         </Text>
       )}
+      {row.ownChangePending && (
+        <Text role="status">{t("offlineOwnChange")}</Text>
+      )}
       {row.after && <Text role="status">{t("offlineEntryPending")}</Text>}
       <details>
         <summary>{t("guardMatterEvents")}</summary>
@@ -778,6 +853,11 @@ function MatterRow({
               {date.format(new Date(event.occurredAt))} ·{" "}
               {t(event.pending ? "offlineEntryPending" : "offlineConfirmed")}
             </Text>
+            {event.version && !event.pending && index > 0 && (
+              <Text size="sm">
+                {t("offlineConfirmed")} · {event.version.slice(0, 8)}
+              </Text>
+            )}
             {event.cancelled && <Text>{t("guardCancelled")}</Text>}
             {event.operation?.reason && <Text>{event.operation.reason}</Text>}
             {event.form ? (
@@ -785,6 +865,10 @@ function MatterRow({
             ) : (
               <Text>{event.content.notes}</Text>
             )}
+            {index > 0 && event.ownChangePending && (
+              <Text role="status">{t("offlineOwnChange")}</Text>
+            )}
+            {buttons(event, true)}
           </Stack>
         ))}
       </details>
@@ -792,6 +876,7 @@ function MatterRow({
         <Alert role="status">{t("offlineManagementEnded")}</Alert>
       )}
       {manage &&
+        !row.ownChangePending &&
         !row.cancelled &&
         (!confirm ? (
           <Button variant="light" onClick={() => setConfirm(true)}>

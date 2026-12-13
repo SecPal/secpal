@@ -182,4 +182,100 @@ class OfflineMattersTest {
         scope.put("authority", "changed")
         assertFalse(live.permitsPrivateTransfer(pending, now))
     }
+
+    @Test
+    fun onlyConfirmedEntriesUseTheirOwnAuthorAndVersionWithoutLeakingTargets() {
+        fun row(id: UUID, owner: String) = JSONObject().put("id", id.toString()).put("root", root.toString())
+            .put("version", UUID.randomUUID().toString()).put("state", "open")
+            .put("ownerToken", owner).put("target", "protected").put("originalMember", "historical")
+        val opening = row(root, "A")
+        val child = row(link, "B")
+        val rows = JSONArray().put(opening).put(child).put(row(UUID.randomUUID(), "B").put("cancelled", true))
+        grant.put("matters", rows)
+        val changes = JSONObject().put("ownerToken", "B").put("permissions", (1L shl 18) or (1L shl 24) or (1L shl 26))
+        val shared = OfflineMatters(grant) { offlineActions(changes, it) }.view().getJSONObject(0)
+        assertEquals(0, shared.getJSONArray("actions").length())
+        val events = shared.getJSONArray("events")
+        assertEquals("corrected", events.getJSONObject(0).getJSONArray("actions").getString(0))
+        assertEquals(child.getString("version"), events.getJSONObject(0).getString("version"))
+        assertFalse(events.getJSONObject(1).has("actions"))
+        grant.remove("matters")
+        grant.put("privateMatters", JSONObject().put("B", JSONObject().put("entries", rows)))
+        opening.put("recipient", "B")
+        child.put("recipient", "B")
+        changes.put("permissions", (1L shl 18) or (1L shl 32) or (1L shl 27))
+        val inbox = OfflineMatters(grant, "B") { offlineActions(changes, it) }.view().getJSONObject(0)
+        assertEquals("supplemented", inbox.getJSONArray("actions").getString(1))
+        assertEquals(0, inbox.getJSONArray("events").getJSONObject(0).getJSONArray("actions").length())
+        assertEquals(0, matterTargets(grant, "A").size)
+        for (key in listOf("ownerToken", "target", "recipient", "originalMember")) {
+            assertFalse(inbox.toString().contains(key))
+            assertFalse(shared.toString().contains(key))
+        }
+        assertEquals("protected", opening.getString("target"))
+    }
+
+    @Test
+    fun addressedAmendmentTransferChecksTheChildBaseAndMatterWithoutManagement() {
+        val response = JSONObject("""
+            {"id":"$root","issuedAt":10000,"expiresAt":20000,"attachments":true,"privateEntries":[],
+             "credentials":[{"membership":"named","privateMatters":{"permissions":4295229440,"expiresAt":16000},
+                "privateChanges":{"permissions":4362338304,"ownerToken":"self","authority":"edit","expiresAt":16000}}],
+             "privateMatters":{"named":{"entries":[{"id":"$link","root":"$root","version":"base",
+                "ownerToken":"self","recipient":"named","target":"protected"}]}}}
+        """)
+        val item = JSONObject("""
+            {"membership":"named","recipient":"named","authority":"edit","expiresAt":14000,
+             "submission":{"attachments":[]},"amendment":{"kind":"supplemented","matterId":"$root",
+                "entryId":"$link","expectedVersion":"base"}}
+        """)
+        val live = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
+        val now = WorkBootTime(71, 1500)
+        assertEquals(true, live.permitsPrivateTransfer(item, now))
+        val change = item.getJSONObject("amendment")
+        change.put("matterId", link.toString())
+        assertFalse(live.permitsPrivateTransfer(item, now))
+        change.put("matterId", root.toString()).put("expectedVersion", "stale")
+        assertFalse(live.permitsPrivateTransfer(item, now))
+    }
+
+    @Test
+    fun ownPendingVersionIsRebuiltFromOutboxAndDoesNotLockOtherWork() {
+        val scope = JSONObject("""{"installation":"app","endpoint":"work","tenant":"org","site":"gate"}""")
+        fun change(kind: String) = JSONObject().put("entryId", root.toString()).put("expectedVersion", "v1").put("kind", kind)
+        fun row(id: UUID, version: String) = JSONObject().put("id", id.toString()).put("version", version)
+            .put("actions", JSONArray().put("corrected"))
+        for (personal in listOf(false, true)) {
+            val item = JSONObject(scope.toString()).put("membership", "A").put("confidential", personal)
+                .put("amendment", change("corrected")).put("recipient", if (personal) "A" else null)
+            val refreshed = JSONObject(scope.toString()).put("id", "fresh")
+            for (state in listOf(null, "uncertain")) {
+                val serialized = item.put("state", state).toString()
+                val bases = setOf(checkNotNull(PendingBase.from(JSONObject(serialized), refreshed, "A")))
+                val opening = row(root, "v1")
+                val child = row(link, "v1")
+                opening.put("events", JSONArray().put(child))
+                JSONArray().put(opening).markOwnChanges(bases, personal)
+                assertEquals(true, opening.getBoolean("ownChangePending"))
+                assertFalse(opening.has("actions"))
+                assertEquals(true, child.has("actions"))
+                for (kind in listOf("corrected", "supplemented", "flagged", "cancelled", "closed", "reopened")) {
+                    val candidate = checkNotNull(PendingBase.forChange(change(kind), personal))
+                    assertThrows(IllegalStateException::class.java) { candidate.requireAvailable(bases) }
+                    candidate.copy(version = "v2").requireAvailable(bases)
+                    candidate.copy(entry = link.toString()).requireAvailable(bases)
+                    candidate.copy(personal = !personal).requireAvailable(bases)
+                }
+                assertEquals(null, PendingBase.forChange(change("linked"), personal))
+                assertEquals(null, PendingBase.from(item, refreshed, "B"))
+                val next = row(root, "v2")
+                JSONArray().put(next).markOwnChanges(bases, personal)
+                assertEquals(true, next.has("actions"))
+                for (key in listOf("installation", "endpoint", "tenant", "site"))
+                    assertEquals(null, PendingBase.from(item, JSONObject(refreshed.toString()).put(key, "other"), "A"))
+            }
+            for (state in listOf("held", "withheld", "clarification", "rejected"))
+                assertEquals(null, PendingBase.from(item.put("state", state), refreshed, "A"))
+        }
+    }
 }
