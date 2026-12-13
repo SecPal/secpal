@@ -26,11 +26,11 @@ class OfflineGrantWindowTest {
              "amendment":{"entryId":"private","expectedVersion":"base","kind":"supplemented"}}
         """)
         val grant = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
-        val now = WorkBootTime(71, 3999)
+        val now = WorkBootTime(71, 2995)
         val credential = grant.credentials.getJSONObject(0)
         assertEquals("private", grant.privateTargets(credential, now).single().getString("id"))
         assertTrue(grant.permitsPrivateTransfer(item, now))
-        assertFalse(grant.permitsPrivateTransfer(item, WorkBootTime(71, 4000)))
+        assertFalse(grant.permitsPrivateTransfer(item, WorkBootTime(71, 2996)))
         assertFalse(grant.permitsPrivateTransfer(item, WorkBootTime(72, 200)))
         assertTrue(grant.privateTargets(credential, WorkBootTime(71, 6000)).isEmpty())
         val change = item.getJSONObject("amendment")
@@ -53,9 +53,10 @@ class OfflineGrantWindowTest {
         val afterProcessRestart = OfflineGrantWindow(started, received, issued, expiry)
         val shift = WorkBootTime(71, started.elapsedMillis + 12 * hours)
 
-        assertEquals(OfflineCaptureWindow(issued + 12 * hours - 1_000L, issued + 12 * hours), grant.at(shift))
+        assertEquals(OfflineCaptureWindow(issued + 12 * hours - 45_201L, issued + 12 * hours + 44_201L, 12 * hours), grant.at(shift))
         assertEquals(grant.at(shift), afterProcessRestart.at(shift))
-        assertEquals(expiry - 1, checkNotNull(grant.at(WorkBootTime(71, 3_000 + 24 * hours - 1))).latestEpochMillis)
+        assertNull(grant.at(WorkBootTime(71, 3_000 + 24 * hours - 1)))
+        assertNull(OfflineGrantWindow(started, WorkBootTime(71, 33_001), issued, expiry).at(shift))
         assertNull(grant.at(WorkBootTime(71, 3_000 + 24 * hours)))
     }
 
@@ -72,9 +73,9 @@ class OfflineGrantWindowTest {
              "route":"primary","recipient":"recipient","submission":{"attachments":[]}}
         """)
         val fresh = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
-        val now = WorkBootTime(71, 3999)
+        val now = WorkBootTime(71, 2995)
         assertTrue(fresh.permitsPrivateTransfer(item, now))
-        assertFalse(fresh.permitsPrivateTransfer(item, WorkBootTime(71, 4000)))
+        assertFalse(fresh.permitsPrivateTransfer(item, WorkBootTime(71, 2996)))
         assertFalse(fresh.permitsPrivateTransfer(item, WorkBootTime(72, 200)))
         for (field in listOf("membership", "authority", "route", "recipient")) {
             assertFalse(fresh.permitsPrivateTransfer(JSONObject(item.toString()).put(field, "different"), now))
@@ -83,6 +84,37 @@ class OfflineGrantWindowTest {
         assertFalse(fresh.permitsPrivateTransfer(item.put("expiresAt", 18000), WorkBootTime(71, 6000)))
         response.put("attachments", false)
         assertFalse(fresh.permitsPrivateTransfer(item, now))
+    }
+
+    @Test
+    fun timeEnvelopeAndLateTransferDoNotNeedTheOriginalLogin() {
+        val response = JSONObject("""
+            {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":16007,
+             "installation":"app","endpoint":"device","tenant":"org","site":"site","policy":"current",
+             "attachments":true,"credentials":[]}
+        """)
+        val item = JSONObject("""
+            {"installation":"app","endpoint":"device","tenant":"org","site":"site","policy":"current",
+             "confidential":true,"membership":"prior","submission":{"attachments":[]},"expiresAt":9999}
+        """)
+        val fresh = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
+        val now = WorkBootTime(71, 5000)
+        assertEquals(OfflineCaptureWindow(10897, 13003, 2000), fresh.window.at(WorkBootTime(71, 2000)))
+        assertEquals(OfflineCaptureWindow(13894, 16006, 5000), fresh.window.at(now))
+        assertTrue(fresh.permitsLateTransfer(item, now))
+        assertFalse(fresh.permitsLateTransfer(item, WorkBootTime(71, 5001)))
+        assertFalse(fresh.transportAvailable(item, WorkBootTime(71, 5001)))
+        assertFalse(fresh.permitsLateTransfer(item, WorkBootTime(72, 5000)))
+        for (field in listOf("installation", "endpoint", "tenant", "site", "policy")) {
+            assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put(field, "different"), now))
+        }
+        assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put("state", "held"), now))
+        response.put("attachments", false)
+        assertFalse(fresh.permitsLateTransfer(item, now))
+        assertFalse(fresh.transportAvailable(item, now))
+        response.put("attachments", true)
+        assertTrue(fresh.transportAvailable(item, now))
+        assertTrue(fresh.permitsLateTransfer(item, now))
     }
 
     @Test

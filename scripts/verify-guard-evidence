@@ -87,6 +87,34 @@ def leaf_hash(document, nonce):
     return sha(domain + digest(nonce) + canonical(document))
 
 
+def offline_timing(original, evidence, received):
+    # Older leaves retain their exact format. Never upgrade their assurance.
+    if "timing" not in original:
+        return
+    timing = original["timing"]
+    authority = evidence.get("authority")
+    if not isinstance(timing, dict) or not isinstance(authority, dict):
+        raise ValueError("Missing offline timing authority")
+    trip, proof, capture = (timing.get(key) for key in ("roundTripMillis", "proofAgeMillis", "captureAgeMillis"))
+    if (any(type(value) is not int for value in (trip, proof, capture))
+            or not 0 <= trip <= 30_000 or not trip <= proof <= capture < 86_400_000):
+        raise ValueError("Invalid offline elapsed times")
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    start = (parse_instant(authority.get("issuedAt")) - epoch) // datetime.timedelta(milliseconds=1)
+    end = (parse_instant(authority.get("expiresAt")) - epoch) // datetime.timedelta(milliseconds=1)
+    for name, age in (("proof", proof), ("capture", capture)):
+        allowance = 1001 + (age + 999) // 1000
+        low, high = start + age - trip - allowance, start + age + allowance
+        if (not start < low <= high < end <= start + 86_400_000
+                or original.get(name + "Earliest") != low or original.get(name + "Latest") != high):
+            raise ValueError("Offline authority does not cover the signed interval")
+    if "withholdingReason" in evidence or "sealedArchive" in evidence:
+        if "acceptedAt" in evidence:
+            raise ValueError("Unpublished capture marked accepted")
+    elif parse_instant(evidence.get("acceptedAt")) < parse_instant(received):
+        raise ValueError("Acceptance precedes intake")
+
+
 def offline_payload(document):
     evidence = document[24]
     if (document[11] != "android-work-offline"
@@ -232,6 +260,7 @@ def offline_payload(document):
         delta = observed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
         if delta != datetime.timedelta(milliseconds=original[key]):
             raise ValueError("Authenticated offline time bound mismatch")
+    offline_timing(original, evidence, document[14])
     signed_files = original.get("originals", [])
     files = attachment_manifest(document) if document[0] == OFFLINE_ATTACHMENT_FORMAT else []
     if not isinstance(signed_files, list) or len(signed_files) != len(files):

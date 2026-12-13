@@ -48,7 +48,7 @@ type Matter = MatterEvent & {
 };
 export type OfflineSnapshot = {
   matters?: Matter[];
-  canManageMatters?: boolean;
+  manageMattersForMillis?: number;
   mattersTruncated?: boolean;
   siteName: string;
   timeZone: string;
@@ -133,6 +133,8 @@ export type OfflineRecord = {
 
 export const offlineMessages = {
   en: {
+    offlineManagementEnded: "Permission to manage ongoing matters has expired.",
+    offlineDetachMatter: "Continue without a matter",
     offlinePrivateMatters: "Confidential matters addressed to me",
     offlineFollowUp: "Confidential follow-up · addressed to you",
     offlineChooseMatter: "Select an existing confidential matter",
@@ -191,6 +193,9 @@ export const offlineMessages = {
       "Confidential reporting requires a refreshed route approval.",
   },
   de: {
+    offlineManagementEnded:
+      "Die Berechtigung zur Sachverhaltsverwaltung ist abgelaufen.",
+    offlineDetachMatter: "Ohne Sachverhalt fortfahren",
     offlinePrivateMatters: "Vertrauliche Sachverhalte an mich",
     offlineFollowUp: "Vertrauliches Folgeereignis · an dich gerichtet",
     offlineChooseMatter: "Bestehenden vertraulichen Sachverhalt wählen",
@@ -271,9 +276,12 @@ export function OfflineLogbook({
     networkMode: "always",
     queryKey: ["offline-logbook", sessionId],
     queryFn: async ({ signal }) => {
+      // Count the bridge round trip against the native remaining budget.
+      const started = performance.now();
       const current = await read();
       signal.throwIfAborted();
-      return current;
+      const until = started + (current.manageMattersForMillis ?? 0);
+      return { ...current, manageUntil: until > performance.now() ? until : 0 };
     },
   });
   const [confidential, setConfidential] = useState(false);
@@ -286,6 +294,23 @@ export function OfflineLogbook({
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const manageUntil = snapshot.data?.manageUntil;
+  useEffect(() => {
+    if (!manageUntil) return;
+    const timer = window.setTimeout(
+      () => {
+        client.setQueryData<OfflineSnapshot & { manageUntil: number }>(
+          ["offline-logbook", sessionId],
+          (current) =>
+            current?.manageUntil === manageUntil
+              ? { ...current, manageUntil: 0 }
+              : current,
+        );
+      },
+      Math.max(0, manageUntil - performance.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [client, manageUntil, sessionId]);
   const addressed = snapshot.data?.privateMatters;
   useEffect(() => {
     if (!addressed) return;
@@ -432,6 +457,7 @@ export function OfflineLogbook({
                   <OfflineDraft
                     snapshot={{ ...snapshot.data, ...addressed, pending: [] }}
                     confidential={false}
+                    manage={addressed.canManageMatters}
                     followUp
                     record={record}
                     importOriginal={importOriginal}
@@ -480,7 +506,7 @@ export function OfflineLogbook({
                     <MatterRow
                       key={row.id + row.version + row.after}
                       row={row}
-                      manage={!!snapshot.data.canManageMatters}
+                      manage={!!manageUntil}
                       zone={snapshot.data.timeZone}
                       record={record}
                       saved={() => snapshot.refetch()}
@@ -661,6 +687,9 @@ export function OfflineLogbook({
                   key={confidential ? "confidential" : "ordinary"}
                   snapshot={snapshot.data}
                   confidential={confidential}
+                  manage={
+                    !!manageUntil && (!confidential || !!options?.canOpenMatter)
+                  }
                   record={record}
                   importOriginal={importOriginal}
                   saved={() => void snapshot.refetch()}
@@ -759,6 +788,9 @@ function MatterRow({
           </Stack>
         ))}
       </details>
+      {!manage && confirm && !send.isPending && (
+        <Alert role="status">{t("offlineManagementEnded")}</Alert>
+      )}
       {manage &&
         !row.cancelled &&
         (!confirm ? (
@@ -797,6 +829,7 @@ function MatterRow({
 
 function OfflineDraft({
   followUp = false,
+  manage,
   snapshot,
   confidential,
   record,
@@ -804,6 +837,7 @@ function OfflineDraft({
   saved,
 }: {
   followUp?: boolean;
+  manage: boolean;
   snapshot: OfflineSnapshot;
   confidential: boolean;
   record: (input: OfflineRecord) => Promise<unknown>;
@@ -833,7 +867,7 @@ function OfflineDraft({
     : (snapshot.matters?.filter((row) => !row.cancelled) ?? []);
   const staleRelation =
     relation !== undefined &&
-    ((confidential ? !options?.canOpenMatter : !snapshot.canManageMatters) ||
+    (!manage ||
       (relation.kind !== "opened" &&
         !roots.some(
           (row) =>
@@ -970,9 +1004,19 @@ function OfflineDraft({
             label: guardLabel(item.form.label, i18n.language),
           }))}
         />
-        {(confidential
-          ? options?.canOpenMatter
-          : snapshot.canManageMatters) && (
+        {!manage && relation && (
+          <Alert role="alert">
+            {t("offlineManagementEnded")}
+            <Button
+              type="button"
+              variant="subtle"
+              onClick={() => setRelation(undefined)}
+            >
+              {t("offlineDetachMatter")}
+            </Button>
+          </Alert>
+        )}
+        {manage && (
           <NativeSelect
             label={t("guardMatter")}
             required={followUp}

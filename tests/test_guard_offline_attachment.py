@@ -67,6 +67,48 @@ class OfflineAttachmentProofTests(unittest.TestCase):
 
         return rows, append
 
+    def late_capture(self):
+        issued = 1_796_947_170_000
+        self.signed.update(timing=dict(roundTripMillis=100, proofAgeMillis=2000, captureAgeMillis=5000),
+                           proofEarliest=issued+897, proofLatest=issued+3003,
+                           captureEarliest=issued+3894, captureLatest=issued+6006)
+        evidence = self.document[24]
+        evidence.update(authority=dict(issuedAt="2026-12-10T23:59:30Z", expiresAt="2026-12-10T23:59:36.007Z"),
+                        captureEarliest="2026-12-10T23:59:33.894Z", captureLatest="2026-12-10T23:59:36.006Z",
+                        personalProofAt="2026-12-10T23:59:33.003Z", acceptedAt="2026-12-11T00:00:01Z")
+        self.document[12] = self.signed["record"]["occurredAt"] = "2026-12-10T23:59:00Z"
+        self.document[13] = self.signed["record"]["capturedAt"] = "2026-12-10T23:59:35Z"
+        self.document[14] = "2026-12-11T00:00:00Z"
+        self.encode_capture()
+        return evidence
+
+    def test_signed_bounds_survive_expiry_and_delay_with_original(self):
+        evidence = self.late_capture()
+        verifier.offline_payload(self.document)
+        evidence["authority"]["expiresAt"] = evidence["captureLatest"]
+        with self.assertRaisesRegex(ValueError, "signed interval"):
+            verifier.offline_payload(self.document)
+        evidence["authority"]["expiresAt"] = "2026-12-10T23:59:36.007Z"
+        evidence["acceptedAt"] = "2026-12-10T23:59:37Z"
+        with self.assertRaisesRegex(ValueError, "precedes"):
+            verifier.offline_payload(self.document)
+
+    def test_withheld_evidence_is_not_a_direct_acceptance(self):
+        evidence = self.late_capture()
+        evidence["withholdingReason"] = "authority-changed"
+        with self.assertRaisesRegex(ValueError, "marked accepted"):
+            verifier.offline_payload(self.document)
+        del evidence["acceptedAt"]
+        verifier.offline_payload(self.document)
+
+    def test_late_ordinary_chain_with_original_survives_restore(self):
+        self.late_capture()
+        self.matter_cohort(False)
+
+    def test_late_named_chain_with_original_survives_restore(self):
+        self.late_capture()
+        self.matter_cohort(True)
+
     def test_matter_cohort_handover_replay_and_isolated_restore(self):
         self.matter_cohort(False)
 

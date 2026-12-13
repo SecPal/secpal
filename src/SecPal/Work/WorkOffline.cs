@@ -30,7 +30,8 @@ internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, 
 internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
     long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
-    OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null);
+    OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null,
+    DateTime? Sample = null);
 internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template,
     Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false);
@@ -50,7 +51,7 @@ internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] C
     ChangeAuthority? Changes, ChangeAuthority? PrivateChanges, ChangeAuthority? Matters, ChangeAuthority? PrivateMatters, Dictionary<Guid, string>? OpeningTargets);
 internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
     long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool Attachments, OfflineGuardEntry[] PrivateEntries,
-    OfflineMatter[] Matters, bool MattersTruncated, Dictionary<Guid, MatterView> PrivateMatters);
+    OfflineMatter[] Matters, bool MattersTruncated, Dictionary<Guid, MatterView> PrivateMatters, Guid TimeChallenge);
 
 internal sealed record MatterView(OfflineMatter[] Entries, bool Truncated);
 
@@ -61,7 +62,8 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     string CredentialFingerprint, long ProofEarliest, long ProofLatest,
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
-    Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null, Guid? OriginalMember = null, Guid? MatterAfter = null);
+    Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null, Guid? OriginalMember = null, Guid? MatterAfter = null,
+    OfflineTiming? Timing = null);
 internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null);
 internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
@@ -93,8 +95,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        group.MapGet("/grant", (HttpContext http, WorkOffline offline, bool attachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false) =>
-            offline.GrantAsync(http.Connection.ClientCertificate, attachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, http.RequestAborted)).ExcludeFromDescription();
+        group.MapGet("/grant", (HttpContext http, WorkOffline offline, Guid timeChallenge, bool attachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false) =>
+            offline.GrantAsync(http.Connection.ClientCertificate, timeChallenge, attachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, http.RequestAborted)).ExcludeFromDescription();
         group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
@@ -119,9 +121,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         return new(qualification.Known, await recovery.ExecuteScalarAsync(token) as Guid?);
     }
 
-    private async Task<IResult> GrantAsync(X509Certificate2? certificate, bool attachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, CancellationToken token)
+    private async Task<IResult> GrantAsync(X509Certificate2? certificate, Guid timeChallenge, bool attachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, CancellationToken token)
     {
-        if (certificate is null)
+        if (certificate is null || timeChallenge == Guid.Empty)
         {
             return Results.Unauthorized();
         }
@@ -146,6 +148,9 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             return TenantStore.Denied("offline_approval");
         }
 
+        if (!OfflineTiming.Reliable(site.IssuedAt))
+            return Results.Json(new TenantDenial("offline_time"), statusCode: StatusCodes.Status412PreconditionFailed);
+
         var people = await PeopleAsync(connection, hash, null, null, token);
         var recipients = privateChanges ? await PeopleAsync(connection, hash, null, null, token, confidential: true, changes: true) : [];
         var readers = privateMatters ? await PeopleAsync(connection, hash, null, null, token, confidential: true, matters: true) : [];
@@ -163,18 +168,18 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             ? await PeopleAsync(connection, hash, null, null, token, confidential: true) : [];
         var routes = confidentialPeople.Any(CanWriteConfidential) ? await ConfidentialRoutesAsync(connection, token) : [];
         const int limit = 524_000;
-        var encoded = await EncodeGrantAsync(connection, hash, site, people, recipients, readers, confidentialPeople, routes, attachments, matters, privateMatters, token);
+        var encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, confidentialPeople, routes, attachments, matters, privateMatters, token);
         if (encoded.Length > limit && routes.Length > 0)
         {
             // Reissue ordinary tickets in the same locked context. Dropping only
             // the catalog would leave private authority inside protected tickets.
-            encoded = await EncodeGrantAsync(connection, hash, site, people, recipients, readers, [], [], attachments, matters, privateMatters, token);
+            encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, recipients, readers, [], [], attachments, matters, privateMatters, token);
         }
         return encoded.Length <= limit ? Results.Bytes(encoded, "application/json")
             : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
     }
 
-    private async Task<byte[]> EncodeGrantAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, OfflineMember[] people,
+    private async Task<byte[]> EncodeGrantAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid timeChallenge, OfflineMember[] people,
         OfflineMember[] recipients, OfflineMember[] readers, OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, bool matters, bool privateMatters, CancellationToken token)
     {
         var managers = matters ? await PeopleAsync(connection, hash, null, null, token, matters: true) : [];
@@ -244,7 +249,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                         member.Account, Guid.Empty, Guid.Empty, Guid.Empty, id, member.Membership, true), GuardInput.Json)));
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
-                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed);
+                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt);
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
                 member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
                 TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json)), options, changes, privateAuthority, management, addressed, openingTargets));
@@ -258,7 +263,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         var snapshot = await work.OfflineGuardSnapshotAsync(site.Site, credentials.Any(c => c.CanRead), credentials.Any(c => c.CanWrite),
             attachments, credentials.Any(c => c.Confidential is not null || c.PrivateMatters is { } a && MayManage(a.Permissions, "linked", true)), Protect, matters);
         var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
-            Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments, [], [], false, []);
+            Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments, [], [], false, [], timeChallenge);
         // Preserve the bounded envelope and the credential/route roster first.
         var baseline = JsonSerializer.SerializeToUtf8Bytes(grant with { Logbook = snapshot with { Entries = [] } }, GuardInput.Json);
         var eligible = credentials.Where(c => c.PrivateChanges is not null).Select(c => c.Membership).ToHashSet();
@@ -625,6 +630,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 }
                 await using var clock = connection.Command("SELECT statement_timestamp()");
                 var stamp = (DateTime)(await clock.ExecuteScalarAsync(token))!;
+                if (!OfflineTiming.Reliable(stamp)) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
                 return await StoreAsync(stamp, historical, null, null);
             }
         }
@@ -643,29 +649,18 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
 
-        var people = site.Custody is null ? await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token,
-            confidential: personal, changes: personal && !matter, matters: personal && matter) : [];
-        var current = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
-            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
-        if (current && !personal)
-        {
-            current = (people[0].Permissions & (amendment is null || amendment.Kind == "opened" ? Write : Read)) != 0
-                && people[0].AuthorityRevision == ticket.AuthorityRevision;
-        }
-        if (current && amendment is not null)
-        {
-            var editors = personal ? people : await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token, changes: !matter, matters: matter);
-            current = editors is [var editor] && editor.AuthorityRevision == changes!.Revision
-                && (matter ? MayManage(editor.Permissions, amendment.Kind, personal)
-                    : TenantWork.MayAmend(editor.Permissions, amendment.Kind, ticket.Account == target!.CreatorAccount, personal));
-        }
-        var credential = people.SingleOrDefault() ?? await HistoricalCredentialAsync(connection, ticket, token);
+        // A failed clock check is retryable. Never make a permanent decision
+        // from an unhealthy server clock or refresh the historical sample.
+        if (!OfflineTiming.Reliable(site.IssuedAt))
+            return Results.Json(new TenantDenial("offline_time"), statusCode: StatusCodes.Status503ServiceUnavailable);
+
+        var credential = await HistoricalCredentialAsync(connection, ticket, token);
         if (credential is null || credential.Account != ticket.Account || !await VerifyProofAsync(ticket, capture, credential, token))
         {
             return Results.BadRequest();
         }
 
-        await SetContextAsync(connection, hash, site, amendment is null || amendment.Kind is "opened" or "linked" ? ticket.Membership : null, token);
+        await SetContextAsync(connection, hash, site, ticket.Membership, token);
         await using var custody = connection.Command("""
             SELECT set_config('secpal.offline_custody_site', $1::uuid::text, true),
                 set_config('secpal.offline_custodian_author', $2::uuid::text, true),
@@ -673,12 +668,50 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             """, ticket.Site, ticket.Membership, site.Custody?.Approval.ToString("D") ?? "");
         await custody.ExecuteNonQueryAsync(token);
         var received = Epoch(site.IssuedAt);
-        var uncertain = capture.CaptureLatest > received || !GuardInput.Timestamp(capture.Record.CapturedAt, out var wall)
+        var deadline = EffectiveDeadline(ticket, amendment, changes, confidentialRoute, personal);
+        var late = received >= deadline;
+        var uncertain = capture.CaptureEarliest > received + 1000
+            || !GuardInput.Timestamp(capture.Record.CapturedAt, out var wall)
             || wall.ToUnixTimeMilliseconds() < capture.CaptureEarliest - 300_000
             || wall.ToUnixTimeMilliseconds() > capture.CaptureLatest + 300_000;
+        var useCaptureAuthority = late && !uncertain && site.Custody is null && ticket.Sample is not null
+            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
+        if (useCaptureAuthority)
+        {
+            // The grant is protected by the installation. Only this verified
+            // operation may use its original evaluation instant under RLS.
+            var binding = JsonSerializer.Serialize(new
+            {
+                ticket.Installation, ticket.Endpoint, ticket.Tenant, ticket.Site, ticket.Policy, ticket.Admission,
+                ticket.Account, ticket.Membership, ticket.IdentityEpoch, ticket.CredentialFingerprint,
+                ticket.AuthorityRevision, changeRevision = amendment is null ? null : changes!.Revision,
+                authorRevision = ticket.Confidential?.AuthorRevision, issued = ticket.Sample,
+                earliest = FromEpoch(capture.CaptureEarliest), latest = FromEpoch(capture.CaptureLatest),
+                deadline = FromEpoch(deadline), grant = ticket.Id, request = capture.Record.RequestId,
+                digest = Convert.ToHexStringLower(payloadHash),
+            }, GuardInput.Json);
+            await using var bind = connection.Command("SELECT set_config('secpal.offline_capture',$1,true)", binding);
+            await bind.ExecuteNonQueryAsync(token);
+        }
+        var people = site.Custody is null && (!late || useCaptureAuthority) ? await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token,
+            confidential: personal, changes: personal && !matter, matters: personal && matter) : [];
+        var matches = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
+            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
+        if (matches && !personal)
+        {
+            matches = (people[0].Permissions & (amendment is null || amendment.Kind == "opened" ? Write : Read)) != 0
+                && people[0].AuthorityRevision == ticket.AuthorityRevision;
+        }
+        if (matches && amendment is not null)
+        {
+            var editors = personal ? people : await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token, changes: !matter, matters: matter);
+            matches = editors is [var editor] && editor.AuthorityRevision == changes!.Revision
+                && (matter ? MayManage(editor.Permissions, amendment.Kind, personal)
+                    : TenantWork.MayAmend(editor.Permissions, amendment.Kind, ticket.Account == target!.CreatorAccount, personal));
+        }
         if (personal)
         {
-            if (!current || uncertain || received >= changes!.ExpiresAt)
+            if (!matches || uncertain)
                 return Results.Conflict(new TenantDenial("offline_confidential_custody"));
             if (matter)
             {
@@ -693,7 +726,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         {
             var author = ticket.Confidential!;
             var currentAuthor = await PeopleAsync(connection, hash, ticket.Membership, ticket.CredentialFingerprint, token, confidential: true);
-            if (!current || uncertain || matter && received >= changes!.ExpiresAt || received >= author.ExpiresAt || currentAuthor is not [var eligible]
+            if (!matches || uncertain || currentAuthor is not [var eligible]
                 || !CanWriteConfidential(eligible) || eligible.AuthorityRevision != author.AuthorRevision
                 || !(await ConfidentialRoutesAsync(connection, token)).Any(route => route.Revision == confidentialRoute.Revision
                     && (route.Choice.Route, route.Choice.MembershipId) == (confidentialRoute.Route, confidentialRoute.Recipient)))
@@ -705,8 +738,14 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 """, confidentialRoute.Revision, confidentialRoute.Route);
             await routing.ExecuteNonQueryAsync(token);
         }
-        return await StoreAsync(site.IssuedAt, credential, site.Custody,
-            !current ? "authority-changed" : received >= (amendment is null ? ticket.ExpiresAt : changes!.ExpiresAt) ? "expired" : uncertain ? "capture-time" : null);
+        var reason = (uncertain, matches, late && ticket.Sample is null) switch
+        {
+            (true, _, _) => "capture-time",
+            (_, true, _) => null,
+            (_, _, true) => "expired",
+            _ => "authority-changed",
+        };
+        return await StoreAsync(site.IssuedAt, credential, site.Custody, reason);
 
         async Task<IResult> StoreAsync(DateTime stamp, OfflineMember verified, OfflineGuardCustody? recovery, string? withholding)
         {
@@ -719,7 +758,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 WithholdingReason = withholding,
                 Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch,
                     amendment is null ? ticket.AuthorityRevision : changes!.Revision, FromEpoch(ticket.IssuedAt),
-                    FromEpoch(amendment is null ? ticket.ExpiresAt : changes!.ExpiresAt)),
+                    FromEpoch(EffectiveDeadline(ticket, amendment, changes, confidentialRoute, personal))),
                 Custody = recovery,
                 SealedArchive = archive,
                 ConfidentialRoute = confidentialRoute,
@@ -756,6 +795,13 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             }
             return result;
         }
+    }
+
+    private static long EffectiveDeadline(OfflineGrantTicket ticket, OfflineAmendment? amendment,
+        ChangeAuthority? changes, OfflineGuardRoute? route, bool personal)
+    {
+        var deadline = amendment is null ? ticket.ExpiresAt : changes!.ExpiresAt;
+        return route is not null && !personal ? Math.Min(deadline, ticket.Confidential!.ExpiresAt) : deadline;
     }
 
     private static async Task<OfflineMember?> HistoricalCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, CancellationToken token)
@@ -838,7 +884,11 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         && capture.ProofEarliest >= ticket.IssuedAt && capture.ProofLatest >= capture.ProofEarliest
         && capture.CaptureEarliest >= capture.ProofEarliest && capture.CaptureLatest >= capture.ProofLatest
         && capture.CaptureLatest < ticket.ExpiresAt && capture.CaptureLatest >= capture.CaptureEarliest
-        && capture.CaptureLatest - capture.CaptureEarliest == capture.ProofLatest - capture.ProofEarliest
+        && (ticket.Sample is { } sample
+            ? sample.Kind == DateTimeKind.Utc && Epoch(sample) == ticket.IssuedAt
+                && capture.Timing?.Matches(ticket.IssuedAt, ticket.ExpiresAt, capture.ProofEarliest, capture.ProofLatest,
+                    capture.CaptureEarliest, capture.CaptureLatest) == true
+            : capture.Timing is null && capture.CaptureLatest - capture.CaptureEarliest == capture.ProofLatest - capture.ProofEarliest)
         && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
         && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
         && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 };

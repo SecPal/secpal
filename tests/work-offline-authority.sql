@@ -116,6 +116,118 @@ BEGIN
 END;
 $$;
 
+-- Construct the verified transaction input in this rollback-only fixture.
+CREATE FUNCTION secpal.test_elapsed_capture(member uuid, named boolean, expiry timestamptz)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    stamp timestamptz := statement_timestamp();
+    site record;
+    actor record;
+    manager record;
+    sender record;
+BEGIN
+    SELECT * INTO STRICT site FROM secpal.work_offline_site(origin,cert);
+    SELECT * INTO STRICT actor FROM secpal.work_offline_people(origin,cert) p WHERE p.membership_id=member;
+    SELECT * INTO STRICT manager FROM secpal.work_offline_people(origin,cert,named,false,true) p WHERE p.membership_id=member;
+    SELECT * INTO STRICT sender FROM secpal.work_offline_people(origin,cert,true) p WHERE p.membership_id=member;
+    RETURN jsonb_build_object(
+        'installation',site.installation_id,'endpoint',site.endpoint_id,'tenant',site.tenant_id,'site',site.site_id,
+        'admission',site.admission_id,'policy',site.policy_id,'membership',member,'account',actor.account_id,
+        'identityEpoch',actor.identity_epoch,'credentialFingerprint',encode(sha256(actor.credential_id),'hex'),
+        'issued',stamp,'earliest',stamp+interval '1 millisecond','latest',stamp+interval '2 milliseconds',
+        'deadline',expiry,'authorityRevision',actor.authority_revision,'changeRevision',manager.authority_revision,
+        'authorRevision',sender.authority_revision,'request',gen_random_uuid(),'grant',gen_random_uuid(),'digest','synthetic');
+END;
+$$;
+
+-- The original assignment ends normally between issuance and ingestion.
+-- Neither the grant nor an old session is a current transport credential.
+SAVEPOINT elapsed_assignment;
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    member uuid := current_setting('secpal.test_member')::uuid;
+    expiry timestamptz := statement_timestamp() + interval '30 milliseconds';
+BEGIN
+    UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 2147483648
+        WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
+    UPDATE secpal.tenant_assignment SET valid_until=expiry WHERE membership_id=member;
+    PERFORM set_config('secpal.test_capture',secpal.test_elapsed_capture(member,false,expiry)::text,true);
+    PERFORM pg_sleep_until(expiry);
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    binding jsonb := current_setting('secpal.test_capture')::jsonb;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    field text;
+    book uuid;
+    entry uuid := gen_random_uuid();
+    event uuid := gen_random_uuid();
+    received timestamptz := statement_timestamp();
+    proof bytea := sha256('late entry'::bytea);
+    org uuid := (binding->>'tenant')::uuid;
+    site uuid := (binding->>'site')::uuid;
+    member uuid := (binding->>'membership')::uuid;
+    request uuid := (binding->>'request')::uuid;
+BEGIN
+    PERFORM set_config('secpal.offline_member',member::text,true),
+        set_config('secpal.offline_custody_site',site::text,true),
+        set_config('secpal.offline_custodian_author',member::text,true),
+        set_config('secpal.offline_custody_recovery','',true);
+    IF EXISTS (SELECT FROM secpal.work_offline_people(origin,cert)) OR EXISTS (SELECT FROM secpal.work_offline_context())
+    THEN RAISE EXCEPTION 'Expired assignment still operational'; END IF;
+    FOREACH field IN ARRAY ARRAY['policy','admission','membership','identityEpoch','credentialFingerprint','authorityRevision'] LOOP
+        PERFORM set_config('secpal.offline_capture',jsonb_set(binding,ARRAY[field],to_jsonb(gen_random_uuid()))::text,true);
+        IF EXISTS (SELECT FROM secpal.work_offline_people(origin,cert))
+        THEN RAISE EXCEPTION 'Historical binding mismatch %',field; END IF;
+    END LOOP;
+    PERFORM set_config('secpal.offline_capture',jsonb_set(binding,'{latest}',binding->'deadline')::text,true);
+    IF EXISTS (SELECT FROM secpal.work_offline_people(origin,cert))
+    THEN RAISE EXCEPTION 'Capture interval crossed deadline'; END IF;
+    PERFORM set_config('secpal.offline_capture',binding::text,true);
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_context() c WHERE c.membership_id=member AND NOT c.can_snapshot)
+        OR NOT EXISTS (SELECT FROM secpal.guard_matter_actor() a WHERE a.author=member)
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_people(origin,cert,true) p WHERE p.membership_id=member)
+        OR EXISTS (SELECT FROM secpal.work_offline_people(origin,cert) p WHERE p.expires_at>received)
+        OR secpal.tenant_context() IS NOT NULL
+    THEN RAISE EXCEPTION 'Missing or overbroad historical scope'; END IF;
+    SELECT id INTO STRICT book FROM secpal.guard_book WHERE tenant_id=org AND site_id=site;
+    INSERT INTO secpal.guard_entry (tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
+        occurred_at,last_event,last_change,last_received)
+    VALUES (org,site,entry,book,current_setting('secpal.test_category')::uuid,current_setting('secpal.test_template')::uuid,
+        member,received,event,event,received);
+    INSERT INTO secpal.guard_evidence (tenant_id,site_id,entry_id,id,position,received_at,kind,document,
+        nonce,leaf,root,predecessor,checkpoint)
+    VALUES (org,site,entry,event,1,received,'recorded',
+        jsonb_build_array('secpal-guard-evidence-v3',org,site,book,entry,event,'1','recorded',
+            binding->>'account',member,binding->>'endpoint','android-work-offline',received,binding->>'latest',received,
+            current_setting('secpal.test_category'),current_setting('secpal.test_template'),null,null,null,null,
+            '{"title":"Late original","answers":{}}'::jsonb,'{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb,
+            request,jsonb_build_object('grant',binding->>'grant','endpointPayloadDigest','synthetic')),
+        proof,proof,proof,decode(repeat('00',32),'hex'),proof);
+    INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+    VALUES (org,member,request,site,entry,event,proof,proof);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    IF NOT EXISTS (SELECT FROM secpal.guard_offline_receipt(request) r WHERE r.entry_id=entry AND r.review IS NULL)
+        OR EXISTS (SELECT FROM secpal.guard_entry) THEN RAISE EXCEPTION 'Late original receipt or visibility failed'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE membership_id=current_setting('secpal.test_member')::uuid;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_context()) OR EXISTS (SELECT FROM secpal.guard_matter_actor())
+    THEN RAISE EXCEPTION 'Revocation accepted as expiry'; END IF;
+END;
+$$;
+ROLLBACK TO elapsed_assignment;
+
 SET LOCAL ROLE secpal_runtime;
 DO $$
 DECLARE
@@ -269,6 +381,16 @@ END;
 $$;
 SET LOCAL ROLE secpal_migration;
 UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
+-- Reconcile the chain after the short grant expires, under runtime RLS.
+DO $$
+DECLARE
+    expiry timestamptz := statement_timestamp() + interval '30 milliseconds';
+BEGIN
+    PERFORM set_config('secpal.test_capture',secpal.test_elapsed_capture(
+        current_setting('secpal.test_member')::uuid,false,expiry)::text,true);
+    PERFORM pg_sleep_until(expiry);
+END;
+$$;
 SET LOCAL ROLE secpal_runtime;
 DO $$
 DECLARE
@@ -305,7 +427,9 @@ BEGIN
         entry := CASE WHEN action='linked' THEN gen_random_uuid() ELSE matter END;
         state := CASE action WHEN 'closed' THEN 'closed' WHEN 'linked' THEN NULL ELSE 'open' END;
         PERFORM set_config('secpal.amend_kind',action,true),set_config('secpal.amend_base',base::text,true);
-        PERFORM set_config('secpal.offline_member',CASE WHEN action IN ('opened','linked') THEN a.author::text ELSE '' END,true);
+        PERFORM set_config('secpal.offline_member',a.author::text,true);
+        PERFORM set_config('secpal.offline_capture',(current_setting('secpal.test_capture')::jsonb
+            || jsonb_build_object('request',event,'grant',grant_id,'digest','digest'))::text,true);
         PERFORM set_config('secpal.matter_after',gen_random_uuid()::text,true);
         IF EXISTS (SELECT FROM secpal.guard_amendable()) THEN RAISE EXCEPTION 'Missing predecessor accepted'; END IF;
         PERFORM set_config('secpal.matter_after',coalesce(after_id::text,''),true);
@@ -354,6 +478,7 @@ BEGIN
             IS DISTINCT FROM 'accepted' OR secpal.guard_amendment_receipt(origin,cert,a.org,a.location,a.endpoint,a.author,event,
                 grant_id,'different','signature') IS NOT NULL THEN RAISE EXCEPTION 'Invalid matter receipt %',action; END IF;
         after_id := event;
+        PERFORM set_config('secpal.offline_capture','',true);
     END LOOP;
     PERFORM set_config('secpal.offline_member','',true);
     IF (SELECT count(*) FROM secpal.guard_offline_matters(a.org,a.location))<>2
@@ -677,6 +802,18 @@ SAVEPOINT named_matter;
 UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 2147483648 | 33554432
 WHERE tenant_id::text=current_setting('secpal.test_tenant')
     AND name IN ('Synthetic ordinary guard','Synthetic named confidential recipient');
+-- Reconcile the chain after the short grant expires, under runtime RLS.
+DO $$
+DECLARE
+    expiry timestamptz := statement_timestamp() + interval '30 milliseconds';
+BEGIN
+    PERFORM set_config('secpal.test_capture',secpal.test_elapsed_capture(
+        current_setting('secpal.test_member')::uuid,false,expiry)::text,true);
+    PERFORM set_config('secpal.test_named',secpal.test_elapsed_capture(
+        current_setting('secpal.test_alternate')::uuid,true,expiry)::text,true);
+    PERFORM pg_sleep_until(expiry);
+END;
+$$;
 SET LOCAL ROLE secpal_runtime;
 DO $$
 DECLARE
@@ -719,7 +856,9 @@ BEGIN
         state := CASE action WHEN 'closed' THEN 'closed' WHEN 'linked' THEN NULL ELSE 'open' END;
         SELECT p.account_id INTO STRICT account FROM secpal.work_offline_people(origin,cert) p WHERE p.membership_id=actor;
         PERFORM set_config('secpal.amend_kind',action,true),set_config('secpal.amend_base',base::text,true);
-        PERFORM set_config('secpal.offline_member',CASE WHEN action IN ('opened','linked') THEN actor::text ELSE '' END,true);
+        PERFORM set_config('secpal.offline_member',actor::text,true);
+        PERFORM set_config('secpal.offline_capture',(current_setting(CASE WHEN action='opened' THEN 'secpal.test_capture' ELSE 'secpal.test_named' END)::jsonb
+            || jsonb_build_object('request',event,'grant',grant_id,'digest','digest'))::text,true);
         PERFORM set_config('secpal.offline_custodian_author',creator::text,true),set_config('secpal.matter_after',coalesce(previous::text,''),true);
         IF action<>'opened' THEN
             PERFORM set_config('secpal.offline_route','matter',true),set_config('secpal.offline_route_revision',base::text,true);
@@ -779,6 +918,7 @@ BEGIN
             OR secpal.guard_amendment_receipt(origin,cert,org,site,endpoint,actor,event,grant_id,'digest','signature') IS NOT NULL
             THEN RAISE EXCEPTION 'Wrong channel or missing private matter receipt %',action; END IF;
         previous := event;
+        PERFORM set_config('secpal.offline_capture','',true);
     END LOOP;
     PERFORM set_config('secpal.offline_member','',true);
     IF (SELECT count(*) FROM secpal.guard_private_matters(org,site,recipient))<>2

@@ -167,10 +167,10 @@ class OfflineMattersTest {
              "recipient":"named","submission":{"attachments":[]},"amendment":{"kind":"linked"}}
         """)
         val live = OfflineWork.Grant(response, WorkBootTime(71, 0), WorkBootTime(71, 100))
-        val now = WorkBootTime(71, 3999)
+        val now = WorkBootTime(71, 2995)
         val scope = live.credentials.getJSONObject(0).getJSONObject("privateMatters")
         assertEquals(true, live.permitsPrivateTransfer(pending, now))
-        assertFalse(live.permitsPrivateTransfer(pending, WorkBootTime(71, 4000)))
+        assertFalse(live.permitsPrivateTransfer(pending, WorkBootTime(71, 2996)))
         assertFalse(live.permitsPrivateTransfer(pending, WorkBootTime(72, 0)))
         for (bit in listOf(25, 30, 31, 32)) {
             scope.put("permissions", 7550009344L xor (1L shl bit))
