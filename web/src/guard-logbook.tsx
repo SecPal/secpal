@@ -67,6 +67,8 @@ type RelatedMatter = { id: string; confidential: boolean };
 
 export const actions = {
   recorded: "guardRecorded",
+  opened: "guardOpenMatter",
+  linked: "guardContribute",
   corrected: "guardCorrected",
   supplemented: "guardSupplemented",
   cancelled: "guardCancelled",

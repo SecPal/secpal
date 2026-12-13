@@ -56,6 +56,7 @@ internal sealed partial class TenantWork
         }
 
         var confidentialOffline = offline?.ConfidentialRoute;
+        var matterEvent = offline?.Amendment?.Kind is "opened" or "linked";
         if (offline is not null && (WorkEndpoint is null || input.OpenMatter
             || input.MatterId.HasValue || input.CapturedAt is null
             || (input.Confidential == true) != (confidentialOffline is not null)
@@ -104,7 +105,7 @@ internal sealed partial class TenantWork
         {
             return Changed();
         }
-        if (offline is not null && (offline.SealedArchive is not null || offline.Amendment is not null || confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
+        if (offline is not null && (offline.SealedArchive is not null || offline.Amendment is not null && !matterEvent || confidentialOffline is null && (bookState is not true || template?.Version != input.TemplateVersion
             || template.ConfidentialDefault)))
         {
             if (offline.SealedArchive is null)
@@ -130,11 +131,11 @@ internal sealed partial class TenantWork
             return Changed();
         }
 
-        if (offline?.Amendment is null && !template.Form.Accepts(input.Content.Answers))
+        if ((offline?.Amendment is null || matterEvent) && !template.Form.Accepts(input.Content.Answers))
         {
             return Results.BadRequest();
         }
-        if (offline?.Amendment is null && template.Form.AttachmentsRequired && files.Length == 0)
+        if ((offline?.Amendment is null || matterEvent) && template.Form.AttachmentsRequired && files.Length == 0)
         {
             return Results.UnprocessableEntity(new TenantDenial("guard_attachment_required"));
         }
@@ -200,10 +201,13 @@ internal sealed partial class TenantWork
             return validationError;
         }
 
-        var entry = Guid.NewGuid();
-        var version = Guid.NewGuid();
-        var matterId = input.OpenMatter ? entry : input.MatterId;
-        var state = input.OpenMatter ? "open" : null;
+        // Withheld proposals are separate streams, never members of the live cohort.
+        var publishMatter = matterEvent && offline!.WithholdingReason is null;
+        var opening = publishMatter && offline!.Amendment!.Kind == "opened";
+        var entry = opening ? input.RequestId : Guid.NewGuid();
+        var version = publishMatter ? input.RequestId : Guid.NewGuid();
+        var matterId = publishMatter ? offline!.Amendment!.EntryId : input.OpenMatter ? entry : input.MatterId;
+        var state = input.OpenMatter || opening ? "open" : null;
         var review = offline?.WithholdingReason is null ? null : "withheld";
         await using var insert = connection.Command("""
             INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version,
@@ -269,15 +273,21 @@ internal sealed partial class TenantWork
             await using var scope = connection.Command("""
                 SELECT set_config('secpal.amend_entry',$1::uuid::text,true),
                     set_config('secpal.amend_base',$2::uuid::text,true),set_config('secpal.amend_kind',$3,true),
-                    set_config('secpal.amend_private',$4,true),set_config('secpal.amend_creator',$5,true)
+                    set_config('secpal.amend_private',$4,true),set_config('secpal.amend_creator',$5,true),
+                    set_config('secpal.matter_after',$6,true),set_config('secpal.matter_grant',$7::uuid::text,true)
                 """, change.EntryId, change.ExpectedVersion, change.Kind, recipient.HasValue ? "true" : "false",
-                evidence.OriginalMember?.ToString("D") ?? "");
+                evidence.OriginalMember?.ToString("D") ?? "", evidence.MatterAfter?.ToString("D") ?? "", evidence.Grant);
             await scope.ExecuteNonQueryAsync(cancellationToken);
             await using var allowed = connection.Command("SELECT EXISTS (SELECT FROM secpal.guard_amendable())");
-            if (await allowed.ExecuteScalarAsync(cancellationToken) is true
-                && await ReadGuardStreamAsync(site, change.EntryId, access, recipient == membershipId) is { } current
+            var eligible = change.Kind == "opened" || await allowed.ExecuteScalarAsync(cancellationToken) is true;
+            if (eligible && change.Kind is "opened" or "linked")
+                return await RecordGuardEntryAsync(site, record, uploads, protection, storage, evidence, originals);
+            if (eligible && await ReadGuardStreamAsync(site, change.EntryId, access, recipient == membershipId) is { } current
                 && current.Latest == change.ExpectedVersion && !current.Cancelled
-                && current.Recipient == recipient && current.Matter is null)
+                && current.Recipient == recipient && (change.Kind is "closed" or "reopened"
+                    ? current.Matter == change.EntryId && (current.Book, current.Category, current.Template)
+                        == (record.BookId, record.CategoryId, record.TemplateVersion)
+                    : current.Matter is null))
             {
                 var content = change.Kind is "corrected" or "supplemented" ? record.Content : null;
                 var input = new GuardChange(record.RequestId, change.ExpectedVersion, change.Kind, change.Reason,
@@ -386,7 +396,7 @@ internal sealed partial class TenantWork
             "released" => current with { Held = false },
             _ => current
         };
-        var version = Guid.NewGuid();
+        var version = offline is not null && input.Kind is "closed" or "reopened" ? input.RequestId : Guid.NewGuid();
         var history = await GuardEvidenceAsync(site, entry);
         await AppendGuardEvidenceAsync(site, current, version, history, input.Kind, captured, input.Reason, content, input.RequestId, request, files, offline);
         await SaveGuardUploadsAsync(site, entry, version, files, protection, storage);

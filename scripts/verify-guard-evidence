@@ -159,31 +159,54 @@ def offline_payload(document):
     content = record.get("content")
     if not isinstance(content, dict):
         raise ValueError("Offline guard content mismatch")
+    kind = change.get("kind") if isinstance(change, dict) else None
+    matter = kind in ("opened", "linked", "closed", "reopened")
+    after = evidence.get("matterAfter")
+    if original.get("matterAfter") != after or after is not None and (
+            not matter or not isinstance(after, str) or str(uuid.UUID(after)) != after
+            or uuid.UUID(after).version != 4 or after == document[23]):
+        raise ValueError("Invalid matter predecessor")
     if change is not None:
         proposal = "withholdingReason" in evidence or "sealedArchive" in evidence
         if (not isinstance(change, dict) or not isinstance(original.get("amendment"), dict)
                 or dict(original["amendment"], reason=original["amendment"].get("reason")) !=
                    dict(change, reason=change.get("reason"))
-                or not isinstance(original.get("target"), str) or not original["target"]
-                or document[18] is not None
                 or record.get("confidential") is not private_change or record.get("openMatter") is not False
                 or record.get("matterId") is not None
                 or any(not isinstance(change.get(key), str) or uuid.UUID(change[key]).int == 0
                        or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
-                or change.get("kind") not in {"corrected", "supplemented", "cancelled", "flagged"}
-                or change["kind"] != "supplemented" and (not isinstance(change.get("reason"), str)
-                    or not change["reason"].strip() or document[0] == OFFLINE_ATTACHMENT_FORMAT)):
+                or (original.get("target") is not None if kind == "opened" or after is not None
+                    else not isinstance(original.get("target"), str) or not original["target"])
+                or not matter and (document[18] is not None or kind not in {"corrected","supplemented","flagged","cancelled"}
+                    or kind != "supplemented" and (not isinstance(change.get("reason"), str)
+                        or not change["reason"].strip() or document[0] == OFFLINE_ATTACHMENT_FORMAT))):
             raise ValueError("Invalid signed amendment")
+        if matter:
+            root, base = change["entryId"], change["expectedVersion"]
+            state = {"opened": "open", "closed": "closed", "reopened": "open"}.get(kind)
+            if (private_change or document[17] is not None
+                    or kind == "opened" and (root != document[23] or base != root or after is not None)
+                    or kind != "opened" and document[23] in (root, base)
+                    or kind in ("opened", "linked") and change.get("reason") is not None
+                    or kind in ("closed", "reopened") and (document[0] == OFFLINE_ATTACHMENT_FORMAT
+                        or content.get("notes") or content.get("answers"))
+                    or not proposal and (document[18:20] != [root, state] or document[5] != document[23]
+                        or "custody" in evidence or (document[4] == root) != (kind != "linked"))):
+                raise ValueError("Invalid offline matter binding")
         if proposal:
-            if document[7] != "recorded" or document[4] == change["entryId"] or position(document[6]) != 1:
+            if (document[7] != "recorded" or document[4] == change["entryId"] or position(document[6]) != 1
+                    or document[18:20] != [None, None]):
                 raise ValueError("Invalid amendment custody")
-        elif (document[7] != change["kind"] or document[4] != change["entryId"] or position(document[6]) < 2
+        elif kind in ("opened", "linked"):
+            if document[7] != "recorded" or position(document[6]) != 1:
+                raise ValueError("Invalid matter event")
+        elif (document[7] != kind or document[4] != change["entryId"] or position(document[6]) < 2
               or document[20] != change.get("reason") or "custody" in evidence):
             raise ValueError("Offline amendment target mismatch")
     elif (document[7] != "recorded" or original.get("amendment") is not None or original.get("target") is not None
-          or evidence.get("withholdingReason") == "target-changed"):
+          or document[18] is not None or evidence.get("withholdingReason") == "target-changed"):
         raise ValueError("Missing offline amendment")
-    if document[7] in ("cancelled", "flagged"):
+    if document[7] in ("cancelled", "flagged", "closed", "reopened"):
         if document[21] is not None or content.get("notes") or content.get("answers"):
             raise ValueError("Unexpected content change")
     elif document[7] == "supplemented":
@@ -363,7 +386,7 @@ def verified_streams(rows, tenant):
             offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
             sealed = doc[0] in OFFLINE_FORMATS and "sealedArchive" in doc[24]
             held = False
-            proposal = not sealed and doc[0] in OFFLINE_FORMATS and "amendment" in doc[24]
+            proposal = offline_review is not None and "amendment" in doc[24]
             sealed_creator = doc[24].get("originalMember") if sealed else None
             cancelled = False
             occurrence = doc[12]
@@ -377,6 +400,11 @@ def verified_streams(rows, tenant):
                 raise ValueError("Invalid offline amendment sequence")
             if doc[17] is not None and doc[24].get("originalMember") != author_member:
                 raise ValueError("Confidential amendment changed original membership")
+            if doc[7] in ("closed", "reopened"):
+                signed = json.loads(base64.b64decode(doc[24]["endpointPayload"]))["record"]
+                if (previous_state != ("open" if doc[7] == "closed" else "closed")
+                        or signed["content"]["title"] != current_content["title"] or doc[12] != previous_occurrence):
+                    raise ValueError("Unexpected offline matter transition")
             verify_change(doc, previous_event, current_content)
         if doc[7] == "flagged" and doc[8] == author:
             raise ValueError("Author flagged their own entry")
@@ -384,7 +412,7 @@ def verified_streams(rows, tenant):
             current_content = doc[21]
         if doc[7] == "cancelled":
             cancelled = True
-        previous_event = doc[5]
+        previous_event, previous_state, previous_occurrence = doc[5], doc[19], doc[12]
         if sealed and count > 1:
             if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17], sealed_creator)
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
@@ -448,9 +476,11 @@ def authenticate(key, domain, value):
 
 def identify_streams(rows, state, key):
     rows = rows["evidence"] if isinstance(rows, dict) else rows
+    checked = verified_streams(rows, state["tenant"])
+    verify_matter_dependencies(rows)
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
-        for entry, history in verified_streams(rows, state["tenant"]).items()
+        for entry, history in checked.items()
     }
 
 
@@ -531,9 +561,29 @@ def parse_instant(value):
     return datetime.datetime.fromisoformat(value[:-1] + "+00:00")
 
 
+def verify_matter_dependencies(rows):
+    # A full retention/restore snapshot contains the entire matter cohort.
+    # An individual export can independently verify just its own stream.
+    events = {(row["entry"], row["event"]): row["document"] for row in rows}
+    local = {(doc[10], doc[24]["grant"], doc[23]): doc for doc in events.values()
+             if doc[0] in OFFLINE_FORMATS and doc[18] is not None}
+    for doc in local.values():
+        change = doc[24]["amendment"]
+        base = change["expectedVersion"]
+        if (doc[18], base) not in events:
+            raise ValueError("Missing matter base")
+        after = doc[24].get("matterAfter")
+        if after is not None:
+            parent = local.get((doc[10], doc[24]["grant"], after))
+            if (not parent or parent[18] != doc[18] or parent[2] != doc[2]
+                    or (parent[5] if parent[4] == doc[18] else parent[24]["amendment"]["expectedVersion"]) != base):
+                raise ValueError("Missing matter predecessor")
+
+
 def eligible_targets(snapshot, tenant, approved, decided, batch):
     rows = snapshot["evidence"]
     verified_streams(rows, tenant)
+    verify_matter_dependencies(rows)
     facts = {}
     for row in rows:
         entry = row["entry"]

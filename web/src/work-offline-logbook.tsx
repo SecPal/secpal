@@ -28,7 +28,28 @@ import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
 type ChangeKind = "corrected" | "supplemented" | "cancelled" | "flagged";
+type MatterKind = "opened" | "linked" | "closed" | "reopened";
+type MatterEvent = Pick<ApiModels.GuardEntry, "occurredAt" | "content"> & {
+  form?: ApiModels.GuardForm;
+  cancelled?: boolean;
+  pending?: boolean;
+  operation?: { kind: MatterKind; reason?: string };
+};
+type Matter = MatterEvent & {
+  id: string;
+  bookId: string;
+  templateVersion: string;
+  version: string;
+  after?: string;
+  state: "open" | "closed";
+  confirmedState?: "open" | "closed";
+  confirmedVersion?: string;
+  events: MatterEvent[];
+};
 export type OfflineSnapshot = {
+  matters?: Matter[];
+  canManageMatters?: boolean;
+  mattersTruncated?: boolean;
   siteName: string;
   timeZone: string;
   attachments?: boolean;
@@ -46,7 +67,7 @@ export type OfflineSnapshot = {
   })[];
   pending: {
     requestId: string;
-    kind?: ChangeKind;
+    kind?: ChangeKind | MatterKind;
     entryId?: string;
     state:
       | "uncertain"
@@ -81,6 +102,15 @@ export type OfflineRecord = {
   notes: string;
   occurredAt?: string;
   privateChange?: boolean;
+  matter?:
+    | { kind: "opened" }
+    | {
+        kind: Exclude<MatterKind, "opened">;
+        entryId: string;
+        expectedVersion: string;
+        after?: string;
+        reason?: string;
+      };
   amendment?: Omit<ApiModels.OfflineAmendment, "reason"> & { reason?: string };
   route?: string;
   recipient?: string;
@@ -90,6 +120,9 @@ export type OfflineRecord = {
 
 export const offlineMessages = {
   en: {
+    offlineMatters: "Ongoing matters across shifts",
+    offlinePartial:
+      "Only part of the list is stored here. Check the full history online.",
     offlineInbox: "Confidential entries addressed to me",
     offlineInboxLimit:
       "Last confirmed versions only. Changes stay private. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
@@ -140,6 +173,9 @@ export const offlineMessages = {
       "Confidential reporting requires a refreshed route approval.",
   },
   de: {
+    offlineMatters: "Sachverhalte über Schichtgrenzen hinweg",
+    offlinePartial:
+      "Hier ist nur ein Teil der Liste gespeichert. Der vollständige Verlauf ist online verfügbar.",
     offlineInbox: "Vertrauliche Einträge an mich",
     offlineInboxLimit:
       "Nur zuletzt bestätigte Fassungen. Änderungen bleiben vertraulich. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
@@ -340,12 +376,37 @@ export function OfflineLogbook({
                   {t("offlinePending")} ({pending})
                 </Text>
               )}
+              {!edit &&
+              !confidential &&
+              (snapshot.data.matters?.length ||
+                snapshot.data.mattersTruncated) ? (
+                <Stack gap="xs">
+                  <Title order={3}>{t("offlineMatters")}</Title>
+                  {snapshot.data.mattersTruncated && (
+                    <Alert>{t("offlinePartial")}</Alert>
+                  )}
+                  {snapshot.data.matters?.map((row) => (
+                    <MatterRow
+                      key={row.id + row.version + row.after}
+                      row={row}
+                      manage={!!snapshot.data.canManageMatters}
+                      zone={snapshot.data.timeZone}
+                      record={record}
+                      saved={() => snapshot.refetch()}
+                    />
+                  ))}
+                </Stack>
+              ) : null}
               {snapshot.data.pending
                 .filter((item) => item.kind)
                 .map((item) => {
-                  const target = snapshot.data.entries.find(
-                    (entry) => entry.id === item.entryId,
-                  );
+                  const target =
+                    snapshot.data.matters?.find(
+                      (row) => row.id === item.entryId,
+                    ) ??
+                    snapshot.data.entries.find(
+                      (entry) => entry.id === item.entryId,
+                    );
                   const states = {
                     pending: "offlineEntryPending",
                     uncertain: "offlineChangeUncertain",
@@ -522,6 +583,124 @@ export function OfflineLogbook({
   );
 }
 
+function MatterRow({
+  row,
+  manage,
+  zone,
+  record,
+  saved,
+}: {
+  row: Matter;
+  manage: boolean;
+  zone: string;
+  record: (input: OfflineRecord) => Promise<unknown>;
+  saved: () => Promise<unknown>;
+}) {
+  const { t, i18n } = useTranslation();
+  const [confirm, setConfirm] = useState(false);
+  const [reason, setReason] = useState("");
+  const kind = row.state === "open" ? "closed" : "reopened";
+  const send = useMutation({
+    networkMode: "always",
+    gcTime: 0,
+    mutationFn: () =>
+      record({
+        bookId: row.bookId,
+        templateVersion: row.templateVersion,
+        title: row.content.title,
+        notes: "",
+        matter: {
+          kind,
+          entryId: row.id,
+          expectedVersion: row.version,
+          after: row.after,
+          reason: reason.trim() || undefined,
+        },
+      }),
+    onSuccess: async () => {
+      await saved();
+    },
+  });
+  const date = new Intl.DateTimeFormat(i18n.language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: zone,
+  });
+  return (
+    <Stack gap={4}>
+      <Text fw={600}>
+        {row.content.title} ·{" "}
+        {t(row.state === "open" ? "guardOpen" : "guardClosed")}
+      </Text>
+      {row.cancelled && <Text>{t("guardCancelled")}</Text>}
+      {row.confirmedVersion && (
+        <Text size="sm">
+          {t("offlineConfirmed")} ·{" "}
+          {t(row.confirmedState === "open" ? "guardOpen" : "guardClosed")} ·{" "}
+          {row.confirmedVersion.slice(0, 8)}
+        </Text>
+      )}
+      {row.after && <Text role="status">{t("offlineEntryPending")}</Text>}
+      <details>
+        <summary>{t("guardMatterEvents")}</summary>
+        {[row, ...row.events].map((event, index) => (
+          <Stack key={index} gap={2} mt="xs">
+            <Text fw={500}>
+              {event.operation &&
+              ["closed", "reopened"].includes(event.operation.kind)
+                ? t(actions[event.operation.kind])
+                : event.content.title}
+            </Text>
+            <Text size="sm">
+              {date.format(new Date(event.occurredAt))} ·{" "}
+              {t(event.pending ? "offlineEntryPending" : "offlineConfirmed")}
+            </Text>
+            {event.cancelled && <Text>{t("guardCancelled")}</Text>}
+            {event.operation?.reason && <Text>{event.operation.reason}</Text>}
+            {event.form ? (
+              <ContentView form={event.form} content={event.content} />
+            ) : (
+              <Text>{event.content.notes}</Text>
+            )}
+          </Stack>
+        ))}
+      </details>
+      {manage &&
+        !row.cancelled &&
+        (!confirm ? (
+          <Button variant="light" onClick={() => setConfirm(true)}>
+            {t(actions[kind])}
+          </Button>
+        ) : (
+          <>
+            <Textarea
+              label={t("guardReason")}
+              value={reason}
+              onChange={(e) => setReason(e.currentTarget.value)}
+              maxLength={2000}
+            />
+            <Button onClick={() => send.mutate()} loading={send.isPending}>
+              {t(actions[kind])} · {t("offlineSaveChange")}
+            </Button>
+            <Button
+              variant="subtle"
+              disabled={send.isPending}
+              onClick={() => {
+                setReason("");
+                setConfirm(false);
+              }}
+            >
+              {t("offlineDiscard")}
+            </Button>
+            {send.isError && (
+              <Alert role="alert">{t("offlineRecordFailed")}</Alert>
+            )}
+          </>
+        ))}
+    </Stack>
+  );
+}
+
 function OfflineDraft({
   snapshot,
   confidential,
@@ -536,6 +715,7 @@ function OfflineDraft({
   saved: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const [relation, setRelation] = useState<OfflineRecord["matter"]>();
   const [book, setBook] = useState("");
   const [template, setTemplate] = useState("");
   const [title, setTitle] = useState("");
@@ -552,6 +732,18 @@ function OfflineDraft({
     ? templates.find((item) => item.version === template)
     : templates[0];
   const required = category?.form.attachmentsRequired;
+  const roots = snapshot.matters?.filter((row) => !row.cancelled) ?? [];
+  const invalidRelation =
+    relation &&
+    (!snapshot.canManageMatters ||
+      confidential ||
+      (relation.kind !== "opened" &&
+        !roots.some(
+          (row) =>
+            row.id === relation.entryId &&
+            row.version === relation.expectedVersion &&
+            row.after === relation.after,
+        )));
   // Bind the choice to both route and recipient. A refresh cannot substitute a
   // different person while the same route name remains selected.
   const choice = options?.routes.find(
@@ -562,6 +754,7 @@ function OfflineDraft({
     gcTime: 0,
     mutationFn: async () => {
       if (
+        invalidRelation ||
         !authority ||
         !bookId ||
         !category ||
@@ -578,6 +771,8 @@ function OfflineDraft({
         notes,
         occurredAt: eventTime ? new Date(eventTime).toISOString() : undefined,
         attachments: attachments.length ? attachments : undefined,
+        ...(relation ? { matter: relation } : {}),
+        ...(Object.keys(answers).length ? { answers } : {}),
         ...(choice
           ? { route: choice.route, recipient: choice.membershipId, answers }
           : {}),
@@ -588,13 +783,17 @@ function OfflineDraft({
       setNotes("");
       setAnswers({});
       setEventTime("");
+      setRelation(undefined);
       setRoute("");
       setFiles([]);
       saved();
     },
   });
   const blocked =
-    !authority || (!!required && !files.length) || (confidential && !choice);
+    invalidRelation ||
+    !authority ||
+    (!!required && !files.length) ||
+    (confidential && !choice);
 
   if (!bookId || !category) return null;
   return (
@@ -654,6 +853,46 @@ function OfflineDraft({
             label: guardLabel(item.form.label, i18n.language),
           }))}
         />
+        {!confidential && snapshot.canManageMatters && (
+          <NativeSelect
+            label={t("guardMatter")}
+            value={
+              relation?.kind === "opened" ? "opened" : (relation?.entryId ?? "")
+            }
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              const root = roots.find((row) => row.id === value);
+              setRelation(
+                root
+                  ? {
+                      kind: "linked",
+                      entryId: root.id,
+                      expectedVersion: root.version,
+                      after: root.after,
+                    }
+                  : value === "opened"
+                    ? { kind: "opened" }
+                    : undefined,
+              );
+            }}
+            data={[
+              { value: "", label: t("guardNoMatter") },
+              { value: "opened", label: t("guardOpenMatter") },
+              ...roots.map((row) => ({
+                value: row.id,
+                label:
+                  t("guardContribute") +
+                  " · " +
+                  row.content.title +
+                  " · " +
+                  t(row.state === "open" ? "guardOpen" : "guardClosed") +
+                  " · " +
+                  row.id.slice(0, 8),
+              })),
+            ]}
+          />
+        )}
+        {invalidRelation && <Alert>{t("offlineRecordFailed")}</Alert>}
         <TextInput
           label={t("offlineEventTitle")}
           value={title}
@@ -661,7 +900,7 @@ function OfflineDraft({
           maxLength={160}
           required
         />
-        {confidential && (
+        {(category.form.fields?.length ?? 0) > 0 && (
           <GuardFields
             form={category.form}
             answers={answers}
