@@ -155,7 +155,7 @@ CREATE TABLE secpal.equipment_policy (
 CREATE TABLE secpal.equipment_item (
     tenant_id uuid NOT NULL, site_id uuid NOT NULL, id uuid NOT NULL,
     home uuid NOT NULL, details jsonb NOT NULL, revision uuid NOT NULL,
-    rules jsonb NOT NULL, approved_by uuid, projection jsonb NOT NULL, latest uuid,
+    rules jsonb NOT NULL, approved_by uuid, projection jsonb NOT NULL, latest uuid, protected_projection bytea,
     PRIMARY KEY (tenant_id,site_id,id),
     FOREIGN KEY (tenant_id,approved_by) REFERENCES secpal.tenant_membership(tenant_id,id),
     FOREIGN KEY (tenant_id, site_id, home) REFERENCES secpal.equipment_place(tenant_id,site_id,id)
@@ -206,7 +206,7 @@ BEGIN
     END LOOP;
 END;
 $$;
-GRANT UPDATE (projection,latest,rules,revision,approved_by) ON secpal.equipment_item TO secpal_runtime;
+GRANT UPDATE (projection,protected_projection,latest,rules,revision,approved_by) ON secpal.equipment_item TO secpal_runtime;
 GRANT UPDATE (settings,revision,configured_at) ON secpal.equipment_policy TO secpal_runtime;
 GRANT DELETE ON secpal.equipment_party TO secpal_runtime;
 

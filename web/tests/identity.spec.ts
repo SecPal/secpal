@@ -6664,6 +6664,17 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { action: "export", id: issue.id },
     404,
   );
+  const display = await post(a.page, aWork, "equipment-admin", {
+    action: "proof",
+    id: issue.id,
+  });
+  expect(display).toMatchObject({
+    recipient: "External",
+    declaration: issue.declaration,
+    ink: issue.ink,
+  });
+  for (const field of ["parts", "nonce", "checkpoint", "document"])
+    expect(display).not.toHaveProperty(field);
   const packageData = await post(a.page, aWork, "equipment-admin", {
     action: "export",
     id: issue.id,
@@ -6764,7 +6775,14 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const allVisible = [...pageOne.entries, ...pageTwo.entries].map(
     (item) => item.id,
   );
-  expect(new Set(allVisible).size).toBe(28);
+  // The mapped issue and intake are each visible once to journal readers.
+  for (const id of [issue.id, intake.id]) {
+    const journal = sql(
+      `SELECT journal FROM secpal.equipment_event WHERE id='${id}'`,
+    );
+    expect(allVisible.filter((visible) => visible === journal)).toHaveLength(1);
+  }
+  expect(new Set(allVisible).size).toBe(30);
   expect(allVisible).not.toContain(secret.entryId);
   expect(pageTwo.next).toBeNull();
 
@@ -6786,7 +6804,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     SELECT count(*) FROM secpal.guard_attachment;
     ROLLBACK;`);
   expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
-    "28",
+    "30",
     "2",
     "0",
     "0",

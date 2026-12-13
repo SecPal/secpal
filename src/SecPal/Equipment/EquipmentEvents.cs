@@ -14,7 +14,7 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork
 {
     private IDataProtector PartKey(IDataProtectionProvider keys, Guid site, Guid id, string kind) =>
-        keys.CreateProtector("SecPal.Equipment.v1", tenant.ToString(), site.ToString(), id.ToString(), kind);
+        EquipmentKey(keys, tenant, site, id, kind);
 
     private static byte[] EquipmentDigest(byte[] nonce, string value) =>
         GuardIntegrity.RequestFingerprint(JsonSerializer.SerializeToElement(value), nonce);
@@ -160,9 +160,10 @@ internal sealed partial class TenantWork
                 INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)
                 """, tenant, site, m.Id, kind, PartKey(keys, site, m.Id, kind).Protect(Encoding.UTF8.GetBytes(value)), now.AddDays(durations[kind]));
         if (item.Current != decision.Next && await EquipmentSql("""
-            UPDATE secpal.equipment_item SET projection=$4::jsonb,latest=$5 WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+            UPDATE secpal.equipment_item SET projection=$4::jsonb,latest=$5,protected_projection=$7 WHERE tenant_id=$1 AND site_id=$2 AND id=$3
                 AND latest IS NOT DISTINCT FROM $6::uuid
-            """, tenant, site, item.Id, Encode(decision.Next), PersonnelInput.Db(decision.Next.Last), PersonnelInput.Db(item.Current.Last)) != 1)
+            """, tenant, site, item.Id, Encode(decision.Next), PersonnelInput.Db(decision.Next.Last), PersonnelInput.Db(item.Current.Last),
+            PartKey(keys, site, item.Id, "current").Protect(Encoding.UTF8.GetBytes(Encode(decision.Next)))) != 1)
             return Changed();
         if (mapping is { } destination) await MapMovement(site, m, journal!.Value, m.Occurred ?? first, destination.Book, destination.Template);
         return Results.Ok(new GuardReceipt(m.Id, m.Id, state));
@@ -203,6 +204,23 @@ internal sealed partial class TenantWork
                 throw new CryptographicException();
             return new { kind, value, expires = r.GetDateTime(2) };
         }, tenant, site, id);
-        return Results.Ok(new { row.Document, row.Nonce, row.Checkpoint, parts });
+        if (input.Action == "export")
+            return Results.Ok(new { row.Document, row.Nonce, row.Checkpoint, parts });
+        // The operational viewer receives no export package or offline credentials.
+        JsonElement? Field(string kind, string field)
+        {
+            var part = parts.SingleOrDefault(p => p.kind == kind);
+            return part == null ? null : JsonSerializer.Deserialize<JsonElement>(part.value).GetProperty(field);
+        }
+        return Results.Ok(new
+        {
+            recipient = Field("person", "recipient"),
+            operatorId = Field("person", "membershipId"),
+            purpose = Field("proof", "purpose"),
+            reason = Field("proof", "reason"),
+            missing = Field("movement", "missing"),
+            declaration = Field("signature", "declaration"),
+            ink = Field("signature", "ink")
+        });
     }
 }

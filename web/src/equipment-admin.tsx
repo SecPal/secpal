@@ -496,6 +496,61 @@ type Entry = {
   reason?: string;
   journal?: string;
 };
+type ReceiptView = {
+  recipient?: string | null;
+  operatorId?: string | null;
+  purpose?: string | null;
+  reason?: string | null;
+  missing?: string | null;
+  declaration?: string | null;
+  ink?: string | null;
+};
+
+function Receipt({ proof }: { proof: ReceiptView }) {
+  const l = useLanguage();
+  return (
+    <Stack gap="xs">
+      <Text>
+        {l("Empfang", "Recipient")} · {proof.recipient ?? "–"}
+      </Text>
+      <Text>
+        {l("Bearbeitet durch", "Operator")} · {proof.operatorId ?? "–"}
+      </Text>
+      <Text>
+        {l("Zweck", "Purpose")} · {proof.purpose ?? "–"}
+      </Text>
+      <Text>
+        {l("Grund", "Reason")} · {proof.reason ?? "–"}
+      </Text>
+      {proof.missing && (
+        <Text>
+          {l("Fehlender Nachweis", "Missing proof")} · {proof.missing}
+        </Text>
+      )}
+      {proof.declaration && <Text>{proof.declaration}</Text>}
+      {proof.ink && (
+        <canvas
+          width={320}
+          height={128}
+          style={{ width: "100%", maxWidth: 320, background: "white" }}
+          role="img"
+          aria-label={l("Empfangsunterschrift", "Receipt signature")}
+          ref={(canvas) => {
+            const ctx = canvas?.getContext("2d");
+            if (!ctx || !proof.ink) return;
+            const ink = atob(proof.ink);
+            ctx.clearRect(0, 0, 320, 128);
+            for (let i = 0; i < 320 * 128; i++) {
+              if (ink.charCodeAt(i >> 3) & (128 >> (i & 7)))
+                ctx.fillRect(i % 320, Math.floor(i / 320), 1, 1);
+            }
+          }}
+        />
+      )}
+    </Stack>
+  );
+}
+
 export function History({
   view,
   item,
@@ -506,14 +561,14 @@ export function History({
   const l = useLanguage();
   const [rows, list] = useState<Entry[]>([]),
     [id, select] = useState(""),
-    [text, show] = useState(""),
+    [proof, show] = useState<ReceiptView | null>(null),
     [error, fail] = useState(false);
   const [reason, write] = useState(""),
     [until, setUntil] = useState("");
   const can = (bit: number) => guardCan(view.permissions, bit);
   async function run(action: string) {
     fail(false);
-    show("");
+    show(null);
     try {
       if (action === "history") {
         list(
@@ -537,7 +592,7 @@ export function History({
         await run("history");
         return;
       }
-      const value = await request("equipment-admin", {
+      const value = await request<ReceiptView>("equipment-admin", {
         action,
         id,
         reason: reason || undefined,
@@ -557,7 +612,7 @@ export function History({
         a.download = "equipment-" + id + ".json";
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } else show(json);
+      } else show(value);
     } catch {
       fail(true);
     }
@@ -573,7 +628,7 @@ export function History({
           value={id}
           onChange={(e) => {
             select(e.currentTarget.value);
-            show("");
+            show(null);
           }}
           data={options(
             rows.map((r) => ({
@@ -593,11 +648,7 @@ export function History({
               {can(51) && <Button onClick={() => run("export")}>Export</Button>}
             </Group>
           )}
-          {text && (
-            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {text}
-            </pre>
-          )}
+          {proof && <Receipt proof={proof} />}
           <TextInput
             label={l("Grund / Richtigstellung", "Reason / correction")}
             value={reason}

@@ -73,13 +73,19 @@ internal sealed partial class TenantWork
         var parties = await EquipmentRows("SELECT id,name,kind FROM secpal.equipment_party WHERE tenant_id=$1 AND site_id=$2 ORDER BY name,id",
             r => new Party(r.GetGuid(0), r.GetString(1), r.GetString(2)), tenant, site);
         var items = await EquipmentRows("""
-            SELECT i.id,i.details::text,i.revision,i.rules::text,i.projection::text,p.event_id,p.ciphertext
+            SELECT i.id,i.details::text,i.revision,i.rules::text,i.projection::text,p.event_id,p.ciphertext,i.protected_projection
             FROM secpal.equipment_item i LEFT JOIN secpal.equipment_part p ON
               (p.tenant_id,p.site_id,p.event_id,p.kind)=(i.tenant_id,i.site_id,(i.projection->>'loan')::uuid,'person')
             WHERE i.tenant_id=$1 AND i.site_id=$2 ORDER BY i.details->>'name',i.id
-            """, r => new EquipmentItem(r.GetGuid(0), Decode<Individual>(r.GetString(1)), r.GetGuid(2), Decode<IssueRule>(r.GetString(3)),
-                Decode<Custody>(r.GetString(4)), r.IsDBNull(5) ? null : JsonSerializer.Deserialize<JsonElement>(
-                    PartKey(keys, site, r.GetGuid(5), "person").Unprotect(r.GetFieldValue<byte[]>(6))).GetProperty("recipient").GetString()), tenant, site);
+            """, r =>
+        {
+            var custody = Decode<Custody>(r.GetString(4));
+            VerifyProjection(keys, tenant, site, r.GetGuid(0), custody, r.IsDBNull(7) ? null : r.GetFieldValue<byte[]>(7));
+            if (custody.Loan.HasValue && r.IsDBNull(5)) throw new CryptographicException("Missing open custody");
+            return new EquipmentItem(r.GetGuid(0), Decode<Individual>(r.GetString(1)), r.GetGuid(2), Decode<IssueRule>(r.GetString(3)),
+            custody, r.IsDBNull(5) ? null : JsonSerializer.Deserialize<JsonElement>(
+                PartKey(keys, site, r.GetGuid(5), "person").Unprotect(r.GetFieldValue<byte[]>(6))).GetProperty("recipient").GetString());
+        }, tenant, site);
         if (membershipId != Guid.Empty && !processing && !browser)
             items = RestrictExceptions(items, await OwnExceptions(site, membershipId));
         var admin = browser && Allows(mask, EquipmentRetention);

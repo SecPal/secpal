@@ -35,7 +35,7 @@ Export a movement with evidence and compare it to a checkpoint retained independ
 scripts/verify-guard-evidence equipment movement.json "$TRUSTED_CHECKPOINT"
 ```
 
-This checks the supplied parts against a trusted commitment. It reports absent parts. It does not establish that a deletion was authorized, that no entire event is missing or that an external timestamp exists. Preserve the database, historical application data-protection keys, independent checkpoints and authorized deletion record separately. In isolation, restore to the matching schema, reconcile custody before admission, compare open loans and inventory, verify surviving originals and reproduce authorized deletions before allowing synchronization. Check both an issued and a returned item, an effective hold and a spent retry. Never admit a restored snapshot based only on its own checkpoint.
+This checks the supplied parts against a trusted commitment. It reports absent parts. It does not establish that a deletion was authorized, that no entire event is missing or that an external timestamp exists. Preserve the database, historical application data-protection keys, independent checkpoints and authorized deletion record separately. In isolation, restore to the matching schema, reconcile custody before admission, compare open loans and inventory, verify surviving originals and reproduce authorized deletions before allowing synchronization. Run `SecPal --verify-equipment TENANT_UUID` with the isolated backup reader and matching historical keys to verify current projections and decrypt surviving originals. Check both an issued and a returned item, an effective hold and a spent retry. Never admit a restored snapshot based only on its own checkpoint.
 
 ## Retention and use limits
 
