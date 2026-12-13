@@ -19,6 +19,11 @@ guard_reject() {
 guard_check_after_work() {
   local held purge second reference custody live proof fixture proposal released_proposal
   guard_organization=$(<"$scratch/guard-tenant")
+  local movement movement_digest
+  movement=$(<"$scratch/movement-id")
+  movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
+  scripts/verify-guard-evidence equipment "$scratch/movement.json" "$movement_digest"
+
   held=$(<"$scratch/guard-held")
   proposal=$(<"$scratch/guard-proposal-held")
   released_proposal=$(<"$scratch/guard-proposal-released")

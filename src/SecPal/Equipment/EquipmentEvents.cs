@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using Microsoft.AspNetCore.DataProtection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using SecPal.Identity;
+using Microsoft.AspNetCore.DataProtection;
 using SecPal.GuardLog;
+using SecPal.Identity;
 using static SecPal.Tenants.TenantPermission;
 
 namespace SecPal.Tenants;
