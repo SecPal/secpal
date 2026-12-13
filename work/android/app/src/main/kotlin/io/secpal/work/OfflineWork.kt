@@ -69,6 +69,10 @@ internal class OfflineWork(
             }
         }
 
+        fun transportAvailable(item: JSONObject, now: WorkBootTime): Boolean =
+            window.at(now) != null &&
+                (!item.getJSONObject("submission").has("attachments") || response.optBoolean("attachments"))
+
         // A fresh device/site approval permits transport of this sealed
         // original. No credential, inbox or session is recreated for its author.
         fun permitsLateTransfer(item: JSONObject, now: WorkBootTime): Boolean {
@@ -84,8 +88,7 @@ internal class OfflineWork(
 
         fun permitsPrivateTransfer(item: JSONObject, now: WorkBootTime): Boolean {
             val authority = item.optString("authority")
-            if (authority.isEmpty() || window.at(now) == null) return false
-            if (item.getJSONObject("submission").has("attachments") && !response.optBoolean("attachments")) return false
+            if (authority.isEmpty() || !transportAvailable(item, now)) return false
             for (credential in objects(response, "credentials")) {
                 if (credential.getString("membership") != item.getString("membership")) continue
                 val amendment = item.optJSONObject("amendment")
@@ -141,7 +144,8 @@ internal class OfflineWork(
         val refreshed = if (noDefaultNetwork()) null else try {
             refresh()
         } catch (failure: IOException) {
-            withdrawn = failure is WorkRequestException && failure.status in setOf(401, 403, 404, 409)
+            // An oversized snapshot (409) says nothing about withdrawal.
+            withdrawn = failure is WorkRequestException && failure.status in setOf(401, 403, 404)
             null
         }
         val result = status()
@@ -684,8 +688,10 @@ internal class OfflineWork(
         fun maySend(): Boolean = refreshed != null && item.optString("state") != "held" &&
             (refreshed.permitsLateTransfer(item, now()) || refreshed.permitsPrivateTransfer(item, now()))
         val permitted = maySend()
-        // A transport failure alone is not a custody decision.
-        val registration = item.optBoolean("confidential") && (withdrawn || refreshed != null && !permitted)
+        // A stale transfer window or temporarily unavailable attachment
+        // service still permits a receipt probe. Retry with a fresh grant.
+        val registration = item.optBoolean("confidential") &&
+            (withdrawn || !permitted && refreshed?.transportAvailable(item, now()) == true)
         val probe = try {
             privateProbe(request, item, registration)
         } catch (_: IllegalArgumentException) {
@@ -721,7 +727,7 @@ internal class OfflineWork(
         if (state == "authorized") {
             transfer.put("archive", UUID.fromString(receipt.getString("approval")).toString())
         } else if (!permitted || !maySend()) {
-            saveDisposition(request, item, "held")
+            if (registration) saveDisposition(request, item, "held")
             return
         }
         saveDisposition(request, item, "uncertain")

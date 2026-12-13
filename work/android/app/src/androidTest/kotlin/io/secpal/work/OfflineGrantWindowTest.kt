@@ -103,6 +103,7 @@ class OfflineGrantWindowTest {
         assertEquals(OfflineCaptureWindow(13894, 16006, 5000), fresh.window.at(now))
         assertTrue(fresh.permitsLateTransfer(item, now))
         assertFalse(fresh.permitsLateTransfer(item, WorkBootTime(71, 5001)))
+        assertFalse(fresh.transportAvailable(item, WorkBootTime(71, 5001)))
         assertFalse(fresh.permitsLateTransfer(item, WorkBootTime(72, 5000)))
         for (field in listOf("installation", "endpoint", "tenant", "site", "policy")) {
             assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put(field, "different"), now))
@@ -110,6 +111,10 @@ class OfflineGrantWindowTest {
         assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put("state", "held"), now))
         response.put("attachments", false)
         assertFalse(fresh.permitsLateTransfer(item, now))
+        assertFalse(fresh.transportAvailable(item, now))
+        response.put("attachments", true)
+        assertTrue(fresh.transportAvailable(item, now))
+        assertTrue(fresh.permitsLateTransfer(item, now))
     }
 
     @Test
