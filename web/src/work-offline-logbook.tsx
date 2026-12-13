@@ -37,6 +37,7 @@ type MatterEvent = Pick<ApiModels.GuardEntry, "occurredAt" | "content"> & {
   actions?: ChangeKind[];
   form?: ApiModels.GuardForm;
   cancelled?: boolean;
+  ownChangePending?: boolean;
   pending?: boolean;
   operation?: { kind: MatterKind; reason?: string };
 };
@@ -66,6 +67,7 @@ export type OfflineSnapshot = {
     "id" | "bookId" | "occurredAt" | "content"
   > & {
     pending?: boolean;
+    ownChangePending?: boolean;
     version?: string;
     form?: ApiModels.GuardForm;
     templateVersion?: string;
@@ -154,6 +156,8 @@ export const offlineMessages = {
       "Local changes remain confidential and pending until confirmed. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
     offlinePrivateHeld:
       "Change held for confidential custody. It has not been applied.",
+    offlineOwnChange:
+      "Your change is awaiting confirmation. Sync and check the current version before making another change.",
     offlineConfirmed: "Last confirmed version",
     offlineSaveChange: "Save change on this device",
 
@@ -215,6 +219,8 @@ export const offlineMessages = {
       "Lokale Änderungen bleiben vertraulich und bis zur Bestätigung ausstehend. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
     offlinePrivateHeld:
       "Änderung zur vertraulichen Verwahrung zurückgehalten. Sie wurde nicht angewendet.",
+    offlineOwnChange:
+      "Deine Änderung wartet auf Bestätigung. Synchronisiere und prüfe die aktuelle Fassung vor einer weiteren Änderung.",
     offlineConfirmed: "Zuletzt bestätigte Fassung",
     offlineSaveChange: "Änderung auf diesem Gerät speichern",
 
@@ -443,6 +449,7 @@ export function OfflineLogbook({
     if (
       edit ||
       confidential ||
+      entry.ownChangePending ||
       entry.cancelled ||
       entry.pending ||
       !id ||
@@ -650,6 +657,9 @@ export function OfflineLogbook({
                   {t("offlineConfirmed")} · {entry.version.slice(0, 8)}
                 </Text>
               )}
+              {entry.ownChangePending && (
+                <Text role="status">{t("offlineOwnChange")}</Text>
+              )}
               {buttons(entry)}
               {edit &&
                 edit.personal === personal &&
@@ -667,9 +677,9 @@ export function OfflineLogbook({
                         form: entry.form,
                       }}
                       onSending={() => setSending(true)}
-                      onSaved={() => {
+                      onSaved={async () => {
+                        await snapshot.refetch();
                         setEdit(undefined);
-                        void snapshot.refetch();
                       }}
                       offline={{
                         importOriginal: (
@@ -825,6 +835,9 @@ function MatterRow({
           {row.confirmedVersion.slice(0, 8)}
         </Text>
       )}
+      {row.ownChangePending && (
+        <Text role="status">{t("offlineOwnChange")}</Text>
+      )}
       {row.after && <Text role="status">{t("offlineEntryPending")}</Text>}
       <details>
         <summary>{t("guardMatterEvents")}</summary>
@@ -852,6 +865,9 @@ function MatterRow({
             ) : (
               <Text>{event.content.notes}</Text>
             )}
+            {index > 0 && event.ownChangePending && (
+              <Text role="status">{t("offlineOwnChange")}</Text>
+            )}
             {buttons(event, true)}
           </Stack>
         ))}
@@ -860,6 +876,7 @@ function MatterRow({
         <Alert role="status">{t("offlineManagementEnded")}</Alert>
       )}
       {manage &&
+        !row.ownChangePending &&
         !row.cancelled &&
         (!confirm ? (
           <Button variant="light" onClick={() => setConfirm(true)}>

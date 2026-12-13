@@ -238,4 +238,44 @@ class OfflineMattersTest {
         change.put("matterId", root.toString()).put("expectedVersion", "stale")
         assertFalse(live.permitsPrivateTransfer(item, now))
     }
+
+    @Test
+    fun ownPendingVersionIsRebuiltFromOutboxAndDoesNotLockOtherWork() {
+        val scope = JSONObject("""{"installation":"app","endpoint":"work","tenant":"org","site":"gate"}""")
+        fun change(kind: String) = JSONObject().put("entryId", root.toString()).put("expectedVersion", "v1").put("kind", kind)
+        fun row(id: UUID, version: String) = JSONObject().put("id", id.toString()).put("version", version)
+            .put("actions", JSONArray().put("corrected"))
+        for (personal in listOf(false, true)) {
+            val item = JSONObject(scope.toString()).put("membership", "A").put("confidential", personal)
+                .put("amendment", change("corrected")).put("recipient", if (personal) "A" else null)
+            val refreshed = JSONObject(scope.toString()).put("id", "fresh")
+            for (state in listOf(null, "uncertain")) {
+                val serialized = item.put("state", state).toString()
+                val bases = setOf(checkNotNull(PendingBase.from(JSONObject(serialized), refreshed, "A")))
+                val opening = row(root, "v1")
+                val child = row(link, "v1")
+                opening.put("events", JSONArray().put(child))
+                JSONArray().put(opening).markOwnChanges(bases, personal)
+                assertEquals(true, opening.getBoolean("ownChangePending"))
+                assertFalse(opening.has("actions"))
+                assertEquals(true, child.has("actions"))
+                for (kind in listOf("corrected", "supplemented", "flagged", "cancelled", "closed", "reopened")) {
+                    val candidate = checkNotNull(PendingBase.forChange(change(kind), personal))
+                    assertThrows(IllegalStateException::class.java) { candidate.requireAvailable(bases) }
+                    candidate.copy(version = "v2").requireAvailable(bases)
+                    candidate.copy(entry = link.toString()).requireAvailable(bases)
+                    candidate.copy(personal = !personal).requireAvailable(bases)
+                }
+                assertEquals(null, PendingBase.forChange(change("linked"), personal))
+                assertEquals(null, PendingBase.from(item, refreshed, "B"))
+                val next = row(root, "v2")
+                JSONArray().put(next).markOwnChanges(bases, personal)
+                assertEquals(true, next.has("actions"))
+                for (key in listOf("installation", "endpoint", "tenant", "site"))
+                    assertEquals(null, PendingBase.from(item, JSONObject(refreshed.toString()).put(key, "other"), "A"))
+            }
+            for (state in listOf("held", "withheld", "clarification", "rejected"))
+                assertEquals(null, PendingBase.from(item.put("state", state), refreshed, "A"))
+        }
+    }
 }

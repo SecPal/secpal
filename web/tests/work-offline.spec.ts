@@ -545,6 +545,7 @@ test("amend an older confirmed version offline without rewriting the shared text
     "base64",
   );
   let session = "";
+  let confirmed = false;
   await page.exposeFunction(
     "offlineFixture",
     (
@@ -557,10 +558,11 @@ test("amend an older confirmed version offline without rewriting the shared text
           offline: session ? { sessionId: session } : { ready: true },
         };
       if (method === "signInOffline")
-        return { sessionId: (session = "worker") };
+        return { sessionId: (session = confirmed ? "refreshed" : "worker") };
       if (method === "addListener" || method === "prepareOffline") return {};
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
+      if (method === "signOutOffline") session = "";
       if (method === "importOfflineGuardOriginal")
         return { type: "application/pdf", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
@@ -574,7 +576,8 @@ test("amend an older confirmed version offline without rewriting the shared text
           entries: [
             {
               id: "old",
-              version: "base-version",
+              version: confirmed ? "next-version" : "base-version",
+              ownChangePending: changes.length > (confirmed ? 1 : 0),
               bookId: "gate",
               templateVersion: "template",
               form: { fields: [] },
@@ -587,7 +590,7 @@ test("amend an older confirmed version offline without rewriting the shared text
               actions: ["corrected", "supplemented"],
             },
           ],
-          pending: changes.map(({ amendment }, i) => ({
+          pending: changes.slice(confirmed ? 1 : 0).map(({ amendment }, i) => ({
             requestId: String(i),
             entryId: "old",
             kind: amendment.kind,
@@ -612,7 +615,11 @@ test("amend an older confirmed version offline without rewriting the shared text
   await page.getByLabel("Short description").fill("Proposed correction");
   await page.getByLabel("Reason").fill("Location verified");
   await submit.click();
-  await expect(button("Supplement")).toBeVisible();
+  await expect(
+    page.getByText(/Your change is awaiting confirmation/),
+  ).toBeVisible();
+  await expect(button("Supplement")).toHaveCount(0);
+  await expect(button("Correction")).toHaveCount(0);
   expect(changes[0]).toMatchObject({
     title: "Proposed correction",
     amendment: {
@@ -625,6 +632,9 @@ test("amend an older confirmed version offline without rewriting the shared text
   await expect(
     page.getByText("Confirmed observation", { exact: true }),
   ).toBeVisible();
+  await button("Sign out").click();
+  confirmed = true;
+  await button("Sign in offline").click();
   await button("Supplement").click();
   await expect(submit).toBeDisabled();
   await button("Choose files").click();
@@ -637,7 +647,7 @@ test("amend an older confirmed version offline without rewriting the shared text
     title: "Confirmed observation",
     amendment: {
       entryId: "old",
-      expectedVersion: "base-version",
+      expectedVersion: "next-version",
       kind: "supplemented",
     },
     attachments: [{ bytes }],
@@ -1029,12 +1039,19 @@ test("amend the selected confirmed matter stream independently of management", a
     actions,
   });
   const matter = (name: string) => ({
-    ...entry(name, ["cancelled"]),
+    ...entry(
+      name,
+      name === "Shared" ? ["cancelled"] : ["cancelled", "corrected"],
+    ),
+    ownChangePending: name === "Shared" && changes.length >= 2,
     state: "closed",
     confirmedState: "closed",
     confirmedVersion: name + "-version",
     events: [
-      entry(name + "-child", ["corrected", "supplemented"]),
+      {
+        ...entry(name + "-child", ["corrected", "supplemented"]),
+        ownChangePending: changes.length >= (name === "Shared" ? 1 : 3),
+      },
       { ...entry("Pending", ["corrected"]), pending: true },
       { ...entry("Cancelled", ["corrected"]), cancelled: true },
     ],
@@ -1105,6 +1122,10 @@ test("amend the selected confirmed matter stream independently of management", a
     },
   });
   expect(changes[0]).not.toHaveProperty("matter");
+  await expect(
+    page.getByText(/Your change is awaiting confirmation/),
+  ).toBeVisible();
+  await expect(button("Supplement")).toHaveCount(0);
   await button("Cancellation").click();
   await page.getByLabel("Reason").fill("Duplicate");
   await save.click();
@@ -1131,6 +1152,10 @@ test("amend the selected confirmed matter stream independently of management", a
     attachments: [{ bytes }],
   });
   expect(changes[2]).not.toHaveProperty("privateMatter");
+  await expect(
+    page.getByText(/Your change is awaiting confirmation/),
+  ).toBeVisible();
+  await expect(button("Supplement")).toHaveCount(0);
   await button("Correction").click();
   await page.clock.fastForward(61000);
   await expect(save).toHaveCount(0);
@@ -1142,4 +1167,86 @@ test("amend the selected confirmed matter stream independently of management", a
   await page.locator("summary").click();
   await expect(page.getByText("Shared-child", { exact: true })).toBeVisible();
   await expect(button("Correction")).toHaveCount(0);
+});
+
+test("only the editor waits on their own exact root, independently of deadlines", async ({
+  context,
+  page,
+}) => {
+  await page.clock.install();
+  let employee = 0;
+  let session = "";
+  const template = {
+    version: "form",
+    form: { label: { original: "Fault" }, fields: [] },
+  };
+  await page.exposeFunction("offlineFixture", (method: string) => {
+    if (method === "localStatus")
+      return {
+        id: "qualified",
+        offline: session ? { sessionId: session } : { ready: true },
+      };
+    if (method === "signInOffline")
+      return { sessionId: (session = String(++employee)) };
+    if (method === "signOutOffline") session = "";
+    if (method !== "offlineLogbook") return {};
+    const entry = (id: string) => ({
+      id,
+      version: "v1",
+      bookId: "gate",
+      templateVersion: "form",
+      form: template.form,
+      occurredAt: "2026-02-02T03:04:05Z",
+      content: { title: id, notes: "", answers: {} },
+      actions: ["corrected"],
+    });
+    return {
+      siteName: "Gate",
+      timeZone: "Europe/Berlin",
+      books: [{ id: "gate", name: "General" }],
+      templates: [template],
+      entries: [],
+      pending: [],
+      manageMattersForMillis: 60000,
+      changesForMillis: 15000,
+      matters: ["open", "closed"].map((state) => ({
+        ...entry(state),
+        state,
+        ownChangePending: employee === 1,
+        events: [entry(state + "-child")],
+      })),
+    };
+  });
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Sign in offline").click();
+  const waiting = page.getByText(/Your change is awaiting confirmation/);
+  await expect(waiting).toHaveCount(2);
+  await expect(button("Close matter")).toHaveCount(0);
+  await expect(button("Reopen matter")).toHaveCount(0);
+  const select = page.getByRole("combobox", { name: "Ongoing matter" });
+  await select.selectOption("open");
+  await expect(select).toHaveValue("open");
+  await page.locator("summary").first().click();
+  await expect(button("Correction")).toHaveCount(1);
+  await button("Correction").click();
+  await expect(page.getByLabel("Short description")).toHaveValue("open-child");
+  await page.clock.fastForward(16000);
+  await expect(button("Save change on this device")).toHaveCount(0);
+  await expect(waiting).toHaveCount(2);
+  await expect(button("Close matter")).toHaveCount(0);
+  await expect(select).toHaveValue("open");
+  await button("Sign out").click();
+  await button("Sign in offline").click();
+  await expect(button("Close matter")).toBeVisible();
+  await expect(button("Reopen matter")).toBeVisible();
+  await expect(waiting).toHaveCount(0);
+  await page.locator("summary").first().click();
+  await expect(button("Correction")).toHaveCount(2);
+  await page.clock.fastForward(16000);
+  await expect(button("Correction")).toHaveCount(0);
+  await expect(button("Close matter")).toBeVisible();
+  await expect(button("Reopen matter")).toBeVisible();
 });
