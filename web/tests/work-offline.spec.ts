@@ -240,10 +240,43 @@ test("confidential capture binds the selected person and keeps private state out
           ],
           entries: [],
           pending: [],
+          privateMatters:
+            employee === 2
+              ? {
+                  validForMillis: 60000,
+                  canManageMatters: true,
+                  pending: [],
+                  mattersTruncated: false,
+                  templates: [
+                    {
+                      version: "fault",
+                      form: { label: { original: "Fault" }, fields: [] },
+                    },
+                  ],
+                  matters: [
+                    {
+                      id: "restricted",
+                      bookId: "general",
+                      templateVersion: "sensitive",
+                      version: "restricted",
+                      after: "restricted",
+                      occurredAt: "2026-10-12T12:15:00Z",
+                      content: {
+                        title: "Workplace misconduct observation",
+                        answers: {},
+                      },
+                      pending: true,
+                      state: "open",
+                      events: [],
+                    },
+                  ],
+                }
+              : undefined,
           confidential:
             employee === 1
               ? {
                   validForMillis: 60000,
+                  canOpenMatter: true,
                   pending: submissions.length > 0,
                   held: false,
                   routes: [
@@ -300,6 +333,10 @@ test("confidential capture binds the selected person and keeps private state out
     ["primary", "first", "Medical assistance"],
     ["alternate", "second", "Workplace misconduct observation"],
   ] as const) {
+    if (choice === "alternate")
+      await page
+        .getByRole("combobox", { name: "Ongoing matter" })
+        .selectOption("opened");
     await title.fill(incident);
     await expect(save).toBeDisabled();
     await route.selectOption(choice + ":" + recipient);
@@ -322,6 +359,10 @@ test("confidential capture binds the selected person and keeps private state out
       attachments: [{ source: "imported", bytes: original.bytes }],
     });
   }
+  expect(submissions[1]).toMatchObject({
+    privateMatter: true,
+    matter: { kind: "opened" },
+  });
   await title.fill("Unsubmitted observation");
   await choose.click();
   await expect.poll(() => imports).toBe(3);
@@ -341,7 +382,49 @@ test("confidential capture binds the selected person and keeps private state out
   await expect(page.locator("body")).not.toContainText(
     /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported PDF original|Your entries awaiting/,
   );
-  expect(submissions).toHaveLength(2);
+  const inbox = page.getByRole("button", {
+    name: "Confidential entries addressed to me",
+  });
+  await inbox.click();
+  await expect(
+    page.getByText("Workplace misconduct observation · Open", { exact: true }),
+  ).toBeVisible();
+  await expect(route).toHaveCount(0);
+  await title.fill("Confidential follow-up");
+  await expect(save).toBeDisabled();
+  const select = page.getByRole("combobox", { name: "Ongoing matter" });
+  await expect(select.locator("option")).toHaveCount(2);
+  await select.selectOption("restricted");
+  await save.click();
+  await expect(title).toHaveValue("");
+  expect(submissions[2]).toMatchObject({
+    privateMatter: true,
+    matter: {
+      kind: "linked",
+      entryId: "restricted",
+      expectedVersion: "restricted",
+      after: "restricted",
+    },
+  });
+  expect(submissions[2]).not.toHaveProperty("route");
+  await page.getByRole("button", { name: "Close matter", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Close matter · Save change on this device" })
+    .click();
+  await expect.poll(() => submissions.length).toBe(4);
+  expect(submissions[3]).toMatchObject({
+    privateMatter: true,
+    matter: { kind: "closed", entryId: "restricted" },
+  });
+  await page.clock.fastForward(61000);
+  await expect(page.locator("body")).not.toContainText("Workplace misconduct");
+  await expect(inbox).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await login.click();
+  await expect(inbox).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(
+    /Workplace misconduct|Confidential follow-up/,
+  );
 });
 
 test("amend an older confirmed version offline without rewriting the shared text", async ({

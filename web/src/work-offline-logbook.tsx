@@ -86,7 +86,19 @@ export type OfflineSnapshot = {
       state: OfflineSnapshot["pending"][number]["state"];
     }[];
   };
+  privateMatters?: {
+    validForMillis: number;
+    matters: Matter[];
+    mattersTruncated: boolean;
+    canManageMatters: boolean;
+    templates: ApiModels.GuardTemplate[];
+    pending: {
+      kind: MatterKind;
+      state: OfflineSnapshot["pending"][number]["state"];
+    }[];
+  };
   confidential?: {
+    canOpenMatter?: boolean;
     validForMillis: number;
     templates: ApiModels.GuardTemplate[];
     routes: ApiModels.GuardRouteChoice[];
@@ -102,6 +114,7 @@ export type OfflineRecord = {
   notes: string;
   occurredAt?: string;
   privateChange?: boolean;
+  privateMatter?: boolean;
   matter?:
     | { kind: "opened" }
     | {
@@ -120,12 +133,15 @@ export type OfflineRecord = {
 
 export const offlineMessages = {
   en: {
+    offlinePrivateMatters: "Confidential matters addressed to me",
+    offlineFollowUp: "Confidential follow-up · addressed to you",
+    offlineChooseMatter: "Select an existing confidential matter",
     offlineMatters: "Ongoing matters across shifts",
     offlinePartial:
       "Only part of the list is stored here. Check the full history online.",
     offlineInbox: "Confidential entries addressed to me",
     offlineInboxLimit:
-      "Last confirmed versions only. Changes stay private. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
+      "Local changes remain confidential and pending until confirmed. The server checks your access and the exact version on reconnect. A conflict stays sealed for separate custody.",
     offlinePrivateHeld:
       "Change held for confidential custody. It has not been applied.",
     offlineConfirmed: "Last confirmed version",
@@ -173,12 +189,15 @@ export const offlineMessages = {
       "Confidential reporting requires a refreshed route approval.",
   },
   de: {
+    offlinePrivateMatters: "Vertrauliche Sachverhalte an mich",
+    offlineFollowUp: "Vertrauliches Folgeereignis · an dich gerichtet",
+    offlineChooseMatter: "Bestehenden vertraulichen Sachverhalt wählen",
     offlineMatters: "Sachverhalte über Schichtgrenzen hinweg",
     offlinePartial:
       "Hier ist nur ein Teil der Liste gespeichert. Der vollständige Verlauf ist online verfügbar.",
     offlineInbox: "Vertrauliche Einträge an mich",
     offlineInboxLimit:
-      "Nur zuletzt bestätigte Fassungen. Änderungen bleiben vertraulich. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
+      "Lokale Änderungen bleiben vertraulich und bis zur Bestätigung ausstehend. Beim Wiederverbinden prüft der Server deinen Zugriff und die genaue Fassung. Konflikte bleiben zur getrennten Verwahrung versiegelt.",
     offlinePrivateHeld:
       "Änderung zur vertraulichen Verwahrung zurückgehalten. Sie wurde nicht angewendet.",
     offlineConfirmed: "Zuletzt bestätigte Fassung",
@@ -263,6 +282,26 @@ export function OfflineLogbook({
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const addressed = snapshot.data?.privateMatters;
+  useEffect(() => {
+    if (!addressed) return;
+    const timer = window.setTimeout(() => {
+      client.setQueryData<OfflineSnapshot>(
+        ["offline-logbook", sessionId],
+        (current) => {
+          if (current?.privateMatters !== addressed) return current;
+          const { privateMatters: expired, ...rest } = current;
+          return rest;
+        },
+      );
+      if (
+        !client.getQueryData<OfflineSnapshot>(["offline-logbook", sessionId])
+          ?.privateChanges
+      )
+        setPersonal(false);
+    }, addressed.validForMillis);
+    return () => window.clearTimeout(timer);
+  }, [client, addressed, sessionId]);
   const inbox = snapshot.data?.privateChanges;
   useEffect(() => {
     if (!inbox) return;
@@ -276,7 +315,11 @@ export function OfflineLogbook({
         },
       );
       setEdit((current) => (current?.personal ? undefined : current));
-      setPersonal(false);
+      if (
+        !client.getQueryData<OfflineSnapshot>(["offline-logbook", sessionId])
+          ?.privateMatters
+      )
+        setPersonal(false);
     }, inbox.validForMillis);
     return () => window.clearTimeout(timer);
   }, [client, inbox, sessionId]);
@@ -325,15 +368,15 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
-          {inbox && !edit && !confidential && (
+          {(inbox || addressed) && !edit && !confidential && (
             <Button variant="light" onClick={() => setPersonal(!personal)}>
               {t(personal ? "offlineOrdinary" : "offlineInbox")}
             </Button>
           )}
-          {personal && inbox && (
+          {personal && (inbox || addressed) && (
             <>
               <Alert>{t("offlineInboxLimit")}</Alert>
-              {inbox.pending.map((item, index) => (
+              {inbox?.pending.map((item, index) => (
                 <Text key={index} role="status">
                   {t(actions[item.kind])} ·{" "}
                   {t(
@@ -348,6 +391,50 @@ export function OfflineLogbook({
                 </Text>
               ))}
             </>
+          )}
+          {personal && addressed && !edit && (
+            <Stack>
+              <Title order={3}>{t("offlinePrivateMatters")}</Title>
+              {addressed.mattersTruncated && (
+                <Alert>{t("offlinePartial")}</Alert>
+              )}
+              {addressed.pending.map((item, index) => (
+                <Text key={index} role="status">
+                  {t(
+                    item.state === "pending"
+                      ? "offlineEntryPending"
+                      : item.state === "uncertain"
+                        ? "offlineChangeUncertain"
+                        : item.state === "rejected"
+                          ? "offlineAttachmentRejected"
+                          : "offlinePrivateHeld",
+                  )}
+                </Text>
+              ))}
+              {addressed.matters.map((row) => (
+                <MatterRow
+                  key={row.id + row.version + row.after}
+                  row={row}
+                  privateMatter
+                  manage={addressed.canManageMatters}
+                  zone={snapshot.data.timeZone}
+                  record={record}
+                  saved={() => snapshot.refetch()}
+                />
+              ))}
+              {addressed.canManageMatters &&
+                addressed.matters.some((row) => !row.cancelled) &&
+                addressed.templates.length > 0 && (
+                  <OfflineDraft
+                    snapshot={{ ...snapshot.data, ...addressed, pending: [] }}
+                    confidential={false}
+                    followUp
+                    record={record}
+                    importOriginal={importOriginal}
+                    saved={() => void snapshot.refetch()}
+                  />
+                )}
+            </Stack>
           )}
           {!personal && (
             <>
@@ -584,12 +671,14 @@ export function OfflineLogbook({
 }
 
 function MatterRow({
+  privateMatter,
   row,
   manage,
   zone,
   record,
   saved,
 }: {
+  privateMatter?: boolean;
   row: Matter;
   manage: boolean;
   zone: string;
@@ -609,6 +698,7 @@ function MatterRow({
         templateVersion: row.templateVersion,
         title: row.content.title,
         notes: "",
+        privateMatter,
         matter: {
           kind,
           entryId: row.id,
@@ -702,12 +792,14 @@ function MatterRow({
 }
 
 function OfflineDraft({
+  followUp = false,
   snapshot,
   confidential,
   record,
   importOriginal,
   saved,
 }: {
+  followUp?: boolean;
   snapshot: OfflineSnapshot;
   confidential: boolean;
   record: (input: OfflineRecord) => Promise<unknown>;
@@ -732,18 +824,20 @@ function OfflineDraft({
     ? templates.find((item) => item.version === template)
     : templates[0];
   const required = category?.form.attachmentsRequired;
-  const roots = snapshot.matters?.filter((row) => !row.cancelled) ?? [];
+  const roots = confidential
+    ? []
+    : (snapshot.matters?.filter((row) => !row.cancelled) ?? []);
   const invalidRelation =
-    relation &&
-    (!snapshot.canManageMatters ||
-      confidential ||
-      (relation.kind !== "opened" &&
-        !roots.some(
-          (row) =>
-            row.id === relation.entryId &&
-            row.version === relation.expectedVersion &&
-            row.after === relation.after,
-        )));
+    (followUp && relation?.kind !== "linked") ||
+    (relation &&
+      ((confidential ? !options?.canOpenMatter : !snapshot.canManageMatters) ||
+        (relation.kind !== "opened" &&
+          !roots.some(
+            (row) =>
+              row.id === relation.entryId &&
+              row.version === relation.expectedVersion &&
+              row.after === relation.after,
+          ))));
   // Bind the choice to both route and recipient. A refresh cannot substitute a
   // different person while the same route name remains selected.
   const choice = options?.routes.find(
@@ -771,7 +865,12 @@ function OfflineDraft({
         notes,
         occurredAt: eventTime ? new Date(eventTime).toISOString() : undefined,
         attachments: attachments.length ? attachments : undefined,
-        ...(relation ? { matter: relation } : {}),
+        ...(relation
+          ? {
+              matter: relation,
+              privateMatter: confidential || followUp || undefined,
+            }
+          : {}),
         ...(Object.keys(answers).length ? { answers } : {}),
         ...(choice
           ? { route: choice.route, recipient: choice.membershipId, answers }
@@ -804,6 +903,7 @@ function OfflineDraft({
       }}
     >
       <Stack>
+        {followUp && <Title order={4}>{t("offlineFollowUp")}</Title>}
         {confidential && <Title order={3}>{t("offlineConfidential")}</Title>}
         {options?.pending && (
           <Text role="status">{t("offlineConfidentialPending")}</Text>
@@ -853,7 +953,9 @@ function OfflineDraft({
             label: guardLabel(item.form.label, i18n.language),
           }))}
         />
-        {!confidential && snapshot.canManageMatters && (
+        {(confidential
+          ? options?.canOpenMatter
+          : snapshot.canManageMatters) && (
           <NativeSelect
             label={t("guardMatter")}
             value={
@@ -876,8 +978,13 @@ function OfflineDraft({
               );
             }}
             data={[
-              { value: "", label: t("guardNoMatter") },
-              { value: "opened", label: t("guardOpenMatter") },
+              {
+                value: "",
+                label: t(followUp ? "offlineChooseMatter" : "guardNoMatter"),
+              },
+              ...(followUp
+                ? []
+                : [{ value: "opened", label: t("guardOpenMatter") }]),
               ...roots.map((row) => ({
                 value: row.id,
                 label:
@@ -933,7 +1040,11 @@ function OfflineDraft({
         </Button>
         {save.isSuccess && (
           <Text role="status">
-            {t(confidential ? "offlineConfidentialSaved" : "offlineSaved")}
+            {t(
+              confidential || followUp
+                ? "offlineConfidentialSaved"
+                : "offlineSaved",
+            )}
           </Text>
         )}
         {save.isError && <Alert role="alert">{t("offlineRecordFailed")}</Alert>}

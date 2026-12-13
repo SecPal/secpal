@@ -25,18 +25,20 @@ internal fun causalOrder(requests: List<UUID>, predecessors: Map<UUID, UUID>): L
     return result
 }
 
-// Only ordinary, still shareable records from this grant reach this projection.
+// Never mix the shared projection with the personally addressed projection.
 // A link advances the causal cursor but does not change the root stream version.
-internal class OfflineMatters(private val grant: JSONObject) {
+internal class OfflineMatters(private val grant: JSONObject, private val recipient: String? = null) {
     private val roots = linkedMapOf<String, JSONObject>()
     private val pending = mutableMapOf<UUID, JSONObject>()
     private val predecessors = mutableMapOf<UUID, UUID>()
 
     init {
-        val entries = grant.optJSONArray("matters") ?: JSONArray()
+        val entries = (if (recipient == null) grant.optJSONArray("matters")
+            else grant.optJSONObject("privateMatters")?.optJSONObject(recipient)?.optJSONArray("entries")) ?: JSONArray()
         for (index in 0 until entries.length()) {
             val row = JSONObject(entries.getJSONObject(index).toString())
             row.remove("target")
+            row.remove("originalMember")
             val root = row.getString("root")
             if (row.getString("id") == root) {
                 roots[root] = row.put("confirmedState", row.getString("state"))
@@ -48,12 +50,13 @@ internal class OfflineMatters(private val grant: JSONObject) {
     }
 
     fun include(id: UUID, item: JSONObject, visible: Boolean) {
-        if (!visible || item.optBoolean("confidential") || item.has("state") ||
+        if (!visible || item.optBoolean("confidential") != (recipient != null) || item.has("state") ||
+            recipient != null && item.optString("recipient") != recipient ||
             item.optString("matterGrant") != grant.getString("id") ||
             item.getString("site") != grant.getString("site") || item.getString("policy") != grant.getString("policy")) return
         val operation = item.getJSONObject("amendment")
-        val row = item.getJSONObject("visibleRecord")
-        val templates = grant.optJSONObject("logbook")?.optJSONArray("templates")
+        val row = JSONObject(item.getJSONObject("visibleRecord").toString())
+        val templates = grant.optJSONObject("logbook")?.optJSONArray(if (recipient == null) "templates" else "confidentialTemplates")
         if (templates != null && operation.getString("kind") in setOf("opened", "linked")) {
             (0 until templates.length()).map(templates::getJSONObject).firstOrNull {
                 it.getString("version") == row.getString("templateVersion")
@@ -61,7 +64,12 @@ internal class OfflineMatters(private val grant: JSONObject) {
         } else if (row.has("capturedAt")) {
             row.put("occurredAt", row.getString("capturedAt"))
         }
-        check(!row.getBoolean("confidential") && row.getString("requestId") == id.toString())
+        check(row.getBoolean("confidential") == (recipient != null) && row.getString("requestId") == id.toString())
+        if (recipient != null) {
+            check(row.getString("expectedRecipient") == recipient)
+            row.remove("expectedRecipient")
+            row.remove("route")
+        }
         pending[id] = row.put("operation", operation).put("pending", true)
         if (item.has("matterAfter")) predecessors[id] = UUID.fromString(item.getString("matterAfter"))
     }

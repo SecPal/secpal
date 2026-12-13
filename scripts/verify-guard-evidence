@@ -119,10 +119,13 @@ def offline_payload(document):
                                "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
     change = evidence.get("amendment")
-    private_change = document[17] is not None and isinstance(change, dict)
+    kind = change.get("kind") if isinstance(change, dict) else None
+    matter = kind in ("opened", "linked", "closed", "reopened")
+    private_change = document[17] is not None and isinstance(change, dict) and kind != "opened"
+    bound_route = "matter" if matter else "entry"
     if private_change:
         creator = evidence.get("originalMember")
-        if (document[9] != document[17] or record.get("route") != "entry"
+        if (document[9] != document[17] or record.get("route") != bound_route
                 or original.get("routeRevision") != change.get("expectedVersion")
                 or not isinstance(creator, str) or str(uuid.UUID(creator)) != creator
                 or uuid.UUID(creator).int == 0 or original.get("originalMember") != creator):
@@ -139,7 +142,7 @@ def offline_payload(document):
         revision = original.get("routeRevision")
         if (not isinstance(route, dict) or set(route) != {"revision", "route", "recipient"}
                 or record.get("confidential") is not True or record.get("expectedRecipient") != document[17]
-                or route.get("recipient") != document[17] or route.get("route") not in ({"entry"} if private_change else {"primary", "alternate"})
+                or route.get("recipient") != document[17] or route.get("route") not in ({bound_route} if private_change else {"primary", "alternate"})
                 or route.get("route") != record.get("route") or not isinstance(revision, str)
                 or str(uuid.UUID(revision)) != route.get("revision") or uuid.UUID(revision).int == 0
                 or "withholdingReason" in evidence or "custody" in evidence):
@@ -159,8 +162,6 @@ def offline_payload(document):
     content = record.get("content")
     if not isinstance(content, dict):
         raise ValueError("Offline guard content mismatch")
-    kind = change.get("kind") if isinstance(change, dict) else None
-    matter = kind in ("opened", "linked", "closed", "reopened")
     after = evidence.get("matterAfter")
     if original.get("matterAfter") != after or after is not None and (
             not matter or not isinstance(after, str) or str(uuid.UUID(after)) != after
@@ -171,11 +172,11 @@ def offline_payload(document):
         if (not isinstance(change, dict) or not isinstance(original.get("amendment"), dict)
                 or dict(original["amendment"], reason=original["amendment"].get("reason")) !=
                    dict(change, reason=change.get("reason"))
-                or record.get("confidential") is not private_change or record.get("openMatter") is not False
+                or record.get("confidential") is not (document[17] is not None) or record.get("openMatter") is not False
                 or record.get("matterId") is not None
                 or any(not isinstance(change.get(key), str) or uuid.UUID(change[key]).int == 0
                        or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
-                or (original.get("target") is not None if kind == "opened" or after is not None
+                or (original.get("target") is not None if kind == "opened" or after is not None and not private_change
                     else not isinstance(original.get("target"), str) or not original["target"])
                 or not matter and (document[18] is not None or kind not in {"corrected","supplemented","flagged","cancelled"}
                     or kind != "supplemented" and (not isinstance(change.get("reason"), str)
@@ -184,7 +185,7 @@ def offline_payload(document):
         if matter:
             root, base = change["entryId"], change["expectedVersion"]
             state = {"opened": "open", "closed": "closed", "reopened": "open"}.get(kind)
-            if (private_change or document[17] is not None
+            if (kind == "opened" and document[17] == document[9]
                     or kind == "opened" and (root != document[23] or base != root or after is not None)
                     or kind != "opened" and document[23] in (root, base)
                     or kind in ("opened", "linked") and change.get("reason") is not None
@@ -565,6 +566,7 @@ def verify_matter_dependencies(rows):
     # A full retention/restore snapshot contains the entire matter cohort.
     # An individual export can independently verify just its own stream.
     events = {(row["entry"], row["event"]): row["document"] for row in rows}
+    roots = {doc[4]: doc for doc in events.values() if doc[4] == doc[18] and position(doc[6]) == 1}
     local = {(doc[10], doc[24]["grant"], doc[23]): doc for doc in events.values()
              if doc[0] in OFFLINE_FORMATS and doc[18] is not None}
     for doc in local.values():
@@ -572,10 +574,14 @@ def verify_matter_dependencies(rows):
         base = change["expectedVersion"]
         if (doc[18], base) not in events:
             raise ValueError("Missing matter base")
+        root = roots.get(doc[18])
+        if (not root or root[17] != doc[17] or doc[17] is not None and change["kind"] != "opened"
+                and doc[24].get("originalMember") != root[9]):
+            raise ValueError("Matter recipient or original membership changed")
         after = doc[24].get("matterAfter")
         if after is not None:
             parent = local.get((doc[10], doc[24]["grant"], after))
-            if (not parent or parent[18] != doc[18] or parent[2] != doc[2]
+            if (not parent or parent[18] != doc[18] or parent[2] != doc[2] or parent[17] != doc[17]
                     or (parent[5] if parent[4] == doc[18] else parent[24]["amendment"]["expectedVersion"]) != base):
                 raise ValueError("Missing matter predecessor")
 
