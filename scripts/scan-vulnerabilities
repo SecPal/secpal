@@ -49,9 +49,28 @@ prepare() {
 scan() {
   local name="$1" kind="$2"
   shift 2
-  trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
-    --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
-    --exit-code 0 --format json "$@" > "$report/$name.json"
+  local attempt started status log="$report/$name.stderr" output="$report/$name.tmp"
+  rm -f -- "$report/$name.json"
+  for attempt in 1 2; do
+    started=$SECONDS
+    status=0
+    trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
+      --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
+      --exit-code 0 --format json "$@" > "$output" 2> "$log" || status=$?
+    cat "$log" >&2
+    printf '%s attempt=%d elapsed=%ds exit=%d\n' "$name" "$attempt" "$((SECONDS - started))" "$status" >&2
+    if [[ "$status" == 0 ]]; then
+      test -s "$output"
+      mv -f -- "$output" "$report/$name.json"
+      rm -f -- "$log"
+      return
+    fi
+    if [[ "$name" != base-image-* || "$attempt" != 1 || "$status" != 1 || -s "$output" ]] ||
+        ! grep -Fq 'semaphore acquire: context deadline exceeded' "$log"; then
+      return "$status"
+    fi
+    echo "Retrying only $name after the deadline expired without a result." >&2
+  done
 }
 
 package() {
@@ -138,9 +157,10 @@ published() {
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
       --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
-    if [[ "$mode" == public ]]; then
-      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" '
+    if [[ "$mode" == public || -n "${EXPECTED_PUBLICATION:-}" ]]; then
+      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
         map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+          ($run == "" or $cert.runInvocationURI == $run) and
           $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
           $v.statement.predicateType == $predicate and
           any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
@@ -149,6 +169,7 @@ published() {
       mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
     fi
   done
+  invocation="${EXPECTED_PUBLICATION:-}"
   if [[ "$mode" == public ]]; then
     if ! invocation="$(verified_public_run "$revision")"; then
       printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
@@ -218,12 +239,14 @@ base_images() {
   test -n "$external"
   cp -- "$dockerfile" "$report/inputs/Dockerfile"
   mapfile -t references <<< "$external"
+  rm -f -- "$report/base-images.txt"
   for index in "${!references[@]}"; do
     reference="${references[$index]}"
     target="base-image-$((index + 1))"
     image "$target" "$reference"
     printf '%s\n' "$target"
-  done > "$report/base-images.txt"
+  done > "$report/base-images.tmp"
+  mv -f -- "$report/base-images.tmp" "$report/base-images.txt"
 }
 
 source_dependencies() {
