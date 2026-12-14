@@ -606,7 +606,10 @@ class MergeTests(unittest.TestCase):
         assess = yaml.safe_load((workflows / "vulnerabilities.yml").read_text())
         steps = {step.get("name"): step for step in assess["jobs"]["assess"]["steps"]}
         self.assertIn('source "$PWD"', steps["Scan pnpm, NuGet and hashed Python source dependency graphs"]["run"])
-        self.assertIn('complete "$GITHUB_SHA"', steps["Record complete assessment"]["run"])
+        complete = steps["Record complete assessment"]["run"]
+        self.assertIn('revision="$(git rev-parse HEAD)"', complete)
+        self.assertIn('[[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$revision" == "$GITHUB_SHA" ]]', complete)
+        self.assertIn('complete "$revision"', complete)
 
 
 if __name__ == "__main__":
