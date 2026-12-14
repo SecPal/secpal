@@ -138,9 +138,10 @@ published() {
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
       --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
-    if [[ "$mode" == public ]]; then
-      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" '
+    if [[ "$mode" == public || -n "${EXPECTED_PUBLICATION:-}" ]]; then
+      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
         map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+          ($run == "" or $cert.runInvocationURI == $run) and
           $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
           $v.statement.predicateType == $predicate and
           any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
@@ -149,6 +150,7 @@ published() {
       mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
     fi
   done
+  invocation="${EXPECTED_PUBLICATION:-}"
   if [[ "$mode" == public ]]; then
     if ! invocation="$(verified_public_run "$revision")"; then
       printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
