@@ -52,11 +52,48 @@ internal static class EquipmentFixture
             Check(Apply(independent) is { Hold: "concurrent", Next.Status: "uncertain" });
             Check(Equipment.Decide(view, item, independent, 90, 99) is { Hold: null, Next.Status: "issued" });
             Check(Equipment.Decide(view, item, independent, 106, 109) is { Hold: null, Next.Status: "stored", Next.Loan: null, Next.Usable: true });
+            foreach (var action in new[] { "return", "found" })
+            {
+                var open = item with { Current = loan with { Earliest = 11999, Latest = 12001, Due = 16000 } };
+                MovementDecision Late(long instant) => Equipment.Decide(view, open,
+                    take with { Kind = action, Late = true, Occurred = instant, Reason = "Earlier shift" }, 12999, 13001)!;
+                Check(Late(10000) == new MovementDecision(open.Current));
+                foreach (var edge in new long[] { 11999, 12000, 12001 })
+                {
+                    var ambiguous = Late(edge);
+                    Check(ambiguous.Hold == "concurrent" && ambiguous.Next.Status == "uncertain"
+                        && ambiguous.Next.Loan == issue.Id && ambiguous.Next.Last == issue.Id && ambiguous.Next.Due == 16000);
+                }
+                Check(Late(12500) is { Hold: null, Next.Status: "stored", Next.Loan: null, Next.Latest: 12500 });
+            }
+
             var found = Apply(Change("found") with { Place = place.Id })!.Next;
             Check(found.Case != null && found.Loan == null && found.Status == "stored");
             item = item with { Current = found, Rules = new("any", [], "none") };
             Check(Apply(Change("issue") with { Visitor = "Guest" })!.Next.Loan != null);
             Check(Apply(Change("resolve") with { Target = found.Case, Reason = "Verified" })!.Next.Case == null);
+            foreach (var reason in new string?[] { null, "authority-changed" })
+            {
+                // Rule revision changed, or the actor was revoked after signing.
+                item = reason == null ? prior with { Revision = Guid.NewGuid() } : prior;
+                var held = Equipment.Reconcile(view, item, issue, 106, 109, reason);
+                Check(held.Hold == (reason ?? "policy-or-evidence") && held.Next.Status == "uncertain"
+                    && held.Next.Case == issue.Id && held.Next.Loan == null && !held.Next.Usable
+                    && held.Next.Place == null && held.Next.Last == prior.Current.Last && held.Recipient == null);
+                item = item with { Current = held.Next, Rules = new("any", [], "none") };
+                var decline = Change("decline") with { Target = issue.Id, Reason = "Not accepted" };
+                Check(Equipment.Decide(view, item, decline, 110, 111) == new MovementDecision(held.Next));
+                var retry = Change("issue") with { Visitor = "Another" };
+                Check(Equipment.Decide(view, item, retry, 112, 113) == null);
+                Check(Equipment.Decide(view, item, decline with { Kind = "resolve" }, 112, 113) == null);
+                var actual = Change("found") with { Place = place.Id, Condition = "good", Usable = true };
+                Check(Equipment.Decide(view, item, actual, 109, 112) is { Hold: "concurrent", Next.Status: "uncertain" });
+                var confirmed = Equipment.Decide(view, item, actual, 112, 114)!;
+                Check(confirmed.Hold == null && confirmed.Next.Case == issue.Id && confirmed.Next.Status == "stored");
+                item = item with { Current = confirmed.Next };
+                Check(Equipment.Decide(view, item, retry with { Previous = actual.Id }, 116, 117)?.Next.Loan == retry.Id);
+                Check(Equipment.Reconcile(view, item, issue, 106, 109, reason).Next == confirmed.Next);
+            }
             item = prior with { Rules = IssueRule.Closed };
             Check(Apply(Change("issue") with { Emergency = true, Visitor = "Guest" }) == null);
             Check(Apply(Change("discrepancy") with { Reason = "Missing proof", Missing = "refused" })!.Next.Case != null);

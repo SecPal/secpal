@@ -92,6 +92,30 @@ internal static class Equipment
         (m.Due is long due ? DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) : "–")
         + $". Ausnahme: {(m.Emergency ? item.Rules.Emergency?.Reason : "–")}. Vorgang: {m.Id:D}.";
 
+    // A verified, retained report can contradict availability without granting
+    // authority, creating a loan or advancing the accepted movement chain.
+    internal static MovementDecision Reconcile(EquipmentView view, EquipmentItem item, Movement m,
+        long first, long last, string? withholding)
+    {
+        if (withholding == null && Decide(view, item, m, first, last) is { } accepted) return accepted;
+        var current = item.Current;
+        var through = withholding == "capture-time" ? view.Now : last;
+        if (m.Confirmed && m.Kind is "issue" or "discrepancy" or "observe"
+            && !(current.Status == "stored" && current.Last != m.Previous && current.Earliest > through))
+            current = Uncertain(current, m.Id, through);
+        return new(current, withholding ?? "policy-or-evidence");
+    }
+
+    private static Custody Uncertain(Custody current, Guid id, long through) =>
+        current with
+        {
+            Status = "uncertain",
+            Case = current.Case ?? id,
+            Latest = Math.Max(current.Latest ?? through, through),
+            Place = null,
+            Usable = false
+        };
+
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
         var c = item.Current;
@@ -115,7 +139,7 @@ internal static class Equipment
         var condition = m.Condition ?? c.Condition;
         var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
         var next = c with { Last = m.Id, Earliest = from, Latest = to, Condition = condition, Usable = usable };
-        if (m.Previous != c.Last || to < c.Earliest || m.Late && from < c.Latest)
+        if (m.Previous != c.Last || to < c.Earliest || (m.Late || c.Status == "uncertain" && m.Place.HasValue) && from <= c.Latest)
         {
             // A physically identified intake separated in time from the current
             // observation can be ordered without using server arrival time.
@@ -133,7 +157,7 @@ internal static class Equipment
                         Usable = m.Usable == true && usable
                     });
             }
-            return new(c with { Status = "uncertain", Case = c.Case ?? m.Id }, "concurrent");
+            return new(Uncertain(c, m.Id, to), "concurrent");
         }
         switch (m.Kind)
         {

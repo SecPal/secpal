@@ -530,9 +530,8 @@ internal class OfflineWork(
             val move = item.getJSONObject("movement")
             if (store.canShowPending(request) && item.getString("policy") == grant.response.getString("policy")) {
                 pending.add(move)
-            } else if (item.optString("state") !in setOf("withheld", "clarification")) {
-                // A missing receipt is not evidence that an issued object is available.
-                pending.add(JSONObject().put("item", move.getString("item")).put("unconfirmed", true))
+            } else {
+                pending.add(hiddenMovement(move, item.optString("state")))
             }
         }
         projectEquipment(view, pending)

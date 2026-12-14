@@ -40,6 +40,91 @@ class OfflineEquipmentTest {
         }
     }
 
+    private fun JSONObject.key() = getJSONArray("items").getJSONObject(0)
+    private fun JSONObject.current() = key().getJSONObject("current")
+
+    private fun stock() = JSONObject(catalog).apply {
+        key().put("rules", JSONObject("""{"mode":"any","allowed":[],"receipt":"none"}"""))
+    }
+
+    private fun outgoing(id: String, previous: String? = null) = JSONObject()
+        .put("id", id).put("kind", "issue").put("item", "key").put("previous", previous)
+        .put("policy", "site").put("revision", "version").put("confirmed", true).put("visitor", "Guest")
+
+    private val issuedAt = OfflineCaptureWindow(11999, 12001, 10)
+    private val recordedAt = OfflineCaptureWindow(12999, 13001, 1010)
+
+    @Test
+    fun earlierOrOverlappingIntakeCannotReleaseALaterLoan() {
+        val loan = checkMovement(stock(), outgoing("loan").put("due", 16000), issuedAt)
+        for (kind in listOf("found", "return")) {
+            for (instant in listOf(10000L, 11999L, 12000L, 12001L, 12500L)) {
+                val next = stock().put("permissions", (1L shl 41) or (1L shl 43) or (1L shl 44))
+                projectEquipment(next, listOf(loan))
+                val move = JSONObject().put("id", "intake").put("kind", kind).put("previous", "loan")
+                    .put("policy", "site").put("revision", "version").put("confirmed", true).put("item", "key")
+                    .put("place", "A").put("late", true).put("occurred", instant).put("reason", "Prior shift")
+                val intake = checkMovement(next, move, recordedAt)
+                assertFalse(intake.has("reason"))
+                // Rebuild after a user change from a local or a server-confirmed loan.
+                for (confirmed in listOf(false, true)) {
+                    val view = stock()
+                    val pending = mutableListOf(JSONObject(intake.toString()))
+                    if (confirmed) projectEquipment(view, listOf(loan)) else pending.add(JSONObject(loan.toString()))
+                    projectEquipment(view, pending)
+                    val state = view.current()
+                    if (instant > issuedAt.latestEpochMillis) {
+                        assertEquals("stored", state.getString("status"))
+                        assertEquals(instant, state.getLong("earliest"))
+                        assertEquals(instant, state.getLong("latest"))
+                        assertFalse(state.has("loan"))
+                        checkMovement(view, outgoing("new", "intake"), recordedAt)
+                    } else {
+                        assertEquals(if (instant < 11999L) "issued" else "uncertain", state.getString("status"))
+                        assertEquals("loan", state.getString("loan"))
+                        assertEquals("loan", state.getString("last"))
+                        assertEquals(16000L, state.getLong("due"))
+                        assertEquals("Guest", view.key().getString("recipient"))
+                        assertThrows(IllegalArgumentException::class.java) {
+                            checkMovement(view, outgoing("new", "loan"), recordedAt)
+                        }
+                    }
+                }
+                if (instant < 11999L) {
+                    val actual = checkMovement(next, move.put("id", "actual").put("occurred", 12500), recordedAt)
+                    val rebuilt = stock()
+                    projectEquipment(rebuilt, listOf(actual, intake, loan))
+                    assertEquals("actual", rebuilt.current().getString("last"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun hiddenIssueStaysUnavailableUntilLaterPhysicalCustody() {
+        val issue = checkMovement(stock(), outgoing("sent"), issuedAt)
+        for (disposition in listOf("withheld", "clarification")) {
+            val hidden = hiddenMovement(issue, disposition)
+            assertFalse(hidden.has("recipient") || hidden.has("id"))
+            for (instant in listOf(10000L, 12001L, 12500L)) {
+                val view = stock()
+                view.getJSONArray("items").put(stock().key().put("id", "other"))
+                view.current().put("last", "verification").put("earliest", instant).put("latest", instant)
+                projectEquipment(view, listOf(hidden))
+                assertEquals("stored", view.getJSONArray("items").getJSONObject(1).getJSONObject("current").getString("status"))
+                if (instant > issuedAt.latestEpochMillis) {
+                    checkMovement(view, outgoing("next", "verification"), recordedAt)
+                } else {
+                    assertEquals("uncertain", view.current().getString("status"))
+                    assertFalse(view.current().getBoolean("usable") || view.key().has("recipient"))
+                    assertThrows(IllegalArgumentException::class.java) {
+                        checkMovement(view, outgoing("next", "verification"), recordedAt)
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun interruptedTransferCannotShowOldAvailability() {
         val view = JSONObject(catalog)

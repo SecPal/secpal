@@ -66,10 +66,9 @@ internal sealed partial class TenantWork
         var first = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureEarliest).ToUnixTimeMilliseconds();
         var last = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureLatest).ToUnixTimeMilliseconds();
         if (m.Emergency) view = view with { Blocked = await OwnExceptions(site, membershipId) };
-        var decision = Equipment.Decide(view, item, m, first, last);
-        if (offline == null && decision == null) return Results.UnprocessableEntity();
-        if (offline?.WithholdingReason != null || decision == null)
-            decision = new(item.Current, offline?.WithholdingReason ?? "policy-or-evidence");
+        var decision = offline == null ? Equipment.Decide(view, item, m, first, last)
+            : Equipment.Reconcile(view, item, m, first, last, offline.WithholdingReason);
+        if (decision == null) return Results.UnprocessableEntity();
         if (m.Target is Guid target && decision.Hold == null)
         {
             var owner = (await EquipmentRows("""
