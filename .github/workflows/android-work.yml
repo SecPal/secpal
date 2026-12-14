@@ -93,6 +93,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # Reuse only Gradle's dependency store. Gradle resolves the requested
+      # modules online, including anything absent from the previous snapshot.
+      - &restore-maven
+        name: Restore Gradle dependencies
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: >-
+            secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('work/android/**/*.gradle', 'work/android/**/*.gradle.kts',
+                'work/android/**/gradle.properties', 'work/android/**/gradle-wrapper.*',
+                'work/android/build-verifier', 'scripts/vulnerability-gradle.init.gradle') }}
+          restore-keys: secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -209,6 +226,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - *restore-maven
       - name: Build upstream-backed verifier
         id: verifier-build
         run: |
