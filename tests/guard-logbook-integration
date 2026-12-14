@@ -19,6 +19,11 @@ guard_reject() {
 guard_check_after_work() {
   local held purge second reference custody live proof fixture proposal released_proposal
   guard_organization=$(<"$scratch/guard-tenant")
+  local movement movement_digest
+  movement=$(<"$scratch/movement-id")
+  movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
+  scripts/verify-guard-evidence equipment "$scratch/movement.json" "$movement_digest"
+
   held=$(<"$scratch/guard-held")
   proposal=$(<"$scratch/guard-proposal-held")
   released_proposal=$(<"$scratch/guard-proposal-released")
@@ -131,6 +136,10 @@ guard_check_attachment_restore() (
   export SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/guard-restore-reader"
   export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
   export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
+  dotnet "$synthetic_dir/SecPal.dll" --verify-equipment "$guard_organization" |
+    grep -Fx 'Verified equipment custody and 1 original receipts.'
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_item WHERE tenant_id='$guard_organization'
+    AND projection->>'status'='stored' AND projection->>'loan' IS NULL") == 2 ]]
   local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-guard-attachments "$guard_organization")
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.guard_evidence
     WHERE tenant_id = '$guard_organization' AND document->>0 = 'secpal-guard-evidence-v3'") == 4 ]]

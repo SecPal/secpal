@@ -83,7 +83,7 @@ if (args is ["--recovery", .. var recoveryArgs])
     }
 }
 
-if (args is ["--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
+if (args is ["--verify-equipment" or "--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
 {
     try
     {
@@ -94,7 +94,15 @@ if (args is ["--verify-guard-attachments" or "--prune-guard-attachments", var te
         {
             var settings = IdentitySettings.Read(config)
                 ?? throw new InvalidOperationException("The installation identity settings are required.");
-            protection = new GuardAttachmentProtection(IdentityKeyBinding.OpenKeyRing(settings));
+            var keys = IdentityKeyBinding.OpenKeyRing(settings);
+            if (args[0] == "--verify-equipment")
+            {
+                await using var backup = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");
+                var signatures = await TenantWork.VerifyEquipmentAsync(backup, keys, Guid.Parse(tenantArgument));
+                Console.WriteLine($"Verified equipment custody and {signatures} original receipts.");
+                return 0;
+            }
+            protection = new GuardAttachmentProtection(keys);
         }
         await using var database = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");
         var count = await GuardAttachmentRecovery.VerifyAsync(database, protection, new GuardAttachmentStorage(config), Guid.Parse(tenantArgument), prune);
@@ -105,7 +113,7 @@ if (args is ["--verify-guard-attachments" or "--prune-guard-attachments", var te
     catch (Exception exception) when (exception is NpgsqlException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
         or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
     {
-        Console.Error.WriteLine("Guard attachments could not be verified. Check the restored database and its protected key generations.");
+        Console.Error.WriteLine("Protected evidence could not be verified. Check the restored database and its protected key generations.");
         return 1;
     }
 }

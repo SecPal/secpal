@@ -1250,3 +1250,142 @@ test("only the editor waits on their own exact root, independently of deadlines"
   await expect(button("Close matter")).toBeVisible();
   await expect(button("Reopen matter")).toBeVisible();
 });
+
+test("equipment receipt is invalidated on edit and key intake collects no returner", async ({
+  page,
+}) => {
+  const captured: Record<string, unknown>[] = [];
+  let received = false;
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { movement: Record<string, unknown> } },
+    ) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-stock" } };
+      if (method === "recordOfflineGuardEntry") {
+        captured.push(input.record!.movement);
+        received = true;
+        return { state: "pending" };
+      }
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Test site",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          equipment: {
+            permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+            now: 1800000000000,
+            validForMillis: 60000,
+            zone: "Europe/Berlin",
+            revision: "site-rev",
+            policy: { receipt: "required" },
+            parties: [],
+            places: [{ id: "place", name: "Pforte" }],
+            items: [
+              {
+                id: "key",
+                details: { kind: "key", name: "K-017" },
+                rules: { mode: "any", allowed: [] },
+                revision: "rev",
+                current: received
+                  ? {
+                      status: "issued",
+                      loan: "loan",
+                      usable: true,
+                      last: "loan",
+                    }
+                  : {
+                      status: "stored",
+                      usable: true,
+                      place: "place",
+                      condition: "good",
+                    },
+              },
+            ],
+          },
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await page.getByLabel("Individual item").selectOption("key");
+  await page.getByRole("button", { name: "Issue", exact: true }).click();
+  await page.getByLabel("One-time external recipient").fill("Test External");
+  const sign = async () => {
+    const canvas = page.locator("canvas");
+    await canvas.scrollIntoViewIfNeeded();
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 100, box.y + 45, { steps: 10 });
+    await page.mouse.up();
+  };
+  const confirm = page.getByLabel(
+    "I confirm the actual action or observation.",
+  );
+  await expect(confirm).toHaveCount(0);
+  await sign();
+  await expect(confirm).toBeVisible();
+  await page.getByLabel("Purpose").fill("Repair");
+  await expect(confirm).toHaveCount(0);
+  await sign();
+  await confirm.check();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0]!.declaration).toContain("Repair");
+  expect(Buffer.from(captured[0]!.ink as string, "base64")).toHaveLength(5120);
+  await page.getByRole("button", { name: "Receive", exact: true }).click();
+  await expect(page.getByLabel("One-time external recipient")).toHaveCount(0);
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await page.getByLabel("Actual storage").selectOption("place");
+  await confirm.check();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect.poll(() => captured.length).toBe(2);
+  expect(captured[1]).toMatchObject({
+    kind: "return",
+    place: "place",
+    previous: "loan",
+  });
+  for (const k of ["person", "visitor", "company", "ink", "declaration"])
+    expect(captured[1]).not.toHaveProperty(k);
+});
+
+test("equipment authority expires independently of the offline journal", async ({
+  page,
+}) => {
+  await page.exposeFunction("offlineFixture", (method: string) => {
+    if (method === "localStatus")
+      return { id: "qualified", offline: { sessionId: "offline-stock-timed" } };
+    if (method === "offlineLogbook")
+      return {
+        siteName: "Test site",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41,
+          now: 1800000000000,
+          validForMillis: 1300,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: { receipt: "none" },
+          parties: [],
+          places: [],
+          items: [],
+        },
+      };
+    return {};
+  });
+  await openWorkPage(page);
+  const title = page.getByRole("heading", { name: "Keys and equipment" });
+  await expect(title).toBeVisible();
+  await expect(title).toHaveCount(0, { timeout: 4000 });
+  await expect(page.getByText("Test site", { exact: true })).toBeVisible();
+});

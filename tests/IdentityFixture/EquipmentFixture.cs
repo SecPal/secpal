@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using SecPal.Tenants;
+
+internal static class EquipmentFixture
+{
+    internal static void Exercise()
+    {
+        static void Check(bool ok)
+        {
+            if (!ok) throw new InvalidOperationException("Equipment fixture failed");
+        }
+        var site = Guid.NewGuid();
+        var place = new Place(Guid.NewGuid(), "A", "partial");
+        var company = new Party(Guid.NewGuid(), "Company", "company");
+        var person = new Party(Guid.NewGuid(), "Visitor", "person");
+        var standard = new EquipmentPolicy("required", 20, new() { ["signature"] = 3 }, "Test");
+        var local = new EquipmentPolicy(null, 90, null, "Local");
+        Check(standard.Effective(local) == null);
+        var policy = standard.Effective(local with { Categories = new() { ["signature"] = 7 } });
+        Check(policy?.Categories?["signature"] == 7 && policy.Categories["proof"] == 90);
+        var view = new EquipmentView((long)TenantPermission.EquipmentMask, 100, "Europe/Berlin", site, policy,
+            [place], [company, person], []);
+        foreach (var type in new[] { "key", "radio" })
+        {
+            var rule = new IssueRule("listed", [new(company.Id, 90, 120), new(person.Id, 90, 105)]);
+            var item = new EquipmentItem(Guid.NewGuid(), new("One", type, place.Id, "Test", "Dispatch", null, null, null),
+                Guid.NewGuid(), rule, new());
+            Movement Change(string action) => new(Guid.NewGuid(), item.Id, item.Revision, site, item.Current.Last, action, true);
+            MovementDecision? Apply(Movement m) => Equipment.Decide(view, item, m, 100, 105);
+            Check(Apply(Change("issue") with { Person = person.Id }) == null);
+            item = item with { Current = Apply(Change("verify") with { Place = place.Id, Condition = "good", Usable = true })!.Next };
+            var issue = Change("issue") with { Visitor = "Test", Company = company.Id, Affiliation = true, Due = 200 };
+            Check(Apply(issue) == null && Apply(issue with { Missing = "refused" }) == null);
+            var original = new byte[5120];
+            Array.Fill(original, (byte)1, 0, 500);
+            issue = issue with { Ink = original, Declaration = Equipment.Declaration(item, issue, "Test · Company") };
+            Check(Apply(issue with { Purpose = "changed" }) == null && Apply(issue with { Affiliation = false }) == null);
+            Check(Apply(issue with { Confirmed = false }) == null && Apply(issue with { Policy = Guid.NewGuid() }) == null);
+            Check(Equipment.Decide(view with { Permissions = (long)TenantPermission.ReadEquipment }, item, issue, 100, 105) == null);
+            Check(Equipment.Decide(view, item, issue, 99, 120) == null);
+            var prior = item;
+            var loan = Apply(issue)!.Next;
+            Check(loan.Loan == issue.Id && loan.Place == null);
+            item = item with { Current = loan };
+            Check(Apply(issue with { Id = Guid.NewGuid() })!.Hold == "concurrent");
+            var take = Change("return") with { Place = place.Id };
+            Check(Apply(take with { Visitor = "Never" }) == null && Apply(take with { Person = person.Id }) == null);
+            Check(Apply(take with { Condition = "defective", Usable = true })!.Next is { Loan: null, Usable: false });
+            var independent = take with { Previous = prior.Current.Last, Condition = "good", Usable = true };
+            Check(Apply(independent) is { Hold: "concurrent", Next.Status: "uncertain" });
+            Check(Equipment.Decide(view, item, independent, 90, 99) is { Hold: null, Next.Status: "issued" });
+            Check(Equipment.Decide(view, item, independent, 106, 109) is { Hold: null, Next.Status: "stored", Next.Loan: null, Next.Usable: true });
+            foreach (var action in new[] { "return", "found" })
+            {
+                var open = item with { Current = loan with { Earliest = 11999, Latest = 12001, Due = 16000 } };
+                MovementDecision Late(long instant) => Equipment.Decide(view, open,
+                    take with { Kind = action, Late = true, Occurred = instant, Reason = "Earlier shift" }, 12999, 13001)!;
+                Check(Late(10000) == new MovementDecision(open.Current));
+                foreach (var edge in new long[] { 11999, 12000, 12001 })
+                {
+                    var ambiguous = Late(edge);
+                    Check(ambiguous.Hold == "concurrent" && ambiguous.Next.Status == "uncertain"
+                        && ambiguous.Next.Loan == issue.Id && ambiguous.Next.Last == issue.Id && ambiguous.Next.Due == 16000);
+                }
+                Check(Late(12500) is { Hold: null, Next.Status: "stored", Next.Loan: null, Next.Latest: 12500 });
+            }
+
+            var found = Apply(Change("found") with { Place = place.Id })!.Next;
+            Check(found.Case != null && found.Loan == null && found.Status == "stored");
+            item = item with { Current = found, Rules = new("any", [], "none") };
+            Check(Apply(Change("issue") with { Visitor = "Guest" })!.Next.Loan != null);
+            Check(Apply(Change("resolve") with { Target = found.Case, Reason = "Verified" })!.Next.Case == null);
+            foreach (var reason in new string?[] { null, "authority-changed" })
+            {
+                // Rule revision changed, or the actor was revoked after signing.
+                item = reason == null ? prior with { Revision = Guid.NewGuid() } : prior;
+                var held = Equipment.Reconcile(view, item, issue, 106, 109, reason);
+                Check(held.Hold == (reason ?? "policy-or-evidence") && held.Next.Status == "uncertain"
+                    && held.Next.Case == issue.Id && held.Next.Loan == null && !held.Next.Usable
+                    && held.Next.Place == null && held.Next.Last == prior.Current.Last && held.Recipient == null);
+                item = item with { Current = held.Next, Rules = new("any", [], "none") };
+                var decline = Change("decline") with { Target = issue.Id, Reason = "Not accepted" };
+                Check(Equipment.Decide(view, item, decline, 110, 111) == new MovementDecision(held.Next));
+                var retry = Change("issue") with { Visitor = "Another" };
+                Check(Equipment.Decide(view, item, retry, 112, 113) == null);
+                Check(Equipment.Decide(view, item, decline with { Kind = "resolve" }, 112, 113) == null);
+                var actual = Change("found") with { Place = place.Id, Condition = "good", Usable = true };
+                Check(Equipment.Decide(view, item, actual, 109, 112) is { Hold: "concurrent", Next.Status: "uncertain" });
+                var confirmed = Equipment.Decide(view, item, actual, 112, 114)!;
+                Check(confirmed.Hold == null && confirmed.Next.Case == issue.Id && confirmed.Next.Status == "stored");
+                item = item with { Current = confirmed.Next };
+                Check(Equipment.Decide(view, item, retry with { Previous = actual.Id }, 116, 117)?.Next.Loan == retry.Id);
+                Check(Equipment.Reconcile(view, item, issue, 106, 109, reason).Next == confirmed.Next);
+            }
+            item = prior with { Rules = IssueRule.Closed };
+            Check(Apply(Change("issue") with { Emergency = true, Visitor = "Guest" }) == null);
+            Check(Apply(Change("discrepancy") with { Reason = "Missing proof", Missing = "refused" })!.Next.Case != null);
+            var emergency = new Emergency("once", "Callout", new(person.Id, 95, 115), "none", true, Guid.NewGuid());
+            item = item with { Rules = IssueRule.Closed with { Emergency = emergency } };
+            Check(Apply(Change("issue") with { Emergency = true, Visitor = "Guest" }) == null);
+            var use = Apply(Change("issue") with { Emergency = true, Person = person.Id })!.Next;
+            Check(use.UsedApproval == emergency.Approval && use.Case.HasValue);
+            item = item with { Current = item.Current with { UsedApproval = emergency.Approval } };
+            Check(Apply(Change("issue") with { Emergency = true, Person = person.Id }) == null);
+        }
+        Console.WriteLine("Individual custody, receipts, exceptions, retention and conflict decisions passed.");
+    }
+}

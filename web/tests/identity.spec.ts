@@ -6543,6 +6543,213 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { categoryId: technical.categoryId, days: 25 },
     204,
   );
+  // Dedicated synthetic fixture grant. Existing logbook rights do not imply custody.
+  expect((await a.page.request.get(`${root(aWork)}/equipment`)).status()).toBe(
+    404,
+  );
+  sql(`SET ROLE secpal_migration;
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic equipment operator', 9005000231485440) RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from)
+    SELECT t.id,m.id,role.id,t.id,u.authority_epoch,t.authority_epoch,statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN role WHERE m.id='${aMember}'`);
+  sql(`SET ROLE secpal_migration;
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic equipment intake', ${2 ** 41 + 2 ** 43 + siteRead}) RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,site_id,identity_epoch,tenant_epoch,valid_from)
+    SELECT t.id,m.id,role.id,t.id,'${site}',u.authority_epoch,t.authority_epoch,statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN role WHERE m.id='${primaryMember}'`);
+  const stock = async () =>
+    (await readOperations(
+      a.page,
+      `${root(aWork)}/equipment`,
+    )) as ApiModels.EquipmentView;
+  const admin = (input: ApiModels.EquipmentChange) =>
+    post(a.page, aWork, "equipment-admin", input, 204);
+  const book = (m: ApiModels.Movement, status = 200) =>
+    post<ApiModels.GuardReceipt>(a.page, aWork, "equipment", m, status);
+  await admin({
+    action: "standard",
+    policy: {
+      days: 30,
+      purpose: "Synthetic test",
+      categories: { signature: 7 },
+      receipt: "required",
+    },
+  });
+  await admin({
+    action: "place",
+    place: { id: randomUUID(), name: "Gate A", control: "partial" },
+  });
+  const home = (await stock()).places[0]!.id;
+  for (const kind of ["key", "radio"]) {
+    await admin({
+      action: "item",
+      item: {
+        kind,
+        home,
+        name: kind,
+        managedBy: "Gate",
+        owner: "Customer",
+        serial: null,
+        inventory: null,
+        mark: null,
+      },
+    });
+    const item = (await stock()).items.find((i) => i.details.kind === kind)!;
+    await admin({
+      action: "rule",
+      id: item.id,
+      revision: item.revision,
+      rule: { mode: "any", allowed: [] },
+    });
+    const current = await stock();
+    const base = {
+      item: item.id,
+      policy: current.revision,
+      revision: current.items.find((i) => i.id === item.id)!.revision,
+      confirmed: true,
+    };
+    const initial = randomUUID();
+    await book({
+      ...base,
+      id: initial,
+      kind: "verify",
+      previous: null,
+      place: home,
+      condition: "good",
+      usable: true,
+    });
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_entry WHERE id IN (SELECT journal FROM secpal.equipment_event WHERE id='${initial}')`,
+      ),
+    ).toBe("0");
+  }
+  await admin({
+    action: "local",
+    policy: {
+      days: null,
+      purpose: "Mapped",
+      categories: null,
+      receipt: null,
+      journal: true,
+    },
+  });
+  const ready = await stock();
+  const key = ready.items.find((i) => i.details.kind === "key")!;
+  const issue: ApiModels.Movement = {
+    item: key.id,
+    id: randomUUID(),
+    policy: ready.revision,
+    revision: key.revision,
+    previous: key.current.last!,
+    kind: "issue",
+    confirmed: true,
+    visitor: "External",
+  };
+  await book({ ...issue, missing: "refused" }, 422);
+  issue.declaration = `Ich bestätige den Empfang von key (${key.id}) als External. Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: ${issue.id}.`;
+  issue.ink = Buffer.alloc(5120, 13).toString("base64");
+  const [left, right] = await Promise.all([book(issue), book(issue)]);
+  expect(right).toEqual(left);
+  await book({ ...issue, visitor: "Another" }, 409);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_entry WHERE id IN (SELECT journal FROM secpal.equipment_event WHERE id='${issue.id}')`,
+    ),
+  ).toBe("1");
+  await post(
+    staff.page,
+    staffWork,
+    "equipment-admin",
+    { action: "export", id: issue.id },
+    404,
+  );
+  const display = await post(a.page, aWork, "equipment-admin", {
+    action: "proof",
+    id: issue.id,
+  });
+  expect(display).toMatchObject({
+    recipient: "External",
+    declaration: issue.declaration,
+    ink: issue.ink,
+  });
+  for (const field of ["parts", "nonce", "checkpoint", "document"])
+    expect(display).not.toHaveProperty(field);
+  const packageData = await post(a.page, aWork, "equipment-admin", {
+    action: "export",
+    id: issue.id,
+  });
+  writeFileSync(
+    join(fixtureDirectory, "movement.json"),
+    JSON.stringify(packageData),
+  );
+  writeFileSync(join(fixtureDirectory, "movement-id"), issue.id);
+  const intake: ApiModels.Movement = {
+    item: key.id,
+    id: randomUUID(),
+    policy: ready.revision,
+    revision: key.revision,
+    previous: issue.id,
+    kind: "return",
+    place: home,
+    confirmed: true,
+  };
+  const successor = (await readOperations(
+    primary.page,
+    `${root(primaryWork)}/equipment`,
+  )) as ApiModels.EquipmentView;
+  expect(successor.items.find((i) => i.id === key.id)?.recipient).toBe(
+    "External",
+  );
+  expect(successor.parties).toEqual([]);
+  expect(JSON.stringify(successor)).not.toContain(issue.ink!);
+  expect(
+    (
+      await primary.page.request.get(`${root(primaryWork, other)}/equipment`)
+    ).status(),
+  ).toBe(404);
+  for (const action of ["history", "proof", "export"]) {
+    await post(
+      primary.page,
+      primaryWork,
+      "equipment-admin",
+      { action, id: action === "history" ? key.id : issue.id },
+      404,
+    );
+  }
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment",
+    { ...intake, visitor: "Unexpected" },
+    422,
+  );
+  await post(primary.page, primaryWork, "equipment", intake);
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment",
+    { ...issue, id: randomUUID(), previous: intake.id },
+    422,
+  );
+  expect(
+    (await stock()).items.find((i) => i.id === key.id)!.current.status,
+  ).toBe("stored");
+
+  // This combined fixture has two independent suites of authenticated operations.
+  // Leave the normal one-minute management window intact for the review suite.
+  await new Promise((resolve) => setTimeout(resolve, 61_000));
+
   sql(`UPDATE secpal.tenant_hardware_proof SET expires_at = now() - interval '1 minute'
     WHERE session_hash = decode('${aSession}', 'hex')`);
   await critical(`${root(aWork)}/change`, update("released", held.version));
@@ -6618,7 +6825,19 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const allVisible = [...pageOne.entries, ...pageTwo.entries].map(
     (item) => item.id,
   );
-  expect(new Set(allVisible).size).toBe(28);
+  // The mapped issue and intake are each visible once to journal readers.
+  for (const id of [issue.id, intake.id]) {
+    const journal = sql(
+      `SELECT journal FROM secpal.equipment_event WHERE id='${id}'`,
+    );
+    expect(allVisible.filter((visible) => visible === journal)).toHaveLength(1);
+    const mapped = sql(
+      `SELECT document::text FROM secpal.guard_evidence WHERE entry_id='${journal}'`,
+    );
+    for (const privateValue of [key.id, id, "External", issue.ink!])
+      expect(mapped).not.toContain(privateValue);
+  }
+  expect(new Set(allVisible).size).toBe(30);
   expect(allVisible).not.toContain(secret.entryId);
   expect(pageTwo.next).toBeNull();
 
@@ -6640,7 +6859,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     SELECT count(*) FROM secpal.guard_attachment;
     ROLLBACK;`);
   expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
-    "28",
+    "30",
     "2",
     "0",
     "0",

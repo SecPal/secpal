@@ -116,6 +116,88 @@ BEGIN
 END;
 $$;
 
+-- Exercise stock with the same qualified endpoint, synthetic personnel and site.
+SAVEPOINT equipment;
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    other_site uuid;
+    container uuid := gen_random_uuid();
+    radio uuid := gen_random_uuid();
+    key_id uuid := gen_random_uuid();
+    request uuid := gen_random_uuid();
+    stamp timestamptz := statement_timestamp();
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+    test_digest bytea := sha256('synthetic'::bytea);
+BEGIN
+    SELECT id INTO STRICT other_site FROM secpal.customer_site WHERE tenant_id=org AND id<>current_setting('secpal.test_site')::uuid;
+    IF EXISTS (SELECT FROM secpal.work_offline_people(origin,cert,false,false,false,true))
+        THEN RAISE EXCEPTION 'Logbook role granted equipment access'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | 32985349095424::bigint WHERE tenant_id=org;
+    IF (SELECT count(*) FROM secpal.work_offline_people(origin,cert,false,false,false,true)
+        WHERE permissions=32985349095424::bigint AND membership_id=member)<>1
+        THEN RAISE EXCEPTION 'Wrong operational roster'; END IF;
+    INSERT INTO secpal.equipment_place VALUES (org,location,container,'A','partial'),(org,other_site,gen_random_uuid(),'B','shared');
+    BEGIN
+        INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
+            VALUES (org,other_site,radio,container,'{}',gen_random_uuid(),'{}','{}');
+        RAISE EXCEPTION 'Foreign storage location';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
+        VALUES (org,location,key_id,container,'{"kind":"key"}',gen_random_uuid(),'{}',jsonb_build_object('loan',request)),
+               (org,location,radio,container,'{"kind":"radio"}',gen_random_uuid(),'{}','{}');
+    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received)
+        VALUES (org,location,key_id,request,'accepted',test_digest,test_digest,'{}',test_digest,stamp-interval '2 days');
+    BEGIN
+        INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint)
+            VALUES (org,location,radio,request,'accepted',test_digest,test_digest,'{}',test_digest);
+        RAISE EXCEPTION 'Request accepted twice';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    INSERT INTO secpal.equipment_part VALUES (org,location,request,'person',test_digest,stamp-interval '1 day'),
+        (org,location,request,'signature',test_digest,stamp-interval '1 day');
+    INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,until_at)
+        VALUES (org,location,request,member,'Test hold',stamp+interval '1 day');
+    PERFORM secpal.expire_equipment(org,location);
+    IF (SELECT count(*) FROM secpal.equipment_part WHERE tenant_id=org)<>2 THEN RAISE EXCEPTION 'Hold lost'; END IF;
+    INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,created,until_at)
+        VALUES (org,location,request,member,'Test release',stamp+interval '1 millisecond',stamp);
+    PERFORM secpal.expire_equipment(org,location);
+    IF (SELECT count(*) FROM secpal.equipment_part WHERE tenant_id=org)<>1
+       OR NOT EXISTS (SELECT FROM secpal.equipment_part WHERE tenant_id=org AND kind='person')
+        THEN RAISE EXCEPTION 'Open custody or signature expiry failed'; END IF;
+    UPDATE secpal.equipment_item SET projection='{"status":"stored"}' WHERE tenant_id=org AND id=key_id;
+    PERFORM secpal.expire_equipment(org,location);
+    IF EXISTS (SELECT FROM secpal.equipment_event WHERE tenant_id=org)
+       OR NOT EXISTS (SELECT FROM secpal.equipment_spent WHERE token=sha256(uuid_send(request)))
+       OR NOT EXISTS (SELECT FROM secpal.equipment_item WHERE id=key_id AND projection->>'status'='stored')
+        THEN RAISE EXCEPTION 'Expiry lost projection or replay exclusion'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+BEGIN
+    IF has_table_privilege('secpal_runtime','secpal.equipment_event','DELETE,UPDATE,TRUNCATE')
+        OR has_any_column_privilege('secpal_runtime','secpal.equipment_event','UPDATE')
+        OR has_function_privilege('secpal_runtime','secpal.expire_equipment(uuid,uuid)','EXECUTE')
+    THEN RAISE EXCEPTION 'Mutable originals or unauthorized purge'; END IF;
+    IF EXISTS (SELECT FROM secpal.equipment_item) THEN RAISE EXCEPTION 'Unscoped stock'; END IF;
+    PERFORM set_config('secpal.equipment_tenant',org::text,true);
+    PERFORM set_config('secpal.equipment_site',location::text,true);
+    IF (SELECT count(*) FROM secpal.equipment_place)<>1 OR (SELECT count(*) FROM secpal.equipment_item)<>2
+        THEN RAISE EXCEPTION 'Stock not restricted to the approved site'; END IF;
+END;
+$$;
+ROLLBACK TO equipment;
+
 -- Construct the verified transaction input in this rollback-only fixture.
 CREATE FUNCTION secpal.test_elapsed_capture(member uuid, named boolean, expiry timestamptz, editing boolean DEFAULT false)
 RETURNS jsonb LANGUAGE plpgsql AS $$

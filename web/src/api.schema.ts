@@ -95,6 +95,37 @@ export type CsrfToken = {
   token: string;
 };
 
+export type Custody = {
+  status?: string;
+  /** @nullable */
+  place?: string | null;
+  condition?: string;
+  usable?: boolean;
+  /** @nullable */
+  loan?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  due?: number | string | null;
+  /** @nullable */
+  case?: string | null;
+  /** @nullable */
+  last?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  earliest?: number | string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  latest?: number | string | null;
+  /** @nullable */
+  usedApproval?: string | null;
+};
+
 export type OperationsAddress = {
   street: string;
   postalCode: string;
@@ -156,6 +187,29 @@ export type EffectiveTenantPermission = {
   nextChange: string | null;
   establishments: PersonnelScope[];
   sites: PersonnelScope[];
+};
+
+export type RecipientWindow = {
+  party: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  from: number | string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  until: number | string | null;
+};
+
+export type Emergency = {
+  mode: string;
+  reason: string;
+  recipient: RecipientWindow;
+  receipt: string;
+  review: boolean;
+  approval: string;
 };
 
 export type EmployeeSummary = {
@@ -307,6 +361,113 @@ export type EmploymentInput = {
   /** @nullable */
   endsBefore: string | null;
   terms: EmploymentTermsInput;
+};
+
+export type Place = {
+  id: string;
+  name: string;
+  control: string;
+};
+
+export type Party = {
+  id: string;
+  name: string;
+  kind: string;
+  /** @nullable */
+  employee?: string | null;
+};
+
+export type Individual = {
+  name: string;
+  kind: string;
+  home: string;
+  owner: string;
+  managedBy: string;
+  /** @nullable */
+  inventory: string | null;
+  /** @nullable */
+  serial: string | null;
+  /** @nullable */
+  mark: string | null;
+};
+
+export type IssueRule = {
+  mode: string;
+  allowed: RecipientWindow[];
+  /** @nullable */
+  receipt?: string | null;
+  purpose?: boolean;
+  deadline?: boolean;
+  emergency?: null | Emergency;
+};
+
+/**
+ * @nullable
+ */
+export type EquipmentPolicyCategories = null | {
+  [key: string]: number | string;
+};
+
+export type EquipmentPolicy = {
+  /** @nullable */
+  receipt: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  days: number | string | null;
+  /** @nullable */
+  categories: EquipmentPolicyCategories;
+  purpose: string;
+  journal?: boolean;
+};
+
+export type EquipmentChange = {
+  action: string;
+  place?: null | Place;
+  party?: null | Party;
+  item?: null | Individual;
+  /** @nullable */
+  id?: string | null;
+  /** @nullable */
+  revision?: string | null;
+  rule?: null | IssueRule;
+  emergency?: null | Emergency;
+  policy?: null | EquipmentPolicy;
+  /** @nullable */
+  reason?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  until?: number | string | null;
+};
+
+export type EquipmentItem = {
+  id: string;
+  details: Individual;
+  revision: string;
+  rules: IssueRule;
+  current: Custody;
+  /** @nullable */
+  recipient?: string | null;
+};
+
+export type EquipmentView = {
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  now: number | string;
+  zone: string;
+  revision: string;
+  policy: null | EquipmentPolicy;
+  places: Place[];
+  parties: Party[];
+  items: EquipmentItem[];
+  standard?: null | EquipmentPolicy;
+  local?: null | EquipmentPolicy;
+  /** @nullable */
+  blocked?: string[] | null;
 };
 
 export type EstablishmentInput = {
@@ -734,6 +895,54 @@ export type IssuedUserEnrollment = {
 export type LinkEmployee = {
   /** @nullable */
   membershipId: string | null;
+};
+
+export type Movement = {
+  id: string;
+  item: string;
+  revision: string;
+  policy: string;
+  /** @nullable */
+  previous: string | null;
+  kind: string;
+  confirmed: boolean;
+  /** @nullable */
+  place?: string | null;
+  /** @nullable */
+  condition?: string | null;
+  /** @nullable */
+  usable?: boolean | null;
+  /** @nullable */
+  person?: string | null;
+  /** @nullable */
+  visitor?: string | null;
+  /** @nullable */
+  company?: string | null;
+  affiliation?: boolean;
+  /** @nullable */
+  purpose?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  due?: number | string | null;
+  /** @nullable */
+  reason?: string | null;
+  emergency?: boolean;
+  /** @nullable */
+  declaration?: string | null;
+  /** @nullable */
+  ink?: string | null;
+  /** @nullable */
+  target?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  occurred?: number | string | null;
+  late?: boolean;
+  /** @nullable */
+  missing?: string | null;
 };
 
 export type NewEmployee = {

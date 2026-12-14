@@ -24,6 +24,7 @@ import {
   type GuardDraftFile,
 } from "./guard-attachments";
 import { guardLabel, type Answers } from "./guard-client";
+import { Stock, type View } from "./equipment";
 import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = { ready?: boolean; sessionId?: string };
@@ -53,6 +54,7 @@ type Matter = MatterEvent & {
   events: MatterEvent[];
 };
 export type OfflineSnapshot = {
+  equipment?: View;
   matters?: Matter[];
   manageMattersForMillis?: number;
   changesForMillis?: number;
@@ -116,6 +118,7 @@ export type OfflineSnapshot = {
   };
 };
 export type OfflineRecord = {
+  movement?: ApiModels.Movement;
   bookId: string;
   templateVersion: string;
   title: string;
@@ -292,6 +295,38 @@ export function OfflineLogbook({
       const started = performance.now();
       const current = await read();
       signal.throwIfAborted();
+      const stock = current.equipment;
+      const stockUntil = stock ? started + (stock.validForMillis ?? 0) : 0;
+      // Refresh at the next rule boundary or due date using a fresh native
+      // interval. The browser only schedules the read, never grants authority.
+      let nextStockRead = stockUntil;
+      if (stock) {
+        const earliest = Number(stock.now),
+          latest = Number(stock.latest ?? stock.now);
+        function boundary(
+          at: number | string | null | undefined,
+          base: number,
+        ) {
+          if (at != null && Number(at) > base)
+            nextStockRead = Math.min(
+              nextStockRead,
+              started +
+                (Number(at) - base) *
+                  (base === latest ? 1000 / 1001 : 1001 / 1000),
+            );
+        }
+        for (const row of stock.items) {
+          boundary(row.current.due, earliest);
+          for (const window of [
+            ...row.rules.allowed,
+            row.rules.emergency?.recipient,
+          ]) {
+            boundary(window?.from, earliest);
+            boundary(window?.until, latest);
+          }
+        }
+        if (stockUntil <= performance.now()) delete current.equipment;
+      }
       const until = started + (current.manageMattersForMillis ?? 0);
       const changesUntil =
         current.changesForMillis === undefined
@@ -299,6 +334,8 @@ export function OfflineLogbook({
           : started + current.changesForMillis;
       return {
         ...current,
+        stockUntil,
+        nextStockRead,
         changesUntil,
         manageUntil: until > performance.now() ? until : 0,
       };
@@ -315,6 +352,33 @@ export function OfflineLogbook({
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const stockUntil = snapshot.data?.stockUntil;
+  const nextStockRead = snapshot.data?.nextStockRead;
+  useEffect(() => {
+    if (!stockUntil) return;
+    const key = ["offline-logbook", sessionId];
+    const expiry = window.setTimeout(
+      () => {
+        client.setQueryData<typeof snapshot.data>(key, (current) => {
+          if (current?.stockUntil !== stockUntil) return current;
+          const { equipment: expired, ...rest } = current;
+          return { ...rest, stockUntil: 0, nextStockRead: 0 };
+        });
+      },
+      Math.max(0, stockUntil - performance.now()),
+    );
+    const boundary =
+      nextStockRead && nextStockRead < stockUntil
+        ? window.setTimeout(
+            () => void client.invalidateQueries({ queryKey: key }),
+            Math.max(100, nextStockRead - performance.now()),
+          )
+        : undefined;
+    return () => {
+      window.clearTimeout(expiry);
+      window.clearTimeout(boundary);
+    };
+  }, [client, sessionId, stockUntil, nextStockRead]);
   const manageUntil = snapshot.data?.manageUntil;
   useEffect(() => {
     if (!manageUntil) return;
@@ -489,6 +553,24 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
+          {snapshot.data.equipment && !personal && !confidential && !edit && (
+            <Stock
+              view={snapshot.data.equipment}
+              refresh={async () => {
+                await snapshot.refetch();
+              }}
+              save={async (movement) => {
+                await record({
+                  movement,
+                  bookId: "",
+                  templateVersion: "",
+                  title: "",
+                  notes: "",
+                });
+                await snapshot.refetch();
+              }}
+            />
+          )}
           {(inbox || addressed) && !edit && !confidential && (
             <Button variant="light" onClick={() => setPersonal(!personal)}>
               {t(personal ? "offlineOrdinary" : "offlineInbox")}

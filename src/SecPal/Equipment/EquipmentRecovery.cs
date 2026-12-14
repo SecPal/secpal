@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Data;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
+using Npgsql;
+using SecPal.GuardLog;
+using SecPal.Identity;
+
+namespace SecPal.Tenants;
+
+internal sealed partial class TenantWork
+{
+    private static IDataProtector EquipmentKey(IDataProtectionProvider keys, Guid org, Guid site, Guid id, string kind) =>
+        keys.CreateProtector("SecPal.Equipment.v1", org.ToString(), site.ToString(), id.ToString(), kind);
+
+    private static void VerifyProjection(IDataProtectionProvider keys, Guid org, Guid site, Guid item,
+        Custody custody, byte[]? protectedProjection)
+    {
+        if (protectedProjection == null ? custody != new Custody()
+            : EquipmentKey(keys, org, site, item, "current").Unprotect(protectedProjection).AsSpan()
+                .SequenceEqual(Encoding.UTF8.GetBytes(Encode(custody))) == false)
+            throw new CryptographicException("Unconfirmed equipment projection");
+    }
+
+    internal static async Task<int> VerifyEquipmentAsync(NpgsqlDataSource database, IDataProtectionProvider keys, Guid org)
+    {
+        await using var db = await database.OpenConnectionAsync();
+        await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await using (var readOnly = db.Command("SET TRANSACTION READ ONLY"))
+            await readOnly.ExecuteNonQueryAsync();
+
+        await using (var items = db.Command("""
+            SELECT i.site_id,i.id,i.projection::text,i.protected_projection,i.latest,p.event_id
+            FROM secpal.equipment_item i LEFT JOIN secpal.equipment_part p ON
+              (p.tenant_id,p.site_id,p.event_id,p.kind)=(i.tenant_id,i.site_id,(i.projection->>'loan')::uuid,'person')
+            WHERE i.tenant_id=$1
+            """, org))
+        await using (var reader = await items.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                var current = Decode<Custody>(reader.GetString(2));
+                VerifyProjection(keys, org, reader.GetGuid(0), reader.GetGuid(1), current,
+                    reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3));
+                if (current.Last != (reader.IsDBNull(4) ? (Guid?)null : reader.GetGuid(4))
+                    || current.Loan != (reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5)))
+                    throw new InvalidOperationException("Inconsistent current loan");
+            }
+        }
+
+        await using var parts = db.Command("""
+            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,p.kind,p.ciphertext,p.expires
+            FROM secpal.equipment_event e JOIN secpal.equipment_part p
+              ON (p.tenant_id,p.site_id,p.event_id)=(e.tenant_id,e.site_id,e.id)
+            WHERE e.tenant_id=$1
+            """, org);
+        await using var rows = await parts.ExecuteReaderAsync();
+        var signatures = 0;
+        while (await rows.ReadAsync())
+        {
+            var site = rows.GetGuid(0);
+            var id = rows.GetGuid(1);
+            var nonce = rows.GetFieldValue<byte[]>(3);
+            var document = rows.GetFieldValue<JsonElement>(4);
+            var kind = rows.GetString(6);
+            if (document.GetProperty("tenant").GetGuid() != org || document.GetProperty("site").GetGuid() != site
+                || document.GetProperty("id").GetGuid() != id || document.GetProperty("item").GetGuid() != rows.GetGuid(2)
+                || !GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis)
+                    .SequenceEqual(rows.GetFieldValue<byte[]>(5)))
+                throw new CryptographicException("Equipment checkpoint mismatch");
+            var original = EquipmentKey(keys, org, site, id, kind).Unprotect(rows.GetFieldValue<byte[]>(7));
+            try
+            {
+                if (Convert.ToHexStringLower(EquipmentDigest(nonce, Encoding.UTF8.GetString(original)))
+                    != document.GetProperty("seals").GetProperty(kind).GetString())
+                    throw new CryptographicException("Equipment disclosure mismatch");
+                if (kind == "signature")
+                {
+                    using var signature = JsonDocument.Parse(original);
+                    if (signature.RootElement.GetProperty("id").GetGuid() != id
+                        || !Equipment.Marked(signature.RootElement.GetProperty("ink").GetBytesFromBase64()))
+                        throw new CryptographicException("Invalid receipt");
+                    signatures++;
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(original);
+            }
+        }
+        return signatures;
+    }
+}

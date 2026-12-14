@@ -354,6 +354,31 @@ def checkpoint(entry, count, root, previous):
     return sha(b"SecPal guard checkpoint v1\0" + uuid.UUID(entry).bytes + uint(count, 8) + root + previous)
 
 
+def check_equipment(package, reference):
+    """Check each remaining disclosure against the independently retained checkpoint."""
+    document = package["document"]
+    nonce = base64.b64decode(package["nonce"], validate=True)
+    if document["format"] != "secpal-equipment-v1" or len(nonce) != 32:
+        raise ValueError("Invalid movement evidence")
+    def commitment(value):
+        return sha(b"SecPal guard request v1\0" + nonce + canonical(value))
+
+    expected = checkpoint(document["id"], 1, commitment(document), GENESIS)
+    if expected != digest(reference) or expected != base64.b64decode(package["checkpoint"], validate=True):
+        raise ValueError("Movement checkpoint mismatch")
+    remaining = dict(document["seals"])
+    for part in package["parts"]:
+        value = part["value"]
+        if not isinstance(value, str) or commitment(value) != digest(remaining.pop(part["kind"])):
+            raise ValueError("Movement disclosure mismatch")
+        if part["kind"] == "signature":
+            signature = json.loads(value, object_pairs_hook=unique_pairs)
+            if (signature["item"] != document["item"] or signature["id"] != document["id"]
+                    or len(base64.b64decode(signature["ink"], validate=True)) != 5120):
+                raise ValueError("Receipt binding mismatch")
+    return sorted(remaining)
+
+
 def check_proof(package, reference):
     document = package["document"]
     if not document or package["format"] != document[0] or package["algorithm"] != ALGORITHM:
@@ -973,6 +998,9 @@ COMMIT;
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    equipment = modes.add_parser("equipment")
+    equipment.add_argument("package", type=Path)
+    equipment.add_argument("trusted_digest", help="Independently retained movement checkpoint in hex")
     proof = modes.add_parser("proof")
     proof.add_argument("package", type=Path)
     proof.add_argument("trusted_digest", help="Digest obtained independently of the supplied proof")
@@ -1008,6 +1036,12 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.mode == "equipment":
+            missing = check_equipment(read(args.package), args.trusted_digest)
+            print("Movement checkpoint and supplied disclosures verified.")
+            if missing:
+                print("Unavailable disclosures:", ", ".join(missing))
+            return
         if args.mode == "proof":
             package = read(args.package)
             check_proof(package, args.trusted_digest)

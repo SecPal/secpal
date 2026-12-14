@@ -33,7 +33,13 @@ import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
-import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
+import { EquipmentPanel } from "./equipment";
+import {
+  guardCan,
+  guardHasAny,
+  guardDenied,
+  type GuardRequest,
+} from "./guard-client";
 import { theme } from "./theme";
 import {
   OfflineLogbook,
@@ -630,6 +636,15 @@ function MobileSession({
               )}
             </>
           )}
+          {serverAvailable &&
+            site.data &&
+            guardCan(site.data.permissions, 41) && (
+              <EquipmentPanel
+                key={viewId}
+                scope={sessionId + "/" + membershipId + "/" + siteId}
+                request={guardRequest}
+              />
+            )}
           {site.data &&
             guardHasAny(site.data.permissions) &&
             !guardDenied(status.error) &&

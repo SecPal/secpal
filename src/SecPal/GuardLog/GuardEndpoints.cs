@@ -17,6 +17,7 @@ internal static partial class TenantEndpoints
         var write = writes.MapGroup("/sites/{site:guid}/guard-log");
         GuardConstraints(site, describe);
         GuardConstraints(write, describe);
+        MapEquipment(site, write, run, describe);
         site.MapGet("/setup", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site) =>
             run(http, store, membershipId, scope => scope.GuardSetupAsync(site))).Produces<GuardSetup>();
         if (describe)
