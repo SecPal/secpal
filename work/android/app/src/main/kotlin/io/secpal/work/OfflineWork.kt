@@ -506,6 +506,14 @@ internal class OfflineWork(
         }
     }
 
+    fun checkEquipmentScope(id: String, site: String) {
+        val current = active(id)
+        check(current.attempt.grant.response.getString("site") == site)
+        val rights = current.credential.getJSONObject("equipment")
+        check(rights.getLong("permissions") and (1L shl 41) != 0L)
+        check(current.attempt.grant.deadline(rights.getLong("expiresAt")).at(now()) != null)
+    }
+
     private fun stock(current: PersonalSession): JSONObject? {
         val grant = current.attempt.grant
         val rights = current.credential.optJSONObject("equipment") ?: return null
@@ -545,6 +553,7 @@ internal class OfflineWork(
         val view = checkNotNull(stock(current))
         val capture = checkNotNull(current.window.at(now()))
         check(capture.ageMillis >= current.proofTime.ageMillis)
+        if (!move.isNull("label")) check(view.getString("labelScope") == grant.response.getString("site"))
         val projection = checkMovement(view, move, capture)
         val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
         val record = JSONObject().put("requestId", id.toString()).put("capturedAt", instant)

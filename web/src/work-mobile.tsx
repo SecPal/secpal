@@ -125,6 +125,10 @@ type Session = { sessionId: string };
 type GuardSite = { siteId: string; viewId: string };
 type GuardScope = Session & GuardSite & { membershipId: string };
 const native = registerPlugin<{
+  readEquipmentTag(
+    input: Session & { siteId: string; request: string; enrollment?: string },
+  ): Promise<{ digest: string }>;
+  cancelEquipmentTag(input: { request: string }): Promise<void>;
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
   replaceEndpoint(input: { endpoint: string }): Promise<Endpoint | void>;
@@ -179,6 +183,14 @@ const native = registerPlugin<{
     },
   ): Promise<ApiModels.SiteDetails>;
 }>("WorkEndpoint");
+
+function stockNfc(scope: Session | GuardScope) {
+  return {
+    read: (request: string, siteId: string, enrollment?: string) =>
+      native.readEquipmentTag({ ...scope, siteId, request, enrollment }),
+    cancel: (request: string) => native.cancelEquipmentTag({ request }),
+  };
+}
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
@@ -301,6 +313,7 @@ function MobileWork() {
         ) : offlineSession ? (
           <OfflineLogbook
             key={offlineSession}
+            nfc={stockNfc({ sessionId: offlineSession })}
             sessionId={offlineSession}
             read={() => native.offlineLogbook({ sessionId: offlineSession })}
             importOriginal={async () => {
@@ -641,6 +654,7 @@ function MobileSession({
             guardCan(site.data.permissions, 41) && (
               <EquipmentPanel
                 key={viewId}
+                nfc={stockNfc({ sessionId, membershipId, siteId, viewId })}
                 scope={sessionId + "/" + membershipId + "/" + siteId}
                 request={guardRequest}
               />

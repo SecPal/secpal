@@ -66,8 +66,24 @@ internal sealed partial class TenantWork
         var first = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureEarliest).ToUnixTimeMilliseconds();
         var last = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureLatest).ToUnixTimeMilliseconds();
         if (m.Emergency) view = view with { Blocked = await OwnExceptions(site, membershipId) };
+        EquipmentLabel? binding = null;
+        var hold = offline?.WithholdingReason;
+        if (m.Label is Guid labelId)
+        {
+            var candidate = (await Labels(site, keys, "AND item_id=$3 AND id=$4", item.Id, labelId)).SingleOrDefault()?.Label;
+            var issued = offline == null ? first : offline.Authority is { } authority
+                ? DateTimeOffset.Parse(authority.IssuedAt).ToUnixTimeMilliseconds() : 0;
+            if (candidate == null || !candidate.Covers(item.Id, issued, first, last)
+                || m.Occurred is long occurred && occurred < candidate.Starts
+                || offline == null && candidate.Ends != null)
+            {
+                if (offline == null) return Changed();
+                hold ??= "identification";
+            }
+            else binding = candidate;
+        }
         var decision = offline == null ? Equipment.Decide(view, item, m, first, last)
-            : Equipment.Reconcile(view, item, m, first, last, offline.WithholdingReason);
+            : Equipment.Reconcile(view, item, m, first, last, hold);
         if (decision == null) return Results.UnprocessableEntity();
         if (m.Target is Guid target && decision.Hold == null)
         {
@@ -112,6 +128,8 @@ internal sealed partial class TenantWork
                 m.Late,
                 m.Occurred,
                 m.Missing,
+                m.Label,
+                binding,
                 decision.Next
             }),
             ["proof"] = Encode(new { m.Confirmed, m.Reason, m.Purpose, WorkEndpoint, offline, item.Rules, view.Policy })
@@ -141,6 +159,7 @@ internal sealed partial class TenantWork
             m.Target,
             state,
             decision.Hold,
+            labelId = binding?.Id,
             first = first.ToString(),
             last = last.ToString(),
             received = GuardInput.Instant(now),
@@ -151,9 +170,9 @@ internal sealed partial class TenantWork
         }, GuardInput.Json);
         var checkpoint = GuardIntegrity.Checkpoint(m.Id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis);
         await EquipmentSql("""
-            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10)
-            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal));
+            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)
+            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id));
         foreach (var (kind, value) in parts)
             await EquipmentSql("""
                 INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)

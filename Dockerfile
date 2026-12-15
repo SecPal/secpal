@@ -19,6 +19,7 @@ RUN SECPAL_PNPM_LIBC=musl SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64-musl.tar.gz in
 ENV PATH=/home/node/.local/pnpm:$PATH
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY LICENSES/Apache-2.0.txt /src/LICENSES/
 COPY web/src/ ./src/
 COPY web/public/brand/ ./public/brand/
 RUN --network=none pnpm run build

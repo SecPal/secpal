@@ -52,8 +52,12 @@ internal sealed partial class TenantWork
             }
         }
 
+        await using (var labels = db.Command(LabelQuery, org))
+        await using (var reader = await labels.ExecuteReaderAsync())
+            while (await reader.ReadAsync()) ReadLabel(reader, keys, org);
+
         await using var parts = db.Command("""
-            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,p.kind,p.ciphertext,p.expires
+            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,p.kind,p.ciphertext,p.expires,e.label_id
             FROM secpal.equipment_event e JOIN secpal.equipment_part p
               ON (p.tenant_id,p.site_id,p.event_id)=(e.tenant_id,e.site_id,e.id)
             WHERE e.tenant_id=$1
@@ -67,7 +71,10 @@ internal sealed partial class TenantWork
             var nonce = rows.GetFieldValue<byte[]>(3);
             var document = rows.GetFieldValue<JsonElement>(4);
             var kind = rows.GetString(6);
-            if (document.GetProperty("tenant").GetGuid() != org || document.GetProperty("site").GetGuid() != site
+            var assignment = document.TryGetProperty("labelId", out var label) && label.ValueKind == JsonValueKind.String
+                ? label.GetGuid() : (Guid?)null;
+            if (assignment != (rows.IsDBNull(9) ? (Guid?)null : rows.GetGuid(9))
+                || document.GetProperty("tenant").GetGuid() != org || document.GetProperty("site").GetGuid() != site
                 || document.GetProperty("id").GetGuid() != id || document.GetProperty("item").GetGuid() != rows.GetGuid(2)
                 || !GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis)
                     .SequenceEqual(rows.GetFieldValue<byte[]>(5)))

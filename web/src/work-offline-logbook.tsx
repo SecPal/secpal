@@ -274,12 +274,14 @@ export const offlineMessages = {
 };
 
 export function OfflineLogbook({
+  nfc,
   sessionId,
   read,
   record,
   importOriginal,
   signOut,
 }: {
+  nfc: import("./equipment-scan").EquipmentNfc;
   sessionId: string;
   read: () => Promise<OfflineSnapshot>;
   record: (input: OfflineRecord) => Promise<unknown>;
@@ -556,6 +558,10 @@ export function OfflineLogbook({
           {snapshot.data.equipment && !personal && !confidential && !edit && (
             <Stock
               view={snapshot.data.equipment}
+              nfc={nfc}
+              reload={async () =>
+                (await snapshot.refetch({ throwOnError: true })).data?.equipment
+              }
               refresh={async () => {
                 await snapshot.refetch();
               }}

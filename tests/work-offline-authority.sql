@@ -128,6 +128,7 @@ DECLARE
     container uuid := gen_random_uuid();
     radio uuid := gen_random_uuid();
     key_id uuid := gen_random_uuid();
+    marker uuid := gen_random_uuid();
     request uuid := gen_random_uuid();
     stamp timestamptz := statement_timestamp();
     cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
@@ -151,8 +152,25 @@ BEGIN
     INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
         VALUES (org,location,key_id,container,'{"kind":"key"}',gen_random_uuid(),'{}',jsonb_build_object('loan',request)),
                (org,location,radio,container,'{"kind":"radio"}',gen_random_uuid(),'{}','{}');
-    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received)
-        VALUES (org,location,key_id,request,'accepted',test_digest,test_digest,'{}',test_digest,stamp-interval '2 days');
+    INSERT INTO secpal.equipment_label(tenant_id,site_id,item_id,id,kind,digest,starts,registration)
+        VALUES (org,location,key_id,marker,'qr',encode(test_digest,'hex'),1,test_digest);
+    BEGIN
+        INSERT INTO secpal.equipment_label(tenant_id,site_id,item_id,id,kind,digest,starts,registration)
+            VALUES (org,location,radio,gen_random_uuid(),'qr',encode(test_digest,'hex'),2,test_digest);
+        RAISE EXCEPTION 'Duplicate active label';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,label_id)
+            VALUES (org,location,radio,request,'accepted',test_digest,test_digest,'{}',test_digest,marker);
+        RAISE EXCEPTION 'Label moved to another item';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received,label_id)
+        VALUES (org,location,key_id,request,'accepted',test_digest,test_digest,'{}',test_digest,stamp-interval '2 days',marker);
+    UPDATE secpal.equipment_label SET ends=2,retirement=test_digest,expires=stamp-interval '1 day' WHERE id=marker;
+    INSERT INTO secpal.equipment_label(tenant_id,site_id,item_id,id,kind,digest,starts,registration)
+        VALUES (org,location,radio,gen_random_uuid(),'qr',encode(test_digest,'hex'),86400003,test_digest);
     BEGIN
         INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint)
             VALUES (org,location,radio,request,'accepted',test_digest,test_digest,'{}',test_digest);
@@ -164,6 +182,7 @@ BEGIN
     INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,until_at)
         VALUES (org,location,request,member,'Test hold',stamp+interval '1 day');
     PERFORM secpal.expire_equipment(org,location);
+    IF (SELECT count(*) FROM secpal.equipment_label WHERE tenant_id=org)<>2 THEN RAISE EXCEPTION 'Held label lost'; END IF;
     IF (SELECT count(*) FROM secpal.equipment_part WHERE tenant_id=org)<>2 THEN RAISE EXCEPTION 'Hold lost'; END IF;
     INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,created,until_at)
         VALUES (org,location,request,member,'Test release',stamp+interval '1 millisecond',stamp);
@@ -174,6 +193,7 @@ BEGIN
     UPDATE secpal.equipment_item SET projection='{"status":"stored"}' WHERE tenant_id=org AND id=key_id;
     PERFORM secpal.expire_equipment(org,location);
     IF EXISTS (SELECT FROM secpal.equipment_event WHERE tenant_id=org)
+       OR EXISTS (SELECT FROM secpal.equipment_label WHERE id=marker)
        OR NOT EXISTS (SELECT FROM secpal.equipment_spent WHERE token=sha256(uuid_send(request)))
        OR NOT EXISTS (SELECT FROM secpal.equipment_item WHERE id=key_id AND projection->>'status'='stored')
         THEN RAISE EXCEPTION 'Expiry lost projection or replay exclusion'; END IF;
@@ -186,13 +206,15 @@ DECLARE
     location uuid := current_setting('secpal.test_site')::uuid;
 BEGIN
     IF has_table_privilege('secpal_runtime','secpal.equipment_event','DELETE,UPDATE,TRUNCATE')
+        OR has_table_privilege('secpal_runtime','secpal.equipment_label','DELETE,TRUNCATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_label','item_id','UPDATE')
         OR has_any_column_privilege('secpal_runtime','secpal.equipment_event','UPDATE')
         OR has_function_privilege('secpal_runtime','secpal.expire_equipment(uuid,uuid)','EXECUTE')
     THEN RAISE EXCEPTION 'Mutable originals or unauthorized purge'; END IF;
-    IF EXISTS (SELECT FROM secpal.equipment_item) THEN RAISE EXCEPTION 'Unscoped stock'; END IF;
+    IF EXISTS (SELECT FROM secpal.equipment_item) OR EXISTS (SELECT FROM secpal.equipment_label) THEN RAISE EXCEPTION 'Unscoped stock'; END IF;
     PERFORM set_config('secpal.equipment_tenant',org::text,true);
     PERFORM set_config('secpal.equipment_site',location::text,true);
-    IF (SELECT count(*) FROM secpal.equipment_place)<>1 OR (SELECT count(*) FROM secpal.equipment_item)<>2
+    IF (SELECT count(*) FROM secpal.equipment_label)<>1 OR (SELECT count(*) FROM secpal.equipment_place)<>1 OR (SELECT count(*) FROM secpal.equipment_item)<>2
         THEN RAISE EXCEPTION 'Stock not restricted to the approved site'; END IF;
 END;
 $$;

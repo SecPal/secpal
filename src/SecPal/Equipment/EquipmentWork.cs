@@ -13,7 +13,7 @@ namespace SecPal.Tenants;
 
 internal sealed record EquipmentChange(string Action, Place? Place = null, Party? Party = null, Individual? Item = null,
     Guid? Id = null, Guid? Revision = null, IssueRule? Rule = null, Emergency? Emergency = null, EquipmentPolicy? Policy = null,
-    string? Reason = null, long? Until = null);
+    string? Reason = null, long? Until = null, LabelInput? Label = null, Guid? Retire = null);
 
 internal static partial class TenantEndpoints
 {
@@ -56,7 +56,7 @@ internal sealed partial class TenantWork
     private static EquipmentItem[] RestrictExceptions(EquipmentItem[] items, Guid[] blocked) =>
         items.Select(i => blocked.Contains(i.Id) ? i with { Rules = i.Rules with { Emergency = null } } : i).ToArray();
 
-    internal async Task<EquipmentView> EquipmentSnapshot(Guid site, long mask, IDataProtectionProvider keys, bool browser = false, bool processing = false)
+    internal async Task<EquipmentView> EquipmentSnapshot(Guid site, long mask, IDataProtectionProvider keys, bool browser = false, bool processing = false, bool managingLabels = false)
     {
         await EquipmentSql("""
             SELECT set_config('secpal.equipment_tenant',$1,true),set_config('secpal.equipment_site',$2,true)
@@ -91,12 +91,14 @@ internal sealed partial class TenantWork
         }, tenant, site);
         if (membershipId != Guid.Empty && !processing && !browser)
             items = RestrictExceptions(items, await OwnExceptions(site, membershipId));
+        var labels = processing ? [] : (await Labels(site, keys, "AND ends IS NULL ORDER BY id")).Select(a => a.Label).ToArray();
         var admin = browser && Allows(mask, EquipmentRetention);
         var rules = browser && (mask & (long)(ManageEquipmentRules | ApproveEquipmentException)) != 0;
         var revision = new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { config.Revision, policy })).AsSpan(0, 16));
         return new(mask, new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
-            admin || processing ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal), places,
-            rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null);
+            admin || processing || managingLabels ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal), places,
+            rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null,
+            LabelScope: site, Labels: labels);
     }
 
     internal async Task<IResult> EquipmentAsync(Guid site, IDataProtectionProvider keys, Movement? m, EquipmentChange? input, bool browser)
@@ -104,7 +106,9 @@ internal sealed partial class TenantWork
         if (!await CanChangeSiteAsync(site, ReadSites | ReadEquipment)) return GuardUnavailable();
         var mask = await GuardPermissionsAsync(site);
         if (!Allows(mask, ReadEquipment) || !await GuardAdmittedAsync()) return GuardUnavailable();
-        var view = await EquipmentSnapshot(site, mask, keys, browser, m != null);
+        if (input?.Action == "label" && !Allows(mask, ManageEquipment)
+            || input?.Action == "labels" && !Allows(mask, EquipmentHistory)) return GuardUnavailable();
+        var view = await EquipmentSnapshot(site, mask, keys, browser, m != null, input?.Action == "label");
         if (m != null) return await BookEquipment(site, view, keys, m, null);
         if (input == null)
         {
@@ -119,6 +123,17 @@ internal sealed partial class TenantWork
         var id = Guid.NewGuid();
         switch (input.Action)
         {
+            case "labels" when item != null && Allows(mask, EquipmentHistory):
+                var history = await Labels(site, keys, "AND item_id=$3 ORDER BY starts DESC,id", item.Id);
+                return Results.Ok(history.Select(a => new
+                {
+                    a.Label,
+                    a.Replacement,
+                    registeredBy = Allows(mask, EquipmentEvidence) ? a.RegisteredBy : (Guid?)null,
+                    retiredBy = Allows(mask, EquipmentEvidence) ? a.RetiredBy : null
+                }));
+            case "label" when item != null && Allows(mask, ManageEquipment) && view.Policy != null:
+                return await ChangeLabel(site, view, keys, item, input);
             case "standard" when Allows(Permissions, EquipmentRetention) && input.Policy is { } standard && standard.Valid(true):
                 await EquipmentSql("""
                     INSERT INTO secpal.equipment_standard VALUES ($1,$2::jsonb)
