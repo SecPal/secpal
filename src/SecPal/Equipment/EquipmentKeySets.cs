@@ -4,8 +4,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
-using SecPal.Work;
 using Npgsql;
+using SecPal.Work;
 using static SecPal.Tenants.TenantPermission;
 
 namespace SecPal.Tenants;
