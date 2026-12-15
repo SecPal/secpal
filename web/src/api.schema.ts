@@ -124,6 +124,32 @@ export type Custody = {
   latest?: number | string | null;
   /** @nullable */
   usedApproval?: string | null;
+  /** @nullable */
+  composition?: string | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  assembledAt?: number | string | null;
+  incomplete?: boolean;
+  /** @nullable */
+  absent?: string[] | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  completeFrom?: number | string | null;
+  /**
+   * @nullable
+   * @items.pattern ^-?(?:0|[1-9]\d*)$
+   */
+  absentThrough?: (number | string)[] | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  unknownThrough?: number | string | null;
+  historicalGapCase?: boolean;
 };
 
 export type OperationsAddress = {
@@ -449,6 +475,11 @@ export type EquipmentChange = {
   label?: null | LabelInput;
   /** @nullable */
   retire?: string | null;
+  /** @nullable */
+  members?: string[] | null;
+  /** @nullable */
+  placeId?: string | null;
+  confirmed?: boolean;
 };
 
 export type EquipmentItem = {
@@ -459,6 +490,10 @@ export type EquipmentItem = {
   current: Custody;
   /** @nullable */
   recipient?: string | null;
+  /** @nullable */
+  members?: string[] | null;
+  /** @nullable */
+  containedIn?: string | null;
 };
 
 export type EquipmentLabel = {
@@ -971,6 +1006,12 @@ export type Movement = {
   missing?: string | null;
   /** @nullable */
   label?: string | null;
+  /** @nullable */
+  members?: string[] | null;
+  /** @nullable */
+  inspection?: string | null;
+  /** @nullable */
+  absent?: string[] | null;
 };
 
 export type NewEmployee = {

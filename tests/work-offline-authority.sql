@@ -218,6 +218,138 @@ BEGIN
         THEN RAISE EXCEPTION 'Stock not restricted to the approved site'; END IF;
 END;
 $$;
+-- A key can belong to exactly one current composition, even when a
+-- different site uses the same item and composition identifiers.
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    first_set uuid := gen_random_uuid();
+    second_set uuid := gen_random_uuid();
+    original uuid := gen_random_uuid();
+    replacement uuid := gen_random_uuid();
+    movement uuid := gen_random_uuid();
+    foreign_key_id uuid := gen_random_uuid();
+    local_key uuid;
+    container uuid;
+    proof bytea := sha256('synthetic composition'::bytea);
+BEGIN
+    SELECT id,home INTO STRICT local_key,container FROM secpal.equipment_item
+        WHERE tenant_id=org AND site_id=location AND details->>'kind'='key';
+    INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
+        SELECT org,site_id,k,id,'{"kind":"keyset"}',gen_random_uuid(),'{}','{}'
+        FROM secpal.equipment_place CROSS JOIN unnest(ARRAY[first_set,second_set]) k WHERE tenant_id=org;
+    INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
+        SELECT org,site_id,foreign_key_id,id,'{"kind":"key"}',gen_random_uuid(),'{}','{}'
+        FROM secpal.equipment_place WHERE tenant_id=org AND site_id<>location;
+    BEGIN
+        INSERT INTO secpal.equipment_composition(tenant_id,site_id,item_id,id,place_id,starts,registration,forget_after)
+            SELECT org,site_id,first_set,original,container,1,proof,now()
+            FROM secpal.equipment_place WHERE tenant_id=org AND site_id<>location;
+        RAISE EXCEPTION 'Composition accepted another site storage location';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    INSERT INTO secpal.equipment_composition(tenant_id,site_id,item_id,id,place_id,starts,registration,operator_proof,forget_after)
+        SELECT org,site_id,first_set,original,id,1,proof,proof,now()-interval '1 day'
+        FROM secpal.equipment_place WHERE tenant_id=org;
+    INSERT INTO secpal.equipment_composition(tenant_id,site_id,item_id,id,place_id,starts,registration,forget_after)
+        VALUES (org,location,second_set,replacement,container,1,proof,now());
+    BEGIN
+        INSERT INTO secpal.equipment_component VALUES (org,location,first_set,original,foreign_key_id,true);
+        RAISE EXCEPTION 'Foreign key entered a local set';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.equipment_component VALUES (org,location,second_set,original,local_key,true);
+        RAISE EXCEPTION 'Component entered the wrong composition';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.equipment_component VALUES (org,location,first_set,original,first_set,true);
+        RAISE EXCEPTION 'Self membership accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO secpal.equipment_component
+        SELECT org,site_id,first_set,original,CASE WHEN site_id=location THEN local_key ELSE foreign_key_id END,true
+        FROM secpal.equipment_place WHERE tenant_id=org;
+    BEGIN
+        INSERT INTO secpal.equipment_component VALUES (org,location,second_set,replacement,local_key,true);
+        RAISE EXCEPTION 'A key was active in two sets';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    -- Isolate the lifetime of the operator identity from the historical
+    -- membership needed by an event on hold.
+    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received,composition_id)
+        VALUES (org,location,first_set,movement,'accepted',proof,proof,jsonb_build_object('composition',original),
+            proof,now()-interval '2 days',original);
+    INSERT INTO secpal.equipment_part VALUES (org,location,movement,'movement',proof,now()-interval '1 day');
+    INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,until_at)
+        VALUES (org,location,movement,current_setting('secpal.test_member')::uuid,'Retain movement',now()+interval '1 day');
+    PERFORM set_config('secpal.test_movement',movement::text,true);
+    PERFORM set_config('secpal.test_composition',original::text,true);
+    PERFORM set_config('secpal.test_replacement',replacement::text,true);
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    original uuid := current_setting('secpal.test_composition')::uuid;
+    replacement uuid := current_setting('secpal.test_replacement')::uuid;
+BEGIN
+    IF has_table_privilege('secpal_runtime','secpal.equipment_composition','DELETE,TRUNCATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_composition','registration','UPDATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_composition','operator_proof','UPDATE')
+        OR has_table_privilege('secpal_runtime','secpal.equipment_component','DELETE,TRUNCATE')
+        OR has_any_column_privilege('secpal_runtime','secpal.equipment_component','UPDATE')
+        OR has_function_privilege('secpal_guard_retention','secpal.expire_equipment_labels(uuid,uuid)','EXECUTE')
+    THEN RAISE EXCEPTION 'Composition history can be rewritten or retention bypassed'; END IF;
+    IF (SELECT count(*) FROM secpal.equipment_composition)<>2 OR (SELECT count(*) FROM secpal.equipment_component)<>1
+        THEN RAISE EXCEPTION 'Wrong composition scope'; END IF;
+    PERFORM set_config('secpal.equipment_tenant',gen_random_uuid()::text,true);
+    IF EXISTS (SELECT FROM secpal.equipment_composition) OR EXISTS (SELECT FROM secpal.equipment_component)
+        THEN RAISE EXCEPTION 'Composition crossed tenants'; END IF;
+    PERFORM set_config('secpal.equipment_tenant',org::text,true);
+    UPDATE secpal.equipment_composition SET active=false,ends=2,retirement=registration,expires=now()-interval '1 day'
+        WHERE id=original;
+    IF NOT EXISTS (SELECT FROM secpal.equipment_component WHERE composition_id=original AND NOT active)
+        THEN RAISE EXCEPTION 'Retiring a set left active members'; END IF;
+    INSERT INTO secpal.equipment_component
+        SELECT org,location,c.item_id,c.id,k.key_id,true FROM secpal.equipment_composition c
+        CROSS JOIN secpal.equipment_component k WHERE c.id=replacement AND k.composition_id=original;
+END;
+$$;
+SET LOCAL ROLE secpal_guard_retention;
+SELECT secpal.expire_equipment(current_setting('secpal.test_tenant')::uuid,current_setting('secpal.test_site')::uuid);
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.equipment_composition c JOIN secpal.equipment_component k
+        ON (k.tenant_id,k.site_id,k.composition_id)=(c.tenant_id,c.site_id,c.id)
+        WHERE c.id=current_setting('secpal.test_composition')::uuid AND NOT k.active AND c.operator_proof IS NULL)
+    THEN RAISE EXCEPTION 'Held movement lost its set or extended operator identity retention'; END IF;
+    INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,until_at)
+        VALUES (current_setting('secpal.test_tenant')::uuid,current_setting('secpal.test_site')::uuid,
+            current_setting('secpal.test_movement')::uuid,current_setting('secpal.test_member')::uuid,'Release',now());
+END;
+$$;
+SET LOCAL ROLE secpal_guard_retention;
+SELECT secpal.expire_equipment(current_setting('secpal.test_tenant')::uuid,current_setting('secpal.test_site')::uuid);
+SET LOCAL ROLE secpal_backup;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+BEGIN
+    IF (SELECT count(*) FROM secpal.equipment_composition WHERE tenant_id=org)<>2
+        OR (SELECT count(*) FROM secpal.equipment_component WHERE tenant_id=org AND active)<>2
+        OR EXISTS (SELECT FROM secpal.equipment_component WHERE tenant_id=org AND NOT active)
+        OR NOT EXISTS (SELECT FROM secpal.equipment_composition WHERE tenant_id=org AND site_id<>location AND operator_proof IS NOT NULL)
+    THEN RAISE EXCEPTION 'Expiry damaged active or other-site composition history'; END IF;
+END;
+$$;
 ROLLBACK TO equipment;
 
 -- Construct the verified transaction input in this rollback-only fixture.

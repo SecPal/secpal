@@ -1256,6 +1256,16 @@ test("only the editor waits on their own exact root, independently of deadlines"
   await expect(button("Reopen matter")).toBeVisible();
 });
 
+async function signReceipt(page: Page) {
+  const canvas = page.locator("canvas");
+  await canvas.scrollIntoViewIfNeeded();
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 45, { steps: 10 });
+  await page.mouse.up();
+}
+
 test("equipment receipt is invalidated on edit and key intake collects no returner", async ({
   page,
 }) => {
@@ -1321,24 +1331,15 @@ test("equipment receipt is invalidated on edit and key intake collects no return
   await page.getByLabel("Individual item").selectOption("key");
   await page.getByRole("button", { name: "Issue", exact: true }).click();
   await page.getByLabel("One-time external recipient").fill("Test External");
-  const sign = async () => {
-    const canvas = page.locator("canvas");
-    await canvas.scrollIntoViewIfNeeded();
-    const box = (await canvas.boundingBox())!;
-    await page.mouse.move(box.x + 10, box.y + 10);
-    await page.mouse.down();
-    await page.mouse.move(box.x + 100, box.y + 45, { steps: 10 });
-    await page.mouse.up();
-  };
   const confirm = page.getByLabel(
     "I confirm the actual action or observation.",
   );
   await expect(confirm).toHaveCount(0);
-  await sign();
+  await signReceipt(page);
   await expect(confirm).toBeVisible();
   await page.getByLabel("Purpose").fill("Repair");
   await expect(confirm).toHaveCount(0);
-  await sign();
+  await signReceipt(page);
   await confirm.check();
   await page.getByRole("button", { name: "Record", exact: true }).click();
   await expect.poll(() => captured.length).toBe(1);
@@ -1571,4 +1572,250 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
   await expect
     .poll(() => saved)
     .toMatchObject({ kind: "found", item: "key", label: "a2" });
+});
+
+test("equipment key set binds the scanned unit, combined rules, receipt and incomplete intake", async ({
+  page,
+}) => {
+  const captured: Record<string, unknown>[] = [];
+  const members = [
+    "key-a",
+    "key-b",
+    ...Array.from(
+      { length: 99 },
+      (_, n) => "key-c" + String(n).padStart(2, "0"),
+    ),
+  ];
+  const any = { mode: "any", allowed: [] };
+  let tag = "key-a";
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { movement: Record<string, unknown> } },
+    ) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-stock" } };
+      if (method === "readEquipmentTag") return { digest: tag };
+      if (method === "recordOfflineGuardEntry")
+        captured.push(input.record!.movement);
+      if (method !== "offlineLogbook") return {};
+      const issued = captured.length === 1;
+      const incomplete = captured.length >= 2;
+      return {
+        siteName: "Test site",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: { receipt: "none" },
+          places: [{ id: "gate", name: "Gate" }],
+          parties: [{ id: "staff", kind: "person", name: "Test Operator" }],
+          labelScope: "site",
+          labels: ["set", "key-a"].map((item) => ({
+            item,
+            id: "tag-" + item,
+            digest: item,
+            kind: "nfc",
+            starts: 1,
+          })),
+          items: [
+            {
+              id: "set",
+              details: { kind: "keyset", name: "Night shift" },
+              members,
+              revision: "set-rev",
+              rules: any,
+              current: {
+                status: issued ? "issued" : "stored",
+                usable: true,
+                condition: "good",
+                loan: issued ? "loan" : null,
+                last: captured.at(-1)?.id,
+                incomplete,
+                absent: incomplete ? ["key-b"] : null,
+              },
+            },
+            ...members.map((id, index) => ({
+              id,
+              containedIn: "set",
+              details: {
+                kind: "key",
+                name: index === 0 ? "Office" : index === 1 ? "Garage" : id,
+              },
+              current: {
+                status: index === 1 && incomplete ? "missing" : "contained",
+              },
+              rules: index
+                ? { ...any, purpose: true, deadline: true }
+                : {
+                    mode: "listed",
+                    allowed: [{ party: "staff" }],
+                    receipt: "required",
+                  },
+            })),
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  const choice = page.getByLabel("Item or key set");
+  const nfc = page.getByRole("button", { name: "Read NFC", exact: true });
+  const issue = page.getByRole("button", { name: "Issue", exact: true });
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  const confirm = page.getByLabel(
+    "I confirm the actual action or observation.",
+  );
+  await nfc.click();
+  await expect(choice).toHaveValue("key-a");
+  await expect(issue).toHaveCount(0);
+  await page.getByRole("button", { name: "Select set manually" }).click();
+  await expect(choice).toHaveValue("set");
+  await expect(page.getByText(/Identified · nfc/)).toHaveCount(0);
+  tag = "set";
+  await nfc.click();
+  await expect(page.getByText(/Identified · nfc/)).toBeVisible();
+  expect(captured).toHaveLength(0);
+  await issue.click();
+  await page.getByLabel("One-time external recipient").fill("Visitor");
+  await expect(page.getByText(/Check recipient and time window/)).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await page.getByLabel("Recipient", { exact: true }).selectOption("staff");
+  await expect(
+    page.getByText(
+      /One signature required · Purpose required · Deadline required/,
+    ),
+  ).toBeVisible();
+  await page.getByLabel("Purpose").fill("Inspection");
+  await page.getByLabel("Due by").fill("2030-01-01T10:00Z");
+  await expect(page.locator("canvas")).toHaveCount(1);
+  await expect(confirm).toHaveCount(0);
+  await signReceipt(page);
+  await confirm.check();
+  await record.click();
+  await page.getByRole("button", { name: "Receive", exact: true }).click();
+  expect(captured[0]).toMatchObject({
+    kind: "issue",
+    item: "set",
+    members,
+    label: "tag-set",
+    person: "staff",
+    revision: "set-rev",
+    declaration: expect.stringContaining(
+      " Satzumfang: " + members.join(", ") + ".",
+    ),
+  });
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.getByLabel("Recipient")).toHaveCount(0);
+  await page.getByLabel("Actual storage").selectOption("gate");
+  const inspection = page.getByLabel("Set completeness");
+  await expect(inspection).toHaveValue("unchecked");
+  await confirm.check();
+  await inspection.selectOption("incomplete");
+  await page.getByLabel(/Missing · Garage/).check();
+  await expect(record).toBeDisabled();
+  await page.getByLabel(/Reason \/ finding/).fill("Key not on ring");
+  await expect(confirm).not.toBeChecked();
+  await confirm.check();
+  await record.click();
+  await expect(page.getByText(/Set incomplete/)).toBeVisible();
+  await expect(issue).toHaveCount(0);
+  expect(captured[1]).toMatchObject({
+    kind: "return",
+    item: "set",
+    members,
+    inspection: "incomplete",
+    absent: ["key-b"],
+  });
+  for (const field of ["person", "visitor", "company", "ink", "declaration"])
+    expect(captured[1]).not.toHaveProperty(field);
+  await page.getByRole("button", { name: "Record finding" }).click();
+  await page.getByLabel("Actual storage").selectOption("gate");
+  await confirm.check();
+  await record.click();
+  await expect.poll(() => captured.length).toBe(3);
+  expect(captured[2]).toMatchObject({
+    kind: "found",
+    members,
+    inspection: "unchecked",
+  });
+  expect(captured[2]).not.toHaveProperty("absent");
+  await expect(issue).toHaveCount(0);
+  await page.getByRole("button", { name: "Record finding" }).click();
+  await page.getByLabel("Actual storage").selectOption("gate");
+  await inspection.selectOption("incomplete");
+  await expect(page.getByLabel(/Missing · Garage/)).not.toBeChecked();
+  await page.getByLabel(/Missing · Office/).check();
+  await page.getByLabel(/Reason \/ finding/).fill("Office key missing");
+  await confirm.check();
+  await record.click();
+  await expect.poll(() => captured[3]?.absent).toEqual(["key-a"]);
+});
+
+test("equipment key set works in German without registering individual keys", async ({
+  page,
+}) => {
+  let saved: unknown;
+  await page.addInitScript(() => localStorage.setItem("secpal-language", "de"));
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: unknown } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-stock" } };
+      if (method === "recordOfflineGuardEntry") saved = input.record!.movement;
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Test",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: { receipt: "none" },
+          places: [],
+          parties: [],
+          items: [
+            {
+              id: "set",
+              details: { kind: "keyset", name: "Tagesdienst" },
+              members: [],
+              revision: "rev",
+              rules: { mode: "any", allowed: [] },
+              current: { status: "stored", condition: "good", usable: true },
+            },
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  await page.getByLabel("Gegenstand oder Schlüsselsatz").selectOption("set");
+  await expect(page.getByText(/Ohne Einzelregistrierung/)).toBeVisible();
+  await page.getByRole("button", { name: "Ausgeben", exact: true }).click();
+  await page.getByLabel("Einmaliger externer Empfänger").fill("Test");
+  await page.getByLabel(/Ich bestätige die tatsächliche/).check();
+  await page.getByRole("button", { name: "Buchen", exact: true }).click();
+  await expect
+    .poll(() => saved)
+    .toMatchObject({
+      kind: "issue",
+      item: "set",
+      members: [],
+      visitor: "Test",
+      confirmed: true,
+    });
 });

@@ -34,6 +34,7 @@ internal sealed record OfflineUploadPermit(int OriginalBytes, Func<OfflineSubmis
 internal sealed class OfflineUploads
 {
     internal const int Capacity = 4;
+    internal const int PayloadLimit = 65_536;
     internal const int EnvelopeLimit = 256 * 1024; // Includes Android's escaped base64 slashes.
     private readonly HashSet<string> active = [];
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
@@ -176,7 +177,7 @@ internal sealed class OfflineUploads
                     throw new JsonException();
             }
         }
-        return ticket is { Length: > 0 and <= 4096 } && payload is { Length: > 0 and <= 65_536 }
+        return ticket is { Length: > 0 and <= 4096 } && payload is { Length: > 0 and <= PayloadLimit }
             && signature is { Length: >= 8 and <= 72 } ? new(ticket, payload, signature) : throw new JsonException();
     }
 }

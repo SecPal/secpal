@@ -221,7 +221,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -524,9 +524,11 @@ internal class OfflineWork(
         val view = JSONObject(catalog.toString()).put("permissions", rights.getLong("permissions"))
             .put("validForMillis", window.remainingMillis(time)).put("now", capture.earliestEpochMillis)
             .put("latest", capture.latestEpochMillis)
-        val blocked = current.credential.optJSONArray("blocked") ?: JSONArray()
-        for (item in objects(view,"items")) {
-            if ((0 until blocked.length()).any { blocked.getString(it)==item.getString("id") })
+        val blocked = current.credential.optJSONArray("blocked")?.let { ids ->
+            (0 until ids.length()).mapTo(hashSetOf(), ids::getString)
+        }.orEmpty()
+        for (item in objects(view, "items")) {
+            if (item.getString("id") in blocked)
                 item.getJSONObject("rules").remove("emergency")
         }
         val pending = mutableListOf<JSONObject>()

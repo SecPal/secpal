@@ -26,6 +26,13 @@ import { guardCan, type GuardRequest } from "./guard-client";
 import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
 import { LabelAdmin } from "./equipment-labels";
 import { EquipmentAdmin, History } from "./equipment-admin";
+import {
+  CompositionAdmin,
+  Contents,
+  identity,
+  itemName,
+} from "./equipment-keysets";
+import styles from "./tenants.module.css";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
 export type View = EquipmentView & { validForMillis?: number; latest?: number };
@@ -63,7 +70,12 @@ export function options(list: { id: string; name: string }[]) {
   ];
 }
 export function statement(item: EquipmentItem, m: Movement, name: string) {
-  return `Ich bestätige den Empfang von ${item.details.name} (${item.id}) als ${name}. Zweck: ${m.purpose ?? "–"}. Rückgabe (UTC): ${m.due ? new Date(Number(m.due)).toISOString() : "–"}. Ausnahme: ${m.emergency ? item.rules.emergency?.reason : "–"}. Vorgang: ${m.id}.`;
+  return (
+    `Ich bestätige den Empfang von ${item.details.name} (${item.id}) als ${name}. Zweck: ${m.purpose ?? "–"}. Rückgabe (UTC): ${m.due ? new Date(Number(m.due)).toISOString() : "–"}. Ausnahme: ${m.emergency ? item.rules.emergency?.reason : "–"}. Vorgang: ${m.id}.` +
+    (m.members
+      ? ` Satzumfang: ${m.members.length ? m.members.join(", ") : "ohne Einzelregistrierung"}.`
+      : "")
+  );
 }
 function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -204,11 +216,24 @@ function Capture({
     (company ? " · " + company.name : "");
   const exception = f.exception ? rule.emergency : null;
   const due = f.due ? date(f.due) : null;
+  const inspection =
+    item.members && physical && (kind !== "resolve" || f.place)
+      ? f.inspection || "unchecked"
+      : undefined;
+  // Only the keys observed missing now belong in this original.
+  const absent = item.members?.filter((id) => !!f[id]);
+  const reason =
+    ["observe", "discrepancy", "resolve"].includes(kind) ||
+    !!f.late ||
+    inspection === "incomplete";
   const m: Movement = {
     id,
     kind,
     confirmed,
     item: item.id,
+    ...(item.members && { members: item.members }),
+    ...(inspection && { inspection }),
+    ...(inspection === "incomplete" && { absent }),
     label: labelId,
     previous: c.last ?? null,
     revision: item.revision,
@@ -234,9 +259,15 @@ function Capture({
       : {}),
     ...(kind === "resolve" ? { target: c.case } : {}),
     ...(f.late ? { late: true, occurred: date(f.occurred ?? "") } : {}),
-    reason: f.reason?.trim() || undefined,
+    reason: reason ? f.reason?.trim() || undefined : undefined,
   };
   const label = statement(item, m, name);
+  const readingAid =
+    item.members &&
+    l(
+      "",
+      `By signing the German statement below, I, ${name}, acknowledge receipt of ${item.details.name} as one set ${item.members.length ? "with the listed keys" : "without individual registration"}. Purpose · ${m.purpose ?? "–"}. Due · ${due ? instant(due, view.zone) : "–"}. Exception · ${exception?.reason ?? "–"}.`,
+    );
   if (ink) {
     m.ink = ink;
     m.declaration = label;
@@ -248,21 +279,46 @@ function Capture({
       (w.until == null || Number(w.until) > Number(view.latest ?? view.now))
     );
   }
-  const receipt = exception?.receipt ?? rule.receipt ?? view.policy?.receipt;
-  const allowed = exception
-    ? eligible(exception.recipient) &&
-      (exception.mode !== "once" || exception.approval !== c.usedApproval)
-    : rule.mode === "any" ||
-      (rule.mode === "listed" && rule.allowed.some(eligible));
-  const reason =
-    ["observe", "discrepancy", "resolve"].includes(kind) || !!f.late;
+  const byId = new Map(view.items.map((i) => [i.id, i]));
+  const parties = new Map(view.parties.map((p) => [p.id, p]));
+  const members = (item.members ?? []).map((id) => byId.get(id)!);
+  const receipts = [
+    exception?.receipt ?? rule.receipt ?? view.policy?.receipt,
+    ...members.map((i) => i.rules.receipt ?? view.policy?.receipt),
+  ];
+  const receipt = receipts.includes("required")
+    ? "required"
+    : receipts.includes("optional")
+      ? "optional"
+      : "none";
+  const requiresPurpose = rule.purpose || members.some((i) => i.rules.purpose);
+  const requiresDeadline =
+    rule.deadline || members.some((i) => i.rules.deadline);
+  const permits = ({ rules }: EquipmentItem) =>
+    rules.mode === "any" ||
+    (rules.mode === "listed" && rules.allowed.some(eligible));
+  const blockers = members.filter((i) => !permits(i));
+  const allowed =
+    blockers.length === 0 &&
+    (exception
+      ? eligible(exception.recipient) &&
+        (exception.mode !== "once" || exception.approval !== c.usedApproval)
+      : permits(item));
+  const earlierComposition =
+    c.assembledAt != null &&
+    m.occurred != null &&
+    Number(m.occurred) < Number(c.assembledAt);
   const ready =
+    !earlierComposition &&
     (!issue ||
       (!!(person || m.visitor) &&
         allowed &&
         (receipt !== "required" || !!ink) &&
-        (!rule.purpose || !!m.purpose) &&
-        (!rule.deadline || !!due))) &&
+        (!requiresPurpose || !!m.purpose) &&
+        (!requiresDeadline || !!due))) &&
+    (kind !== "resolve" ||
+      (inspection !== "incomplete" &&
+        (!c.incomplete || inspection === "complete"))) &&
     (!out || !company || !!f.verified) &&
     (!physical ||
       !!m.place ||
@@ -280,6 +336,63 @@ function Capture({
             value={f.place ?? ""}
             onChange={(e) => edit("place", e.currentTarget.value)}
           />
+          {inspection && (
+            <>
+              <NativeSelect
+                label={l("Vollständigkeit des Satzes", "Set completeness")}
+                data={[
+                  {
+                    value: "unchecked",
+                    label: l("Nicht geprüft", "Unchecked"),
+                  },
+                  {
+                    value: "complete",
+                    label: l("Geprüft und vollständig", "Verified complete"),
+                  },
+                  ...(kind === "resolve"
+                    ? []
+                    : [
+                        {
+                          value: "incomplete",
+                          label: l("Unvollständig", "Incomplete"),
+                        },
+                      ]),
+                ]}
+                value={inspection}
+                onChange={(e) => edit("inspection", e.currentTarget.value)}
+              />
+              {inspection === "incomplete" && (
+                <Stack gap="sm">
+                  <Text size="sm">
+                    {l(
+                      "Jetzt festgestellte Fehlteile auswählen. Weitere Fehlteile im Grund beschreiben. Bekannte Lücken bleiben bis zur bestätigten Vollständigkeit offen.",
+                      "Select keys observed missing now. Describe any other gaps in the reason. Known gaps remain until completeness is verified.",
+                    )}
+                  </Text>
+                  {members.map(({ id }) => (
+                    <Checkbox
+                      key={id}
+                      label={
+                        l("Fehlt", "Missing") + " · " + identity(byId.get(id)!)
+                      }
+                      checked={!!f[id]}
+                      onChange={(e) =>
+                        edit(id, e.currentTarget.checked ? "yes" : "")
+                      }
+                    />
+                  ))}
+                </Stack>
+              )}
+            </>
+          )}
+          {kind === "resolve" && c.incomplete && (
+            <Text>
+              {l(
+                "Zum Klären den Verwahrungsort angeben und die Vollständigkeit vor Ort prüfen.",
+                "To resolve, enter the storage location and verify that the set is complete.",
+              )}
+            </Text>
+          )}
           <NativeSelect
             label={l("Festgestellter Zustand", "Observed condition")}
             value={f.condition ?? ""}
@@ -308,6 +421,36 @@ function Capture({
       )}
       {out && (
         <>
+          {item.members && issue && (
+            <Stack gap={4}>
+              {members.length > 0 && (
+                <Text size="sm">
+                  {l(
+                    "Zusätzlich gelten alle Einzelregeln, auch bei einer Ausnahme für den Satz.",
+                    "All individual key rules also apply, even with an exception for the set.",
+                  )}
+                </Text>
+              )}
+              <Text fw={600}>
+                {[
+                  receipt === "required"
+                    ? l(
+                        "Eine Unterschrift erforderlich",
+                        "One signature required",
+                      )
+                    : receipt === "optional"
+                      ? l("Unterschrift optional", "Optional signature")
+                      : l("Keine Unterschrift", "No signature"),
+                  requiresPurpose &&
+                    l("Zweck erforderlich", "Purpose required"),
+                  requiresDeadline &&
+                    l("Frist erforderlich", "Deadline required"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+            </Stack>
+          )}
           <NativeSelect
             label={l("Empfänger", "Recipient")}
             data={options(view.parties.filter((p) => p.kind !== "company"))}
@@ -364,13 +507,61 @@ function Capture({
                 "Für diese Person oder diesen Zeitpunkt liegt keine Freigabe vor.",
                 "No approval for this person or time.",
               )}
+              {blockers.map((i) => (
+                <Text key={i.id} size="sm">
+                  {identity(i)} ·{" "}
+                  {i.rules.mode === "closed"
+                    ? l("Keine reguläre Ausgabe", "No regular issue")
+                    : l(
+                        "Empfänger und Zeitraum prüfen",
+                        "Check recipient and time window",
+                      )}
+                </Text>
+              ))}
+              {item.members &&
+                [item, ...members].map((unit) => {
+                  const windows =
+                    unit === item && exception
+                      ? [exception.recipient]
+                      : unit.rules.allowed;
+                  return (
+                    windows.length > 0 && (
+                      <details key={unit.id} className={styles.disclosure}>
+                        <summary>
+                          {identity(unit)} · {l("Freigaben", "Authorizations")}
+                        </summary>
+                        {windows.map((w, index) => {
+                          const party = parties.get(w.party);
+                          return (
+                            party && (
+                              <Text key={index} size="sm">
+                                {party.name} ·{" "}
+                                {party.kind === "company"
+                                  ? l("Firma", "Company")
+                                  : l("Person", "Person")}
+                                {w.from != null &&
+                                  " · " +
+                                    l("ab ", "from ") +
+                                    instant(w.from, view.zone)}
+                                {w.until != null &&
+                                  " · " +
+                                    l("vor ", "before ") +
+                                    instant(w.until, view.zone)}
+                              </Text>
+                            )
+                          );
+                        })}
+                      </details>
+                    )
+                  );
+                })}
             </Alert>
           )}
-          {field("purpose", l("Zweck", "Purpose"), issue && rule.purpose)}
+          {field("purpose", l("Zweck", "Purpose"), issue && requiresPurpose)}
           {field(
             "due",
             l("Rückgabe bis", "Due by"),
-            issue && rule.deadline,
+            issue && requiresDeadline,
             "2026-12-14T08:30+01:00",
           )}
           {due && <Text>{instant(due, view.zone)}</Text>}
@@ -390,6 +581,14 @@ function Capture({
           true,
           "2026-12-14T08:30+01:00",
         )}
+      {earlierComposition && (
+        <Alert color="orange">
+          {l(
+            "Die Feststellung liegt vor der letzten Änderung der Zuordnung. Bisherigen Satz und Zeitpunkt klären.",
+            "The observation predates the last change in membership. Check the previous set and the observation time.",
+          )}
+        </Alert>
+      )}
       {reason &&
         field(
           "reason",
@@ -420,7 +619,14 @@ function Capture({
           />
           {!f.missing && (person || m.visitor) && (!issue || allowed) && (
             <Paper withBorder p="sm">
-              <Text style={{ overflowWrap: "anywhere" }}>{label}</Text>
+              {readingAid && (
+                <Text mb="xs" size="sm">
+                  {readingAid}
+                </Text>
+              )}
+              <Text lang="de" style={{ overflowWrap: "anywhere" }}>
+                {label}
+              </Text>
               <Signature
                 key={version}
                 onChange={(value) => {
@@ -579,6 +785,16 @@ export function Stock({
   const item =
       binding && !assignment ? undefined : rows.find((i) => i.id === selected),
     c = item?.current;
+  const hasSets = view.items.some((i) => i.details.kind === "keyset");
+  const grouped =
+    !!item?.containedIn || c?.status === "contained" || c?.status === "missing";
+  const keys = new Map(view.items.map((i) => [i.id, i]));
+  const validSet =
+    item?.details.kind !== "keyset" ||
+    !!item.members?.every((id) => {
+      const key = keys.get(id);
+      return key?.details.kind === "key" && key.containedIn === item.id;
+    });
   const actions = [
     [
       "verify",
@@ -586,7 +802,12 @@ export function Stock({
       44,
       c?.status === "unchecked",
     ],
-    ["issue", l("Ausgeben", "Issue"), 42, c?.status === "stored" && c.usable],
+    [
+      "issue",
+      l("Ausgeben", "Issue"),
+      42,
+      c?.status === "stored" && c.usable && !c.incomplete && !c.absent?.length,
+    ],
     ["return", l("Zurücknehmen", "Receive"), 43, !!c?.loan],
     ["found", l("Fund feststellen", "Record finding"), 44, true],
     ["observe", l("Unklaren Verbleib melden", "Report uncertainty"), 44, true],
@@ -596,13 +817,18 @@ export function Stock({
       44,
       true,
     ],
-    ["resolve", l("Abweichung klären", "Resolve discrepancy"), 48, !!c?.case],
+    [
+      "resolve",
+      l("Abweichung klären", "Resolve discrepancy"),
+      48,
+      !!c?.case && view.validForMillis == null,
+    ],
   ] as const;
   const allowed = actions.filter(
-    (a) => a[3] && guardCan(view.permissions, a[2]),
+    (a) => !grouped && validSet && a[3] && guardCan(view.permissions, a[2]),
   );
   return (
-    <Stack>
+    <Stack className={styles.item}>
       <Title order={3}>
         {l("Schlüssel und Betriebsmittel", "Keys and equipment")}
       </Title>
@@ -620,13 +846,14 @@ export function Stock({
           <Text size="sm">
             {l("Stand", "As of")} {instant(view.now, view.zone)} · {view.zone}
           </Text>
-          {view.labelScope && !kind && (
+          {view.labelScope && !allowed.some(([k]) => k === kind) && (
             <EquipmentScan
               key={manual}
               view={view}
               nfc={nfc}
               reload={reload}
               select={(label) => {
+                pick("");
                 search("");
                 select(label?.item ?? "");
                 bind(label?.id);
@@ -651,7 +878,11 @@ export function Stock({
             }}
           />
           <NativeSelect
-            label={l("Einzelgegenstand", "Individual item")}
+            label={
+              hasSets
+                ? l("Gegenstand oder Schlüsselsatz", "Item or key set")
+                : l("Einzelgegenstand", "Individual item")
+            }
             value={item?.id ?? ""}
             onChange={(e) => {
               select(e.currentTarget.value);
@@ -662,6 +893,11 @@ export function Stock({
                 id: i.id,
                 name:
                   i.details.name +
+                  (i.details.kind === "keyset"
+                    ? l(" · Satz", " · set")
+                    : i.containedIn
+                      ? l(" · im Satz", " · set member")
+                      : "") +
                   (i.current.due && Number(i.current.due) <= Number(view.now)
                     ? l(" · überfällig", " · overdue")
                     : ""),
@@ -671,18 +907,95 @@ export function Stock({
         </>
       )}
       {item && c && (
-        <Paper withBorder p="md" key={item.id}>
+        <Paper withBorder p="md" key={item.id} className={styles.actions}>
           <Stack>
-            <Text fw={700}>
-              {item.details.name} · {item.details.mark} {item.details.inventory}{" "}
-              {item.details.serial}
-            </Text>
+            <Text fw={700}>{identity(item)}</Text>
             {assignment && (
               <Text>
                 {l("Erkannt", "Identified")} · {assignment.kind} ·{" "}
                 {assignment.id.slice(-8)}
               </Text>
             )}
+            {grouped && (
+              <Stack gap="xs">
+                <Alert>
+                  {c.status === "missing"
+                    ? l("Fehlt im Satz.", "Missing from set.")
+                    : l("Dem Satz zugeordnet.", "Assigned to set.")}{" "}
+                  {l("Nur als Satz buchbar.", "Can only be recorded as a set.")}{" "}
+                  {item.containedIn && itemName(view, item.containedIn)}
+                </Alert>
+                {item.containedIn && (
+                  <Button
+                    variant="light"
+                    onClick={() => {
+                      search("");
+                      select(item.containedIn!);
+                      manualChoice();
+                    }}
+                  >
+                    {l("Satz manuell auswählen", "Select set manually")}
+                  </Button>
+                )}
+              </Stack>
+            )}
+            {!validSet && (
+              <Alert color="orange">
+                {l(
+                  "Zuordnung unklar. Bestand aktualisieren.",
+                  "Composition unclear. Refresh stock.",
+                )}
+              </Alert>
+            )}
+            {item.members && (
+              <>
+                <Contents
+                  view={view}
+                  members={item.members}
+                  absent={c.absent}
+                />
+                {assignment && (
+                  <Text size="sm">
+                    {l(
+                      "Der Scan bestätigt keine Vollständigkeit.",
+                      "A scan cannot verify completeness.",
+                    )}
+                  </Text>
+                )}
+                {c.incomplete && (
+                  <Alert color="orange">
+                    {(c.unknownThrough != null || !c.absent?.length) &&
+                      l(
+                        "Fehlteil nicht einzeln identifiziert. ",
+                        "Missing component unidentified. ",
+                      )}
+                    {l(
+                      "Satz unvollständig. Ausgabe gesperrt. Eine ungeprüfte Annahme lässt bekannte Fehlteile offen.",
+                      "Set incomplete. Issue blocked. Unchecked intake leaves missing keys unresolved.",
+                    )}
+                  </Alert>
+                )}
+              </>
+            )}
+            {request &&
+              validSet &&
+              ((item.members && guardCan(view.permissions, 45)) ||
+                (["key", "keyset"].includes(item.details.kind) &&
+                  guardCan(view.permissions, 49))) && (
+                <CompositionAdmin
+                  key={[
+                    item.revision,
+                    view.permissions,
+                    c.last,
+                    c.case,
+                    c.place,
+                  ].join("/")}
+                  view={view}
+                  item={item}
+                  request={request}
+                  refresh={refresh}
+                />
+              )}
             {request &&
               (guardCan(view.permissions, 45) ||
                 guardCan(view.permissions, 49)) && (
@@ -700,34 +1013,48 @@ export function Stock({
                 {l("Verwaltung", "Managed by")} · {item.details.managedBy}
               </Text>
             )}
-            <Text>
-              {
-                (
-                  {
-                    issued: l("Ausgegeben", "Issued"),
-                    stored: l("Verwahrt", "Stored"),
-                    unchecked: l("Ungeprüft", "Unchecked"),
-                    uncertain: l("Unklar", "Uncertain"),
-                  } as Record<string, string>
-                )[c.status ?? ""]
-              }{" "}
-              · {view.places.find((p) => p.id === c.place)?.name}{" "}
-              {item.recipient} · {c.condition} ·{" "}
-              {c.usable ? l("nutzbar", "usable") : l("gesperrt", "blocked")}
-            </Text>
+            {!grouped && (
+              <Text>
+                {[
+                  (
+                    {
+                      issued: l("Ausgegeben", "Issued"),
+                      stored: l("Verwahrt", "Stored"),
+                      unchecked: l("Ungeprüft", "Unchecked"),
+                      uncertain: l("Unklar", "Uncertain"),
+                    } as Record<string, string>
+                  )[c.status ?? ""],
+                  view.places.find((p) => p.id === c.place)?.name,
+                  item.recipient,
+                  (
+                    {
+                      good: l("Intakt", "Good"),
+                      damaged: l("Beschädigt", "Damaged"),
+                      defective: l("Defekt", "Defective"),
+                      unchecked: l("Zustand ungeprüft", "Condition unchecked"),
+                    } as Record<string, string>
+                  )[c.condition ?? "unchecked"],
+                  c.usable && !c.incomplete
+                    ? l("nutzbar", "usable")
+                    : l("gesperrt", "blocked"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+            )}
             <Text>
               {(item as EquipmentItem & { pending?: boolean }).pending
                 ? l("Lokal gespeichert", "Saved locally")
                 : l("Serverbestätigt", "Server confirmed")}
             </Text>
-            {c.due && (
+            {!grouped && c.due && (
               <Text>
                 {instant(c.due, view.zone)}{" "}
                 {Number(c.due) <= Number(view.now) &&
                   l("Überfällig", "Overdue")}
               </Text>
             )}
-            {c.case && (
+            {!grouped && c.case && (
               <Alert color="orange">
                 {l("Klärung offen", "Review pending")} · {c.case}
               </Alert>

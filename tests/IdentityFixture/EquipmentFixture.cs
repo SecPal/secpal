@@ -38,6 +38,116 @@ internal static class EquipmentFixture
         Check(policy?.Categories?["signature"] == 7 && policy.Categories["proof"] == 90);
         var view = new EquipmentView((long)TenantPermission.EquipmentMask, 100, "Europe/Berlin", site, policy,
             [place], [company, person], []);
+        // A later physical assembly is an observation, not an implicit return.
+        // An offline issue from before that boundary belongs to its old set.
+        var boundary = 150L;
+        var unit = Guid.NewGuid();
+        var keyId = Guid.NewGuid();
+        var priorState = new Custody("stored", place.Id, "good", true, Last: Guid.NewGuid(),
+            Earliest: 75, Latest: 75, Composition: Guid.NewGuid(), AssembledAt: 75);
+        var regular = new IssueRule("any", [], "none");
+        var key = new EquipmentItem(keyId, new("Key", "key", place.Id, "Owner", "Site", null, null, null),
+            Guid.NewGuid(), new("listed", [new(company.Id, 90, 110)], "none"), new("stored", place.Id, "good", true));
+        var after = new EquipmentItem(unit, key.Details with { Kind = "keyset" },
+            Guid.NewGuid(), regular, priorState with { Composition = Guid.NewGuid(), AssembledAt = boundary }, Members: []);
+        var old = new TenantWork.BeforeAssembly(unit, Guid.NewGuid(), after.RuleRevision, priorState, [keyId]);
+        TenantWork.BeforeAssembly[] before = [old, new(keyId, key.Revision, key.RuleRevision, new("contained"), null)];
+        var delayed = new Movement(Guid.NewGuid(), unit, old.Revision, site, priorState.Last, "issue", true,
+            Visitor: "Agent", Company: company.Id, Affiliation: true, Members: [keyId]);
+        MovementDecision? Historical(Movement m, long last = 105, long issued = 80, EquipmentItem? changed = null) =>
+            TenantWork.HistoricalDecision(view with { Items = [after, changed ?? key] }, after,
+                m, before, boundary, issued, 100, last);
+        Check(Historical(delayed) is { Hold: null, Recipient: "Agent · Company" } valid && valid.Next == after.Current);
+        Check(Historical(delayed, 110) == null && Historical(delayed, boundary) == null && Historical(delayed, issued: 74) == null);
+        Check(Historical(delayed with { Members = [] }) == null && Historical(delayed with { Revision = after.Revision }) == null);
+        Check(Historical(delayed with { Affiliation = false, Company = null }) == null);
+        Check(Historical(delayed, changed: key with { RuleRevision = Guid.NewGuid() }) == null);
+        var empty = delayed with { Revision = after.Revision, Members = [] };
+        Check(Equipment.Decide(view, after, empty, 155, 156)?.Next.Loan == empty.Id);
+        Check(Equipment.Decide(view, after, empty, 100, 105) == null);
+        var attached = key with { ContainedIn = unit, Current = new("contained") };
+        var uncheckedSet = after with
+        {
+            Members = [keyId],
+            Current = priorState with { Earliest = 130, Latest = 135 }
+        };
+        var shortage = new Movement(Guid.NewGuid(), unit, uncheckedSet.Revision, site, priorState.Last, "found", true,
+            Place: place.Id, Reason: "Missing key", Occurred: 100, Late: true, Members: [keyId],
+            Inspection: "incomplete", Absent: [keyId]);
+        Custody EarlierShortage(Custody current) =>
+            Equipment.Decide(view, uncheckedSet with { Current = current }, shortage, 140, 145)!.Next;
+        var gap = EarlierShortage(uncheckedSet.Current);
+        Check(gap.Incomplete && gap.Absent!.Single() == keyId && gap.Case == shortage.Id
+            && gap.Last == priorState.Last && gap.Earliest == 130);
+        var checkedSet = uncheckedSet.Current with { CompleteFrom = 101 };
+        Check(EarlierShortage(checkedSet) == checkedSet && EarlierShortage(checkedSet with { CompleteFrom = 100 }).Incomplete);
+        var issuedSet = uncheckedSet.Current with { Status = "issued", Loan = Guid.NewGuid(), Place = null };
+        Check(EarlierShortage(issuedSet) is { Incomplete: true, Place: null } openSet && openSet.Loan == issuedSet.Loan);
+        var large = Enumerable.Range(0, 101).Select(_ => Guid.NewGuid()).Order().ToArray();
+        var ring = uncheckedSet with { Members = large };
+        var stock = view with
+        {
+            Items = [ring, .. large.Select(id => attached with { Id = id, Rules = new("any", [], "required") })]
+        };
+        var handover = empty with
+        {
+            Members = large,
+            Previous = ring.Current.Last,
+            Ink = Enumerable.Repeat((byte)13, 5120).ToArray()
+        };
+        var statement = Equipment.Declaration(ring, handover, "Agent · Company");
+        Check(TenantWork.FitsSetCapture(large) && !TenantWork.FitsSetCapture(new Guid[1000]));
+        Check(Equipment.Decide(stock, ring, handover, 150, 151) == null);
+        Check(Equipment.Decide(stock, ring, handover with { Declaration = statement }, 150, 151)?.Next.Loan == handover.Id);
+        Check(statement.EndsWith(string.Join(", ", large) + ".", StringComparison.Ordinal));
+
+        var second = Guid.NewGuid();
+        var pair = uncheckedSet with { Members = [keyId, second] };
+        Custody Observe(Custody current, long at, string inspection, params Guid[] absent)
+        {
+            var move = shortage with
+            {
+                Id = Guid.NewGuid(),
+                Previous = current.Last,
+                Occurred = at,
+                Inspection = inspection,
+                Members = pair.Members,
+                Absent = inspection == "incomplete" ? absent : null
+            };
+            return Equipment.Decide(view, pair with { Current = current }, move, 180, 185)!.Next;
+        }
+        foreach (var other in new Guid[][] { [second], [] })
+        {
+            var a = Observe(priorState, 90, "incomplete", keyId);
+            var b = Observe(priorState, 110, "incomplete", other);
+            var ab = Observe(a, 110, "incomplete", other);
+            var ba = Observe(b, 90, "incomplete", keyId);
+            Check(ab.Incomplete && ba.Incomplete && ab.Case == a.Case && ba.Case == b.Case);
+            Check(ab.Absent!.SequenceEqual(other.Append(keyId).Order()) && ba.Absent!.SequenceEqual(ab.Absent));
+            Check(ab.UnknownThrough == ba.UnknownThrough && (ab.UnknownThrough != null) == (other.Length == 0));
+            var later = Observe(ba, 100, "complete");
+            Check(later.Incomplete && later.Absent!.SequenceEqual(other) && later.Last == b.Last);
+        }
+        foreach (var current in new[] { uncheckedSet.Current, issuedSet, issuedSet with { Case = Guid.NewGuid() } })
+        {
+            var t21 = Observe(Observe(current, 100, "complete"), 90, "incomplete", keyId);
+            var t12 = Observe(Observe(current, 90, "incomplete", keyId), 100, "complete");
+            Check(t21 == t12 && t12.Case == current.Case);
+            foreach (var result in new[] { t21, t12 })
+                Check(!result.Incomplete && result.Absent == null && result.CompleteFrom == 100
+                    && result.Last == current.Last && result.Place == current.Place && result.Loan == current.Loan);
+            var newer = Observe(current, 110, "incomplete", keyId);
+            Check(Observe(newer, 100, "complete").Absent!.Single() == keyId);
+        }
+
+        var unrelated = key with { Id = Guid.NewGuid() };
+        var legacyView = Equipment.StandaloneStock(view with
+        {
+            Items = [after, attached, unrelated],
+            Labels = [label with { Item = unit }, label with { Item = keyId }, label with { Item = unrelated.Id }]
+        });
+        Check(legacyView.Items.SequenceEqual([unrelated]) && legacyView.Labels is [var visible] && visible.Item == unrelated.Id);
+        Check(Equipment.Decide(view, attached, delayed with { Item = keyId, Revision = key.Revision, Members = null }, 100, 105) == null);
         foreach (var type in new[] { "key", "radio" })
         {
             var rule = new IssueRule("listed", [new(company.Id, 90, 120), new(person.Id, 90, 105)]);

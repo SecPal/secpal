@@ -33,8 +33,9 @@ internal sealed partial class TenantWork
         await using (var readOnly = db.Command("SET TRANSACTION READ ONLY"))
             await readOnly.ExecuteNonQueryAsync();
 
+        var inventory = new Dictionary<Guid, List<EquipmentItem>>();
         await using (var items = db.Command("""
-            SELECT i.site_id,i.id,i.projection::text,i.protected_projection,i.latest,p.event_id
+            SELECT i.site_id,i.id,i.projection::text,i.protected_projection,i.latest,p.event_id,i.details::text,i.revision,i.rules::text
             FROM secpal.equipment_item i LEFT JOIN secpal.equipment_part p ON
               (p.tenant_id,p.site_id,p.event_id,p.kind)=(i.tenant_id,i.site_id,(i.projection->>'loan')::uuid,'person')
             WHERE i.tenant_id=$1
@@ -49,8 +50,24 @@ internal sealed partial class TenantWork
                 if (current.Last != (reader.IsDBNull(4) ? (Guid?)null : reader.GetGuid(4))
                     || current.Loan != (reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5)))
                     throw new InvalidOperationException("Inconsistent current loan");
+                var site = reader.GetGuid(0);
+                if (!inventory.TryGetValue(site, out var stock)) inventory.Add(site, stock = []);
+                stock.Add(new(reader.GetGuid(1), Decode<Individual>(reader.GetString(6)), reader.GetGuid(7),
+                    Decode<IssueRule>(reader.GetString(8)), current));
             }
         }
+
+        var sets = new Dictionary<(Guid Site, Guid Id), Composition>();
+        await using (var records = db.Command(CompositionQuery, org))
+        await using (var reader = await records.ExecuteReaderAsync())
+            while (await reader.ReadAsync())
+            {
+                var record = ReadComposition(reader, keys, org);
+                sets.Add((reader.GetGuid(0), record.Record.Id), record);
+            }
+        foreach (var (site, stock) in inventory)
+            ProjectSets(stock.ToArray(), sets.Where(p => p.Key.Site == site && p.Value.Ends == null)
+                .Select(p => p.Value).ToArray());
 
         await using (var labels = db.Command(LabelQuery, org))
         await using (var reader = await labels.ExecuteReaderAsync())
@@ -85,6 +102,19 @@ internal sealed partial class TenantWork
                 if (Convert.ToHexStringLower(EquipmentDigest(nonce, Encoding.UTF8.GetString(original)))
                     != document.GetProperty("seals").GetProperty(kind).GetString())
                     throw new CryptographicException("Equipment disclosure mismatch");
+                if (document.TryGetProperty("composition", out var composition) && composition.ValueKind == JsonValueKind.String
+                    && document.GetProperty("state").GetString() == "accepted")
+                {
+                    if (!sets.TryGetValue((site, composition.GetGuid()), out var set) || set.Record.Item != rows.GetGuid(2))
+                        throw new CryptographicException("Missing movement composition");
+                    if (kind is "movement" or "signature")
+                    {
+                        using var data = JsonDocument.Parse(original);
+                        var ids = data.RootElement.GetProperty("members").EnumerateArray().Select(e => e.GetGuid());
+                        if (!set.Record.Members.SequenceEqual(ids))
+                            throw new CryptographicException("Movement composition mismatch");
+                    }
+                }
                 if (kind == "signature")
                 {
                     using var signature = JsonDocument.Parse(original);

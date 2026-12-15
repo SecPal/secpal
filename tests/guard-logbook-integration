@@ -24,6 +24,15 @@ guard_check_after_work() {
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
   scripts/verify-guard-evidence equipment "$scratch/movement.json" "$movement_digest"
 
+  local keyset_id
+  keyset_id=$(jq -er '.document.id' "$scratch/keyset.json")
+  pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$keyset_id'" > "$scratch/keyset-checkpoint"
+  scripts/verify-guard-evidence equipment "$scratch/keyset.json" "$(<"$scratch/keyset-checkpoint")"
+  jq -e '.parts[] | select(.kind=="movement") | .value | fromjson | .members | length == 2' "$scratch/keyset.json"
+  jq '(.parts[] | select(.kind=="movement") | .value) |= (fromjson | .members = [] | tojson)' \
+    "$scratch/keyset.json" > "$scratch/changed-set.json"
+  guard_reject scripts/verify-guard-evidence equipment "$scratch/changed-set.json" "$(<"$scratch/keyset-checkpoint")"
+
   held=$(<"$scratch/guard-held")
   proposal=$(<"$scratch/guard-proposal-held")
   released_proposal=$(<"$scratch/guard-proposal-released")
@@ -136,8 +145,32 @@ guard_check_attachment_restore() (
   export SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/guard-restore-reader"
   export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
   export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
-  dotnet "$synthetic_dir/SecPal.dll" --verify-equipment "$guard_organization" |
-    grep -Fx 'Verified equipment custody and 1 original receipts.'
+  local equipment=(dotnet "$synthetic_dir/SecPal.dll" --verify-equipment "$guard_organization")
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 2 original receipts.'
+  local issue composition member
+  issue=$(jq -er '.document.id' "$scratch/keyset.json")
+  composition=$(jq -er '.document.composition' "$scratch/keyset.json")
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT encode(e.checkpoint,'hex') FROM secpal.equipment_event e
+    JOIN secpal.equipment_hold h ON (h.tenant_id,h.site_id,h.event_id)=(e.tenant_id,e.site_id,e.id)
+    WHERE e.id='$issue' AND h.until_at>now()") == "$(<"$scratch/keyset-checkpoint")" ]]
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_spent WHERE tenant_id='$guard_organization'") == 1 ]]
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_component k
+    JOIN secpal.equipment_item s ON (s.tenant_id,s.site_id,s.id)=(k.tenant_id,k.site_id,k.item_id)
+    JOIN secpal.equipment_item i ON (i.tenant_id,i.site_id,i.id)=(k.tenant_id,k.site_id,k.key_id)
+    WHERE k.tenant_id='$guard_organization' AND k.active AND s.projection->>'status'='issued'
+      AND i.projection->>'status'='contained' AND i.projection->>'loan' IS NULL") == 1 ]]
+  # Remove a historical member from this isolated restore only. A matching
+  # current set and an intact receipt must not hide a changed previous set.
+  member=$(pg --dbname=secpal_recovery -Atc "DELETE FROM secpal.equipment_component k
+    WHERE k.composition_id='$composition' AND NOT k.active AND k.key_id=(
+      SELECT key_id FROM secpal.equipment_component WHERE composition_id='$composition' ORDER BY key_id LIMIT 1)
+    RETURNING row_to_json(k)" -q)
+  [[ -n $member ]]
+  guard_reject "${equipment[@]}"
+  pg --dbname=secpal_recovery -v member="$member" <<'SQL'
+INSERT INTO secpal.equipment_component SELECT * FROM json_populate_record(NULL::secpal.equipment_component, :'member');
+SQL
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 2 original receipts.'
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_item WHERE tenant_id='$guard_organization'
     AND projection->>'status'='stored' AND projection->>'loan' IS NULL") == 2 ]]
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_event e JOIN secpal.equipment_label l
