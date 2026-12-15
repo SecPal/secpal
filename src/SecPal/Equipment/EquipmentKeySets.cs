@@ -176,6 +176,7 @@ internal sealed partial class TenantWork
         {
             Composition = id,
             AssembledAt = at,
+            CompleteFrom = null,
             Earliest = at,
             Latest = at,
             Status = members.Length == 0 ? "unchecked" : "stored",

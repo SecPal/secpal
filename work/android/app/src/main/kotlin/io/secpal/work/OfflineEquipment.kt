@@ -104,6 +104,17 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
             // subsequent real intake. They must never advance that predecessor.
             val matching = moves.filter { it.field("previous") == state.field("last") }
             val history = matching.filter { order(state, it) == Order.EARLIER_INTAKE }
+            for (earlier in history) {
+                val through = if (earlier.optBoolean("late")) earlier.getLong("occurred") else earlier.getLong("latest")
+                if (earlier.field("inspection") != "incomplete" ||
+                    !state.isNull("completeFrom") && state.getLong("completeFrom") > through) continue
+                // Preserve the newer custody and block issue until an actual
+                // completeness check supersedes the earlier missing keys.
+                val absent = (state.ids("absent").orEmpty() + earlier.ids("absent").orEmpty()).distinct().sorted()
+                state.put("incomplete", true).put("absent", JSONArray().apply { absent.forEach { put(it) } })
+                if (state.isNull("case")) state.put("case", earlier.getString("id"))
+                item.put("pending", true)
+            }
             moves.removeAll(history)
             if (moves.isEmpty()) break
             val next = matching.singleOrNull { it !in history }
@@ -131,7 +142,7 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
                     item.remove("recipient")
                     when (next.field("inspection")) {
                         "complete" -> {
-                            state.put("incomplete", false)
+                            state.put("incomplete", false).put("completeFrom", state.getLong("earliest"))
                             state.remove("absent")
                         }
                         "incomplete" -> {

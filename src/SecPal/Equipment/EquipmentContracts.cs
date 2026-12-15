@@ -62,7 +62,8 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Composition = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AssembledAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Incomplete = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompleteFrom = null);
 internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
     string? Recipient = null, Guid[]? Members = null, Guid? ContainedIn = null)
 {
@@ -121,7 +122,8 @@ internal static class Equipment
         var current = item.Current;
         var through = withholding == "capture-time" ? view.Now : last;
         if (m.Confirmed && (m.Kind is "issue" or "discrepancy" or "observe" || m.Inspection == "incomplete")
-            && !(current.Status == "stored" && current.Last != m.Previous && current.Earliest > through))
+            && !(current.Status == "stored" && current.Last != m.Previous && current.Earliest > through
+                && (m.Inspection != "incomplete" || current.CompleteFrom > through)))
             current = Uncertain(current, m.Id, through);
         return new(current, withholding ?? "policy-or-evidence");
     }
@@ -180,6 +182,7 @@ internal static class Equipment
             next = next with
             {
                 Incomplete = m.Inspection == "incomplete",
+                CompleteFrom = m.Inspection == "complete" ? from : c.CompleteFrom,
                 Absent = m.Inspection == "incomplete" ? m.Absent ?? [] : null
             };
         if (m.Previous != c.Last || to < c.Earliest || (m.Late || c.Status == "uncertain" && m.Place.HasValue) && from <= c.Latest)
@@ -188,7 +191,18 @@ internal static class Equipment
             // observation can be ordered without using server arrival time.
             if (m.Kind is "found" or "return" && m.Place.HasValue)
             {
-                if (to < c.Earliest && c.Status is "stored" or "issued") return new(c);
+                if (to < c.Earliest && c.Status is "stored" or "issued")
+                {
+                    // A later handover locates the unit, but only a later
+                    // complete inspection supersedes an observed shortage.
+                    if (m.Inspection != "incomplete" || c.CompleteFrom > to) return new(c);
+                    return new(c with
+                    {
+                        Incomplete = true,
+                        Absent = (c.Absent ?? []).Union(m.Absent ?? []).Order().ToArray(),
+                        Case = c.Case ?? m.Id
+                    });
+                }
                 if (from > c.Latest && c.Status != "uncertain")
                     return new(next with
                     {

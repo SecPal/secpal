@@ -134,6 +134,11 @@ export type Custody = {
   incomplete?: boolean;
   /** @nullable */
   absent?: string[] | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  completeFrom?: number | string | null;
 };
 
 export type OperationsAddress = {

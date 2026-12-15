@@ -207,6 +207,25 @@ class OfflineEquipmentTest {
     }
 
     @Test
+    fun lateShortageNeedsANewerCompleteInspection() {
+        for (complete in listOf(false, true)) {
+            val view = keySet("key")
+            view.current().put("last", "later").put("earliest", 12000).put("latest", 12010)
+            if (complete) view.current().put("completeFrom", 11000)
+            val shortage = intake("gap", "later", "incomplete").put("absent", ids("key"))
+                .put("reason", "Missing key").put("late", true).put("occurred", 10000)
+            projectEquipment(view, listOf(checkMovement(view, shortage, recordedAt)))
+            assertEquals("later", view.current().getString("last"))
+            assertEquals(!complete, view.current().optBoolean("incomplete"))
+            assertEquals(if (complete) "contained" else "missing", view.member().getJSONObject("current").getString("status"))
+            if (complete) checkMovement(view, setIssue("loan", "later"), recordedAt)
+            else assertThrows(IllegalArgumentException::class.java) {
+                checkMovement(view, setIssue("loan", "later"), recordedAt)
+            }
+        }
+    }
+
+    @Test
     fun incompleteIntakeAcrossHandoverRetainsGapsUntilAnExplicitInspection() {
         val loan = checkMovement(keySet("key"), setIssue("loan"), issuedAt)
         val next = keySet("key").put("permissions", (1L shl 41) or (1L shl 43))

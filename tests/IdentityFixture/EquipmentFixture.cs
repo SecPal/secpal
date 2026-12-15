@@ -66,6 +66,23 @@ internal static class EquipmentFixture
         Check(Equipment.Decide(view, after, empty, 155, 156)?.Next.Loan == empty.Id);
         Check(Equipment.Decide(view, after, empty, 100, 105) == null);
         var attached = key with { ContainedIn = unit, Current = new("contained") };
+        var uncheckedSet = after with
+        {
+            Members = [keyId],
+            Current = priorState with { Earliest = 130, Latest = 135 }
+        };
+        var shortage = new Movement(Guid.NewGuid(), unit, uncheckedSet.Revision, site, priorState.Last, "found", true,
+            Place: place.Id, Reason: "Missing key", Occurred: 100, Late: true, Members: [keyId],
+            Inspection: "incomplete", Absent: [keyId]);
+        Custody EarlierShortage(Custody current) =>
+            Equipment.Decide(view, uncheckedSet with { Current = current }, shortage, 140, 145)!.Next;
+        var gap = EarlierShortage(uncheckedSet.Current);
+        Check(gap.Incomplete && gap.Absent!.Single() == keyId && gap.Case == shortage.Id
+            && gap.Last == priorState.Last && gap.Earliest == 130);
+        var checkedSet = uncheckedSet.Current with { CompleteFrom = 101 };
+        Check(EarlierShortage(checkedSet) == checkedSet && EarlierShortage(checkedSet with { CompleteFrom = 100 }).Incomplete);
+        var issuedSet = uncheckedSet.Current with { Status = "issued", Loan = Guid.NewGuid(), Place = null };
+        Check(EarlierShortage(issuedSet) is { Incomplete: true, Place: null } openSet && openSet.Loan == issuedSet.Loan);
         var unrelated = key with { Id = Guid.NewGuid() };
         var legacyView = Equipment.StandaloneStock(view with
         {
