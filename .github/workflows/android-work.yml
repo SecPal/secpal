@@ -156,6 +156,9 @@ jobs:
           root = ET.parse(sys.argv[1]).getroot()
           android = "{http://schemas.android.com/apk/res/android}"
           assert root.attrib["package"] == "io.secpal"
+          for name in ("android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"):
+              [feature] = [f for f in root.findall("uses-feature") if f.get(android + "name") == name]
+              assert feature.get(android + "required") == "false", name
           [receiver] = [activity for activity in root.findall("application/activity")
                         if activity.get(android + "name") == "net.openid.appauth.RedirectUriReceiverActivity"]
           [link] = receiver.findall("intent-filter")
