@@ -230,6 +230,7 @@ DECLARE
     original uuid := gen_random_uuid();
     replacement uuid := gen_random_uuid();
     movement uuid := gen_random_uuid();
+    seal uuid := gen_random_uuid();
     foreign_key_id uuid := gen_random_uuid();
     local_key uuid;
     container uuid;
@@ -278,14 +279,36 @@ BEGIN
         RAISE EXCEPTION 'A key was active in two sets';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
-    -- Isolate the lifetime of the operator identity from the historical
-    -- membership needed by an event on hold.
-    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received,composition_id)
-        VALUES (org,location,first_set,movement,'accepted',proof,proof,jsonb_build_object('composition',original),
-            proof,now()-interval '2 days',original);
+    -- Identical identifiers at another site do not share assignment history.
+    INSERT INTO secpal.equipment_seal(tenant_id,site_id,item_id,id,starts,proof,kind,digest)
+        SELECT org,site_id,first_set,seal,1,proof,'nfc',encode(proof,'hex') FROM secpal.equipment_place WHERE tenant_id=org;
+    BEGIN
+        INSERT INTO secpal.equipment_seal(tenant_id,site_id,item_id,id,starts,proof)
+            VALUES (org,location,first_set,gen_random_uuid(),2,proof);
+        RAISE EXCEPTION 'Two seals current on one set';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.equipment_seal(tenant_id,site_id,item_id,id,starts,proof,kind,digest)
+            VALUES (org,location,second_set,gen_random_uuid(),2,proof,'nfc',encode(proof,'hex'));
+        RAISE EXCEPTION 'One seal identifier assigned to two sets';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,seal_id)
+            VALUES (org,location,second_set,movement,'accepted',proof,proof,jsonb_build_object('sealId',seal),proof,seal);
+        RAISE EXCEPTION 'Inspection moved to a different set';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    -- Isolate operator identity from the historical membership and seal
+    -- assignment needed by an event on hold.
+    INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received,composition_id,seal_id)
+        VALUES (org,location,first_set,movement,'accepted',proof,proof,jsonb_build_object('composition',original,'sealId',seal),
+            proof,now()-interval '2 days',original,seal);
     INSERT INTO secpal.equipment_part VALUES (org,location,movement,'movement',proof,now()-interval '1 day');
     INSERT INTO secpal.equipment_hold(tenant_id,site_id,event_id,member_id,reason,until_at)
         VALUES (org,location,movement,current_setting('secpal.test_member')::uuid,'Retain movement',now()+interval '1 day');
+    PERFORM set_config('secpal.test_seal',seal::text,true);
     PERFORM set_config('secpal.test_movement',movement::text,true);
     PERFORM set_config('secpal.test_composition',original::text,true);
     PERFORM set_config('secpal.test_replacement',replacement::text,true);
@@ -299,6 +322,13 @@ DECLARE
     original uuid := current_setting('secpal.test_composition')::uuid;
     replacement uuid := current_setting('secpal.test_replacement')::uuid;
 BEGIN
+    IF has_table_privilege('secpal_runtime','secpal.equipment_seal','DELETE,TRUNCATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_seal','item_id','UPDATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_seal','starts','UPDATE')
+        OR has_column_privilege('secpal_runtime','secpal.equipment_seal','digest','UPDATE')
+        OR has_function_privilege('secpal_guard_retention','secpal.expire_equipment_sets(uuid,uuid)','EXECUTE')
+    THEN RAISE EXCEPTION 'Mutable seal identity or retention bypass'; END IF;
+    IF (SELECT count(*) FROM secpal.equipment_seal)<>1 THEN RAISE EXCEPTION 'Wrong seal scope'; END IF;
     IF has_table_privilege('secpal_runtime','secpal.equipment_composition','DELETE,TRUNCATE')
         OR has_column_privilege('secpal_runtime','secpal.equipment_composition','registration','UPDATE')
         OR has_column_privilege('secpal_runtime','secpal.equipment_composition','operator_proof','UPDATE')
@@ -311,7 +341,13 @@ BEGIN
     PERFORM set_config('secpal.equipment_tenant',gen_random_uuid()::text,true);
     IF EXISTS (SELECT FROM secpal.equipment_composition) OR EXISTS (SELECT FROM secpal.equipment_component)
         THEN RAISE EXCEPTION 'Composition crossed tenants'; END IF;
+    IF EXISTS (SELECT FROM secpal.equipment_seal) THEN RAISE EXCEPTION 'Seal crossed tenants'; END IF;
     PERFORM set_config('secpal.equipment_tenant',org::text,true);
+    UPDATE secpal.equipment_seal SET ends=2,expires=now()-interval '1 day' WHERE id=current_setting('secpal.test_seal')::uuid;
+    UPDATE secpal.equipment_seal SET proof='changed' WHERE id=current_setting('secpal.test_seal')::uuid;
+    IF FOUND THEN RAISE EXCEPTION 'Closed seal assignment was editable'; END IF;
+    INSERT INTO secpal.equipment_seal(tenant_id,site_id,item_id,id,starts,proof)
+        SELECT tenant_id,site_id,item_id,gen_random_uuid(),2,proof FROM secpal.equipment_seal WHERE ends=2;
     UPDATE secpal.equipment_composition SET active=false,ends=2,retirement=registration,expires=now()-interval '1 day'
         WHERE id=original;
     IF NOT EXISTS (SELECT FROM secpal.equipment_component WHERE composition_id=original AND NOT active)
@@ -326,6 +362,8 @@ SELECT secpal.expire_equipment(current_setting('secpal.test_tenant')::uuid,curre
 SET LOCAL ROLE secpal_runtime;
 DO $$
 BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.equipment_seal WHERE id=current_setting('secpal.test_seal')::uuid AND ends=2)
+        THEN RAISE EXCEPTION 'Held inspection lost its seal'; END IF;
     IF NOT EXISTS (SELECT FROM secpal.equipment_composition c JOIN secpal.equipment_component k
         ON (k.tenant_id,k.site_id,k.composition_id)=(c.tenant_id,c.site_id,c.id)
         WHERE c.id=current_setting('secpal.test_composition')::uuid AND NOT k.active AND c.operator_proof IS NULL)
@@ -343,6 +381,9 @@ DECLARE
     org uuid := current_setting('secpal.test_tenant')::uuid;
     location uuid := current_setting('secpal.test_site')::uuid;
 BEGIN
+    IF (SELECT count(*) FROM secpal.equipment_seal WHERE tenant_id=org AND ends IS NULL)<>2
+        OR EXISTS (SELECT FROM secpal.equipment_seal WHERE tenant_id=org AND ends IS NOT NULL)
+        THEN RAISE EXCEPTION 'Seal expiry lost live assignments or retained the released one'; END IF;
     IF (SELECT count(*) FROM secpal.equipment_composition WHERE tenant_id=org)<>2
         OR (SELECT count(*) FROM secpal.equipment_component WHERE tenant_id=org AND active)<>2
         OR EXISTS (SELECT FROM secpal.equipment_component WHERE tenant_id=org AND NOT active)

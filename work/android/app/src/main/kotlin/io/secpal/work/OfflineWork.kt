@@ -221,7 +221,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -555,7 +555,9 @@ internal class OfflineWork(
         val view = checkNotNull(stock(current))
         val capture = checkNotNull(current.window.at(now()))
         check(capture.ageMillis >= current.proofTime.ageMillis)
-        if (!move.isNull("label")) check(view.getString("labelScope") == grant.response.getString("site"))
+        val sealInput = move.optJSONObject("seal")
+        if (!move.isNull("label") || sealInput?.has("medium") == true || sealInput?.has("nfcDigest") == true)
+            check(view.getString("labelScope") == grant.response.getString("site"))
         val projection = checkMovement(view, move, capture)
         val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
         val record = JSONObject().put("requestId", id.toString()).put("capturedAt", instant)
@@ -566,6 +568,8 @@ internal class OfflineWork(
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
             item.put(field, grant.response.getString(field))
         if (!move.isNull("previous")) item.put("matterAfter", move.getString("previous"))
+        val seal = objects(view, "items").single { it.getString("id") == move.getString("item") }.optJSONObject("seal")
+        if (seal != null) item.put("sealAfter", seal.getString("last"))
         val stored = item.toString().toByteArray(Charsets.UTF_8)
         try {
             persist {
@@ -797,17 +801,20 @@ internal class OfflineWork(
         val start = after.coerceAtLeast(0)
         // Retain only the dependency edges, never an entire batch of originals in memory.
         val predecessors = mutableMapOf<UUID, UUID>()
+        val sealPredecessors = mutableMapOf<UUID, UUID>()
         for (id in requests) {
-            val previous = runCatching { readPending(id).optString("matterAfter") }.getOrNull()
-            if (!previous.isNullOrEmpty()) predecessors[id] = UUID.fromString(previous)
+            val item = runCatching { readPending(id) }.getOrNull() ?: continue
+            if (item.has("matterAfter")) predecessors[id] = UUID.fromString(item.getString("matterAfter"))
+            if (item.has("sealAfter")) sealPredecessors[id] = UUID.fromString(item.getString("sealAfter"))
         }
-        val batch = causalOrder(requests.drop(start) + requests.take(start), predecessors).take(20)
+        val batch = causalOrder(requests.drop(start) + requests.take(start), predecessors, sealPredecessors).take(20)
         val blocked = mutableSetOf<UUID>()
         for (request in batch) {
             if (noDefaultNetwork()) break
             lastSubmission = request
             val item = runCatching { readPending(request) }.getOrNull()
-            if (item == null || item.optString("state") == "rejected" || predecessors[request]?.let { it in blocked } == true) {
+            if (item == null || item.optString("state") == "rejected" ||
+                predecessors[request] in blocked || sealPredecessors[request] in blocked) {
                 blocked.add(request)
                 continue
             }

@@ -11,22 +11,22 @@ using System.Text.Json;
 
 internal static class KeySetReconciliationFixture
 {
-    private sealed record Scenario(Guid Tenant, Guid Site, Guid Member, EquipmentView Before, EquipmentView After);
+    private sealed record Scenario(Guid Tenant, Guid Site, Guid Member, EquipmentView Before, EquipmentView After, Movement? Check = null);
 
     // Exercise the post-verification booking boundary against real, protected
     // compositions from the browser fixture. This does not simulate FIDO or
     // qualify a device. All writes are confined to this rollback transaction.
-    internal static async Task ExerciseAsync(string directory)
+    internal static async Task ExerciseAsync(string scenarioFile)
     {
         var scenario = JsonSerializer.Deserialize<Scenario>(
-            await File.ReadAllTextAsync(Path.Combine(directory, "set-reconciliation.json")), GuardInput.Json)!;
+            await File.ReadAllTextAsync(scenarioFile), GuardInput.Json)!;
         var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())!;
         var keys = IdentityKeyBinding.OpenKeyRing(settings);
         var file = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
         await using var db = new NpgsqlConnection((await File.ReadAllTextAsync(file)).Trim());
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync();
-        var (tenant, site, member, before, after) = scenario;
+        var (tenant, site, member, before, after, inspection) = scenario;
         await TenantStore.LockAsync(db, "tenant", tenant.ToByteArray(bigEndian: true), default);
         var work = new TenantWork(db, tenant, member, Guid.NewGuid(), DateTime.UtcNow, default, false, [], default)
         {
@@ -34,7 +34,6 @@ internal static class KeySetReconciliationFixture
         };
         var original = before.Items.Single(i => i.Members != null);
         var current = after.Items.Single(i => i.Id == original.Id);
-        var released = original.Members!.Except(current.Members!).Single();
         // API revisions include membership. Rehydrate the underlying rule
         // revisions just as EquipmentSnapshot does before projecting sets.
         foreach (var (index, item) in after.Items.Index())
@@ -65,6 +64,53 @@ internal static class KeySetReconciliationFixture
             if (result is not IValueHttpResult { Value: GuardReceipt receipt } || receipt.State != state)
                 throw new InvalidOperationException($"Unexpected delayed set decision, expected {state}");
         }
+        if (inspection != null)
+        {
+            // The assignment changed while disconnected. Test the original
+            // identifier and the seal interval independently of each other.
+            await Book(inspection, proof, "accepted");
+            await Book(inspection, proof, "accepted");
+            var manual = inspection with { Id = Guid.NewGuid(), Label = null };
+            await Book(manual, proof with { CaptureLatest = At(current.Seal!.Starts) }, "withheld");
+            await Book(manual with { Id = Guid.NewGuid() }, proof with { WithholdingReason = "authority-changed" }, "withheld");
+            await Book(manual with { Id = Guid.NewGuid(), Policy = Guid.NewGuid() }, proof, "withheld");
+            await Book(manual with { Id = Guid.NewGuid(), Seal = inspection.Seal! with { Previous = Guid.NewGuid() } }, proof, "withheld");
+            await Book(manual with
+            {
+                Id = Guid.NewGuid(),
+                Seal = new("reseal", original.Seal!.Id, original.Seal.Last, original.Seal.Number, Number: "000099")
+            }, proof, "withheld");
+
+            await using var history = new NpgsqlCommand("""
+                SELECT count(*) FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3
+                    AND seal_id=$4 AND label_id=$4 AND state='accepted' AND document->>'historical'='true'
+                """, db);
+            history.Parameters.AddWithValue(tenant);
+            history.Parameters.AddWithValue(site);
+            history.Parameters.AddWithValue(original.Id);
+            history.Parameters.AddWithValue(original.Seal.Id);
+            if ((long)(await history.ExecuteScalarAsync())! != 1)
+                throw new InvalidOperationException("Lost or duplicated historical seal evidence");
+            await using var active = new NpgsqlCommand("""
+                SELECT count(*) FROM secpal.equipment_seal s JOIN secpal.equipment_item i
+                    ON (i.tenant_id,i.site_id,i.id)=(s.tenant_id,s.site_id,s.item_id)
+                WHERE s.tenant_id=$1 AND s.site_id=$2 AND s.item_id=$3 AND s.id=$4 AND s.ends IS NULL
+                    AND (i.projection->>'loan')::uuid=$5 AND i.latest=$6
+                """, db);
+            active.Parameters.AddWithValue(tenant);
+            active.Parameters.AddWithValue(site);
+            active.Parameters.AddWithValue(current.Id);
+            active.Parameters.AddWithValue(current.Seal.Id);
+            active.Parameters.AddWithValue(current.Current.Loan!.Value);
+            active.Parameters.AddWithValue(current.Current.Last!.Value);
+            if ((long)(await active.ExecuteScalarAsync())! != 1)
+                throw new InvalidOperationException("Delayed inspection changed a later seal or loan");
+            await tx.RollbackAsync();
+            Console.WriteLine("Historical seal assignment, label scope, replay, expiry, revocation and competing replacement passed.");
+            return;
+        }
+
+        var released = original.Members!.Except(current.Members!).Single();
         var first = Issue();
         await Book(first, proof, "accepted");
         await Book(first, proof, "accepted");

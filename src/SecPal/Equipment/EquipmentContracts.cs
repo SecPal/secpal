@@ -36,10 +36,13 @@ internal sealed record IssueRule(string Mode, RecipientWindow[] Allowed, string?
 }
 
 internal sealed record EquipmentPolicy(string? Receipt, int? Days, Dictionary<string, int>? Categories,
-    string Purpose, bool Journal = false)
+    string Purpose, bool Journal = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Checks = null)
 {
     internal static readonly string[] Kinds = ["movement", "person", "proof", "signature"];
     internal bool Valid(bool standard) => (Receipt is "none" or "required" or "optional" || !standard && Receipt is null)
+        && (Checks == null || Checks.Length <= 5 && Checks.Distinct().Count() == Checks.Length
+            && Checks.All(c => c is "quantity" or "identity" or "condition" or "integrity" or "number"))
         && Equipment.Valid(Purpose, 160) && (Days is >= 1 and <= 36500 || !standard && Days is null)
         && (Categories is null || Categories.All(p => Kinds.Contains(p.Key) && p.Value is >= 1 and <= 36500));
 
@@ -53,7 +56,7 @@ internal sealed record EquipmentPolicy(string? Receipt, int? Days, Dictionary<st
             if (combined == 0 && category > 0 && site?.Days is int days && days != category) return null;
             result[kind] = combined > 0 ? combined : category > 0 ? category : site?.Days ?? Days!.Value;
         }
-        return new(site?.Receipt ?? Receipt, site?.Days ?? Days, result, site?.Purpose ?? Purpose, site?.Journal ?? false);
+        return new(site?.Receipt ?? Receipt, site?.Days ?? Days, result, site?.Purpose ?? Purpose, site?.Journal ?? false, site?.Checks ?? Checks);
     }
 }
 internal sealed record Custody(string Status = "unchecked", Guid? Place = null, string Condition = "unchecked",
@@ -67,8 +70,15 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? AbsentThrough = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? UnknownThrough = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalGapCase = false);
+internal sealed record SealState(Guid Id, string Number, string Status, Guid Last, long Starts, long Latest,
+    Guid? Case = null, Guid? Label = null, string? Kind = null, string? Digest = null);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record SealInput(string Action, Guid? Assignment = null, Guid? Previous = null, string? Expected = null,
+    string? Observed = null, string? Status = null, string? Number = null, LabelInput? Medium = null, bool Identify = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NfcDigest = null);
 internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
-    string? Recipient = null, Guid[]? Members = null, Guid? ContainedIn = null)
+    string? Recipient = null, Guid[]? Members = null, Guid? ContainedIn = null, SealState? Seal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SealUncertain = false)
 {
     internal Guid RuleRevision { get; init; } = Revision;
 }
@@ -84,9 +94,13 @@ internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Label = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Members = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Inspection = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SealInput? Seal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Quantity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Identity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckedCondition = null);
 internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
-internal static class Equipment
+internal static partial class Equipment
 {
     internal static bool Valid(string? text, int limit = 100) => TenantProfile.Label(text, limit) == text && text is not null;
     internal static bool Optional(string? text, int limit = 100) => text is null || Valid(text, limit);
@@ -97,6 +111,24 @@ internal static class Equipment
         var ids = items.Select(i => i.Id).ToHashSet();
         return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
     }
+
+    internal static EquipmentView WithoutSeals(EquipmentView view)
+    {
+        var excluded = view.Items.Where(i => i.Seal != null || i.SealUncertain || i.Details.Kind == "place")
+            .Select(i => i.ContainedIn ?? i.Id).ToHashSet();
+        var items = view.Policy?.Checks is { Length: > 0 } ? [] :
+            view.Items.Where(i => !excluded.Contains(i.ContainedIn ?? i.Id)).ToArray();
+        var ids = items.Select(i => i.Id).ToHashSet();
+        return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
+    }
+
+    internal static TenantPermission Required(Movement m) => m.Kind != "seal" ? Required(m.Kind) : m.Seal?.Action switch
+    {
+        "apply" or "reseal" or "open" => TenantPermission.IssueEquipment,
+        "check" or "unauthorized" => TenantPermission.DocumentEquipment,
+        "resolve" => TenantPermission.ResolveEquipment,
+        _ => TenantPermission.Catalog
+    };
 
     internal static TenantPermission Required(string kind) => kind switch
     {
@@ -183,7 +215,7 @@ internal static class Equipment
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
         var annotation = m.Kind is "correct" or "decline";
-        if (item.ContainedIn != null && !annotation) return null;
+        if ((item.ContainedIn != null || item.Details.Kind == "place") && !annotation || !Checks(view, item, m)) return null;
         var c = item.Current;
         var isSet = item.Details.Kind == "keyset";
         var inspecting = isSet && m.Place.HasValue && m.Kind is "found" or "verify" or "return" or "resolve";
@@ -277,7 +309,7 @@ internal static class Equipment
                     Place = m.Place,
                     Loan = null,
                     Due = null,
-                    Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" || next.Incomplete ? m.Id : null)
+                    Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" || next.Incomplete || ShortCount(item, m) ? m.Id : null)
                 });
         }
         if (!outgoing || m.Place.HasValue || m.Person.HasValue && m.Visitor != null || m.Company.HasValue != m.Affiliation

@@ -14,6 +14,11 @@ import {
 import { useState, type ReactNode } from "react";
 import { date, options, useLanguage, type View } from "./equipment";
 import { guardCan, type GuardRequest } from "./guard-client";
+import {
+  checkNames,
+  InspectionEvidence,
+  type InspectionProof,
+} from "./equipment-seals";
 import { Contents, itemName } from "./equipment-keysets";
 import type { EquipmentChange, EquipmentItem, Movement } from "./api.schema";
 
@@ -38,6 +43,8 @@ export function EquipmentAdmin({
   const [busy, setBusy] = useState(false);
   const [kind, change] = useState("person");
   const [itemKind, setItemKind] = useState("key");
+  const [inheritChecks, setInheritChecks] = useState(false);
+  const checks = Object.entries(checkNames(l));
   const actions = [
     ["place", l("Verwahrungsort", "Storage location"), 45],
     ["item", l("Gegenstand", "Item"), 45],
@@ -75,6 +82,15 @@ export function EquipmentAdmin({
               .join(" · ")}
           </Text>
         )}
+        {!!view.policy?.checks?.length && (
+          <Text>
+            {l("Wirksame Prüfungen", "Effective checks")} ·{" "}
+            {checks
+              .filter(([key]) => view.policy!.checks!.includes(key))
+              .map(([, label]) => label)
+              .join(" · ")}
+          </Text>
+        )}
         <NativeSelect
           label={l("Einrichtung", "Setup")}
           data={[
@@ -86,6 +102,9 @@ export function EquipmentAdmin({
           value={action}
           onChange={(e) => {
             choose(e.currentTarget.value);
+            setInheritChecks(
+              e.currentTarget.value === "local" && view.local?.checks == null,
+            );
             setItemKind("key");
             select("");
             setError(false);
@@ -145,6 +164,9 @@ export function EquipmentAdmin({
                     receipt: opt("receipt"),
                     categories: days,
                     journal: flag("journal"),
+                    checks: inheritChecks
+                      ? null
+                      : values.getAll("check").map(String),
                   };
                 }
                 if (action === "rule" || action === "exception") {
@@ -303,6 +325,34 @@ export function EquipmentAdmin({
                     data={action === "standard" ? receipt : inherit}
                     defaultValue={policy?.receipt ?? ""}
                   />
+                  <Text fw={600}>
+                    {l(
+                      "Pflichtprüfungen bei Ausgabe, Rücknahme, Fund und Anfangsbestand",
+                      "Required checks at issue, return, finding and initial verification",
+                    )}
+                  </Text>
+                  {action === "local" && (
+                    <Checkbox
+                      label={l(
+                        "Prüfungen des Unternehmens übernehmen",
+                        "Inherit company checks",
+                      )}
+                      checked={inheritChecks}
+                      onChange={(e) =>
+                        setInheritChecks(e.currentTarget.checked)
+                      }
+                    />
+                  )}
+                  {!inheritChecks &&
+                    checks.map(([key, label]) => (
+                      <Checkbox
+                        key={key}
+                        name="check"
+                        value={key}
+                        label={label}
+                        defaultChecked={policy?.checks?.includes(key)}
+                      />
+                    ))}
                   <TextInput
                     name="purpose"
                     label={l("Aufbewahrungszweck", "Retention purpose")}
@@ -348,16 +398,18 @@ export function EquipmentAdmin({
                   <NativeSelect
                     label={l("Gegenstand", "Item")}
                     data={options(
-                      view.items.map((i) => ({
-                        id: i.id,
-                        name:
-                          i.details.name +
-                          (i.details.kind === "keyset"
-                            ? l(" · Satz", " · set")
-                            : i.containedIn
-                              ? l(" · im Satz", " · set member")
-                              : ""),
-                      })),
+                      view.items
+                        .filter((i) => i.details.kind !== "place")
+                        .map((i) => ({
+                          id: i.id,
+                          name:
+                            i.details.name +
+                            (i.details.kind === "keyset"
+                              ? l(" · Satz", " · set")
+                              : i.containedIn
+                                ? l(" · im Satz", " · set member")
+                                : ""),
+                        })),
                     )}
                     value={selected}
                     onChange={(e) => select(e.currentTarget.value)}
@@ -539,7 +591,7 @@ type Entry = {
   reason?: string;
   journal?: string;
 };
-type ReceiptView = {
+type ReceiptView = InspectionProof & {
   members?: string[] | null;
   absent?: string[] | null;
   inspection?: string | null;
@@ -556,6 +608,7 @@ function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
   const l = useLanguage();
   return (
     <Stack gap="xs">
+      <InspectionEvidence proof={proof} zone={view.zone} />
       {proof.members && (
         <Contents
           view={view}
@@ -711,11 +764,22 @@ export function History({
       )}
       {entry && (
         <>
-          {entry.historical && (
+          <Text size="sm">
+            {l("Beleg", "Record")} · {entry.id}
+          </Text>
+          {entry.state === "withheld" && (
+            <Alert color="orange">
+              {l(
+                "Zurückgehalten. Beleg mit aktuellem Bestand und früheren Zuordnungen abgleichen.",
+                "Withheld. Compare this record with current stock and previous assignments.",
+              )}
+            </Alert>
+          )}
+          {entry.historical && entry.kind !== "seal" && (
             <Text>
               {l(
-                "Vor der Änderung der Zuordnung erfasst. Die spätere Bestandsfeststellung bleibt wirksam.",
-                "Recorded before membership changed. The later physical check remains in effect.",
+                "Vor der Änderung der Zuordnung erfasst. Die spätere Feststellung bleibt wirksam.",
+                "Recorded before the assignment changed. The later physical check remains in effect.",
               )}
             </Text>
           )}

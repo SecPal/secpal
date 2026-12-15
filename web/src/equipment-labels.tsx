@@ -25,7 +25,7 @@ type Lifetime = {
   retiredBy?: string;
   replacement?: string;
 };
-const formats = [
+export const formats = [
   { value: "qr", label: "QR" },
   { value: "barcode", label: "Code 128" },
   { value: "ean8", label: "EAN-8" },
@@ -53,7 +53,11 @@ export function LabelAdmin({
   const [kind, format] = useState("qr");
   const [value, edit] = useState("");
   const [confirmed, confirm] = useState(false);
-  const current = view.labels?.filter((x) => x.item === item.id) ?? [];
+  const manage =
+    item.details.kind !== "place" && guardCan(view.permissions, 45);
+  const current =
+    view.labels?.filter((x) => x.item === item.id && x.id !== item.seal?.id) ??
+    [];
   const describe = (x: EquipmentLabel) =>
     [
       formats.find((f) => f.value === x.kind)?.label,
@@ -94,7 +98,9 @@ export function LabelAdmin({
       }}
     >
       <summary>
-        {l("Kennzeichen verwalten und prüfen", "Manage and review labels")}
+        {manage
+          ? l("Kennzeichen verwalten und prüfen", "Manage and review labels")
+          : l("Kennzeichen prüfen", "Review labels")}
       </summary>
       <Stack gap="sm" pt="sm">
         <Text size="sm">{item.id}</Text>
@@ -103,7 +109,7 @@ export function LabelAdmin({
             {describe(x)}
           </Text>
         ))}
-        {guardCan(view.permissions, 45) && view.policy && (
+        {manage && view.policy && (
           <>
             <NativeSelect
               label={l("Zuordnung", "Assignment")}

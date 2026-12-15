@@ -255,6 +255,10 @@ export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 start_app
 browser_test identity.spec.ts --project desktop --grep "key sets preserve scoped custody"
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-keyset-reconciliation
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "physical seals preserve"
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-seal-reconciliation
 source tests/guard-logbook-integration
 guard_check_after_work
 stop_app

@@ -57,28 +57,58 @@ async function camera(video: HTMLVideoElement, signal: AbortSignal) {
   }
 }
 
-export function EquipmentScan({
-  view,
-  nfc,
-  select,
-  reload,
-}: {
+async function digestFor(scope: string, kind: string, value: string) {
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(scope + "/" + kind + "/" + value),
+  );
+  return Array.from(new Uint8Array(hash), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+type Scan = {
   view: View;
   nfc?: EquipmentNfc;
-  select: (label?: EquipmentLabel) => void;
-  reload: () => Promise<View | undefined>;
-}) {
+} & (
+  | {
+      select: (label?: EquipmentLabel) => void;
+      reload: () => Promise<View | undefined>;
+      seal?: never;
+    }
+  | {
+      seal: {
+        kind: string;
+        digest?: string;
+        uid?: string;
+        readTwice?: boolean;
+        capture?: (value: string) => void;
+        block: (reading: boolean) => void;
+      };
+    }
+);
+
+export function EquipmentScan(props: Scan) {
+  const { view, nfc, seal } = props;
   const l = useLanguage();
   const [mode, setMode] = useState<"camera" | "nfc">();
   const [repeat, compare] = useState<string>();
   const [failed, fail] = useState(false);
+  const [matched, setMatched] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const active = useRef<AbortController | null>(null);
-  function cancel() {
+  function finish(readFailed: boolean) {
+    if (active.current) {
+      seal?.block(readFailed);
+      fail(readFailed);
+    }
     compare(undefined);
     active.current?.abort();
     active.current = null;
     setMode(undefined);
+  }
+  function cancel() {
+    finish(false);
   }
   useLayoutEffect(() => {
     function hide() {
@@ -94,8 +124,10 @@ export function EquipmentScan({
   }, []);
   async function start(method: "camera" | "nfc" | "register") {
     if (active.current || !view.labelScope) return;
-    select();
+    if (seal) seal.block(true);
+    else props.select();
     fail(false);
+    setMatched(false);
     compare(undefined);
     setMode(method === "register" ? "nfc" : method);
     const attempt = new AbortController();
@@ -103,25 +135,15 @@ export function EquipmentScan({
     const { signal } = attempt;
     let firstRead: string | undefined;
     const timeout = setTimeout(() => {
-      if (!signal.aborted) {
-        cancel();
-        fail(true);
-      }
+      if (!signal.aborted) finish(true);
     }, 20000);
     try {
-      let kind: string, digest: string;
+      let kind: string, digest: string, value: string | undefined;
       if (method === "camera") {
         const result = await camera(video.current!, signal);
         kind = result.kind;
-        const hash = await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(
-            view.labelScope + "/" + kind + "/" + result.value,
-          ),
-        );
-        digest = Array.from(new Uint8Array(hash), (b) =>
-          b.toString(16).padStart(2, "0"),
-        ).join("");
+        value = result.value;
+        digest = await digestFor(view.labelScope, kind, value);
       } else {
         const request = crypto.randomUUID();
         signal.addEventListener(
@@ -145,7 +167,45 @@ export function EquipmentScan({
         }
       }
       signal.throwIfAborted();
-      const current = await reload();
+      if (seal) {
+        const expected =
+          seal.digest ??
+          (seal.uid
+            ? await digestFor(view.labelScope, "nfc", seal.uid)
+            : undefined);
+        signal.throwIfAborted();
+        if (
+          document.hidden ||
+          kind !== seal.kind ||
+          !digest ||
+          (expected && expected !== digest) ||
+          (!expected && kind === "nfc" && !seal.readTwice)
+        )
+          throw Error();
+        if (
+          seal.capture &&
+          (view.labels?.some((x) => x.digest === digest) ||
+            view.items.some((i) => i.seal?.digest === digest))
+        )
+          throw Error();
+        if (seal.readTwice) {
+          if (
+            kind !== "nfc" ||
+            !/^[0-9a-f]{64}$/.test(digest) ||
+            (repeat && digest !== repeat)
+          )
+            throw Error();
+          if (!repeat) {
+            firstRead = digest;
+            return;
+          }
+          seal.capture?.(digest);
+          setMatched(true);
+        } else if (value && seal.capture) seal.capture(value);
+        else setMatched(true);
+        return;
+      }
+      const current = await props.reload();
       signal.throwIfAborted();
       if (document.hidden || !current || current.labelScope !== view.labelScope)
         throw Error();
@@ -168,9 +228,9 @@ export function EquipmentScan({
         )
       )
         throw Error();
-      select(match);
+      props.select(match);
     } catch {
-      if (!signal.aborted) fail(true);
+      if (!signal.aborted) finish(true);
     } finally {
       clearTimeout(timeout);
       if (!signal.aborted) {
@@ -188,10 +248,13 @@ export function EquipmentScan({
           </Button>
         ) : (
           <>
-            <Button variant="light" onClick={() => void start("camera")}>
-              {l("QR / Barcode scannen", "Scan QR / barcode")}
-            </Button>
-            {nfc &&
+            {seal?.kind !== "nfc" && (
+              <Button variant="light" onClick={() => void start("camera")}>
+                {l("QR / Barcode scannen", "Scan QR / barcode")}
+              </Button>
+            )}
+            {!seal &&
+              nfc &&
               view.validForMillis == null &&
               guardCan(view.permissions, 45) && (
                 <Button
@@ -203,9 +266,17 @@ export function EquipmentScan({
                     : l("UID für Verwaltung lesen", "Read UID for setup")}
                 </Button>
               )}
-            {nfc && (
-              <Button variant="light" onClick={() => void start("nfc")}>
-                {l("NFC lesen", "Read NFC")}
+            {nfc && (!seal || seal.kind === "nfc") && (
+              <Button
+                variant="light"
+                disabled={
+                  !!seal && !seal.digest && !seal.uid && !seal.readTwice
+                }
+                onClick={() => void start("nfc")}
+              >
+                {repeat && seal?.readTwice
+                  ? l("NFC erneut lesen", "Read NFC again")
+                  : l("NFC lesen", "Read NFC")}
               </Button>
             )}
           </>
@@ -233,26 +304,57 @@ export function EquipmentScan({
       )}
       {repeat && (
         <Alert>
-          {l(
-            "Etikett entfernen, dann erneut lesen. Bei Übereinstimmung die UID in der Online-Verwaltung eintragen.",
-            "Remove tag, then read it again. If it matches, enter the UID in online administration.",
-          )}
+          {seal?.readTwice
+            ? l(
+                "Plombe entfernen und für die zweite Lesung erneut anhalten.",
+                "Remove the seal and present it again for a second read.",
+              )
+            : l(
+                "Etikett entfernen, dann erneut lesen. Bei Übereinstimmung die UID in der Online-Verwaltung eintragen.",
+                "Remove tag, then read it again. If it matches, enter the UID in online administration.",
+              )}
         </Alert>
+      )}
+      {matched && (
+        <Text role="status">
+          {l(
+            "Kennzeichen stimmt überein. Sichtprüfung separat durchführen.",
+            "Label matches. Check the physical seal separately.",
+          )}
+        </Text>
       )}
       {failed && (
         <Alert role="alert">
-          {l(
-            "Kennzeichen nicht eindeutig lesbar oder nicht zugeordnet. Erneut versuchen oder manuell wählen.",
-            "Label unreadable, ambiguous or unassigned. Retry or select manually.",
-          )}
+          {seal
+            ? l(
+                "Lesefehler, falsche Plombe oder Kennzeichen bereits vergeben. Typ und Zuordnung prüfen.",
+                "Read failed or seal does not match. Check the format and any existing label assignment.",
+              )
+            : l(
+                "Kennzeichen nicht eindeutig lesbar oder nicht zugeordnet. Erneut versuchen oder manuell wählen.",
+                "Label unreadable, ambiguous or unassigned. Retry or select manually.",
+              )}
         </Alert>
       )}
-      <Text size="sm">
-        {l(
-          "Gegenstand vor der Buchung prüfen. Kennzeichen sind kopierbar.",
-          "Check the item before recording. Labels can be copied.",
-        )}
-      </Text>
+      {failed && seal && !seal.readTwice && (
+        <Button
+          variant="default"
+          onClick={() => {
+            fail(false);
+            seal.block(false);
+          }}
+        >
+          {l("Manuell fortfahren", "Continue manually")}
+        </Button>
+      )}
+      {!seal && (
+        <Text size="sm">
+          {l(
+            "Gegenstand vor der Buchung prüfen. Kennzeichen sind kopierbar.",
+            "Check the item before recording. Labels can be copied.",
+          )}
+        </Text>
+      )}
       {view.validForMillis != null && (
         <Text size="sm">
           {l(

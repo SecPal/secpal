@@ -9,11 +9,11 @@ import java.time.Instant
 import java.time.format.DateTimeFormatterBuilder
 import java.util.Base64
 
-private fun JSONObject.rows(key: String) = getJSONArray(key).let { values ->
+internal fun JSONObject.rows(key: String) = getJSONArray(key).let { values ->
     (0 until values.length()).map(values::getJSONObject)
 }
-private fun JSONObject.field(key: String): String? = if (isNull(key)) null else getString(key)
-private fun JSONObject.ids(key: String): List<String>? = if (isNull(key)) null else getJSONArray(key).let { values ->
+internal fun JSONObject.field(key: String): String? = if (isNull(key)) null else getString(key)
+internal fun JSONObject.ids(key: String): List<String>? = if (isNull(key)) null else getJSONArray(key).let { values ->
     List(values.length()) { requireNotNull(values.get(it) as? String) }
 }
 private fun JSONObject.allows(bit: Int) = getLong("permissions") and (1L shl bit) != 0L
@@ -43,6 +43,8 @@ private fun order(state: JSONObject, move: JSONObject): Order {
 internal fun hiddenMovement(move: JSONObject, disposition: String): JSONObject {
     val result = JSONObject().put("item", move.getString("item")).put("unconfirmed", true)
         .put("members", move.opt("members"))
+    if (move.optString("kind") == "seal") result.put("kind", "seal")
+    if (!move.isNull("seal")) result.put("sealUncertain", true)
     if (disposition == "withheld" || disposition == "clarification") {
         result.put("previous", move.opt("previous")).put("latest", move.opt("latest"))
     }
@@ -127,7 +129,8 @@ private fun JSONObject.inspect(move: JSONObject) {
 internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
     if (!view.allows(42)) view.put("parties", JSONArray())
     val items = view.rows("items")
-    val movesByItem = pendingByItem(items, pending)
+    projectSeals(view, items, pending)
+    val movesByItem = pendingByItem(items, pending.filter { it.optString("kind") != "seal" })
     for (item in items) {
         if (!view.allows(42)) item.put("rules", JSONObject().put("mode", "closed").put("allowed", JSONArray()))
         val moves = movesByItem[item.getString("id")]?.toMutableList() ?: continue
@@ -189,7 +192,8 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
                     state.remove("loan")
                     state.remove("due")
                     item.remove("recipient")
-                    if (state.isNull("case") && (next.getString("kind") == "found" || state.optBoolean("incomplete")))
+                    if (state.isNull("case") && (next.getString("kind") == "found" ||
+                        state.optBoolean("incomplete") || next.optBoolean("countMismatch")))
                         state.put("case", id)
                 }
                 else -> state.uncertain()
@@ -247,12 +251,18 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
         "issue" -> 42
         "return" -> 43
         "verify", "found", "observe", "discrepancy" -> 44
+        "seal" -> when (move.optJSONObject("seal")?.field("action")) {
+            "apply", "open", "reseal" -> 42
+            "check", "unauthorized" -> 44
+            else -> throw IllegalArgumentException("Online action")
+        }
         else -> error("Online action")
     }
     require(view.allows(41) && view.allows(bit) && move.getBoolean("confirmed"))
     val items = view.rows("items")
     val item = items.single { it.getString("id") == move.getString("item") }
-    val members = memberRules(items, item, move)
+    require(action == "seal" || item.getJSONObject("details").field("kind") != "place")
+    val members = if (action == "seal") emptyList() else memberRules(items, item, move)
     if (!move.isNull("label")) {
         val labels = view.rows("labels")
         val label = labels.single { it.getString("id") == move.getString("label") }
@@ -278,6 +288,8 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
     for (field in listOf("id", "item", "previous", "kind", "condition", "usable", "place", "due", "late", "occurred",
         "revision", "members", "inspection", "absent"))
         if (!move.isNull(field)) projection.put(field, move.get(field))
+    checkInspections(view, item, move, projection, at)
+    if (action == "seal") return projection
     if (action !in setOf("issue", "discrepancy")) {
         require(listOf("person", "company", "visitor", "ink", "declaration", "purpose", "due", "missing").all(move::isNull))
         require(!move.optBoolean("affiliation") && !move.optBoolean("emergency"))
