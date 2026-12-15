@@ -148,6 +148,50 @@ internal static class EquipmentFixture
         });
         Check(legacyView.Items.SequenceEqual([unrelated]) && legacyView.Labels is [var visible] && visible.Item == unrelated.Id);
         Check(Equipment.Decide(view, attached, delayed with { Item = keyId, Revision = key.Revision, Members = null }, 100, 105) == null);
+
+        var seal = new SealState(label.Id, "000017", "unchecked", label.Id, 80, 80, Label: label.Id);
+        var cabinet = key with { Id = place.Id, Details = key.Details with { Kind = "place" } };
+        var tagged = attached with { Seal = seal };
+        var modern = view with
+        {
+            Items = [cabinet, uncheckedSet, tagged, unrelated],
+            Labels = [label with { Item = unit }, label with { Item = keyId }, label with { Item = unrelated.Id }]
+        };
+        var legacy = Equipment.WithoutSeals(modern);
+        Check(legacy.Items.SequenceEqual([unrelated]) && legacy.Labels is [var retained] && retained.Item == unrelated.Id);
+        var required = standard with { Checks = ["identity", "quantity", "condition", "number", "integrity"] };
+        Check(required.Valid(true) && !(required with { Checks = ["number", "number"] }).Valid(true)
+            && !(required with { Checks = ["unsupported"] }).Valid(true));
+        Check(required.Effective(local with { Days = null })?.Checks?.SequenceEqual(required.Checks!) == true);
+        Check(required.Effective(local with { Days = null, Checks = [] })?.Checks is []);
+        var mandatory = modern with { Policy = required };
+        Check(Equipment.WithoutSeals(mandatory) is { Items.Length: 0, Labels.Length: 0 });
+        var reading = new SealInput("check", seal.Id, seal.Last, seal.Number, seal.Number, "intact");
+        var inspection = new Movement(Guid.NewGuid(), keyId, key.Revision, site, null, "verify", true,
+            Quantity: 1, Identity: true, CheckedCondition: "good", Seal: reading);
+        foreach (var kind in new[] { "issue", "return", "found", "verify" })
+        {
+            var tested = inspection with { Kind = kind };
+            Check(Equipment.Checks(mandatory, tagged, tested));
+            Check(!Equipment.Checks(mandatory, tagged, tested with { Seal = null })
+                && !Equipment.Checks(mandatory, tagged, tested with { Seal = reading with { Observed = null } })
+                && !Equipment.Checks(mandatory, tagged, tested with { Seal = reading with { Status = "unchecked" } }));
+        }
+        var comparisonOnly = inspection with { Seal = reading with { Status = "unchecked" } };
+        Check(Equipment.Checks(modern with { Policy = standard with { Checks = ["number"] } }, tagged, comparisonOnly));
+        Check(Equipment.ObserveSeal(site, seal, comparisonOnly, 90)?.Status == "unchecked");
+        foreach (var status in new[] { "broken", "missing", "mismatch", "unauthorized" })
+        {
+            var observation = status == "unauthorized"
+                ? new SealInput("unauthorized", seal.Id, seal.Last, seal.Number)
+                : reading with { Status = status, Observed = status switch { "missing" => null, "mismatch" => "17", _ => seal.Number } };
+            var report = new Movement(Guid.NewGuid(), keyId, key.Revision, site, null, "seal", true, Seal: observation);
+            Check(Equipment.ObserveSeal(site, seal, report, 95) == null);
+            var outcome = Equipment.ObserveSeal(site, seal, report with { Reason = "Observed" }, 95)!;
+            Check(outcome.Status == status && outcome.Case == report.Id && outcome.Label == null && outcome.Number == seal.Number);
+            Check(Equipment.ObserveSeal(site, outcome, inspection with { Seal = reading with { Previous = report.Id } }, 100) == null);
+        }
+
         foreach (var type in new[] { "key", "radio" })
         {
             var rule = new IssueRule("listed", [new(company.Id, 90, 120), new(person.Id, 90, 105)]);

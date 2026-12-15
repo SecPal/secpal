@@ -69,12 +69,35 @@ internal sealed partial class TenantWork
             ProjectSets(stock.ToArray(), sets.Where(p => p.Key.Site == site && p.Value.Ends == null)
                 .Select(p => p.Value).ToArray());
 
+        var seals = new Dictionary<(Guid Site, Guid Id), SealProof>();
+        await using (var records = db.Command(SealQuery, org))
+        await using (var reader = await records.ExecuteReaderAsync())
+            while (await reader.ReadAsync())
+            {
+                var seal = ReadSeal(reader, keys, org);
+                seals.Add((reader.GetGuid(0), seal.State.Id), seal);
+            }
+        var active = seals.Where(p => p.Value.Ends == null && p.Value.State.Label != null)
+            .ToDictionary(p => p.Key, p => p.Value);
         await using (var labels = db.Command(LabelQuery, org))
         await using (var reader = await labels.ExecuteReaderAsync())
-            while (await reader.ReadAsync()) ReadLabel(reader, keys, org);
+            while (await reader.ReadAsync())
+            {
+                var label = ReadLabel(reader, keys, org).Label;
+                var key = (reader.GetGuid(0), label.Id);
+                if (active.Remove(key, out var current))
+                {
+                    if (label != new EquipmentLabel(current.State.Id, current.Item, current.State.Kind!,
+                        current.State.Digest!, current.State.Starts))
+                        throw new CryptographicException("Seal label mismatch");
+                }
+                else if (label.Ends == null && seals.ContainsKey(key))
+                    throw new CryptographicException("Retired seal label is active");
+            }
+        if (active.Count > 0) throw new CryptographicException("Missing active seal label");
 
         await using var parts = db.Command("""
-            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,p.kind,p.ciphertext,p.expires,e.label_id
+            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,p.kind,p.ciphertext,p.expires,e.label_id,e.seal_id
             FROM secpal.equipment_event e JOIN secpal.equipment_part p
               ON (p.tenant_id,p.site_id,p.event_id)=(e.tenant_id,e.site_id,e.id)
             WHERE e.tenant_id=$1
@@ -90,6 +113,12 @@ internal sealed partial class TenantWork
             var kind = rows.GetString(6);
             var assignment = document.TryGetProperty("labelId", out var label) && label.ValueKind == JsonValueKind.String
                 ? label.GetGuid() : (Guid?)null;
+            var sealId = document.TryGetProperty("sealId", out var reference) && reference.ValueKind == JsonValueKind.String
+                ? reference.GetGuid() : (Guid?)null;
+            if (sealId != (rows.IsDBNull(10) ? (Guid?)null : rows.GetGuid(10))
+                || sealId is Guid source && (!seals.TryGetValue((site, source), out var registered)
+                    || registered.Item != rows.GetGuid(2)))
+                throw new CryptographicException("Invalid seal reference");
             if (assignment != (rows.IsDBNull(9) ? (Guid?)null : rows.GetGuid(9))
                 || document.GetProperty("tenant").GetGuid() != org || document.GetProperty("site").GetGuid() != site
                 || document.GetProperty("id").GetGuid() != id || document.GetProperty("item").GetGuid() != rows.GetGuid(2)
@@ -102,6 +131,19 @@ internal sealed partial class TenantWork
                 if (Convert.ToHexStringLower(EquipmentDigest(nonce, Encoding.UTF8.GetString(original)))
                     != document.GetProperty("seals").GetProperty(kind).GetString())
                     throw new CryptographicException("Equipment disclosure mismatch");
+                if (kind == "movement" && sealId != null)
+                {
+                    using var data = JsonDocument.Parse(original);
+                    var operation = data.RootElement.GetProperty("seal").Deserialize<SealInput>(GuardInput.Json)!;
+                    var prior = seals[(site, sealId.Value)].State;
+                    if ((operation.Assignment ?? id) != prior.Id || (operation.Expected ?? operation.Number) != prior.Number)
+                        throw new CryptographicException("Seal observation mismatch");
+                    if (data.RootElement.GetProperty("sealAfter").Deserialize<SealState>(GuardInput.Json) is { } after
+                        && (!seals.TryGetValue((site, after.Id), out var result) || result.Item != rows.GetGuid(2)
+                            || result.State.Number != after.Number || result.State.Starts != after.Starts
+                            || result.State.Last == id && result.State != after))
+                        throw new CryptographicException("Seal outcome mismatch");
+                }
                 if (document.TryGetProperty("composition", out var composition) && composition.ValueKind == JsonValueKind.String
                     && document.GetProperty("state").GetString() == "accepted")
                 {

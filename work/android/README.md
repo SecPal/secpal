@@ -48,6 +48,16 @@ For a synthetic qualification update, keep the same app, Android profile, signin
 4. The regular connected preparation cycle also retries retained evidence outside the interactive session. Each prior binding uses only its own certificate, encrypted directory and original requests. No historical grant is fetched. The active UI receives no old drafts, records, counts, identifiers or recovery notifications. Confirm this after switching employees, process death and reboot. The normal reboot refresh requirement remains in force.
 5. Check uncertain receipts against the exact originals. Ordinary uploads from old bindings can only use an existing authorized custody window. Confidential originals require their existing case-specific sealed recovery decision. A version mismatch alone does not establish an eligible withdrawal or authorize a transfer. If no approved path exists, keep the sealed evidence in place and report the blocked case privately. Compare request identity, author, digest and original bytes after controlled recovery. Verify a lost response does not duplicate evidence. A replacement is neither an endpoint revocation nor an evidence disposition.
 
+## Offline equipment seal qualification
+
+Use synthetic stock and a fresh [offline approval](../../docs/key-equipment.md) on the isolated installation. Preserve the previous outbox across the app update. Record the APK, endpoint, site, test accounts, network state and media used. Keep the following results separate.
+
+1. With simulated reads, check exact numbers including leading zeroes, policy requirements and permission changes. Apply seals to a key, a set, a contained key and a storage place. Opening the place must leave all other seals and custody unchanged. Check that a read alone never records an inspection.
+2. On the XCover7, test printed QR and barcode labels and ordinary static NFC tags. Include cancellation, duplicate reads, unrelated, retired and conflicting identifiers. Read an unprinted tag twice, removing it between presentations. Try a different tag on the second read and confirm rejection. Use a matching pair of reads to assign a tag as both the seal medium and the item label. Replace it offline, switch employees and verify that the replacement identifies the same item. The old tag must stop selecting it. Check the original operator, reason and raw UID are absent from the shared pending view.
+3. Repeat with actual numbered closures. Record the model and attachment, physical opening, unexplained break, missing closure, number mismatch and replacement. Inspect the closure independently of tag readability. Exercise delayed checks, competing replacements on disconnected devices, process restart, a lost response and repeated delivery. Verify historical evidence, stable receipts and the latest assignment after refresh. Review conflicts online.
+
+A simulated read cannot qualify a reader. An ordinary tag test cannot qualify a physical closure or establish tamper detection.
+
 ## Offline guard logbook qualification
 
 Use the isolated Android qualification installation and synthetic accounts. The version pinned by that installation must match the new APK attestation. Record the previous qualified APK and endpoint references independently before enrolling a fresh qualification endpoint. Preserve any pending evidence when handling endpoint replacement.

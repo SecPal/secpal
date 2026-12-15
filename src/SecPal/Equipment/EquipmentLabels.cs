@@ -72,7 +72,7 @@ internal sealed partial class TenantWork
         if (!SecPal.Work.OfflineTiming.Reliable(stamp)) return GuardLocked();
         var at = new DateTimeOffset(stamp).ToUnixTimeMilliseconds();
         var previous = view.Labels?.SingleOrDefault(l => l.Item == item.Id && l.Id == input.Retire);
-        if (input.Retire.HasValue && (previous == null || previous.Starts >= at)) return Changed();
+        if (input.Retire.HasValue && (previous == null || previous.Starts >= at || item.Seal?.Label == input.Retire)) return Changed();
         byte[] Seal(LabelProof proof, string purpose) =>
             PartKey(keys, site, proof.Label.Id, purpose).Protect(Encoding.UTF8.GetBytes(Encode(proof)));
         Guid? replacement = null;
@@ -82,7 +82,7 @@ internal sealed partial class TenantWork
             if (digest == null) return GuardUnavailable();
             // The existing tenant transaction serializes changes. Never repurpose
             // an identifier still present on an unexpired disconnected endpoint.
-            if ((await Labels(site, keys, "AND kind=$3 AND digest=$4 AND (ends IS NULL OR ends >= $5)",
+            if (await KnownMedium(site, medium.Kind, digest) || (await Labels(site, keys, "AND kind=$3 AND digest=$4 AND (ends IS NULL OR ends >= $5)",
                 medium.Kind, digest, at - 86400000)).Length != 0) return Changed();
             var label = new EquipmentLabel(Guid.NewGuid(), item.Id, medium.Kind, digest, at);
             if (await EquipmentSql("""

@@ -446,6 +446,8 @@ export type EquipmentPolicy = {
   categories: EquipmentPolicyCategories;
   purpose: string;
   journal?: boolean;
+  /** @nullable */
+  checks?: string[] | null;
 };
 
 export type LabelInput = {
@@ -482,6 +484,25 @@ export type EquipmentChange = {
   confirmed?: boolean;
 };
 
+export type SealState = {
+  id: string;
+  number: string;
+  status: string;
+  last: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  starts: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  latest: number | string;
+  /** @nullable */
+  case?: string | null;
+  /** @nullable */
+  label?: string | null;
+  /** @nullable */
+  kind?: string | null;
+  /** @nullable */
+  digest?: string | null;
+};
+
 export type EquipmentItem = {
   id: string;
   details: Individual;
@@ -494,6 +515,8 @@ export type EquipmentItem = {
   members?: string[] | null;
   /** @nullable */
   containedIn?: string | null;
+  seal?: null | SealState;
+  sealUncertain?: boolean;
 };
 
 export type EquipmentLabel = {
@@ -958,6 +981,26 @@ export type LinkEmployee = {
   membershipId: string | null;
 };
 
+export type SealInput = {
+  action: string;
+  /** @nullable */
+  assignment?: string | null;
+  /** @nullable */
+  previous?: string | null;
+  /** @nullable */
+  expected?: string | null;
+  /** @nullable */
+  observed?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  number?: string | null;
+  medium?: null | LabelInput;
+  identify?: boolean;
+  /** @nullable */
+  nfcDigest?: string | null;
+};
+
 export type Movement = {
   id: string;
   item: string;
@@ -1012,6 +1055,16 @@ export type Movement = {
   inspection?: string | null;
   /** @nullable */
   absent?: string[] | null;
+  seal?: null | SealInput;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  quantity?: number | string | null;
+  /** @nullable */
+  identity?: boolean | null;
+  /** @nullable */
+  checkedCondition?: string | null;
 };
 
 export type NewEmployee = {

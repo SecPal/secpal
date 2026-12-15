@@ -35,7 +35,7 @@ internal sealed partial class TenantWork
     {
         var occurrence = DateTimeOffset.FromUnixTimeMilliseconds(at);
         var version = Guid.NewGuid();
-        var content = new GuardContent("Bestandsbewegung", $"SecPal · {m.Kind}", JsonSerializer.SerializeToElement(new { }));
+        var content = new GuardContent(m.Kind == "seal" ? "Plombennachweis" : "Bestandsbewegung", $"SecPal · {m.Kind} {m.Seal?.Action}".TrimEnd(), JsonSerializer.SerializeToElement(new { }));
         var stream = new GuardStream(entry, book, template.CategoryId, template.Version, actor, null, version, null, null, false, false,
             GuardInput.WithOffset(occurrence), content, template.Form);
         await EquipmentSql("""
@@ -55,7 +55,7 @@ internal sealed partial class TenantWork
         var body = Encode(new { membershipId, actor, WorkEndpoint, m, offline?.EndpointPayloadDigest });
         var replay = (await EquipmentRows("""
             SELECT nonce,fingerprint,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
-                WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline')
+                WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline' AND d.state='accepted')
                 THEN 'declined' ELSE state END FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
             """, r => (Nonce: r.GetFieldValue<byte[]>(0), Fingerprint: r.GetFieldValue<byte[]>(1), State: r.GetString(2)), tenant, site, m.Id)).SingleOrDefault();
         if (replay.Nonce != null)
@@ -73,7 +73,14 @@ internal sealed partial class TenantWork
         if (m.Label is Guid labelId)
         {
             var candidate = (await Labels(site, keys, "AND item_id=$3 AND id=$4", item.Id, labelId)).SingleOrDefault()?.Label;
-            if (candidate == null || !candidate.Covers(item.Id, issued, first, last)
+            // A preceding protected replacement on the same endpoint can
+            // mint an operational label after grant issuance.
+            var local = offline != null && candidate != null && candidate.Starts > issued && WorkEndpoint.HasValue
+                && (await SealRows(site, keys, "AND item_id=$3 AND id=$4", item.Id, labelId))
+                    .SingleOrDefault()?.Endpoint == WorkEndpoint;
+            if (candidate == null || item.SealUncertain && item.Seal?.Label == labelId || !(local
+                ? candidate.Starts <= first && (candidate.Ends == null || last < candidate.Ends)
+                : candidate.Covers(item.Id, issued, first, last))
                 || m.Occurred is long occurred && occurred < candidate.Starts
                 || offline == null && candidate.Ends != null)
             {
@@ -85,9 +92,22 @@ internal sealed partial class TenantWork
         Guid? composition = item.ContainedIn == null ? item.Current.Composition : null;
         var historical = false;
         MovementDecision? decision;
-        if (offline == null) decision = Equipment.Decide(view, item, m, first, last);
+        var plan = await PlanSeal(site, keys, view, item, m, first, last, offline == null ? null : issued);
+        if (offline == null && plan.Error != null)
+            return plan.Error == "seal-conflict" ? Changed() : Results.UnprocessableEntity();
+        hold ??= plan.Error;
+        if (m.Kind == "seal")
+        {
+            composition = null;
+            historical = plan.Historical;
+            decision = new(item.Current, hold);
+        }
+        else if (offline == null) decision = Equipment.Decide(view, item, m, first, last);
         else (decision, composition, historical) = await ReconcileSet(site, keys, view, item, m, issued, first, last, hold);
         if (decision == null) return Results.UnprocessableEntity();
+        if (decision.Hold == null && plan.Next is { } updated)
+            await SaveSeal(site, keys, item, updated, first, days["movement"]);
+        var sealId = decision.Hold == null ? plan.Reference : null;
         var scope = m.Members;
         var annotation = m.Kind is "correct" or "decline";
         if (m.Target is Guid target && annotation)
@@ -95,7 +115,7 @@ internal sealed partial class TenantWork
             var source = (await EquipmentRows("""
                 SELECT e.composition_id,p.ciphertext,e.state='withheld' AND NOT EXISTS (
                     SELECT FROM secpal.equipment_event d WHERE d.tenant_id=$1 AND d.site_id=$2
-                      AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline')
+                      AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline' AND d.state='accepted')
                 FROM secpal.equipment_event e LEFT JOIN secpal.equipment_part p
                 ON (e.tenant_id,e.site_id,e.id,'person')=(p.tenant_id,p.site_id,p.event_id,p.kind)
                 WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.id=$3 AND e.item_id=$4
@@ -148,10 +168,17 @@ internal sealed partial class TenantWork
                 members = scope,
                 m.Inspection,
                 m.Absent,
+                m.Quantity,
+                m.Identity,
+                m.CheckedCondition,
+                m.Seal,
+                sealCase = plan.PriorCase,
+                sealHistorical = plan.Historical,
+                sealAfter = decision.Hold == null ? plan.Next : null,
                 composition,
                 historical,
                 binding,
-                next = historical || annotation ? null : decision.Next
+                next = historical || annotation || m.Kind == "seal" ? null : decision.Next
             }),
             ["proof"] = Encode(new
             {
@@ -192,6 +219,7 @@ internal sealed partial class TenantWork
             state,
             decision.Hold,
             labelId = binding?.Id,
+            sealId,
             composition,
             m.Revision,
             historical,
@@ -205,9 +233,9 @@ internal sealed partial class TenantWork
         }, GuardInput.Json);
         var checkpoint = GuardIntegrity.Checkpoint(m.Id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis);
         await EquipmentSql("""
-            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id,composition_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
-            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id), PersonnelInput.Db(composition));
+            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id,composition_id,seal_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13)
+            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id), PersonnelInput.Db(composition), PersonnelInput.Db(sealId));
         foreach (var (kind, value) in parts)
             await EquipmentSql("""
                 INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)
@@ -220,14 +248,31 @@ internal sealed partial class TenantWork
     private async Task<IResult> EquipmentHistoryAsync(Guid site, EquipmentView view, IDataProtectionProvider keys, EquipmentChange input)
     {
         if (!Allows(view.Permissions, EquipmentHistory) || input.Id is not Guid id) return GuardUnavailable();
+        if (input.Action == "seals")
+        {
+            var assignments = await SealRows(site, keys, "AND item_id=$3 ORDER BY starts DESC,id LIMIT 100", id);
+            return Results.Ok(assignments.Select(a => new
+            {
+                a.State.Id,
+                a.State.Number,
+                a.State.Starts,
+                a.Ends,
+                a.State.Status,
+                a.State.Kind
+            }));
+        }
         if (input.Action == "history")
             return Results.Ok(await EquipmentRows("""
-                SELECT id,received,state,document->>'kind',document->>'hold',journal,item_id,
+                SELECT id,received,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
+                    WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=e.id::text AND d.document->>'kind'='decline' AND d.state='accepted')
+                    THEN 'declined' ELSE state END,document->>'kind',document->>'hold',journal,item_id,
                     coalesce((document->>'historical')::boolean,false) FROM secpal.equipment_event e
                 WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR EXISTS (
                     SELECT FROM secpal.equipment_component k WHERE (k.tenant_id,k.site_id,k.key_id)=($1,$2,$3)
                     AND k.item_id=e.item_id AND k.composition_id=e.composition_id))
-                ORDER BY received DESC,id LIMIT 100
+                ORDER BY (state='withheld' AND NOT EXISTS (SELECT FROM secpal.equipment_event d
+                    WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=e.id::text
+                        AND d.document->>'kind'='decline' AND d.state='accepted')) DESC,received DESC,id LIMIT 100
                 """, r => new
             {
                 id = r.GetGuid(0),
@@ -274,6 +319,15 @@ internal sealed partial class TenantWork
             purpose = Field("proof", "purpose"),
             reason = Field("proof", "reason"),
             missing = Field("movement", "missing"),
+            seal = Field("movement", "seal"),
+            sealCase = Field("movement", "sealCase"),
+            sealHistorical = Field("movement", "sealHistorical"),
+            occurred = Field("movement", "occurred") is { ValueKind: JsonValueKind.Number } occurred
+                ? occurred.GetInt64() : long.Parse(row.Document.GetProperty("first").GetString()!),
+            latest = long.Parse(row.Document.GetProperty("last").GetString()!),
+            quantity = Field("movement", "quantity"),
+            identity = Field("movement", "identity"),
+            checkedCondition = Field("movement", "checkedCondition"),
             members = Field("movement", "members") ?? Field("signature", "members"),
             inspection = Field("movement", "inspection"),
             absent = Field("movement", "absent"),

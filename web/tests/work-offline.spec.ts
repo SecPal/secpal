@@ -1407,9 +1407,12 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
     },
   });
   const symbols = await Promise.all(
-    (["QRCode", "Code128"] as const).map(async (format, i) => {
+    (["QRCode", "Code128", "Code128"] as const).map(async (format, i) => {
       const image = (
-        await writeBarcode(i ? "00071235" : "00071234", { format, scale: 5 })
+        await writeBarcode(String(71234 + i).padStart(8, "0"), {
+          format,
+          scale: 5,
+        })
       ).image!;
       return (
         "data:image/png;base64," +
@@ -1463,7 +1466,7 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
             validForMillis: 60000,
             zone: "Europe/Berlin",
             revision: "site-rev",
-            policy: { receipt: "none" },
+            policy: { receipt: "none", checks: [] },
             places: [{ id: "A", name: "Gate" }],
             parties: [],
             labelScope: "site",
@@ -1509,6 +1512,12 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
   await expect(choice).toHaveValue("key");
   await camera.click();
   await expect(choice).toHaveValue("radio");
+  await page.getByRole("button", { name: "Apply seal" }).click();
+  await page.getByLabel("New seal label").selectOption("barcode");
+  await camera.click();
+  await expect(page.getByLabel("Exact label value")).toHaveValue("00071236");
+  await expect(page.getByLabel("New seal number")).toHaveValue("");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(external).toEqual([]);
   // A cancelled permission prompt can complete after the next stream has attached.
   await page.evaluate(() => {
@@ -1785,7 +1794,7 @@ test("equipment key set works in German without registering individual keys", as
           validForMillis: 60000,
           zone: "Europe/Berlin",
           revision: "site-rev",
-          policy: { receipt: "none" },
+          policy: { receipt: "none", checks: ["number"] },
           places: [],
           parties: [],
           items: [
@@ -1793,6 +1802,14 @@ test("equipment key set works in German without registering individual keys", as
               id: "set",
               details: { kind: "keyset", name: "Tagesdienst" },
               members: [],
+              seal: {
+                id: "day-seal",
+                last: "day-seal",
+                number: "00003",
+                status: "unchecked",
+                starts: 1600000000000,
+                latest: 1600000000000,
+              },
               revision: "rev",
               rules: { mode: "any", allowed: [] },
               current: { status: "stored", condition: "good", usable: true },
@@ -1807,6 +1824,13 @@ test("equipment key set works in German without registering individual keys", as
   await expect(page.getByText(/Ohne Einzelregistrierung/)).toBeVisible();
   await page.getByRole("button", { name: "Ausgeben", exact: true }).click();
   await page.getByLabel("Einmaliger externer Empfänger").fill("Test");
+  await expect(page.getByLabel("Sichtprüfung der Plombe")).toHaveValue(
+    "unchecked",
+  );
+  await expect(page.getByLabel(/Ich bestätige die tatsächliche/)).toHaveCount(
+    0,
+  );
+  await page.getByLabel("Vorgefundene Plombennummer").fill("00003");
   await page.getByLabel(/Ich bestätige die tatsächliche/).check();
   await page.getByRole("button", { name: "Buchen", exact: true }).click();
   await expect
@@ -1815,7 +1839,326 @@ test("equipment key set works in German without registering individual keys", as
       kind: "issue",
       item: "set",
       members: [],
+      seal: {
+        action: "check",
+        assignment: "day-seal",
+        observed: "00003",
+        status: "unchecked",
+      },
       visitor: "Test",
       confirmed: true,
     });
+});
+
+test("equipment seal checks require physical observations even after WORK recognizes a seal label", async ({
+  page,
+}) => {
+  const captured: Record<string, unknown>[] = [];
+  const seal = {
+    id: "assignment",
+    number: "000016",
+    status: "unchecked",
+    last: "earlier-check",
+    starts: 1600000000000,
+    latest: 1700000000000,
+    kind: "nfc",
+    digest: "scoped-read",
+    label: "assignment",
+  };
+  let tag = seal.digest;
+  const item = {
+    id: "set",
+    details: { kind: "keyset", name: "North gate" },
+    rules: { mode: "any", allowed: [] },
+    members: [],
+    revision: "set-rev",
+    current: { status: "issued", loan: "loan", last: "loan" },
+  };
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { movement: Record<string, unknown> } },
+    ) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-seal" } };
+      if (method === "readEquipmentTag") return { digest: tag };
+      if (method === "recordOfflineGuardEntry")
+        captured.push(input.record!.movement);
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Test",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: {
+            receipt: "none",
+            checks: [
+              "quantity",
+              "identity",
+              "condition",
+              "integrity",
+              "number",
+            ],
+          },
+          places: [{ id: "gate", name: "Gate" }],
+          parties: [],
+          labelScope: "site",
+          labels: captured.length
+            ? []
+            : [
+                {
+                  id: seal.label,
+                  item: item.id,
+                  kind: seal.kind,
+                  digest: seal.digest,
+                  starts: seal.starts,
+                },
+              ],
+          items: [
+            captured.length
+              ? { ...item, sealUncertain: true, pending: true }
+              : { ...item, seal },
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const confirm = page.getByLabel(
+    "I confirm the actual action or observation.",
+  );
+  await button("Read NFC").click();
+  await expect(page.getByText(/Seal · 000016 · Unchecked/)).toBeVisible();
+  await button("Check seal").click();
+  await page.getByLabel("Visual seal check").selectOption("intact");
+  await page.getByLabel("Late documentation").check();
+  await page.getByLabel("Actual observation time").fill("2019-01-02T10:00Z");
+  await page.getByLabel(/Reason \/ finding/).fill("Earlier inspection");
+  await expect(page.getByText(/This seal was not yet assigned/)).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await button("Receive").click();
+  await page.getByLabel("Actual storage").selectOption("gate");
+  await page.getByLabel("Observed condition").selectOption("good");
+  await page.getByLabel("Counted quantity").fill("1");
+  await page.getByLabel("Individual identity verified in person").check();
+  tag = "wrong";
+  await button("Read NFC").click();
+  await expect(
+    page.getByText(/Read failed or seal does not match/),
+  ).toBeVisible();
+  tag = seal.digest;
+  await button("Read NFC").click();
+  await expect(page.getByText(/Label matches/)).toBeVisible();
+  await expect(page.getByLabel("Visual seal check")).toHaveValue("");
+  await expect(page.getByLabel("Observed seal number")).toHaveValue("");
+  await expect(confirm).toHaveCount(0);
+  await page.getByLabel("Visual seal check").selectOption("intact");
+  await page.getByLabel("Observed seal number").fill("16");
+  await expect(confirm).toHaveCount(0);
+  await page.getByLabel("Observed seal number").fill("000016");
+  await confirm.check();
+  tag = "wrong";
+  await button("Read NFC").click();
+  await expect(button("Continue manually")).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await button("Continue manually").click();
+  await expect(confirm).not.toBeChecked();
+  await page.getByLabel("Observed seal number").fill("000017");
+  await page.getByLabel("Visual seal check").selectOption("mismatch");
+  await expect(button("Record")).toBeDisabled();
+  await page.getByLabel(/Reason \/ finding/).fill("Different number on ring");
+  await expect(confirm).not.toBeChecked();
+  await confirm.check();
+  await button("Record").click();
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0]).toMatchObject({
+    item: item.id,
+    kind: "return",
+    previous: "loan",
+    members: [],
+    inspection: "unchecked",
+    label: seal.id,
+    quantity: 1,
+    identity: true,
+    checkedCondition: "good",
+    seal: {
+      action: "check",
+      assignment: seal.id,
+      previous: seal.last,
+      expected: "000016",
+      observed: "000017",
+      status: "mismatch",
+    },
+  });
+  await expect(page.getByText(/Seal assignment unclear/)).toBeVisible();
+  for (const name of ["Check seal", "Record finding", "Issue", "Apply seal"])
+    await expect(button(name)).toHaveCount(0);
+});
+
+test("equipment seals at a storage location bind exact numbers and static NFC independently of custody", async ({
+  page,
+}) => {
+  const captured: Record<string, unknown>[] = [];
+  const uid = "00010203";
+  const digest = createHash("sha256")
+    .update("site/nfc/" + uid)
+    .digest("hex");
+  let tag = digest;
+  const replacement = createHash("sha256")
+    .update("site/nfc/00010204")
+    .digest("hex");
+  await page.addInitScript(() => localStorage.setItem("secpal-language", "de"));
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { movement: Record<string, unknown> } },
+    ) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-place" } };
+      if (method === "readEquipmentTag") return { digest: tag };
+      if (method === "recordOfflineGuardEntry")
+        captured.push(input.record!.movement);
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Test",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 44,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          policy: { receipt: "none", checks: [] },
+          places: [{ id: "safe", name: "Tresor" }],
+          parties: [],
+          labelScope: "site",
+          labels: [],
+          items: [
+            {
+              id: "safe",
+              details: { kind: "place", name: "Tresor" },
+              rules: { mode: "closed", allowed: [] },
+              current: { status: "unchecked" },
+              revision: "rev",
+              seal: captured.length
+                ? {
+                    id: captured[0]!.id,
+                    number: "000061",
+                    kind: "nfc",
+                    digest,
+                    status: captured.length === 1 ? "unchecked" : "opened",
+                    starts: 1600000000000,
+                    latest: 1600000000000,
+                    last: captured.at(-1)!.id,
+                  }
+                : null,
+            },
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const confirm = page.getByLabel(/Ich bestätige die tatsächliche/);
+  await page
+    .getByLabel("Gegenstand, Satz oder Verwahrungsort")
+    .selectOption("safe");
+  await expect(button("Anfangsbestand feststellen")).toHaveCount(0);
+  await button("Verplomben").click();
+  await page.getByLabel("Neue Plombennummer").fill("000061");
+  await page.getByLabel("Kennzeichen der neuen Plombe").selectOption("nfc");
+  await page.getByLabel("Exakter Kennzeichenwert").fill(uid);
+  await button("NFC lesen").click();
+  await expect(page.getByText(/Kennzeichen stimmt überein/)).toBeVisible();
+  await page.getByLabel("Plombe auch zur Identifikation verwenden").check();
+  await confirm.check();
+  await button("Buchen").click();
+  await button("Neu verplomben").click();
+  expect(captured[0]).toMatchObject({
+    kind: "seal",
+    item: "safe",
+    seal: {
+      action: "apply",
+      number: "000061",
+      medium: { kind: "nfc", value: uid },
+      identify: true,
+    },
+  });
+  await page.getByLabel("Neue Plombennummer").fill("000061");
+  await expect(button("Buchen")).toBeDisabled();
+  await button("Autorisiert öffnen").click();
+  await expect(confirm).toHaveCount(0);
+  await page.getByLabel(/Grund \/ Feststellung/).fill("Schichtwechsel");
+  await confirm.check();
+  await button("Buchen").click();
+  await expect.poll(() => captured.length).toBe(2);
+  expect(captured[1]).toMatchObject({
+    kind: "seal",
+    item: "safe",
+    reason: "Schichtwechsel",
+    seal: {
+      action: "open",
+      assignment: captured[0]!.id,
+      previous: captured[0]!.id,
+      expected: "000061",
+    },
+  });
+  await expect(
+    page.getByText(/Plombe · 000061 · Autorisiert geöffnet/),
+  ).toBeVisible();
+  await expect(button("Autorisiert öffnen")).toHaveCount(0);
+  await button("Neu verplomben").click();
+  await page.getByLabel("Neue Plombennummer").fill("000062");
+  await page
+    .getByLabel("Kennzeichen der neuen Plombe")
+    .selectOption("nfc-read");
+  await expect(page.getByLabel("Exakter Kennzeichenwert")).toHaveCount(0);
+  await button("NFC lesen").click();
+  await expect(page.getByText(/Kennzeichen bereits vergeben/)).toBeVisible();
+  tag = replacement;
+  await button("NFC lesen").click();
+  await expect(button("NFC erneut lesen")).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  tag = "1".repeat(64);
+  await button("NFC erneut lesen").click();
+  await expect(page.getByText(/Lesefehler/)).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  tag = replacement;
+  await button("NFC lesen").click();
+  await button("NFC erneut lesen").click();
+  await expect(page.getByText(/Kennzeichen stimmt überein/)).toBeVisible();
+  await page.getByLabel("Plombe auch zur Identifikation verwenden").check();
+  await confirm.check();
+  await button("Buchen").click();
+  await expect.poll(() => captured.length).toBe(3);
+  expect(captured[2]!.seal).toEqual({
+    action: "reseal",
+    assignment: captured[0]!.id,
+    previous: captured[1]!.id,
+    expected: "000061",
+    number: "000062",
+    nfcDigest: replacement,
+    identify: true,
+  });
+  for (const move of captured)
+    for (const key of ["place", "members", "person", "condition", "usable"])
+      expect(move).not.toHaveProperty(key);
 });

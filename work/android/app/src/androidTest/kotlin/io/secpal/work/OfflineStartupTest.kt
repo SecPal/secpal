@@ -74,6 +74,55 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun combinedInspectionWaitsForBothOriginalsAfterALostSealReceipt() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            val store = OfflineWorkStore(context, endpoint)
+            // Put the child first in the rotating UUID order.
+            val (check, loan, seal) = listOf(request, UUID.randomUUID(), UUID.randomUUID()).sorted()
+            fun pending(id: UUID): ByteArray = JSONObject().put("movement", JSONObject())
+                .put("submission", JSONObject().put("ticket", id.toString()))
+                .apply {
+                    if (id == check) put("matterAfter", loan.toString()).put("sealAfter", seal.toString())
+                }.toString().toByteArray()
+            val sent = mutableListOf<UUID>()
+            var lost = false
+            fun start() = OfflineWork(context, endpoint, key, noDefaultNetwork = { false }) { path, method, data ->
+                if (method == "GET") {
+                    val uri = android.net.Uri.parse(path)
+                    assertEquals("true", uri.getQueryParameter("seals"))
+                    JSONObject().put("timeChallenge", uri.getQueryParameter("timeChallenge"))
+                        .put("id", UUID.randomUUID().toString()).put("endpoint", endpoint.toString())
+                        .put("issuedAt", 10000L).put("expiresAt", 70000L)
+                        .put("rpId", WorkTransport.HOST).put("credentials", JSONArray())
+                } else {
+                    val id = UUID.fromString(checkNotNull(data).getString("ticket"))
+                    sent.add(id)
+                    assertFalse(store.canShowPending(id))
+                    if (id == seal && !lost) {
+                        lost = true
+                        throw IOException("Synthetic lost seal receipt")
+                    }
+                    JSONObject().put("state", "accepted").put("entryId", id.toString()).put("version", id.toString())
+                }
+            }.prepare { assertFalse(it.getBoolean("ready")) }
+
+            try {
+                for (id in listOf(check, loan, seal)) store.append(id, pending(id))
+                start()
+                assertEquals(listOf(loan, seal), sent)
+                assertTrue(store.canShowPending(check))
+                assertArrayEquals(pending(seal), store.readPending(seal))
+                start()
+                assertEquals(listOf(loan, seal, seal, check), sent)
+                assertTrue(store.pendingRequests().isEmpty())
+            } finally {
+                for (id in store.pendingRequests()) store.hidePending(id)
+            }
+        }
+    }
+
+    @Test
     fun latePrivateOriginalSurvivesUnavailableStorageAndLostReceiptWithoutALogin() {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->

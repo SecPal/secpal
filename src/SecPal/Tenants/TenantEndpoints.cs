@@ -136,6 +136,19 @@ internal static partial class TenantEndpoints
             }
             catch (Exception exception) when (exception is NpgsqlException or Fido2MetadataException)
             {
+#if SECPAL_SYNTHETIC_WORK_INTEGRATION
+                if (invocation.HttpContext.Request.Path.Value?.EndsWith("/equipment-admin", StringComparison.Ordinal) == true)
+                {
+                    var cause = exception switch
+                    {
+                        PostgresException server => server.SqlState,
+                        NpgsqlException { InnerException: TimeoutException } => "timeout",
+                        NpgsqlException => "connector",
+                        _ => "metadata"
+                    };
+                    Console.Error.WriteLine($"::notice::Synthetic equipment administration unavailable ({cause})");
+                }
+#endif
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });

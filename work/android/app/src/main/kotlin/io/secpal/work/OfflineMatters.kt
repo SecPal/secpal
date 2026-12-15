@@ -9,18 +9,34 @@ import java.util.UUID
 
 // Keep the rotating outbox order for unrelated work. A child always brings
 // its outstanding ancestors into the batch first, even after process death.
-internal fun causalOrder(requests: List<UUID>, predecessors: Map<UUID, UUID>): List<UUID> {
+internal fun causalOrder(
+    requests: List<UUID>,
+    predecessors: Map<UUID, UUID>,
+    sealPredecessors: Map<UUID, UUID> = emptyMap(),
+): List<UUID> {
     val remaining = requests.toMutableSet()
     val result = mutableListOf<UUID>()
+    val path = mutableSetOf<UUID>()
+    val stack = ArrayDeque<UUID>()
     for (request in requests) {
-        val chain = mutableListOf<UUID>()
-        var next: UUID? = request
-        while (next != null && remaining.remove(next)) {
-            chain.add(next)
-            next = predecessors[next]
+        stack.addLast(request)
+        while (stack.isNotEmpty()) {
+            val id = stack.last()
+            if (id !in remaining) {
+                stack.removeLast()
+            } else if (path.add(id)) {
+                // A combined inspection can join two independent histories.
+                for (parent in listOfNotNull(sealPredecessors[id], predecessors[id])) {
+                    check(parent !in path)
+                    if (parent in remaining) stack.addLast(parent)
+                }
+            } else {
+                path.remove(id)
+                stack.removeLast()
+                remaining.remove(id)
+                result.add(id)
+            }
         }
-        check(next == null || next !in chain)
-        result.addAll(chain.asReversed())
     }
     return result
 }

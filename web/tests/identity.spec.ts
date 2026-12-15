@@ -6649,17 +6649,18 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const radio = ready.items.find((i) => i.details.kind === "radio")!;
   const label = { kind: "qr", value: "00071234" };
   const competing = await Promise.all(
-    [key, radio].map((i) =>
-      tenantPost(
-        a.page.request,
-        root(aWork) + "/equipment-admin",
-        {
+    [key, radio].map(async (i) =>
+      a.page.request.post(root(aWork) + "/equipment-admin", {
+        headers: {
+          Origin: origin,
+          "X-CSRF-Token": await csrf(a.page.request),
+        },
+        data: {
           action: "label",
           id: i.id,
           label: { kind: "nfc", value: "00010203" },
         },
-        [204, 409],
-      ),
+      }),
     ),
   );
   expect(competing.map((r) => r.status()).sort()).toEqual([204, 409]);
@@ -6671,10 +6672,11 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   });
   const labeled = await stock();
   expect(labeled.labels).toHaveLength(3);
-  expect(labeled.items.map((i) => i.details.serial)).toEqual([
-    "00017",
-    "00017",
-  ]);
+  expect(
+    labeled.items
+      .filter((i) => i.details.kind !== "place")
+      .map((i) => i.details.serial),
+  ).toEqual(["00017", "00017"]);
   const qr = labeled.labels!.find((x) => x.kind === "qr")!;
   const barcode = labeled.labels!.find((x) => x.kind === "barcode")!;
   expect(qr.digest).toBe(
@@ -8131,6 +8133,317 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
       before: restored,
       after,
     }),
+  );
+  for (const [file, { device, context }] of [
+    ["tenant-operations-A-keys", manager],
+    ["tenant-seal-clerk", clerk],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential(file, credentials);
+    await context.close();
+  }
+});
+
+test("physical seals preserve scoped custody and historical assignments", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic guard stock",
+  );
+  test.setTimeout(90_000);
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const clerk = await signedInOperationsFixture(browser, "tenant-seal-clerk");
+  const work = await selectOperationsTenant(manager.page, "Elbe Security GmbH");
+  const intake = await selectOperationsTenant(clerk.page, "Elbe Security GmbH");
+  const member = work.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${member}'`,
+  );
+  const sites = (await readOperations(manager.page, work + "/sites"))
+    .sites as ApiModels.SiteOption[];
+  const site = sites.find((s) => s.name === "Same-day access review")!.id;
+  const root = (path: string, selected = site) =>
+    `${path}/sites/${selected}/guard-log/equipment`;
+  const stock = () =>
+    readOperations(
+      manager.page,
+      root(work),
+    ) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange, status = 204) =>
+    tenantPost(manager.page.request, root(work) + "-admin", body, status);
+  const book = async (movement: ApiModels.Movement, status = 200) => {
+    const response = await tenantPost(
+      manager.page.request,
+      root(work),
+      movement,
+      status,
+    );
+    if (status === 200)
+      expect(await response.json()).toMatchObject({
+        state: "accepted",
+        entryId: movement.id,
+      });
+  };
+  const lookup = (view: ApiModels.EquipmentView, id: string) =>
+    view.items.find((i) => i.id === id)!;
+  const checks = ["quantity", "identity", "condition", "integrity", "number"];
+  const initial = await stock();
+  const configure = (journal: boolean) =>
+    admin({
+      action: "local",
+      policy: { ...initial.local!, checks, journal },
+    });
+  await proveOperationsHardware(manager.page);
+  await configure(true);
+  const mapped = await stock();
+  const place = lookup(mapped, mapped.places[0]!.id);
+  expect(place.details.kind).toBe("place");
+  const move = (
+    item: ApiModels.EquipmentItem,
+    kind = "seal",
+    policy = mapped.revision,
+  ) => ({
+    id: randomUUID(),
+    item: item.id,
+    revision: item.revision,
+    policy,
+    previous: item.current.last ?? null,
+    kind,
+    confirmed: true,
+  });
+  const cabinet = {
+    ...move(place),
+    seal: { action: "apply", number: "000SAFE-01" },
+  };
+  await book(cabinet);
+  await book(cabinet);
+  const mappedJournal =
+    sql(`SELECT g.document::text FROM secpal.equipment_event e
+    JOIN secpal.guard_evidence g ON g.entry_id=e.journal WHERE e.id='${cabinet.id}'`);
+  expect(mappedJournal).toContain("equipment");
+  for (const value of [cabinet.id, place.id, cabinet.seal.number])
+    expect(mappedJournal).not.toContain(value);
+
+  await configure(false);
+  const ready = await stock();
+  expect(ready.policy?.checks).toEqual(checks);
+  const { revision } = ready;
+  const apply = (
+    item: ApiModels.EquipmentItem,
+    number: string,
+    medium?: ApiModels.LabelInput,
+    identify = false,
+  ) => ({
+    ...move(item, "seal", revision),
+    seal: { action: "apply", number, medium, identify },
+  });
+  const bound = (item: ApiModels.EquipmentItem, action: string) => ({
+    action,
+    assignment: item.seal!.id,
+    previous: item.seal!.last,
+    expected: item.seal!.number,
+  });
+  const sealEvent = (item: ApiModels.EquipmentItem, action: string) => ({
+    ...move(item, "seal", revision),
+    seal: bound(item, action),
+  });
+  const set = ready.items.find((i) => i.details.kind === "keyset")!;
+  const key = lookup(ready, set.members![0]!);
+  const radio = ready.items.find((i) => i.details.kind === "radio")!;
+  expect(set.current.loan).toBeTruthy();
+  const medium = { kind: "nfc", value: "04AABBCC112233" };
+  const first = apply(set, "000017", medium, true);
+  await book({ ...first, confirmed: false }, 422);
+  await book(apply(set, " 000017"), 422);
+  await book(
+    apply(set, "000017", { kind: "nfc", value: "08000001" }, true),
+    422,
+  );
+  await book(first);
+  await book({ ...first, seal: { ...first.seal, number: "17" } }, 409);
+  await book(apply(key, "000018", medium, true), 409);
+  await admin({ action: "label", id: set.id, retire: first.id }, 409);
+  const keySeal = apply(key, "000018", { kind: "barcode", value: "000018" });
+  await book(keySeal);
+  const open = sealEvent(lookup(ready, place.id), "open");
+  await book(open, 422);
+  await book({ ...open, reason: "Collect contents" });
+  const before = await stock();
+  const tagged = lookup(before, set.id);
+  const digest = createHash("sha256")
+    .update(site + "/nfc/" + medium.value)
+    .digest("hex");
+  expect(tagged.seal).toMatchObject({
+    id: first.id,
+    label: first.id,
+    number: "000017",
+    status: "unchecked",
+    digest,
+  });
+  expect(tagged.current).toEqual(set.current);
+  expect(before.labels!.find((l) => l.id === first.id)).toMatchObject({
+    item: set.id,
+    digest,
+  });
+  expect(JSON.stringify(before)).not.toContain(medium.value);
+  expect(lookup(before, place.id).seal).toMatchObject({ status: "opened" });
+  expect(lookup(before, place.id).seal!.case).toBeFalsy();
+  expect(lookup(before, key.id)).toMatchObject({
+    containedIn: set.id,
+    current: key.current,
+    seal: { id: keySeal.id, status: "unchecked" },
+  });
+  expect(before.labels!.some((l) => l.id === keySeal.id)).toBe(false);
+
+  // The clerk can issue and replace a seal here but cannot submit a standalone inspection.
+  const check = {
+    ...sealEvent(tagged, "check"),
+    label: first.id,
+    seal: { ...bound(tagged, "check"), observed: "000017", status: "intact" },
+  };
+  await tenantPost(clerk.page.request, root(intake), check, 422);
+  const other = sites.find((s) => s.id !== site)!.id;
+  await tenantPost(clerk.page.request, root(intake, other), check, 404);
+  await tenantPost(
+    clerk.page.request,
+    root(intake) + "-admin",
+    { action: "proof", id: first.id },
+    404,
+  );
+  const replacements = ["000019", "000020"].map((number) => ({
+    ...move(tagged, "seal", revision),
+    seal: {
+      ...bound(tagged, "reseal"),
+      number,
+      medium: { kind: "qr", value: "seal-" + number },
+      identify: true,
+    },
+  }));
+  const race = await Promise.all([
+    tenantPost(manager.page.request, root(work), replacements[0], [200, 409]),
+    tenantPost(clerk.page.request, root(intake), replacements[1], [200, 409]),
+  ]);
+  expect(race.map((r) => r.status()).sort()).toEqual([200, 409]);
+  const winner = replacements[race.findIndex((r) => r.status() === 200)]!;
+  await book(check, 409);
+  await book(apply(radio, "000021", medium, true), 409);
+  const after = await stock();
+  expect(lookup(after, set.id)).toMatchObject({
+    current: set.current,
+    recipient: set.recipient,
+    seal: {
+      id: winner.id,
+      number: winner.seal.number,
+      status: "unchecked",
+      label: winner.id,
+    },
+  });
+  const sealHistory = await (
+    await admin({ action: "seals", id: set.id }, 200)
+  ).json();
+  expect(sealHistory).toMatchObject([
+    { id: winner.id, number: winner.seal.number, ends: null },
+    { id: first.id, number: "000017", ends: sealHistory[0].starts },
+  ]);
+  expect(JSON.stringify(sealHistory)).not.toContain(medium.value);
+  expect(after.labels!.some((l) => l.id === first.id)).toBe(false);
+  expect(after.labels!.filter((l) => l.id === winner.id)).toHaveLength(1);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.equipment_event WHERE id IN ('${replacements[0]!.id}', '${replacements[1]!.id}') AND journal IS NULL`,
+    ),
+  ).toBe("1");
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "seal-reconciliation.json"),
+    JSON.stringify({ tenant, site, member, before, after, check }),
+  );
+
+  // Each configured physical check must be explicit, including the number
+  // comparison even when an identifier was read.
+  await book(apply(radio, "000021"));
+  const sealed = lookup(await stock(), radio.id);
+  const inspect = (item: ApiModels.EquipmentItem, kind: string) => ({
+    ...move(item, kind, revision),
+    quantity: 1,
+    identity: true,
+    checkedCondition: "good",
+    seal: { ...bound(item, "check"), observed: "000021", status: "intact" },
+  });
+  const issue = { ...inspect(sealed, "issue"), visitor: "Runner" };
+  for (const invalid of [
+    { quantity: undefined },
+    { identity: false },
+    { checkedCondition: undefined },
+    { seal: undefined },
+    { seal: { ...issue.seal, status: "unchecked" } },
+    { seal: { ...issue.seal, observed: "21" } },
+  ])
+    await book({ ...issue, ...invalid }, 422);
+  await book(issue);
+  const issued = lookup(await stock(), radio.id);
+  expect(issued.current.loan).toBe(issue.id);
+  expect(issued.seal).toMatchObject({ status: "intact", last: issue.id });
+  const take = {
+    ...inspect(issued, "return"),
+    place: place.id,
+    condition: "good",
+    usable: true,
+    seal: { ...bound(issued, "check"), observed: "21", status: "mismatch" },
+  };
+  await book(take, 422);
+  const report = { ...take, reason: "Different number found" };
+  await book(report);
+  const returned = lookup(await stock(), radio.id);
+  expect(returned.current.loan).toBeFalsy();
+  expect(returned.seal).toMatchObject({
+    case: take.id,
+    status: "mismatch",
+    number: "000021",
+  });
+  await book({ ...inspect(returned, "issue"), visitor: "Runner" }, 422);
+  const resolve = {
+    ...sealEvent(returned, "resolve"),
+    reason: "Reviewed difference",
+  };
+  await tenantPost(clerk.page.request, root(intake), resolve, 422);
+  await book(resolve);
+  const resolved = lookup(await stock(), radio.id);
+  expect(resolved.seal?.status).toBe("mismatch");
+  expect(resolved.seal?.case).toBeFalsy();
+  await book({ ...inspect(resolved, "found"), place: place.id }, 422);
+  await admin({
+    action: "hold",
+    id: report.id,
+    reason: "Seal review",
+    until: Number(after.now) + 3600000,
+  });
+  sql(`UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id='${report.id}';
+    SET ROLE secpal_guard_retention;
+    SELECT secpal.expire_equipment('${tenant}','${site}')`);
+  const evidence = await (
+    await admin({ action: "proof", id: report.id }, 200)
+  ).json();
+  expect(evidence).toMatchObject({
+    seal: report.seal,
+    reason: report.reason,
+    quantity: 1,
+    identity: true,
+    checkedCondition: "good",
+    operatorId: member,
+  });
+  const exported = await (
+    await admin({ action: "export", id: report.id }, 200)
+  ).json();
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "seal.json"),
+    JSON.stringify(exported),
   );
   const { credentials } = await clerk.device.connection.send(
     "WebAuthn.getCredentials",

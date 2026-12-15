@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.Base64
+import java.util.UUID
 
 class OfflineEquipmentTest {
     private val catalog = """{
@@ -465,5 +466,291 @@ class OfflineEquipmentTest {
         assertEquals("stored", current.getString("status"))
         assertEquals("b", current.getString("last"))
         assertFalse(current.has("loan"))
+    }
+    private fun JSONObject.sealable(vararg rules: String) = apply {
+        put("labelScope", "site").put("labels", JSONArray())
+        getJSONObject("policy").put("checks", ids(*rules))
+    }
+
+    private fun sealMove(id: String, action: String, current: JSONObject? = null, item: String = "key") =
+        JSONObject().put("id", id).put("kind", "seal").put("item", item).put("confirmed", true)
+            .put("policy", "site").put("revision", "version")
+            .put("seal", JSONObject().put("action", action).put("assignment", current?.getString("id"))
+                .put("previous", current?.getString("last")).put("expected", current?.getString("number")))
+
+    private fun applyTag() = sealMove("original", "apply").apply {
+        getJSONObject("seal").put("number", "0001").put("identify", true)
+            .put("medium", JSONObject().put("kind", "nfc").put("value", "00010203"))
+    }
+
+    private fun JSONObject.seal() = key().getJSONObject("seal")
+
+    private fun withTag(vararg checks: String) = stock().sealable(*checks).apply {
+        projectEquipment(this, listOf(checkMovement(this, applyTag(), interval)))
+    }
+
+    @Test
+    fun mediumWithoutIdentificationNeverBecomesAnItemLabel() {
+        val move = applyTag()
+        move.getJSONObject("seal").remove("identify")
+        val medium = move.getJSONObject("seal").getJSONObject("medium")
+        for ((kind, value) in listOf("qr" to " 00Ä ", "barcode" to " A-123 ", "ean8" to "00123456",
+            "ean13" to "0012345678901", "nfc" to "00010203")) {
+            medium.put("kind", kind).put("value", value)
+            val view = stock().sealable()
+            projectEquipment(view, listOf(checkMovement(view, move, interval)))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest("site/$kind/$value".toByteArray())
+            assertEquals(java.util.HexFormat.of().formatHex(digest), view.seal().getString("digest"))
+            assertFalse(view.seal().has("label") || view.seal().has("medium"))
+            assertEquals(0, view.getJSONArray("labels").length())
+        }
+        for ((kind, value) in listOf("barcode" to "Ä", "qr" to "a\nb", "ean8" to "ABC12345",
+            "nfc" to "08010203", "nfc" to "00000000", "nfc" to "010203ff", "other" to "0001")) {
+            medium.put("kind", kind).put("value", value)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(stock().sealable(), move, interval) }
+        }
+        move.getJSONObject("seal").put("identify", true).remove("medium")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(stock().sealable(), move, interval) }
+    }
+
+    @Test
+    fun unprintedTagUsesOnlyTheSiteBoundDigestAndSharesCollisionChecks() {
+        val digest = equipmentTagDigest("site", byteArrayOf(0, 1, 2, 3))
+        val view = stock().sealable()
+        val apply = applyTag()
+        val input = apply.getJSONObject("seal").put("nfcDigest", digest)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, apply, interval) }
+        input.remove("medium")
+        for (invalid in listOf(digest.uppercase(), digest.drop(1), digest + "0", "z".repeat(64), true)) {
+            input.put("nfcDigest", invalid)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, apply, interval) }
+        }
+        input.put("nfcDigest", digest)
+        val unscoped = stock().sealable().apply { remove("labelScope") }
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(unscoped, apply, interval) }
+        val collision = stock().sealable().put("labels", JSONArray().put(JSONObject().put("digest", digest)))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(collision, apply, interval) }
+        projectEquipment(view, listOf(checkMovement(view, apply, interval)))
+        assertEquals(digest, view.seal().getString("digest"))
+        assertEquals("nfc", view.seal().getString("kind"))
+        assertEquals("unchecked", view.seal().getString("status"))
+        checkMovement(view, outgoing("scan").put("label", "original"), issuedAt)
+
+        val next = equipmentTagDigest("site", byteArrayOf(0, 1, 2, 4))
+        val check = sealMove("observe", "check", view.seal())
+        check.getJSONObject("seal").put("nfcDigest", next).put("status", "intact")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, check, issuedAt) }
+        val replace = sealMove("replace", "reseal", view.seal())
+        val replacement = replace.getJSONObject("seal").put("number", "0002").put("nfcDigest", digest)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, replace, issuedAt) }
+        replacement.put("nfcDigest", next)
+        projectEquipment(view, listOf(checkMovement(view, replace, issuedAt)))
+        assertEquals(next, view.seal().getString("digest"))
+        assertFalse(view.seal().has("label"))
+        val reused = sealMove("again", "reseal", view.seal())
+        reused.getJSONObject("seal").put("number", "0003").put("nfcDigest", next).put("identify", true)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, reused, recordedAt) }
+    }
+
+    @Test
+    fun replacementSwitchesOnlyOneLabelAndNeverTransfersCustody() {
+        val stock = stock().sealable()
+        val first = checkMovement(stock, applyTag(), interval)
+        assertFalse(first.toString().contains("00010203"))
+        val next = stock().sealable().put("permissions", (1L shl 41) or (1L shl 42))
+        projectEquipment(next, listOf(first))
+        assertEquals("0001", next.seal().getString("number"))
+        assertEquals("unchecked", next.seal().getString("status"))
+        assertEquals(equipmentTagDigest("site", byteArrayOf(0, 1, 2, 3)), next.seal().getString("digest"))
+        assertEquals("original", next.seal().getString("label"))
+        checkMovement(next, outgoing("scan").put("label", "original"), issuedAt)
+        val reseal = sealMove("replacement", "reseal", next.seal()).put("label", "original")
+        val medium = JSONObject().put("kind", "nfc").put("value", "00010203")
+        reseal.getJSONObject("seal").put("number", "0002").put("identify", true).put("medium", medium)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(next, reseal, issuedAt) }
+        medium.put("value", "00010204")
+        val second = checkMovement(next, reseal, issuedAt)
+        val rebuilt = stock().sealable()
+        rebuilt.getJSONArray("labels").put(JSONObject("""{"id":"other","item":"key","digest":"abc","kind":"qr","starts":10}"""))
+        projectEquipment(rebuilt, listOf(second, first))
+        assertEquals("A", rebuilt.current().getString("place"))
+        assertFalse(rebuilt.current().has("last") || rebuilt.current().has("loan"))
+        assertEquals("0002", rebuilt.seal().getString("number"))
+        assertEquals("replacement", rebuilt.seal().getString("label"))
+        for (label in listOf("other", "replacement")) {
+            checkMovement(rebuilt, outgoing("scan").put("label", label), recordedAt)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            checkMovement(rebuilt, outgoing("stale").put("label", "original"), recordedAt)
+        }
+        val open = sealMove("opened", "open", rebuilt.seal())
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(rebuilt, open, recordedAt) }
+        projectEquipment(rebuilt, listOf(checkMovement(rebuilt, open.put("reason", "Inspection"), recordedAt)))
+        assertEquals("opened", rebuilt.seal().getString("status"))
+        assertFalse(rebuilt.seal().has("case") || rebuilt.seal().has("label"))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(rebuilt, outgoing("manual"), recordedAt) }
+        assertThrows(IllegalArgumentException::class.java) {
+            checkMovement(rebuilt, outgoing("stale").put("label", "replacement"), recordedAt)
+        }
+    }
+
+    @Test
+    fun applyOnPlaceSetOrContainedKeyNeverChangesItsContents() {
+        val view = keySet("key").sealable()
+        val place = stock().key().put("id", "A")
+        place.getJSONObject("details").put("kind", "place")
+        view.getJSONArray("items").put(place)
+        for (unit in listOf("key", "set", "A")) {
+            val move = sealMove("applied-$unit", "apply", item = unit)
+            move.getJSONObject("seal").put("number", "seal-$unit")
+            projectEquipment(view, listOf(checkMovement(view, move, interval)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            checkMovement(view, outgoing("loan").put("item", "A"), issuedAt)
+        }
+        val opened = sealMove("opened", "open", place.getJSONObject("seal"), "A").put("reason", "Access")
+        projectEquipment(view, listOf(checkMovement(view, opened, issuedAt)))
+        assertEquals("opened", place.getJSONObject("seal").getString("status"))
+        assertEquals("unchecked", view.seal().getString("status"))
+        assertEquals("unchecked", view.member().getJSONObject("seal").getString("status"))
+        assertEquals("contained", view.member().getJSONObject("current").getString("status"))
+        assertEquals("stored", view.current().getString("status"))
+    }
+
+    @Test
+    fun standaloneOperationsRequirePersonalScopeAndBothPredecessors() {
+        val view = withTag().put("permissions", (1L shl 41) or (1L shl 44))
+        view.current().put("last", "loan")
+        fun action(kind: String) = sealMove("event", kind, view.seal()).put("previous", "loan").put("reason", "Report")
+        val report = action("unauthorized")
+        for (invalid in listOf(action("open"), action("resolve"), action("reseal"), report.apply { remove("previous") },
+            action("unauthorized").put("place", "A"), action("unauthorized").put("members", ids("key")),
+            action("unauthorized").put("late", true).put("occurred", 110L))) {
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, invalid, issuedAt) }
+        }
+        for (field in listOf("assignment", "previous", "expected")) {
+            val stale = action("unauthorized")
+            stale.getJSONObject("seal").put(field, "different")
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, stale, issuedAt) }
+        }
+        val projection = checkMovement(view, action("unauthorized"), issuedAt)
+        projectEquipment(view, listOf(projection))
+        assertEquals("unauthorized", view.seal().getString("status"))
+        assertEquals("event", view.seal().getString("case"))
+        assertEquals("loan", view.current().getString("last"))
+        assertFalse(projection.has("reason"))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(stock(), applyTag(), interval) }
+    }
+
+    @Test
+    fun policyChecksRequireExplicitNumberAndInspectionEvenAfterSuccessfulScan() {
+        val view = withTag("quantity", "identity", "condition", "number", "integrity")
+        val issue = outgoing("issue").put("label", "original")
+            .put("quantity", 1).put("identity", true).put("checkedCondition", "good")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, issue, issuedAt) }
+        val check = sealMove("check", "check", view.seal()).getJSONObject("seal")
+            .put("status", "intact").put("observed", "0001")
+        issue.put("seal", check)
+        for (field in listOf("quantity", "identity", "checkedCondition", "observed", "status")) {
+            val invalid = JSONObject(issue.toString())
+            (if (field == "observed" || field == "status") invalid.getJSONObject("seal") else invalid).remove(field)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, invalid, issuedAt) }
+        }
+        for ((key, value) in listOf("quantity" to 0, "identity" to false, "checkedCondition" to "defective")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                checkMovement(view, JSONObject(issue.toString()).put(key, value), issuedAt)
+            }
+        }
+        for ((key, value) in listOf("status" to "unchecked", "observed" to "1", "action" to "open")) {
+            val invalid = JSONObject(issue.toString())
+            invalid.getJSONObject("seal").put(key, value)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, invalid, issuedAt) }
+        }
+        val loan = checkMovement(view, issue, issuedAt)
+        projectEquipment(view, listOf(loan))
+        assertEquals("issue", view.seal().getString("last"))
+        assertEquals("intact", view.seal().getString("status"))
+        assertEquals("issue", view.current().getString("loan"))
+        val returned = JSONObject("""{"id":"return","kind":"return","previous":"issue","place":"A","item":"key",
+            "confirmed":true,"policy":"site","revision":"version","quantity":0,"identity":true,"checkedCondition":"good"}""")
+            .put("seal", check.put("previous", "issue").put("status", "mismatch").put("observed", "01"))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, returned, recordedAt) }
+        val intake = checkMovement(view, returned.put("reason", "Incorrect seal"), recordedAt)
+        assertFalse(intake.getJSONObject("seal").has("observed") || intake.has("reason"))
+        projectEquipment(view, listOf(intake))
+        assertEquals("stored", view.current().getString("status"))
+        assertEquals("return", view.current().getString("case"))
+        assertEquals("return", view.seal().getString("case"))
+        assertEquals("mismatch", view.seal().getString("status"))
+        assertFalse(view.seal().has("label"))
+    }
+
+    @Test
+    fun competingAndConcealedChangesSuppressSealScansWithoutChangingCustody() {
+        val view = withTag()
+        fun replace(id: String) = checkMovement(view, sealMove(id, "reseal", view.seal()).apply {
+            getJSONObject("seal").put("number", "secret-$id")
+        }, issuedAt)
+        val a = replace("a")
+        val hidden = hiddenMovement(a, "withheld")
+        assertFalse(hidden.toString().contains("secret") || hidden.has("id"))
+        for (changes in listOf(listOf(a, replace("b")), listOf(hidden), listOf(hiddenMovement(a, "")))) {
+            val successor = withTag()
+            projectEquipment(successor, changes)
+            assertEquals("stored", successor.current().getString("status"))
+            assertEquals(true, successor.key().getBoolean("sealUncertain"))
+            assertFalse(successor.key().has("seal") || successor.toString().contains("secret"))
+            assertEquals(0, successor.getJSONArray("labels").length())
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(successor, outgoing("loan"), recordedAt) }
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(successor, applyTag(), recordedAt) }
+        }
+    }
+
+    @Test
+    fun onlyAConfirmedLaterAssignmentCanSupersedeAHeldReport() {
+        val view = withTag()
+        val invalidated = checkMovement(view, sealMove("alert", "unauthorized", view.seal())
+            .put("reason", "Unclear opening"), issuedAt)
+        for (disposition in listOf("withheld", "clarification", "interrupted")) {
+            val refreshed = stock().sealable()
+            refreshed.key().put("seal", JSONObject("""{"id":"new","last":"new","number":"002",
+                "status":"unchecked","starts":13000,"latest":13000}"""))
+            projectEquipment(refreshed, listOf(hiddenMovement(invalidated, disposition)))
+            assertEquals(disposition == "interrupted", refreshed.key().optBoolean("sealUncertain"))
+            assertEquals(disposition != "interrupted", refreshed.key().has("seal"))
+        }
+    }
+
+    @Test
+    fun historicalCheckCannotReplaceANewerDeviationOrAdvanceItsPredecessor() {
+        val view = withTag("number")
+        fun inspect(id: String, status: String) = sealMove(id, "check", view.seal()).put("reason", "Observation")
+            .apply { getJSONObject("seal").put("status", status) }
+        val broken = checkMovement(view, inspect("damage", "broken"), issuedAt)
+        projectEquipment(view, listOf(broken))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, inspect("new", "intact"), recordedAt) }
+        val late = inspect("late", "missing").put("late", true).put("occurred", 101)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, late, recordedAt) }
+        val older = checkMovement(view, late.put("occurred", 120), recordedAt)
+        val next = checkMovement(view, inspect("now", "unchecked"), recordedAt)
+        val rebuilt = withTag()
+        projectEquipment(rebuilt, listOf(next, older, broken))
+        assertEquals("now", rebuilt.seal().getString("last"))
+        assertEquals("broken", rebuilt.seal().getString("status"))
+        assertEquals("damage", rebuilt.seal().getString("case"))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(rebuilt, outgoing("loan"), recordedAt) }
+    }
+
+    @Test
+    fun replayJoinsCustodyAndSealAncestorsBeforeTheirCombinedInspection() {
+        val (root, loan, seal, inspection) = List(4) { UUID.randomUUID() }
+        val all = listOf(inspection, seal, loan, root)
+        val custody = mapOf(inspection to loan, loan to root)
+        val seals = mapOf(inspection to seal, seal to root)
+        assertEquals(listOf(root, loan, seal, inspection), causalOrder(all, custody, seals))
+        assertEquals(listOf(root, loan, inspection, seal), causalOrder(all, custody, mapOf(inspection to loan)))
+        assertThrows(IllegalStateException::class.java) {
+            causalOrder(all, custody, seals + (root to inspection))
+        }
     }
 }

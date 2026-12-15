@@ -19,7 +19,13 @@ var rootFile = Path.Combine(directory, "fixture-root.pfx");
 // These commands work only against the integration database passed to the fixture.
 if (args is ["exercise-keyset-reconciliation"])
 {
-    await KeySetReconciliationFixture.ExerciseAsync(directory);
+    await KeySetReconciliationFixture.ExerciseAsync(Path.Combine(directory, "set-reconciliation.json"));
+    return 0;
+}
+
+if (args is ["exercise-seal-reconciliation"])
+{
+    await KeySetReconciliationFixture.ExerciseAsync(Path.Combine(directory, "seal-reconciliation.json"));
     return 0;
 }
 

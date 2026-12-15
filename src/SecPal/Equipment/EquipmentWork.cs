@@ -94,14 +94,25 @@ internal sealed partial class TenantWork
                 PartKey(keys, site, r.GetGuid(5), "person").Unprotect(r.GetFieldValue<byte[]>(6))).GetProperty("recipient").GetString());
         }, tenant, site);
         items = ProjectSets(items, await Compositions(site, keys, "AND c.active"));
+        var seals = (await SealRows(site, keys, "AND ends IS NULL")).ToDictionary(s => s.Item, s => s.State);
+        var disputed = (await EquipmentRows("""
+            SELECT DISTINCT e.item_id FROM secpal.equipment_event e WHERE e.tenant_id=$1 AND e.site_id=$2
+                AND e.state='withheld' AND e.document->>'hold'='seal-conflict'
+                AND NOT EXISTS (SELECT FROM secpal.equipment_event d WHERE d.tenant_id=$1 AND d.site_id=$2
+                    AND d.document->>'target'=e.id::text AND d.document->>'kind'='decline' AND d.state='accepted')
+            """, r => r.GetGuid(0), tenant, site)).ToHashSet();
+        if (seals.Count > 0 || disputed.Count > 0)
+            items = items.Select(i => i with { Seal = seals.GetValueOrDefault(i.Id), SealUncertain = disputed.Contains(i.Id) }).ToArray();
         if (membershipId != Guid.Empty && !processing && !browser)
             items = RestrictExceptions(items, await OwnExceptions(site, membershipId));
         var labels = processing ? [] : (await Labels(site, keys, "AND ends IS NULL ORDER BY id")).Select(a => a.Label).ToArray();
+        if (!processing && disputed.Count > 0)
+            labels = labels.Where(l => !disputed.Contains(l.Item) || seals.GetValueOrDefault(l.Item)?.Label != l.Id).ToArray();
         var admin = browser && Allows(mask, EquipmentRetention);
         var rules = browser && (mask & (long)(ManageEquipmentRules | ApproveEquipmentException)) != 0;
         var revision = new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { config.Revision, policy })).AsSpan(0, 16));
         return new(mask, new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
-            admin || processing || managingLabels ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal), places,
+            admin || processing || managingLabels ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal, policy.Checks ?? []), places,
             rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null,
             LabelScope: site, Labels: labels);
     }
@@ -122,9 +133,10 @@ internal sealed partial class TenantWork
             return Results.Ok(view with { Blocked = await OwnExceptions(site, membershipId) });
         }
         if (!browser) return GuardUnavailable();
-        if (input.Action is "history" or "proof" or "export") return await EquipmentHistoryAsync(site, view, keys, input);
+        if (input.Action is "history" or "proof" or "export" or "seals") return await EquipmentHistoryAsync(site, view, keys, input);
         if (!GuardCriticalHardwareVerified) return GuardHardwareRequired();
         var item = view.Items.SingleOrDefault(i => i.Id == input.Id);
+        if (item?.Details.Kind == "place" && input.Action is "rule" or "exception" or "label") return GuardUnavailable();
         var id = Guid.NewGuid();
         switch (input.Action)
         {
@@ -161,6 +173,11 @@ internal sealed partial class TenantWork
                 && Equipment.Valid(place.Name):
                 if (await EquipmentSql("INSERT INTO secpal.equipment_place VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
                     tenant, site, id, place.Name, place.Control) != 1) return Changed();
+                await EquipmentSql("""
+                    INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
+                    VALUES ($1,$2,$3,$3,$4::jsonb,$5,$6::jsonb,$7::jsonb)
+                    """, tenant, site, id, Encode(new Individual(place.Name, "place", id, "", "", null, null, null)),
+                    Guid.NewGuid(), Encode(IssueRule.Closed), Encode(new Custody()));
                 break;
             case "party" when Allows(mask, ManageEquipmentRules) && input.Party is { } party:
                 var name = party.Name;
