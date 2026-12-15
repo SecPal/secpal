@@ -8968,10 +8968,13 @@ test("equipment passkey receipts bind an active employee without a session chang
   await proveOperationsHardware(page);
   const before = await stock();
   const person = before.parties.find((p) => p.kind === "employee")!;
-  const account = sql(`SELECT m.account_id FROM secpal.equipment_party p
+  const membership = sql(`SELECT l.membership_id FROM secpal.equipment_party p
     JOIN secpal.employee_membership l USING(tenant_id,employee_id)
-    JOIN secpal.tenant_membership m ON (l.tenant_id,l.membership_id)=(m.tenant_id,m.id)
-    WHERE p.id='${person.id}' AND l.unlinked_at IS NULL`);
+    WHERE p.tenant_id='${tenant}' AND p.site_id='${site}' AND p.id='${person.id}' AND l.unlinked_at IS NULL`);
+  expect(membership).toMatch(/^[a-f0-9-]{36}$/);
+  const account = sql(
+    `SELECT account_id FROM secpal.tenant_membership WHERE tenant_id='${tenant}' AND id='${membership}' AND state='active'`,
+  );
   expect(account).toMatch(/^[a-f0-9-]{36}$/);
   const employee = await browser.newPage({
     baseURL: origin,
@@ -9115,11 +9118,11 @@ test("equipment passkey receipts bind an active employee without a session chang
   await submit(staleLine, 409);
   const suspended = await signed(other);
   sql(
-    `UPDATE secpal.tenant_membership SET state='suspended' WHERE tenant_id='${tenant}' AND account_id='${account}'`,
+    `UPDATE secpal.tenant_membership SET state='suspended' WHERE tenant_id='${tenant}' AND id='${membership}'`,
   );
   await submit(suspended, 404);
   sql(
-    `UPDATE secpal.tenant_membership SET state='active' WHERE tenant_id='${tenant}' AND account_id='${account}'`,
+    `UPDATE secpal.tenant_membership SET state='active' WHERE tenant_id='${tenant}' AND id='${membership}'`,
   );
   await submit(suspended, 409);
   expect(
