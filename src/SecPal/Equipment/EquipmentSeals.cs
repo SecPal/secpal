@@ -120,17 +120,18 @@ internal sealed partial class TenantWork
             """, r => r.GetBoolean(0), tenant, site, kind, digest)).Any();
 
     private sealed record SealPlan(Guid? Reference = null, SealState? Next = null, bool Historical = false,
-        string? Error = null);
+        string? Error = null, Guid? PriorCase = null);
 
     private async Task<SealPlan> PlanSeal(Guid site, IDataProtectionProvider keys, EquipmentView view,
-        EquipmentItem item, Movement m, long first, long last, bool offline)
+        EquipmentItem item, Movement m, long first, long last, long? issued)
     {
+        var offline = issued.HasValue;
         var invalid = new SealPlan(Error: "policy-or-evidence");
         var conflict = new SealPlan(Error: "seal-conflict");
         if (m.Kind == "seal" && !Equipment.StandaloneSeal(view, item, m, last)
             || !Equipment.Checks(view, item, m)) return invalid;
         if (m.Seal is not { } input) return new();
-        if (item.SealUncertain) return conflict;
+
         var from = m.Occurred ?? first;
         var through = m.Occurred ?? last;
         var existing = item.Seal;
@@ -144,28 +145,41 @@ internal sealed partial class TenantWork
             old = assignment.State;
             historical = true;
         }
-        if (input.Previous != old?.Last || old != null && (through < old.Latest || from < old.Starts))
+        if (old != null && old.Starts > issued && (WorkEndpoint == null
+            || (await SealRows(site, keys, "AND item_id=$3 AND id=$4", item.Id, old.Id)).Single().Endpoint != WorkEndpoint))
+            return conflict;
+        if (old != null && from < old.Starts) return conflict;
+        if (input.Previous != old?.Last || old != null && through < old.Latest)
         {
             // A delayed check may refer to a superseded observation. Only a
             // retained, accepted predecessor on this exact seal establishes it.
             if (old == null || input.Action != "check" || !(offline || m.Late)
-                || input.Previous is not Guid previous || from < old.Starts || through >= old.Latest)
+                || input.Previous is not Guid previous || from <= old.Latest && through >= old.Latest)
                 return conflict;
             if (previous != old.Id && !(m.Late && previous == old.Last) && !(await EquipmentRows("""
                 SELECT true FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3
                     AND seal_id=$4 AND id=$5 AND state='accepted' AND (document->>'last')::bigint <= $6
                 """, r => r.GetBoolean(0), tenant, site, item.Id, old.Id, previous, from)).Any()) return conflict;
-            historical = true;
-            old = old with { Status = "unchecked" };
+            if (through < old.Latest)
+            {
+                // An earlier report of damage cannot be erased by a later
+                // unchecked or intact reading of the same disposable seal.
+                if (!historical && (input.Status is "broken" or "missing" or "mismatch")
+                    && old.Status is "unchecked" or "intact") return conflict;
+                historical = true;
+                old = old with { Status = "unchecked" };
+            }
+            else if (old.Status is not ("unchecked" or "intact") && input.Status == "intact") return conflict;
         }
+        if (item.SealUncertain && !historical) return conflict;
         var next = Equipment.ObserveSeal(site, old, m, through);
         if (next == null) return invalid;
-        if (historical) return new(old!.Id, Historical: true);
+        if (historical) return new(old!.Id, Historical: true, PriorCase: old.Case);
         if (next.Id == m.Id && next.Digest != null && (await KnownMedium(site, next.Kind!, next.Digest)
             || (await Labels(site, keys, "AND kind=$3 AND digest=$4 AND (ends IS NULL OR ends >= $5)",
                 next.Kind!, next.Digest, first - 86400000)).Length != 0)) return conflict;
         if (old?.Label is Guid label && next.Label != label && through <= old.Starts) return conflict;
-        return new(old?.Id ?? next.Id, next);
+        return new(old?.Id ?? next.Id, next, PriorCase: old?.Case);
     }
 
     private async Task SaveSeal(Guid site, IDataProtectionProvider keys, EquipmentItem item, SealState next,

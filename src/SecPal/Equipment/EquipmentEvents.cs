@@ -79,7 +79,7 @@ internal sealed partial class TenantWork
                 && (await SealRows(site, keys, "AND item_id=$3 AND id=$4", item.Id, labelId))
                     .SingleOrDefault()?.Endpoint == WorkEndpoint;
             if (candidate == null || item.SealUncertain && item.Seal?.Label == labelId || !(local
-                ? candidate.Starts <= last && (candidate.Ends == null || last < candidate.Ends)
+                ? candidate.Starts <= first && (candidate.Ends == null || last < candidate.Ends)
                 : candidate.Covers(item.Id, issued, first, last))
                 || m.Occurred is long occurred && occurred < candidate.Starts
                 || offline == null && candidate.Ends != null)
@@ -92,7 +92,7 @@ internal sealed partial class TenantWork
         Guid? composition = item.ContainedIn == null ? item.Current.Composition : null;
         var historical = false;
         MovementDecision? decision;
-        var plan = await PlanSeal(site, keys, view, item, m, first, last, offline != null);
+        var plan = await PlanSeal(site, keys, view, item, m, first, last, offline == null ? null : issued);
         if (offline == null && plan.Error != null)
             return plan.Error == "seal-conflict" ? Changed() : Results.UnprocessableEntity();
         hold ??= plan.Error;
@@ -172,7 +172,7 @@ internal sealed partial class TenantWork
                 m.Identity,
                 m.CheckedCondition,
                 m.Seal,
-                sealCase = item.Seal?.Case,
+                sealCase = plan.PriorCase,
                 sealHistorical = plan.Historical,
                 sealAfter = decision.Hold == null ? plan.Next : null,
                 composition,
@@ -248,6 +248,19 @@ internal sealed partial class TenantWork
     private async Task<IResult> EquipmentHistoryAsync(Guid site, EquipmentView view, IDataProtectionProvider keys, EquipmentChange input)
     {
         if (!Allows(view.Permissions, EquipmentHistory) || input.Id is not Guid id) return GuardUnavailable();
+        if (input.Action == "seals")
+        {
+            var assignments = await SealRows(site, keys, "AND item_id=$3 ORDER BY starts DESC,id LIMIT 100", id);
+            return Results.Ok(assignments.Select(a => new
+            {
+                a.State.Id,
+                a.State.Number,
+                a.State.Starts,
+                a.Ends,
+                a.State.Status,
+                a.State.Kind
+            }));
+        }
         if (input.Action == "history")
             return Results.Ok(await EquipmentRows("""
                 SELECT id,received,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d

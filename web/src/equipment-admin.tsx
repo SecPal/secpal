@@ -12,10 +12,11 @@ import {
   TextInput,
 } from "@mantine/core";
 import { useState, type ReactNode } from "react";
-import { date, options, useLanguage, type View } from "./equipment";
+import { date, instant, options, useLanguage, type View } from "./equipment";
 import { guardCan, type GuardRequest } from "./guard-client";
 import {
   checkNames,
+  statusName,
   InspectionEvidence,
   type InspectionProof,
 } from "./equipment-seals";
@@ -581,6 +582,13 @@ export function EquipmentAdmin({
   );
 }
 
+type SealAssignment = {
+  id: string;
+  number: string;
+  starts: number;
+  ends?: number | null;
+  status: string;
+};
 type Entry = {
   id: string;
   item: string;
@@ -666,6 +674,7 @@ export function History({
   save,
 }: Props & { item: EquipmentItem; save: (m: Movement) => Promise<void> }) {
   const l = useLanguage();
+  const [assignments, setAssignments] = useState<SealAssignment[]>();
   const [rows, list] = useState<Entry[]>([]),
     [id, select] = useState(""),
     [proof, show] = useState<ReceiptView | null>(null),
@@ -681,6 +690,15 @@ export function History({
     fail(false);
     show(null);
     try {
+      if (action === "seals") {
+        setAssignments(
+          await request<SealAssignment[]>("equipment-admin", {
+            action,
+            id: item.id,
+          }),
+        );
+        return;
+      }
       if (action === "history") {
         list(
           await request<Entry[]>("equipment-admin", { action, id: item.id }),
@@ -732,6 +750,28 @@ export function History({
   }
   return (
     <Stack>
+      <Button disabled={busy} variant="light" onClick={() => run("seals")}>
+        {l("Plombenhistorie anzeigen", "Show seal history")}
+      </Button>
+      {assignments?.length === 0 && (
+        <Text>
+          {l("Keine Zuordnungen vorhanden.", "No assignments recorded.")}
+        </Text>
+      )}
+      {assignments?.map((a) => (
+        <Stack key={a.id} gap={2}>
+          <Text fw={600}>
+            <bdi>{a.number}</bdi> · {statusName(l, a.status)}
+          </Text>
+          <Text size="sm">
+            {instant(a.starts, view.zone)} –{" "}
+            {a.ends == null
+              ? l("laufend", "current")
+              : instant(a.ends, view.zone)}
+          </Text>
+          <Text size="xs">{a.id}</Text>
+        </Stack>
+      ))}
       <Button disabled={busy} variant="light" onClick={() => run("history")}>
         {l("Historie anzeigen", "Show history")}
       </Button>

@@ -75,11 +75,18 @@ internal static class KeySetReconciliationFixture
             await Book(manual with { Id = Guid.NewGuid() }, proof with { WithholdingReason = "authority-changed" }, "withheld");
             await Book(manual with { Id = Guid.NewGuid(), Policy = Guid.NewGuid() }, proof, "withheld");
             await Book(manual with { Id = Guid.NewGuid(), Seal = inspection.Seal! with { Previous = Guid.NewGuid() } }, proof, "withheld");
-            await Book(manual with
+            var competitor = manual with
             {
                 Id = Guid.NewGuid(),
                 Seal = new("reseal", original.Seal!.Id, original.Seal.Last, original.Seal.Number, Number: "000099")
-            }, proof, "withheld");
+            };
+            await Book(competitor, proof, "withheld");
+            var review = new Movement(Guid.NewGuid(), current.Id, current.Revision, after.Revision, current.Current.Last,
+                "decline", true, Target: competitor.Id, Reason: "Confirmed the other assignment on site");
+            var result = await work.BookEquipment(site, after, keys, review, null);
+            if (result is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } })
+                throw new InvalidOperationException("Failed to review competing seal");
+            await Book(competitor, proof, "declined");
 
             await using var history = new NpgsqlCommand("""
                 SELECT count(*) FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3

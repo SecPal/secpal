@@ -1199,7 +1199,11 @@ export function Stock({
             )}
             {request && guardCan(view.permissions, 49) && (
               <History
-                key={view.permissions}
+                key={[
+                  view.permissions,
+                  item.seal?.last,
+                  item.sealUncertain,
+                ].join("/")}
                 view={view}
                 item={item}
                 request={request}

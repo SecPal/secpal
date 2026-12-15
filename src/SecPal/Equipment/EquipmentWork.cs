@@ -133,7 +133,7 @@ internal sealed partial class TenantWork
             return Results.Ok(view with { Blocked = await OwnExceptions(site, membershipId) });
         }
         if (!browser) return GuardUnavailable();
-        if (input.Action is "history" or "proof" or "export") return await EquipmentHistoryAsync(site, view, keys, input);
+        if (input.Action is "history" or "proof" or "export" or "seals") return await EquipmentHistoryAsync(site, view, keys, input);
         if (!GuardCriticalHardwareVerified) return GuardHardwareRequired();
         var item = view.Items.SingleOrDefault(i => i.Id == input.Id);
         if (item?.Details.Kind == "place" && input.Action is "rule" or "exception" or "label") return GuardUnavailable();

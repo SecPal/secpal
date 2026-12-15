@@ -28,7 +28,7 @@ export function checkNames(l: Translate) {
   };
 }
 
-function statusName(l: Translate, status: string) {
+export function statusName(l: Translate, status: string) {
   const names: Record<string, string> = {
     unchecked: l("Ungeprüft", "Unchecked"),
     intact: l("Intakt", "Intact"),
@@ -59,7 +59,7 @@ export function sealClosed(seal: Seal) {
   return ["unchecked", "intact"].includes(seal.status);
 }
 export function sealUncertain(item: EquipmentItem) {
-  return !!(item as EquipmentItem & { sealUncertain?: boolean }).sealUncertain;
+  return !!item.sealUncertain;
 }
 
 export function sealActions(

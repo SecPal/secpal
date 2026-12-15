@@ -32,7 +32,7 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
     long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
     OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null,
-    DateTime? Sample = null, ChangeAuthority? Equipment = null);
+    DateTime? Sample = null, ChangeAuthority? Equipment = null, Guid? SealPolicy = null);
 internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template,
     Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false, Guid? BoundMatter = null);
@@ -282,7 +282,8 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 Math.Min(Epoch(stock.ExpiresAt), Epoch(expires)), Guid.Empty);
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
-                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt, equipment);
+                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt, equipment,
+                seals && equipment != null && inventory?.Policy != null ? inventory.Revision : null);
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
                 member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
                 TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json)), options, changes, privateAuthority, management, addressed, openingTargets, equipment, equipment == null ? null : await work.OwnExceptions(site.Site, member.Membership)));
@@ -835,8 +836,13 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             {
                 var authority = ticket.Equipment!;
                 var snapshot = await work.EquipmentSnapshot(ticket.Site, authority.Permissions, keys, processing: true);
+                // Bind operational label creation to a seal-capable stock grant.
+                // Preserve an original with unresolved policy in protected review.
+                if (movement.Seal != null && ticket.SealPolicy != movement.Policy)
+                    withholding ??= "policy-or-evidence";
                 var outcome = await work.BookEquipment(ticket.Site, snapshot, keys, movement, provenance with
                 {
+                    WithholdingReason = withholding,
                     Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch, authority.Revision,
                         FromEpoch(ticket.IssuedAt), FromEpoch(authority.ExpiresAt))
                 });

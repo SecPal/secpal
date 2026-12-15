@@ -8344,6 +8344,14 @@ test("physical seals preserve scoped custody and historical assignments", async 
       label: winner.id,
     },
   });
+  const sealHistory = await (
+    await admin({ action: "seals", id: set.id }, 200)
+  ).json();
+  expect(sealHistory).toMatchObject([
+    { id: winner.id, number: winner.seal.number, ends: null },
+    { id: first.id, number: "000017", ends: sealHistory[0].starts },
+  ]);
+  expect(JSON.stringify(sealHistory)).not.toContain(medium.value);
   expect(after.labels!.some((l) => l.id === first.id)).toBe(false);
   expect(after.labels!.filter((l) => l.id === winner.id)).toHaveLength(1);
   expect(
