@@ -595,11 +595,15 @@ type Entry = {
   kind: string;
   received: string;
   historical?: boolean;
+  batch?: string | null;
   state: string;
   reason?: string;
   journal?: string;
 };
 type ReceiptView = InspectionProof & {
+  personal?: boolean;
+  batch?: string | null;
+  scope?: { id: string; item: string }[] | null;
   members?: string[] | null;
   absent?: string[] | null;
   inspection?: string | null;
@@ -616,6 +620,21 @@ function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
   const l = useLanguage();
   return (
     <Stack gap="xs">
+      {proof.personal && (
+        <Text fw={600}>
+          {l("Persönliche Überlassung", "Personal assignment")}
+        </Text>
+      )}
+      {proof.batch && (
+        <Text fw={600}>
+          {l("Sammelvorgang", "Batch")} · {proof.batch}
+        </Text>
+      )}
+      {proof.scope?.map((line) => (
+        <Text key={line.id} size="sm">
+          {itemName(view, line.item)} · {line.id}
+        </Text>
+      ))}
       <InspectionEvidence proof={proof} zone={view.zone} />
       {proof.members && (
         <Contents
@@ -642,7 +661,14 @@ function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
           {l("Fehlender Nachweis", "Missing proof")} · {proof.missing}
         </Text>
       )}
-      {proof.declaration && <Text>{proof.declaration}</Text>}
+      {proof.declaration && (
+        <Text
+          lang="de"
+          style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}
+        >
+          {proof.declaration}
+        </Text>
+      )}
       {proof.ink && (
         <canvas
           width={320}
@@ -667,16 +693,21 @@ function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
 }
 
 export function History({
+  loan,
   view,
   item,
   request,
   refresh,
   save,
-}: Props & { item: EquipmentItem; save: (m: Movement) => Promise<void> }) {
+}: Props & {
+  loan?: string;
+  item: EquipmentItem;
+  save: (m: Movement) => Promise<void>;
+}) {
   const l = useLanguage();
   const [assignments, setAssignments] = useState<SealAssignment[]>();
   const [rows, list] = useState<Entry[]>([]),
-    [id, select] = useState(""),
+    [id, select] = useState(loan ?? ""),
     [proof, show] = useState<ReceiptView | null>(null),
     [error, fail] = useState(false);
   const [reason, write] = useState(""),
@@ -748,6 +779,23 @@ export function History({
       setBusy(false);
     }
   }
+  if (loan)
+    return can(50) ? (
+      <Stack>
+        <Button variant="light" loading={busy} onClick={() => run("proof")}>
+          {l("Überlassungsnachweis ansehen", "View assignment proof")}
+        </Button>
+        {proof && <Receipt proof={proof} view={view} />}
+        {error && (
+          <Alert color="red">
+            {l(
+              "Nachweis nicht verfügbar. Rechte und Hardwarebestätigung prüfen.",
+              "Proof unavailable. Check access and hardware verification.",
+            )}
+          </Alert>
+        )}
+      </Stack>
+    ) : null;
   return (
     <Stack>
       <Button disabled={busy} variant="light" onClick={() => run("seals")}>
@@ -807,6 +855,11 @@ export function History({
           <Text size="sm">
             {l("Beleg", "Record")} · {entry.id}
           </Text>
+          {entry.batch && !proof && (
+            <Text size="sm">
+              {l("Sammelvorgang", "Batch")} · {entry.batch}
+            </Text>
+          )}
           {entry.state === "withheld" && (
             <Alert color="orange">
               {l(

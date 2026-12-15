@@ -57,6 +57,26 @@ Refresh offline stock after updating WORK. Older grants cannot authorize a local
 
 Restore the seal table, labels, spent markers, event disclosures and historical keys together. Retired assignments follow the movement duration and survive while referenced, including holds. A domain-separated spent marker prevents reuse of an expired electronic identifier. The equipment verifier checks protected assignments, active label correspondence and event references. Compare the restored stock and exported evidence to independent checkpoints before admitting it.
 
+## Joint issue, return and personal assignment
+
+Migration 043 links individual movements at one site. Start **Issue** or **Receive**, scan or select the units and remove anything that is not actually changing hands. Each registered key in a set moves with that set only. Compare the displayed contents, outstanding cases, deadlines and seal state. Enter the actual checks for each unit. A label read does not check condition, contents or integrity.
+
+Choose one recipient per issue. Every ordinary rule, approved exception and key set member still applies independently. The strongest receipt requirement applies across the selection. Where a signature is used, show the full declaration before signing. It lists each unit and movement ID, set members, recipient, purpose, deadline, exception and any personal assignment. An edit clears the signature and confirmation. A refusal cannot release an issue requiring a signature. Use the existing irregular issue action for actual unauthorized handovers. Choose **Next recipient** for a separate, empty transaction.
+
+For personal custody select **Personal assignment** and the site's registered employee. Stock ownership and home remain unchanged. No due date is inferred from a shift or employment end. Honor explicit deadlines. Open the employee in **Personnel directory**, expand **Personal assignments** and choose the site. The view requires both personnel scope for that employee and stock access there. Evidence and resolution retain their own permissions and proof requirements. The employee receives no permission through an assignment.
+
+Select only the units actually received. A partial return leaves the other loans open. The returner need not identify themselves or sign. Report uncertain whereabouts separately. For a partially returned key set record the actual inspection and any known missing keys on the unit. Use the existing findings and resolution actions when custody is established. These facts do not determine liability.
+
+### Acceptance and recovery
+
+The first movement carries any additional lines. Its ID identifies the group. Interactive requests commit all lines together under the tenant lock. A stale predecessor stops the transaction. Recheck stock before a new attempt. After a lost response retry the unmodified request. All movement IDs commit to the ordered body, operator and source. An accepted group generates at most one general-book entry when mapping is enabled.
+
+A signed disconnected capture documents actions already taken. One transfer records all lines in one database transaction. Individual decisions can differ. The receipt gives each movement ID and its disposition. A withheld line keeps the overall receipt withheld, including on replay until disposition. Review that unit's protected history and reconcile actual custody. Unambiguous companion movements stand. Changing users does not expose a pending signature. Follow the [Android qualification procedure](../work/android/README.md#offline-batch-issue-and-return-qualification).
+
+The complete signed UTF-8 payload has a 65,536-byte budget. WORK subtracts the session proof and capture envelope and checks the final encoded payload. Names, member lists, checks and one optional 5,120-byte raster encoded as base64 affect the available space. The 524,000-byte site grant limit applies independently. If the selection is too large, make smaller separately confirmed handovers before moving stock. There is no fixed item count.
+
+The first event holds the ordered scope, shared signature and original offline capture. Each later event commits to its checkpoint. Evidence exports of those events include the linked proof and signature while retained. A hold on a line protects the shared original. Person data for an open loan remains attached to that loan. Restore all events, spent markers, encrypted parts, historical keys and the matching projections together. Verify the ordered scope and surviving links with the equipment verifier. Compare a child export with its independently held checkpoint and test a partial return, an active personal loan and a held receipt before admission.
+
 ## Operational record
 
 A personally authenticated operator explicitly confirms the actual action. The receiver can sign on the touch surface after seeing the statement, individual item, recipient, purpose, deadline and exception. The original is the 320 × 128 one-bit raster, row-major, most significant bit first, 40 bytes per row. It has no stroke timing or pressure. The statement and image bind to the movement ID and are invalidated on edit. The service validates the statement and raster. This provides no assertion of verified identity, liability, biometric authentication or qualified electronic signature.

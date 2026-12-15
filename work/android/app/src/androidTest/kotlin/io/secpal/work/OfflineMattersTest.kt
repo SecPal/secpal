@@ -77,11 +77,11 @@ class OfflineMattersTest {
     @Test
     fun rotationCannotOvertakeASubmittedParentAndMissingLocalFilesAreNotInvented() {
         val chain = List(25) { UUID.randomUUID() }
-        val edges = chain.zipWithNext().associate { (before, next) -> next to before }
+        val edges = chain.zipWithNext().associate { (before, next) -> next to listOf(before) }
         assertEquals(chain.take(20), causalOrder(chain.reversed(), edges).take(20))
         assertEquals(chain.drop(20), causalOrder(chain.drop(20).reversed(), edges))
         assertThrows(IllegalStateException::class.java) {
-            causalOrder(chain, edges + (chain.first() to chain.last()))
+            causalOrder(chain, edges + (chain.first() to listOf(chain.last())))
         }
     }
 

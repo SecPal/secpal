@@ -741,16 +741,207 @@ class OfflineEquipmentTest {
         assertThrows(IllegalArgumentException::class.java) { checkMovement(rebuilt, outgoing("loan"), recordedAt) }
     }
 
+    private fun batchStock() = keySet("key").sealable("identity").apply {
+        val radio = stock().key().put("id", "radio")
+        radio.getJSONObject("details").put("kind", "radio").put("name", "R-03")
+        getJSONArray("items").put(radio)
+        getJSONArray("parties").put(JSONObject("""{"id":"staff","kind":"employee","name":"Sam"}"""))
+        member().getJSONObject("rules").put("receipt", "required")
+        getJSONArray("labels").put(JSONObject("""{"id":"tag","item":"set","starts":100,"kind":"qr","digest":"abc"}"""))
+    }
+
+    private fun assignment() = outgoing("radio-loan").apply {
+        remove("visitor")
+        put("item", "radio").put("person", "staff").put("personal", true).put("identity", true)
+        val set = setIssue("set-loan").apply { remove("visitor") }
+            .put("person", "staff").put("personal", true).put("label", "tag").put("identity", true)
+        put("additional", JSONArray().put(set))
+        put("ink", issue().getString("ink"))
+        put("declaration", "Ich bestätige den Empfang von R-03 (radio) als Sam. " +
+            "Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: radio-loan. Persönliche Überlassung.\n" +
+            "Ich bestätige den Empfang von K-017 (set) als Sam. " +
+            "Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: set-loan. Satzumfang: key. Persönliche Überlassung.")
+    }
+
+    @Test
+    fun jointSignatureBindsOrderedScopeAndEveryIndependentCheck() {
+        val view = batchStock()
+        val signed = assignment()
+        val projection = checkMovement(view, signed, interval)
+        assertFalse(projection.toString().contains("ink") || projection.toString().contains("declaration"))
+        val text = signed.getString("declaration")
+        for (statement in listOf(text.substringBefore('\n'), text.replace(" Persönliche Überlassung.", ""),
+            text.replace("Satzumfang: key.", ""), text.lines().reversed().joinToString("\n"), "$text\n")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                checkMovement(view, assignment().put("declaration", statement), interval)
+            }
+        }
+        for ((key, value) in listOf("id" to "radio-loan", "item" to "radio", "previous" to "stale",
+            "personal" to false, "confirmed" to false, "person" to "other", "kind" to "return",
+            "identity" to false, "revision" to "past", "place" to "A", "usable" to true, "target" to "unrelated", "members" to ids(), "late" to true,
+            "additional" to JSONArray(), "missing" to "refused", "ink" to signed.getString("ink"),
+            "declaration" to text, "purpose" to "changed", "policy" to "stale", "affiliation" to true)) {
+            val changed = assignment()
+            changed.rows("additional").single().put(key, value)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(view, changed, interval) }
+        }
+        val unsigned = assignment().apply {
+            remove("declaration")
+            remove("ink")
+        }
+        val rules = view.member().getJSONObject("rules")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, unsigned, interval) }
+        rules.put("receipt", "optional")
+        checkMovement(view, signed, interval)
+        checkMovement(view, unsigned, interval)
+        rules.put("receipt", "none")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, signed, interval) }
+        rules.put("mode", "closed")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, unsigned, interval) }
+        rules.put("mode", "any")
+        view.rows("labels").single().put("ends", 101)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, unsigned, interval) }
+    }
+
+    @Test
+    fun eachUnitKeepsItsOwnExceptionDeadlineAndPredecessor() {
+        val view = batchStock()
+        view.member().getJSONObject("rules").put("receipt", "none")
+        view.key().getJSONObject("rules").put("mode", "closed").put("deadline", true).put("emergency", JSONObject("""
+            {"mode":"once","approval":"approval","receipt":"none","reason":"Emergency",
+             "recipient":{"party":"staff","from":100,"until":110}}
+        """))
+        val move = assignment().apply {
+            remove("ink")
+            remove("declaration")
+        }
+        val set = move.rows("additional").single()
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        set.put("emergency", true)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        set.put("due", 150)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval.copy(latestEpochMillis = 110)) }
+        val group = checkMovement(view, move, interval)
+        projectEquipment(view, listOf(group))
+        assertEquals("approval", view.current().getString("usedApproval"))
+        assertEquals(150L, view.current().getLong("due"))
+        val radio = view.rows("items").last().getJSONObject("current")
+        assertFalse(radio.has("usedApproval") || radio.has("due"))
+        assertEquals("radio-loan", radio.getString("last"))
+        assertEquals("set-loan", view.current().getString("last"))
+    }
+
+    @Test
+    fun manyIndependentUnitsRemainIndividuallyReturnable() {
+        val view = stock().sealable()
+        val additional = JSONArray()
+        repeat(128) { index ->
+            val item = UUID.randomUUID().toString()
+            view.getJSONArray("items").put(stock().key().put("id", item))
+            additional.put(outgoing("event-$index").put("item", item))
+        }
+        val move = outgoing("first").put("additional", additional)
+        val group = checkMovement(view, move, interval)
+        projectEquipment(view, listOf(group))
+        assertEquals(move.movementLines().map { it.getString("id") },
+            view.rows("items").map { it.getJSONObject("current").getString("loan") })
+    }
+
+    @Test
+    fun personalCustodyNeedsAnEmployeeAndEndsPerReturnedUnit() {
+        val view = batchStock()
+        val loan = assignment().apply {
+            remove("additional")
+            remove("ink")
+            remove("declaration")
+        }
+        checkMovement(view, loan, interval)
+        for (invalid in listOf(
+            JSONObject(loan.toString()).put("kind", "discrepancy").put("reason", "unexpected"),
+            JSONObject(loan.toString()).put("company", "firm").put("affiliation", true),
+            JSONObject(loan.toString()).put("visitor", "Sam").apply { remove("person") },
+            outgoing("other").put("personal", true)
+        )) assertThrows(IllegalArgumentException::class.java) { checkMovement(view, invalid, interval) }
+        val staff = view.rows("parties").last()
+        staff.put("kind", "external")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, loan, interval) }
+
+        val pending = checkMovement(batchStock(), assignment(), interval)
+        val item = JSONObject().put("membership", "first").put("movement", pending)
+        val next = batchStock().put("permissions", (1L shl 41) or (1L shl 43))
+        val shared = pendingMovements(item, pending.movementLines(), true, "second")
+        projectEquipment(next, shared)
+        assertFalse(next.toString().contains("Sam") || next.toString().contains("staff"))
+        assertEquals(true, next.current().getBoolean("personal"))
+        val radio = next.rows("items").last().getJSONObject("current")
+        assertEquals("radio-loan", radio.getString("loan"))
+        val intake = intake("set-received", "set-loan", "complete").put("kind", "return").put("identity", true)
+        val first = checkMovement(next, intake, issuedAt)
+        val rest = JSONObject("""{"id":"radio-received","kind":"return","item":"radio","previous":"radio-loan",
+            "policy":"site","revision":"version","confirmed":true,"place":"A","identity":true}""")
+        val both = intake.put("additional", JSONArray().put(rest))
+        val returns = checkMovement(next, both, issuedAt)
+        for ((field, value) in listOf("visitor" to "Sam", "personal" to true, "ink" to "ink", "identity" to false)) {
+            rest.put(field, value)
+            assertThrows(IllegalArgumentException::class.java) { checkMovement(next, both, issuedAt) }
+            rest.put(field, if (field == "identity") true else null)
+        }
+        projectEquipment(next, listOf(first))
+        assertFalse(next.current().has("loan") || next.current().has("personal"))
+        assertEquals(true, radio.getBoolean("personal"))
+        val rebuilt = batchStock()
+        projectEquipment(rebuilt, listOf(returns) + shared)
+        for (unit in rebuilt.rows("items").filter { it.isNull("containedIn") }) {
+            val current = unit.getJSONObject("current")
+            assertEquals("stored", current.getString("status"))
+            assertFalse(current.has("loan") || current.has("personal"))
+        }
+    }
+
+    @Test
+    fun confirmedMixedReceiptOnlyMasksTheUnresolvedUnitAndItsSeal() {
+        val view = batchStock()
+        view.key().put("seal", JSONObject("""{"id":"tag","last":"tag","number":"002","label":"tag",
+            "status":"unchecked","starts":100,"latest":100}"""))
+        view.getJSONObject("policy").put("checks", ids("identity", "number", "integrity"))
+        val move = assignment()
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        move.rows("additional").single().put("seal", sealMove("check", "check", view.seal()).getJSONObject("seal")
+            .put("status", "intact").put("observed", "002"))
+        val projection = checkMovement(view, move, interval)
+        fun receipt(first: String, second: String) = JSONObject().put("state", "withheld").put("outcomes", JSONArray()
+            .put(JSONObject().put("id", "radio-loan").put("state", first))
+            .put(JSONObject().put("id", "set-loan").put("state", second)))
+        val mixed = receipt("accepted", "withheld")
+        val unresolved = withheldLines(projection, mixed)
+        assertEquals(listOf("set-loan"), unresolved)
+        for (invalid in listOf(receipt("accepted", "accepted"), receipt("unknown", "withheld"),
+            receipt("accepted", "withheld").apply { rows("outcomes").last().put("id", "radio-loan") },
+            receipt("accepted", "withheld").apply { rows("outcomes").last().put("id", "foreign") },
+            receipt("accepted", "withheld").put("outcomes", JSONArray()))) {
+            assertThrows(IllegalArgumentException::class.java) { withheldLines(projection, invalid) }
+        }
+        assertEquals(emptyList<String>(), withheldLines(projection, receipt("declined", "purged").put("state", "declined")))
+        val item = JSONObject().put("state", "withheld").put("unresolved", JSONArray(unresolved))
+        val protected = pendingMovements(item, projection.movementLines(), false, "second")
+        assertFalse(protected.toString().contains("Sam") || protected.toString().contains("set-loan"))
+        projectEquipment(view, protected)
+        assertFalse(view.rows("items").last().has("pending"))
+        assertEquals("uncertain", view.current().getString("status"))
+        assertEquals(true, view.member().getBoolean("pending"))
+        assertEquals(true, view.key().getBoolean("sealUncertain"))
+        assertEquals(0, view.getJSONArray("labels").length())
+    }
+
     @Test
     fun replayJoinsCustodyAndSealAncestorsBeforeTheirCombinedInspection() {
         val (root, loan, seal, inspection) = List(4) { UUID.randomUUID() }
         val all = listOf(inspection, seal, loan, root)
-        val custody = mapOf(inspection to loan, loan to root)
-        val seals = mapOf(inspection to seal, seal to root)
-        assertEquals(listOf(root, loan, seal, inspection), causalOrder(all, custody, seals))
-        assertEquals(listOf(root, loan, inspection, seal), causalOrder(all, custody, mapOf(inspection to loan)))
+        val edges = mapOf(inspection to listOf(loan, seal), loan to listOf(root), seal to listOf(root))
+        assertEquals(listOf(root, loan, seal, inspection), causalOrder(all, edges))
+        assertEquals(listOf(root, loan, inspection, seal), causalOrder(all, edges + (inspection to listOf(loan, loan))))
         assertThrows(IllegalStateException::class.java) {
-            causalOrder(all, custody, seals + (root to inspection))
+            causalOrder(all, edges + (root to listOf(inspection)))
         }
     }
 }

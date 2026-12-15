@@ -74,8 +74,8 @@ internal sealed partial class TenantWork
         var policy = config.Standard?.Effective(config.Local);
         var places = await EquipmentRows("SELECT id,name,control FROM secpal.equipment_place WHERE tenant_id=$1 AND site_id=$2 ORDER BY name,id",
             r => new Place(r.GetGuid(0), r.GetString(1), r.GetString(2)), tenant, site);
-        var parties = await EquipmentRows("SELECT id,name,kind FROM secpal.equipment_party WHERE tenant_id=$1 AND site_id=$2 ORDER BY name,id",
-            r => new Party(r.GetGuid(0), r.GetString(1), r.GetString(2)), tenant, site);
+        var parties = await EquipmentRows("SELECT id,name,kind,employee_id FROM secpal.equipment_party WHERE tenant_id=$1 AND site_id=$2 ORDER BY name,id",
+            r => new Party(r.GetGuid(0), r.GetString(1), r.GetString(2), processing && !r.IsDBNull(3) ? r.GetGuid(3) : null), tenant, site);
         var items = await EquipmentRows("""
             SELECT i.id,i.details::text,i.revision,i.rules::text,i.projection::text,p.event_id,p.ciphertext,i.protected_projection
             FROM secpal.equipment_item i LEFT JOIN secpal.equipment_part p ON
@@ -133,6 +133,7 @@ internal sealed partial class TenantWork
             return Results.Ok(view with { Blocked = await OwnExceptions(site, membershipId) });
         }
         if (!browser) return GuardUnavailable();
+        if (input.Action == "personal" && input.Id is Guid employee) return await PersonalEquipment(site, view, keys, employee);
         if (input.Action is "history" or "proof" or "export" or "seals") return await EquipmentHistoryAsync(site, view, keys, input);
         if (!GuardCriticalHardwareVerified) return GuardHardwareRequired();
         var item = view.Items.SingleOrDefault(i => i.Id == input.Id);

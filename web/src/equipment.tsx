@@ -5,6 +5,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  Divider,
   Group,
   NativeSelect,
   Paper,
@@ -20,17 +21,16 @@ import type {
   EquipmentItem,
   EquipmentView,
   Movement,
+  GuardReceipt,
   RecipientWindow,
 } from "./api.schema";
 import { guardCan, guardStatus, type GuardRequest } from "./guard-client";
 import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
 import {
-  sealClosed,
   InspectionFields,
   SealSummary,
   inspectionFor,
   sealActions,
-  sealUncertain,
 } from "./equipment-seals";
 import { LabelAdmin } from "./equipment-labels";
 import { EquipmentAdmin, History } from "./equipment-admin";
@@ -40,10 +40,27 @@ import {
   identity,
   itemName,
 } from "./equipment-keysets";
+import {
+  AddItem,
+  canIssue,
+  cannotCheck,
+  draft,
+  matches,
+  selectable,
+  supportsBatch,
+  validSet,
+  versionOf,
+  type Draft,
+  type Fields,
+} from "./equipment-selection";
 import styles from "./tenants.module.css";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
-export type View = EquipmentView & { validForMillis?: number; latest?: number };
+export type View = EquipmentView & {
+  validForMillis?: number;
+  latest?: number;
+  movementBytes?: number;
+};
 export function useLanguage() {
   const { i18n } = useTranslation();
   return (de: string, en: string) => (i18n.language.startsWith("de") ? de : en);
@@ -82,7 +99,8 @@ export function statement(item: EquipmentItem, m: Movement, name: string) {
     `Ich bestätige den Empfang von ${item.details.name} (${item.id}) als ${name}. Zweck: ${m.purpose ?? "–"}. Rückgabe (UTC): ${m.due ? new Date(Number(m.due)).toISOString() : "–"}. Ausnahme: ${m.emergency ? item.rules.emergency?.reason : "–"}. Vorgang: ${m.id}.` +
     (m.members
       ? ` Satzumfang: ${m.members.length ? m.members.join(", ") : "ohne Einzelregistrierung"}.`
-      : "")
+      : "") +
+    (m.personal ? " Persönliche Überlassung." : "")
   );
 }
 function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
@@ -163,56 +181,18 @@ function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
     </Stack>
   );
 }
-type Save = (m: Movement) => Promise<void>;
-function Capture({
-  item,
-  labelId,
-  nfc,
-  view,
-  save,
-  kind,
-  close,
-}: {
-  item: EquipmentItem;
-  labelId?: string;
-  nfc?: EquipmentNfc;
-  view: View;
-  save: Save;
-  kind: string;
-  close: () => void;
-}) {
-  const l = useLanguage();
-  const [id] = useState(() => crypto.randomUUID());
-  const [fields, setFields] = useState<Record<string, string>>({});
-  const [ink, setInk] = useState<string | null>(null);
-  const [version, redraw] = useState(0);
-  const [confirmed, confirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  function edit(key: string, value: string, reset?: Record<string, string>) {
-    setFields((fields) => ({ ...fields, [key]: value, ...reset }));
-    setInk(null);
-    redraw((v) => v + 1);
-    confirm(false);
-    setFailed(false);
-  }
-  function field(
-    key: string,
-    label: string,
-    required = false,
-    placeholder?: string,
-  ) {
-    return (
-      <TextInput
-        label={label}
-        placeholder={placeholder}
-        required={required}
-        maxLength={key === "reason" ? 250 : 100}
-        value={fields[key] ?? ""}
-        onChange={(e) => edit(key, e.currentTarget.value)}
-      />
-    );
-  }
+type Save = (m: Movement) => Promise<void | GuardReceipt>;
+
+function prepare(
+  item: EquipmentItem,
+  line: Draft,
+  recipient: Fields,
+  kind: string,
+  view: View,
+  byId: Map<string, EquipmentItem>,
+) {
+  const { id, label: labelId } = line;
+  const fields = { ...recipient, ...line.fields };
   const f = fields,
     c = item.current,
     rule = item.rules;
@@ -241,7 +221,7 @@ function Capture({
   const m: Movement = {
     id,
     kind: checks.standalone ? "seal" : kind,
-    confirmed,
+    confirmed: false,
     item: item.id,
     ...checks.evidence,
     ...(!checks.standalone && item.members && { members: item.members }),
@@ -260,7 +240,7 @@ function Capture({
           emergency: !!exception,
           purpose: f.purpose?.trim() || undefined,
           due,
-          missing: f.missing || undefined,
+          ...(f.personal && { personal: true }),
         }
       : {}),
     ...(physical
@@ -274,17 +254,6 @@ function Capture({
     ...(f.late ? { late: true, occurred: date(f.occurred ?? "") } : {}),
     reason: reason ? f.reason?.trim() || undefined : undefined,
   };
-  const label = statement(item, m, name);
-  const readingAid =
-    item.members &&
-    l(
-      "",
-      `By signing the German statement below, I, ${name}, acknowledge receipt of ${item.details.name} as one set ${item.members.length ? "with the listed keys" : "without individual registration"}. Purpose · ${m.purpose ?? "–"}. Due · ${due ? instant(due, view.zone) : "–"}. Exception · ${exception?.reason ?? "–"}.`,
-    );
-  if (ink) {
-    m.ink = ink;
-    m.declaration = label;
-  }
   function eligible(w: RecipientWindow) {
     return (
       (w.party === person?.id || w.party === company?.id) &&
@@ -292,8 +261,6 @@ function Capture({
       (w.until == null || Number(w.until) > Number(view.latest ?? view.now))
     );
   }
-  const byId = new Map(view.items.map((i) => [i.id, i]));
-  const parties = new Map(view.parties.map((p) => [p.id, p]));
   const members = (item.members ?? []).map((id) => byId.get(id)!);
   const receipts = [
     exception?.receipt ?? rule.receipt ?? view.policy?.receipt,
@@ -334,24 +301,112 @@ function Capture({
     (!issue ||
       (!!(person || m.visitor) &&
         allowed &&
-        (receipt !== "required" || !!ink) &&
+        (!f.personal || person?.kind === "employee") &&
+        (!f.company || !!company) &&
         (!requiresPurpose || !!m.purpose) &&
         (!requiresDeadline || !!due))) &&
     (kind !== "resolve" ||
       (inspection !== "incomplete" &&
         (!c.incomplete || inspection === "complete"))) &&
     (!out || !company || !!f.verified) &&
+    (!m.place || view.places.some((p) => p.id === m.place)) &&
     (!physical ||
       !!m.place ||
       (kind === "resolve" && c.status !== "uncertain")) &&
     (!f.due || (!!due && due > Number(view.latest ?? view.now))) &&
     (!reason || !!m.reason) &&
     (!f.late || !!m.occurred);
+
+  return {
+    item,
+    fields,
+    m,
+    checks,
+    ready,
+    receipt,
+    requiresPurpose,
+    requiresDeadline,
+    allowed,
+    blockers,
+    earlierComposition,
+    beforeSeal,
+    members,
+    exception,
+    due,
+    inspection,
+    reason,
+    physical,
+    issue,
+    out,
+    name,
+  };
+}
+
+type Prepared = ReturnType<typeof prepare>;
+type Edit = (key: string, value: string, reset?: Fields) => void;
+function MovementFields({
+  line,
+  view,
+  nfc,
+  edit,
+  multiple,
+}: {
+  line: Prepared;
+  view: View;
+  nfc?: EquipmentNfc;
+  edit: Edit;
+  multiple: boolean;
+}) {
+  const l = useLanguage();
+  const {
+    item,
+    fields,
+    m,
+    checks,
+    receipt,
+    requiresPurpose,
+    requiresDeadline,
+    allowed,
+    blockers,
+    earlierComposition,
+    beforeSeal,
+    members,
+    exception,
+    due,
+    inspection,
+    reason,
+    physical,
+    issue,
+    out,
+  } = line;
+  const f = fields,
+    c = item.current,
+    rule = item.rules,
+    kind = m.kind;
+  const parties = new Map(view.parties.map((p) => [p.id, p]));
+  function field(
+    key: string,
+    label: string,
+    required = false,
+    placeholder?: string,
+  ) {
+    return (
+      <TextInput
+        label={label}
+        placeholder={placeholder}
+        required={required}
+        maxLength={key === "reason" ? 250 : 100}
+        value={fields[key] ?? ""}
+        onChange={(e) => edit(key, e.currentTarget.value)}
+      />
+    );
+  }
   return (
     <Stack>
       {physical && (
         <>
           <NativeSelect
+            required={kind !== "resolve" || c.status === "uncertain"}
             label={l("Tatsächliche Verwahrung", "Actual storage")}
             data={options(view.places)}
             value={f.place ?? ""}
@@ -380,7 +435,13 @@ function Capture({
                       ]),
                 ]}
                 value={inspection}
-                onChange={(e) => edit("inspection", e.currentTarget.value)}
+                onChange={(e) =>
+                  edit(
+                    "inspection",
+                    e.currentTarget.value,
+                    Object.fromEntries(members.map((key) => [key.id, ""])),
+                  )
+                }
               />
               {inspection === "incomplete" && (
                 <Stack gap="sm">
@@ -390,15 +451,13 @@ function Capture({
                       "Select keys observed missing now. Describe any other gaps in the reason. Known gaps remain until completeness is verified.",
                     )}
                   </Text>
-                  {members.map(({ id }) => (
+                  {members.map((member) => (
                     <Checkbox
-                      key={id}
-                      label={
-                        l("Fehlt", "Missing") + " · " + identity(byId.get(id)!)
-                      }
-                      checked={!!f[id]}
+                      key={member.id}
+                      label={l("Fehlt", "Missing") + " · " + identity(member)}
+                      checked={!!f[member.id]}
                       onChange={(e) =>
-                        edit(id, e.currentTarget.checked ? "yes" : "")
+                        edit(member.id, e.currentTarget.checked ? "yes" : "")
                       }
                     />
                   ))}
@@ -422,7 +481,9 @@ function Capture({
             required={checks.condition}
             label={l("Festgestellter Zustand", "Observed condition")}
             value={f.condition ?? ""}
-            onChange={(e) => edit("condition", e.currentTarget.value)}
+            onChange={(e) =>
+              edit("condition", e.currentTarget.value, { usable: "" })
+            }
             data={[
               {
                 value: "",
@@ -460,7 +521,7 @@ function Capture({
       />
       {out && (
         <>
-          {item.members && issue && (
+          {issue && (
             <Stack gap={4}>
               {members.length > 0 && (
                 <Text size="sm">
@@ -479,7 +540,12 @@ function Capture({
                       )
                     : receipt === "optional"
                       ? l("Unterschrift optional", "Optional signature")
-                      : l("Keine Unterschrift", "No signature"),
+                      : multiple
+                        ? l(
+                            "Keine eigene Unterschrift erforderlich",
+                            "No separate signature required",
+                          )
+                        : l("Keine Unterschrift", "No signature"),
                   requiresPurpose &&
                     l("Zweck erforderlich", "Purpose required"),
                   requiresDeadline &&
@@ -489,38 +555,6 @@ function Capture({
                   .join(" · ")}
               </Text>
             </Stack>
-          )}
-          <NativeSelect
-            label={l("Empfänger", "Recipient")}
-            data={options(view.parties.filter((p) => p.kind !== "company"))}
-            value={f.person ?? ""}
-            onChange={(e) => edit("person", e.currentTarget.value)}
-          />
-          {!person &&
-            field(
-              "visitor",
-              l("Einmaliger externer Empfänger", "One-time external recipient"),
-              issue,
-            )}
-          <NativeSelect
-            label={l("Firma", "Company")}
-            data={options(view.parties.filter((p) => p.kind === "company"))}
-            value={f.company ?? ""}
-            onChange={(e) => {
-              edit("company", e.currentTarget.value, { verified: "" });
-            }}
-          />
-          {company && (
-            <Checkbox
-              label={l(
-                "Zugehörigkeit dieser Person geprüft",
-                "Affiliation of this individual verified",
-              )}
-              checked={!!f.verified}
-              onChange={(e) =>
-                edit("verified", e.currentTarget.checked ? "yes" : "")
-              }
-            />
           )}
           {issue && rule.emergency && !view.blocked?.includes(item.id) && (
             <Checkbox
@@ -534,6 +568,11 @@ function Capture({
                 edit("exception", e.currentTarget.checked ? "yes" : "")
               }
             />
+          )}
+          {exception?.review && (
+            <Text size="sm">
+              {l("Nachprüfung erforderlich", "Review required")}
+            </Text>
           )}
           {issue && !allowed && (
             <Alert color="orange">
@@ -552,45 +591,50 @@ function Capture({
                       )}
                 </Text>
               ))}
-              {item.members &&
-                [item, ...members].map((unit) => {
-                  const windows =
-                    unit === item && exception
-                      ? [exception.recipient]
-                      : unit.rules.allowed;
-                  return (
-                    windows.length > 0 && (
-                      <details key={unit.id} className={styles.disclosure}>
-                        <summary>
-                          {identity(unit)} · {l("Freigaben", "Authorizations")}
-                        </summary>
-                        {windows.map((w, index) => {
-                          const party = parties.get(w.party);
-                          return (
-                            party && (
-                              <Text key={index} size="sm">
-                                {party.name} ·{" "}
-                                {party.kind === "company"
-                                  ? l("Firma", "Company")
-                                  : l("Person", "Person")}
-                                {w.from != null &&
-                                  " · " +
-                                    l("ab ", "from ") +
-                                    instant(w.from, view.zone)}
-                                {w.until != null &&
-                                  " · " +
-                                    l("vor ", "before ") +
-                                    instant(w.until, view.zone)}
-                              </Text>
-                            )
-                          );
-                        })}
-                      </details>
-                    )
-                  );
-                })}
+              {rule.mode === "closed" && !exception && (
+                <Text size="sm">
+                  {l("Keine reguläre Ausgabe", "No regular issue")}
+                </Text>
+              )}
             </Alert>
           )}
+          {issue &&
+            [item, ...members].map((unit) => {
+              const windows =
+                unit === item && exception
+                  ? [exception.recipient]
+                  : unit.rules.allowed;
+              return (
+                windows.length > 0 && (
+                  <details key={unit.id} className={styles.disclosure}>
+                    <summary>
+                      {identity(unit)} · {l("Freigaben", "Authorizations")}
+                    </summary>
+                    {windows.map((w, index) => {
+                      const party = parties.get(w.party);
+                      return (
+                        party && (
+                          <Text key={index} size="sm">
+                            {party.name} ·{" "}
+                            {party.kind === "company"
+                              ? l("Firma", "Company")
+                              : l("Person", "Person")}
+                            {w.from != null &&
+                              " · " +
+                                l("ab ", "from ") +
+                                instant(w.from, view.zone)}
+                            {w.until != null &&
+                              " · " +
+                                l("vor ", "before ") +
+                                instant(w.until, view.zone)}
+                          </Text>
+                        )
+                      );
+                    })}
+                  </details>
+                )
+              );
+            })}
           {field("purpose", l("Zweck", "Purpose"), issue && requiresPurpose)}
           {field(
             "due",
@@ -598,10 +642,22 @@ function Capture({
             issue && requiresDeadline,
             "2026-12-14T08:30+01:00",
           )}
-          {due && <Text>{instant(due, view.zone)}</Text>}
+          {due && (
+            <Text>
+              {instant(due, view.zone)} · {view.zone}
+            </Text>
+          )}
+          {f.due && (!due || due <= Number(view.latest ?? view.now)) && (
+            <Alert color="orange">
+              {l(
+                "Zukünftigen Zeitpunkt mit Zeitzone eingeben.",
+                "Enter a future time with a time zone.",
+              )}
+            </Alert>
+          )}
         </>
       )}
-      {!issue && (!checks.standalone || checks.check) && (
+      {!multiple && !issue && (!checks.standalone || checks.check) && (
         <Checkbox
           label={l("Nacherfassung", "Late documentation")}
           checked={!!f.late}
@@ -640,12 +696,177 @@ function Capture({
           ),
           true,
         )}
+    </Stack>
+  );
+}
+
+function Recipient({
+  view,
+  issue,
+  f,
+  edit,
+}: {
+  view: View;
+  issue: boolean;
+  f: Fields;
+  edit: Edit;
+}) {
+  const l = useLanguage();
+  const personal = !!f.personal;
+  const party = view.parties.find((p) => p.id === f.person);
+  return (
+    <Stack gap="sm">
+      {issue &&
+        supportsBatch(view) &&
+        view.parties.some((p) => p.kind === "employee") && (
+          <Checkbox
+            label={l("Persönliche Überlassung", "Personal assignment")}
+            description={l(
+              "Längerfristig an Beschäftigte, ohne automatische Rückgabefrist. Gegenstandsregeln gelten weiterhin.",
+              "Long-term employee loan without an automatic due date. Item rules still apply.",
+            )}
+            checked={personal}
+            onChange={(e) =>
+              edit("personal", e.currentTarget.checked ? "yes" : "", {
+                visitor: "",
+                company: "",
+                verified: "",
+                person: party?.kind === "employee" ? party.id : "",
+              })
+            }
+          />
+        )}
+      <NativeSelect
+        label={l("Empfänger", "Recipient")}
+        data={options(
+          view.parties.filter((p) =>
+            personal ? p.kind === "employee" : p.kind !== "company",
+          ),
+        )}
+        value={f.person ?? ""}
+        onChange={(e) =>
+          edit("person", e.currentTarget.value, { visitor: "", verified: "" })
+        }
+      />
+      {personal && !party && (
+        <Text size="sm">
+          {l("Beschäftigte Person auswählen.", "Select an employee.")}
+        </Text>
+      )}
+      {!personal && (
+        <>
+          {!party && (
+            <TextInput
+              label={l(
+                "Einmaliger externer Empfänger",
+                "One-time external recipient",
+              )}
+              required={issue}
+              maxLength={100}
+              value={f.visitor ?? ""}
+              onChange={(e) =>
+                edit("visitor", e.currentTarget.value, { verified: "" })
+              }
+            />
+          )}
+          <NativeSelect
+            label={l("Firma", "Company")}
+            data={options(view.parties.filter((p) => p.kind === "company"))}
+            value={f.company ?? ""}
+            onChange={(e) => {
+              edit("company", e.currentTarget.value, { verified: "" });
+            }}
+          />
+          {f.company && (
+            <Checkbox
+              label={l(
+                "Zugehörigkeit dieser Person geprüft",
+                "Affiliation of this individual verified",
+              )}
+              checked={!!f.verified}
+              onChange={(e) =>
+                edit("verified", e.currentTarget.checked ? "yes" : "")
+              }
+            />
+          )}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+// Android's protected envelope has a byte budget. Account for the escapes
+// added by JSONObject when serializing strings, including signature base64.
+function encodedSize(m: Movement) {
+  const payload = JSON.stringify(m)
+    .replaceAll("/", "\\/")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+  return new TextEncoder().encode(payload).length;
+}
+
+function Confirmation({
+  lines,
+  missing,
+  changeMissing,
+  view,
+  save,
+  close,
+  busy,
+  setBusy,
+}: {
+  lines: Prepared[];
+  missing: string;
+  changeMissing: (value: string) => void;
+  view: View;
+  save: Save;
+  close: () => void;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+}) {
+  const l = useLanguage();
+  const { name, issue, out } = lines[0]!;
+  const { i18n } = useTranslation();
+  const [ink, setInk] = useState<string | null>(null);
+  const [confirmed, confirm] = useState(false);
+  const [failed, fail] = useState<number>();
+  const receipt = lines.some((line) => line.receipt === "required")
+    ? "required"
+    : lines.some((line) => line.receipt === "optional")
+      ? "optional"
+      : "none";
+  const complete = lines.every((line) => line.ready);
+  const label = lines.map(({ item, m }) => statement(item, m, name)).join("\n");
+  const movements = lines.map((line) => ({
+    ...line.m,
+    confirmed: true,
+    ...(missing && line.receipt !== "none" && { missing }),
+  }));
+  const m: Movement = {
+    ...movements[0]!,
+    ...(lines.length > 1 && { additional: movements.slice(1) }),
+    ...(ink && { ink, declaration: label }),
+  };
+  const oversized =
+    view.movementBytes != null && encodedSize(m) > view.movementBytes;
+  const ready =
+    complete && !oversized && (!issue || receipt !== "required" || !!ink);
+  return (
+    <Stack inert={busy}>
       {out && receipt !== "none" && (
         <>
+          {lines.length > 1 && (
+            <Text fw={600}>
+              {l(
+                "Eine gemeinsame Unterschrift gilt für alle aufgeführten Gegenstände und Sätze.",
+                "One signature covers all listed items and sets.",
+              )}
+            </Text>
+          )}
           <NativeSelect
             label={l("Empfangsbestätigung", "Receipt")}
-            value={f.missing ?? ""}
-            onChange={(e) => edit("missing", e.currentTarget.value)}
+            value={missing}
+            onChange={(e) => changeMissing(e.currentTarget.value)}
             data={[
               {
                 value: "",
@@ -659,18 +880,37 @@ function Capture({
               { value: "unavailable", label: l("Fehlt", "Missing") },
             ]}
           />
-          {!f.missing && (person || m.visitor) && (!issue || allowed) && (
+          {!missing && (m.person || m.visitor) && (!issue || complete) && (
             <Paper withBorder p="sm">
-              {readingAid && (
-                <Text mb="xs" size="sm">
-                  {readingAid}
-                </Text>
+              {!i18n.language.startsWith("de") && (
+                <>
+                  <Text size="sm">
+                    By signing the German statement below, I, {name},
+                    acknowledge receipt of all listed items
+                    {m.personal ? " on personal assignment" : ""}.
+                  </Text>
+                  {lines.map(({ m, item, due, exception }) => (
+                    <Text key={m.id} size="sm">
+                      {item.details.name}
+                      {item.members
+                        ? item.members.length
+                          ? " as one set with the listed keys"
+                          : " as one set without individual registration"
+                        : ""}{" "}
+                      · Purpose · {m.purpose ?? "–"} · Due ·{" "}
+                      {due ? instant(due, view.zone) : "–"} · Exception ·{" "}
+                      {exception?.reason ?? "–"}
+                    </Text>
+                  ))}
+                </>
               )}
-              <Text lang="de" style={{ overflowWrap: "anywhere" }}>
+              <Text
+                lang="de"
+                style={{ overflowWrap: "anywhere", whiteSpace: "pre-line" }}
+              >
                 {label}
               </Text>
               <Signature
-                key={version}
                 onChange={(value) => {
                   setInk(value);
                   confirm(false);
@@ -698,12 +938,31 @@ function Capture({
           onChange={(e) => confirm(e.currentTarget.checked)}
         />
       )}
-      {failed && (
-        <Alert color="red">
+
+      {oversized && (
+        <Alert color="orange">
           {l(
-            "Nicht bestätigt. Berechtigung und Bestand aktualisieren. Bei unklarer Antwort unverändert wiederholen.",
-            "Unconfirmed. Refresh access and stock. Retry unchanged if the response was lost.",
+            "Der Vorgang ist zu groß für die Offline-Speicherung. Weniger Gegenstände gleichzeitig buchen.",
+            "This record is too large to save offline. Record fewer items at a time.",
           )}
+        </Alert>
+      )}
+      {failed !== undefined && (
+        <Alert color="red">
+          {failed === 409
+            ? l(
+                "Bestand oder Regel geändert. Alle Positionen prüfen und erneut auswählen.",
+                "Stock or policy changed. Review and reselect all items.",
+              )
+            : failed === 422
+              ? l(
+                  "Nicht gebucht. Angaben, Prüfungen und Empfängerregeln kontrollieren.",
+                  "Not recorded. Check entries, inspections and recipient rules.",
+                )
+              : l(
+                  "Nicht bestätigt. Berechtigung und Bestand aktualisieren. Bei unklarer Antwort unverändert wiederholen.",
+                  "Unconfirmed. Refresh access and stock. Retry unchanged if the response was lost.",
+                )}
         </Alert>
       )}
       <Group>
@@ -715,8 +974,8 @@ function Capture({
             try {
               await save(m);
               close();
-            } catch {
-              setFailed(true);
+            } catch (error) {
+              fail(error instanceof Error ? guardStatus(error) : 0);
             } finally {
               setBusy(false);
             }
@@ -732,16 +991,277 @@ function Capture({
   );
 }
 
+function Capture({
+  item,
+  labelId,
+  nfc,
+  view,
+  save,
+  kind,
+  close,
+  reload,
+  focused = false,
+}: {
+  item?: EquipmentItem;
+  labelId?: string;
+  nfc?: EquipmentNfc;
+  view: View;
+  save: Save;
+  kind: string;
+  close: () => void;
+  reload: () => Promise<View | undefined>;
+  focused?: boolean;
+}) {
+  const l = useLanguage();
+  const keys = new Map(view.items.map((i) => [i.id, i]));
+  const [lines, setLines] = useState<Draft[]>(() =>
+    item ? [draft(item, view, keys, labelId)] : [],
+  );
+  const [recipient, setRecipient] = useState<Fields>({});
+  const [version, redraw] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(!item);
+  const issue = kind === "issue";
+  const batch = issue || kind === "return";
+  const multiple = lines.length > 1;
+  const prepared = lines.map((line) => {
+    const current = keys.get(line.item);
+    if (
+      !current ||
+      versionOf(current, view, keys, line.label) !== line.version ||
+      ((multiple || recipient.personal) && !supportsBatch(view)) ||
+      (batch && !selectable(current, kind, view, keys)) ||
+      (line.label &&
+        !view.labels?.some(
+          (x) => x.item === line.item && x.id === line.label && x.ends == null,
+        ))
+    )
+      return null;
+    return prepare(current, line, recipient, kind, view, keys);
+  });
+  const invalidate = () => redraw((v) => v + 1);
+  function edit(id: string): Edit {
+    return (key, value, reset) => {
+      invalidate();
+      const change = { [key]: value, ...reset };
+      if (!id) setRecipient((prev) => ({ ...prev, missing: "", ...change }));
+      else
+        setLines((prev) =>
+          prev.map((line) =>
+            line.id === id
+              ? { ...line, fields: { ...line.fields, ...change } }
+              : line,
+          ),
+        );
+    };
+  }
+  const selecting = batch && !focused && (adding || !lines.length);
+  const complete = prepared.filter((line) => line !== null);
+  return (
+    <Stack>
+      <Stack inert={busy}>
+        {batch && (
+          <>
+            <Title order={4}>
+              {issue ? l("Ausgabe", "Issue") : l("Rücknahme", "Receive")} ·{" "}
+              {lines.length}
+            </Title>
+            <Text size="sm">
+              {l("Stand", "As of")} {instant(view.now, view.zone)} · {view.zone}
+            </Text>
+            <Text size="sm">
+              {issue
+                ? l(
+                    "Alle ausgewählten Gegenstände gehen an dieselbe Person.",
+                    "All selected items go to the same person.",
+                  )
+                : l(
+                    "Nur tatsächlich angenommene Gegenstände auswählen. Alle anderen Rückgaben bleiben offen.",
+                    "Select only items actually received. All other loans stay open.",
+                  )}
+            </Text>
+          </>
+        )}
+        {(issue || kind === "discrepancy") && (
+          <Recipient view={view} issue={issue} f={recipient} edit={edit("")} />
+        )}
+        {selecting ? (
+          <AddItem
+            view={view}
+            kind={kind}
+            keys={keys}
+            nfc={nfc}
+            reload={reload}
+            lines={lines}
+            add={(line) => {
+              invalidate();
+              setLines((prev) => [...prev, line]);
+            }}
+            done={() => setAdding(false)}
+          />
+        ) : (
+          batch &&
+          supportsBatch(view) &&
+          !focused &&
+          !lines.some((line) => line.fields.late) && (
+            <Button variant="light" onClick={() => setAdding(true)}>
+              {l("Weiteren Gegenstand hinzufügen", "Add another item")}
+            </Button>
+          )
+        )}
+        {lines.map((line, index) => {
+          const ready = prepared[index];
+          const unit = ready?.item;
+          const assigned = view.labels?.find(
+            (x) => x.id === line.label && x.item === line.item,
+          );
+          const c = unit?.current;
+          return (
+            <Stack
+              gap="xs"
+              key={line.id}
+              role={batch ? "group" : undefined}
+              aria-label={batch ? itemName(view, line.item) : undefined}
+            >
+              {multiple && <Divider />}
+              {batch && (
+                <Group justify="space-between">
+                  <Text fw={700}>
+                    {index + 1}. {itemName(view, line.item)}
+                  </Text>
+                  {!focused && (
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      onClick={() => {
+                        invalidate();
+                        setLines((prev) =>
+                          prev.filter((d) => d.id !== line.id),
+                        );
+                        setAdding(true);
+                      }}
+                    >
+                      {l("Entfernen", "Remove")}
+                    </Button>
+                  )}
+                </Group>
+              )}
+              {!ready || !unit || !c ? (
+                <Alert color="orange">
+                  {l(
+                    "Bestand, Kennzeichen oder Regel geändert. Position erneut auswählen.",
+                    "Stock, label or rules changed. Select this item again.",
+                  )}
+                </Alert>
+              ) : (
+                <>
+                  {batch && (
+                    <>
+                      {assigned && (
+                        <Text size="sm">
+                          {l("Erkannt", "Identified")} · {assigned.kind} ·{" "}
+                          {assigned.id.slice(-8)}
+                        </Text>
+                      )}
+                      <Text size="sm">
+                        {[
+                          view.places.find((p) => p.id === c.place)?.name,
+                          unit.recipient,
+                          c.personal &&
+                            l("Persönliche Überlassung", "Personal assignment"),
+                          c.due && instant(c.due, view.zone),
+                          c.due &&
+                            Number(c.due) <= Number(view.now) &&
+                            l("Überfällig", "Overdue"),
+                          c.condition === "damaged" &&
+                            l("Beschädigt", "Damaged"),
+                          c.condition === "defective" &&
+                            l("Defekt", "Defective"),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </Text>
+                      {c.case && (
+                        <Alert color="orange">
+                          {l("Klärung offen", "Review pending")} · {c.case}
+                        </Alert>
+                      )}
+                      {unit.members && (
+                        <Contents
+                          view={view}
+                          members={unit.members}
+                          absent={c.absent}
+                        />
+                      )}
+                      {c.incomplete && (
+                        <Alert color="orange">
+                          {l(
+                            "Satz unvollständig. Bekannte Fehlteile bleiben bis zur Prüfung offen.",
+                            "Set incomplete. Known missing keys remain unresolved until checked.",
+                          )}
+                        </Alert>
+                      )}
+                      <SealSummary item={unit} view={view} />
+                    </>
+                  )}
+                  {!selecting && (
+                    <MovementFields
+                      line={ready}
+                      view={view}
+                      nfc={nfc}
+                      edit={edit(line.id)}
+                      multiple={multiple}
+                    />
+                  )}
+                </>
+              )}
+            </Stack>
+          );
+        })}
+      </Stack>
+      {selecting || complete.length !== lines.length || !complete.length ? (
+        <Button variant="default" disabled={busy} onClick={close}>
+          {l("Abbrechen", "Cancel")}
+        </Button>
+      ) : (
+        <Confirmation
+          key={JSON.stringify([
+            version,
+            complete[0]?.name,
+            ...complete.map((line) => line.ready),
+          ])}
+          lines={complete}
+          missing={recipient.missing ?? ""}
+          changeMissing={(value) => edit("")("missing", value)}
+          view={view}
+          save={save}
+          close={close}
+          busy={busy}
+          setBusy={setBusy}
+        />
+      )}
+    </Stack>
+  );
+}
+type Focus = {
+  item: string;
+  loan: string;
+  showProof: boolean;
+  refresh: () => Promise<void>;
+};
+
 export function EquipmentPanel({
   scope,
   nfc,
   request,
   control,
+  focus,
 }: {
   scope: string;
   nfc?: EquipmentNfc;
   request: GuardRequest;
   control?: ReactNode;
+  focus?: Focus;
 }) {
   const q = useQuery({
     queryKey: ["equipment", scope],
@@ -756,10 +1276,12 @@ export function EquipmentPanel({
   if (!q.data) return null;
   async function refresh() {
     await q.refetch();
+    await focus?.refresh();
   }
   return (
     <Stock
       view={q.data}
+      focus={focus}
       nfc={nfc}
       reload={async () => (await q.refetch({ throwOnError: true })).data}
       admin={
@@ -772,12 +1294,24 @@ export function EquipmentPanel({
           />
         ) : null
       }
-      request={control ? request : undefined}
+      request={control || focus?.showProof ? request : undefined}
       save={async (move) => {
-        const receipt = await request<{ state: string }>("equipment", move);
+        let receipt: GuardReceipt;
+        try {
+          receipt = await request<GuardReceipt>("equipment", move);
+        } catch (error) {
+          if (
+            (move.kind === "issue" || move.kind === "return") &&
+            error instanceof Error &&
+            guardStatus(error) === 409
+          )
+            await refresh();
+          throw error;
+        }
         await refresh();
-        if (receipt.state !== "accepted")
+        if (receipt.state !== "accepted" && !receipt.outcomes?.length)
           throw Error("Stock change not accepted");
+        return receipt;
       }}
       refresh={refresh}
     />
@@ -790,6 +1324,7 @@ export function Stock({
   view,
   save,
   admin,
+  focus,
   request,
   refresh,
 }: {
@@ -798,18 +1333,24 @@ export function Stock({
   nfc?: EquipmentNfc;
   reload: () => Promise<View | undefined>;
   admin?: ReactNode;
+  focus?: Focus;
   request?: GuardRequest;
   refresh: () => Promise<void>;
 }) {
   const l = useLanguage();
   const [filter, search] = useState("");
-  const [selected, select] = useState("");
+  const [selected, select] = useState(focus?.item ?? "");
+  const [result, setResult] = useState<{
+    issue: boolean;
+    items: { id: string; state: string }[];
+  }>();
   const [kind, pick] = useState("");
   const [binding, bind] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [sealVersion, setSealVersion] = useState<string>();
   const [manual, resetReader] = useState(0);
   function manualChoice() {
+    setResult(undefined);
     bind(undefined);
     setConflict(false);
     pick("");
@@ -818,16 +1359,7 @@ export function Stock({
   const assignment = view.labels?.find(
     (x) => x.id === binding && x.item === selected && x.ends == null,
   );
-  const rows = view.items.filter((i) =>
-    [
-      i.details.name,
-      i.details.inventory,
-      i.details.serial,
-      i.details.mark,
-      i.seal?.number,
-      i.id,
-    ].some((t) => t?.toLowerCase().includes(filter.toLowerCase())),
-  );
+  const rows = view.items.filter((i) => matches(i, filter));
   const item =
       binding && !assignment ? undefined : rows.find((i) => i.id === selected),
     c = item?.current;
@@ -837,12 +1369,7 @@ export function Stock({
   const grouped =
     !!item?.containedIn || c?.status === "contained" || c?.status === "missing";
   const keys = new Map(view.items.map((i) => [i.id, i]));
-  const validSet =
-    item?.details.kind !== "keyset" ||
-    !!item.members?.every((id) => {
-      const key = keys.get(id);
-      return key?.details.kind === "key" && key.containedIn === item.id;
-    });
+  const intactSet = !item || validSet(item, keys);
   const actions = [
     [
       "verify",
@@ -850,18 +1377,7 @@ export function Stock({
       44,
       c?.status === "unchecked",
     ],
-    [
-      "issue",
-      l("Ausgeben", "Issue"),
-      42,
-      c?.status === "stored" &&
-        c.usable &&
-        !c.incomplete &&
-        !c.absent?.length &&
-        !!item &&
-        (!item.seal || (sealClosed(item.seal) && !item.seal.case)) &&
-        !sealUncertain(item),
-    ],
+    ["issue", l("Ausgeben", "Issue"), 42, !!item && canIssue(item)],
     ["return", l("Zurücknehmen", "Receive"), 43, !!c?.loan],
     ["found", l("Fund feststellen", "Record finding"), 44, true],
     ["observe", l("Unklaren Verbleib melden", "Report uncertainty"), 44, true],
@@ -879,10 +1395,7 @@ export function Stock({
     ],
   ] as const;
   const online = view.validForMillis == null;
-  const cannotCheck =
-    item &&
-    sealUncertain(item) &&
-    view.policy?.checks?.some((k) => k === "integrity" || k === "number");
+  const checkBlocked = item && cannotCheck(item, view);
   const allowed = [
     ...(!grouped && !place ? actions : []),
     ...(item && (online || view.policy?.checks)
@@ -890,13 +1403,84 @@ export function Stock({
       : []),
   ].filter(
     ([key, , bit, enabled]) =>
-      validSet &&
+      intactSet &&
       enabled &&
       guardCan(view.permissions, bit) &&
-      !(cannotCheck && ["verify", "return", "found"].includes(key)),
+      (!focus ||
+        [
+          "return",
+          "found",
+          "observe",
+          "resolve",
+          "seal-check",
+          "seal-resolve",
+        ].includes(key)) &&
+      !(checkBlocked && ["verify", "return", "found"].includes(key)),
   );
   const changed = !!kind && sealVersion !== item?.seal?.last;
   const editing = !changed && allowed.some(([k]) => k === kind);
+  if (focus && (!c?.personal || c.loan !== focus.loan))
+    return (
+      <Alert>
+        {l(
+          "Überlassung nicht mehr aktuell.",
+          "This assignment is no longer current.",
+        )}
+      </Alert>
+    );
+  if (
+    view.policy &&
+    ((kind === "issue" && guardCan(view.permissions, 42)) ||
+      (kind === "return" && guardCan(view.permissions, 43)))
+  )
+    return (
+      <Paper
+        withBorder
+        p="md"
+        className={styles.actions}
+        style={{ overflowWrap: "anywhere" }}
+      >
+        <Capture
+          item={item}
+          labelId={binding}
+          nfc={nfc}
+          view={view}
+          kind={kind}
+          reload={reload}
+          focused={!!focus}
+          save={async (movement) => {
+            const receipt = await save(movement);
+            const all = [movement, ...(movement.additional ?? [])];
+            const states = new Map(
+              receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),
+            );
+            setResult({
+              issue: kind === "issue",
+              items: all.map((line) => ({
+                id: line.item,
+                state: online
+                  ? (states.get(line.id) ?? receipt?.state ?? "unknown")
+                  : "pending",
+              })),
+            });
+            if (movement.item !== selected || movement.additional) select("");
+            if (
+              movement.label !== binding ||
+              movement.additional ||
+              (movement.seal && binding === item?.seal?.id)
+            )
+              bind(undefined);
+          }}
+          close={() => pick("")}
+        />
+      </Paper>
+    );
+  function start(action: string) {
+    search("");
+    select("");
+    manualChoice();
+    pick(action);
+  }
   return (
     <Stack className={styles.item}>
       <Title order={3}>
@@ -911,11 +1495,63 @@ export function Stock({
           )}
         </Alert>
       )}
-      {view.items.length > 0 && (
+      {result && (
+        <Alert
+          color={
+            !online
+              ? "blue"
+              : result.items.every((row) => row.state === "accepted")
+                ? "green"
+                : "orange"
+          }
+        >
+          <Text fw={600}>
+            {result.issue ? l("Ausgabe", "Issue") : l("Rücknahme", "Receive")} ·{" "}
+            {result.items.length}
+          </Text>
+          {result.items.map(({ id, state }) => (
+            <Text key={id}>
+              {itemName(view, id)} ·{" "}
+              {state === "pending"
+                ? l(
+                    "Lokal gespeichert, Bestätigung ausstehend",
+                    "Saved locally, confirmation pending",
+                  )
+                : state === "accepted"
+                  ? l("Serverbestätigt", "Server confirmed")
+                  : state === "declined"
+                    ? l("Zurückgewiesen", "Declined")
+                    : state === "purged"
+                      ? l("Beleg gelöscht", "Record purged")
+                      : l(
+                          "Zurückgehalten. Bestand und Verlauf prüfen.",
+                          "Withheld. Review stock and history.",
+                        )}
+            </Text>
+          ))}
+        </Alert>
+      )}
+      {!focus && view.items.length > 0 && (
         <>
           <Text size="sm">
             {l("Stand", "As of")} {instant(view.now, view.zone)} · {view.zone}
           </Text>
+          {view.policy && supportsBatch(view) && !editing && (
+            <Group>
+              {guardCan(view.permissions, 42) && (
+                <Button variant="light" onClick={() => start("issue")}>
+                  {result?.issue
+                    ? l("Nächster Empfänger", "Next recipient")
+                    : l("Sammelausgabe", "Issue multiple items")}
+                </Button>
+              )}
+              {guardCan(view.permissions, 43) && (
+                <Button variant="light" onClick={() => start("return")}>
+                  {l("Sammelrücknahme", "Receive multiple items")}
+                </Button>
+              )}
+            </Group>
+          )}
           {view.labelScope && !editing && (
             <EquipmentScan
               key={manual}
@@ -923,6 +1559,7 @@ export function Stock({
               nfc={nfc}
               reload={reload}
               select={(label) => {
+                setResult(undefined);
                 pick("");
                 setConflict(false);
                 search("");
@@ -1029,7 +1666,7 @@ export function Stock({
                 )}
               </Stack>
             )}
-            {!validSet && (
+            {!intactSet && (
               <Alert color="orange">
                 {l(
                   "Zuordnung unklar. Bestand aktualisieren.",
@@ -1067,8 +1704,9 @@ export function Stock({
                 )}
               </>
             )}
-            {request &&
-              validSet &&
+            {!focus &&
+              request &&
+              intactSet &&
               ((item.members && guardCan(view.permissions, 45)) ||
                 (["key", "keyset"].includes(item.details.kind) &&
                   guardCan(view.permissions, 49))) && (
@@ -1086,7 +1724,8 @@ export function Stock({
                   refresh={refresh}
                 />
               )}
-            {request &&
+            {!focus &&
+              request &&
               ((!place && guardCan(view.permissions, 45)) ||
                 guardCan(view.permissions, 49)) && (
                 <LabelAdmin
@@ -1116,6 +1755,8 @@ export function Stock({
                   )[c.status ?? ""],
                   view.places.find((p) => p.id === c.place)?.name,
                   item.recipient,
+                  c.personal &&
+                    l("Persönliche Überlassung", "Personal assignment"),
                   (
                     {
                       good: l("Intakt", "Good"),
@@ -1156,6 +1797,7 @@ export function Stock({
                     variant={editing && key === kind ? "filled" : "light"}
                     key={key}
                     onClick={() => {
+                      setResult(undefined);
                       setConflict(false);
                       setSealVersion(item.seal?.last);
                       pick(key);
@@ -1172,6 +1814,7 @@ export function Stock({
                   "/",
                 )}
                 item={item}
+                reload={reload}
                 labelId={binding}
                 nfc={nfc}
                 view={view}
@@ -1199,6 +1842,7 @@ export function Stock({
             )}
             {request && guardCan(view.permissions, 49) && (
               <History
+                loan={focus?.loan}
                 key={[
                   view.permissions,
                   item.seal?.last,
@@ -1207,7 +1851,9 @@ export function Stock({
                 view={view}
                 item={item}
                 request={request}
-                save={save}
+                save={async (m) => {
+                  await save(m);
+                }}
                 refresh={refresh}
               />
             )}

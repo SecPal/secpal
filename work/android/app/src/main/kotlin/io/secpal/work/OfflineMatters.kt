@@ -11,8 +11,7 @@ import java.util.UUID
 // its outstanding ancestors into the batch first, even after process death.
 internal fun causalOrder(
     requests: List<UUID>,
-    predecessors: Map<UUID, UUID>,
-    sealPredecessors: Map<UUID, UUID> = emptyMap(),
+    predecessors: Map<UUID, List<UUID>>,
 ): List<UUID> {
     val remaining = requests.toMutableSet()
     val result = mutableListOf<UUID>()
@@ -25,8 +24,8 @@ internal fun causalOrder(
             if (id !in remaining) {
                 stack.removeLast()
             } else if (path.add(id)) {
-                // A combined inspection can join two independent histories.
-                for (parent in listOfNotNull(sealPredecessors[id], predecessors[id])) {
+                // A batch can join multiple custody and seal histories.
+                for (parent in predecessors[id].orEmpty().asReversed()) {
                     check(parent !in path)
                     if (parent in remaining) stack.addLast(parent)
                 }
@@ -106,7 +105,7 @@ internal class OfflineMatters(
     }
 
     fun view(): JSONArray {
-        for (id in causalOrder(pending.keys.toList(), predecessors)) {
+        for (id in causalOrder(pending.keys.toList(), predecessors.mapValues { listOf(it.value) })) {
             val row = pending.getValue(id)
             val operation = row.getJSONObject("operation")
             val kind = operation.getString("kind")
