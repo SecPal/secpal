@@ -23,6 +23,8 @@ import type {
   RecipientWindow,
 } from "./api.schema";
 import { guardCan, type GuardRequest } from "./guard-client";
+import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
+import { LabelAdmin } from "./equipment-labels";
 import { EquipmentAdmin, History } from "./equipment-admin";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
@@ -144,12 +146,14 @@ function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
 type Save = (m: Movement) => Promise<void>;
 function Capture({
   item,
+  labelId,
   view,
   save,
   kind,
   close,
 }: {
   item: EquipmentItem;
+  labelId?: string;
   view: View;
   save: Save;
   kind: string;
@@ -205,6 +209,7 @@ function Capture({
     kind,
     confirmed,
     item: item.id,
+    label: labelId,
     previous: c.last ?? null,
     revision: item.revision,
     policy: view.revision,
@@ -481,10 +486,12 @@ function Capture({
 
 export function EquipmentPanel({
   scope,
+  nfc,
   request,
   control,
 }: {
   scope: string;
+  nfc?: EquipmentNfc;
   request: GuardRequest;
   control?: ReactNode;
 }) {
@@ -505,6 +512,8 @@ export function EquipmentPanel({
   return (
     <Stock
       view={q.data}
+      nfc={nfc}
+      reload={async () => (await q.refetch({ throwOnError: true })).data}
       admin={
         control ? (
           <EquipmentAdmin
@@ -528,6 +537,8 @@ export function EquipmentPanel({
 }
 
 export function Stock({
+  nfc,
+  reload,
   view,
   save,
   admin,
@@ -536,6 +547,8 @@ export function Stock({
 }: {
   view: View;
   save: Save;
+  nfc?: EquipmentNfc;
+  reload: () => Promise<View | undefined>;
   admin?: ReactNode;
   request?: GuardRequest;
   refresh: () => Promise<void>;
@@ -544,6 +557,16 @@ export function Stock({
   const [filter, search] = useState("");
   const [selected, select] = useState("");
   const [kind, pick] = useState("");
+  const [binding, bind] = useState<string>();
+  const [manual, resetReader] = useState(0);
+  function manualChoice() {
+    bind(undefined);
+    pick("");
+    resetReader((n) => n + 1);
+  }
+  const assignment = view.labels?.find(
+    (x) => x.id === binding && x.item === selected && x.ends == null,
+  );
   const rows = view.items.filter((i) =>
     [
       i.details.name,
@@ -553,7 +576,8 @@ export function Stock({
       i.id,
     ].some((t) => t?.toLowerCase().includes(filter.toLowerCase())),
   );
-  const item = rows.find((i) => i.id === selected),
+  const item =
+      binding && !assignment ? undefined : rows.find((i) => i.id === selected),
     c = item?.current;
   const actions = [
     [
@@ -596,21 +620,42 @@ export function Stock({
           <Text size="sm">
             {l("Stand", "As of")} {instant(view.now, view.zone)} · {view.zone}
           </Text>
+          {view.labelScope && !kind && (
+            <EquipmentScan
+              key={manual}
+              view={view}
+              nfc={nfc}
+              reload={reload}
+              select={(label) => {
+                search("");
+                select(label?.item ?? "");
+                bind(label?.id);
+              }}
+            />
+          )}
+          {binding && !assignment && (
+            <Alert>
+              {l(
+                "Zuordnung nicht mehr gültig. Bitte neu wählen.",
+                "Assignment no longer valid. Select again.",
+              )}
+            </Alert>
+          )}
           <TextInput
             label={l("Name oder Kennzeichen", "Name or identifier")}
             value={filter}
             onChange={(e) => {
               search(e.currentTarget.value);
               select("");
-              pick("");
+              manualChoice();
             }}
           />
           <NativeSelect
             label={l("Einzelgegenstand", "Individual item")}
-            value={selected}
+            value={item?.id ?? ""}
             onChange={(e) => {
               select(e.currentTarget.value);
-              pick("");
+              manualChoice();
             }}
             data={options(
               rows.map((i) => ({
@@ -632,6 +677,23 @@ export function Stock({
               {item.details.name} · {item.details.mark} {item.details.inventory}{" "}
               {item.details.serial}
             </Text>
+            {assignment && (
+              <Text>
+                {l("Erkannt", "Identified")} · {assignment.kind} ·{" "}
+                {assignment.id.slice(-8)}
+              </Text>
+            )}
+            {request &&
+              (guardCan(view.permissions, 45) ||
+                guardCan(view.permissions, 49)) && (
+                <LabelAdmin
+                  key={item.id + "/" + view.permissions}
+                  view={view}
+                  item={item}
+                  request={request}
+                  refresh={refresh}
+                />
+              )}
             {item.details.owner && (
               <Text>
                 {l("Eigentümer", "Owner")} · {item.details.owner} ·{" "}
@@ -689,6 +751,7 @@ export function Stock({
                   "/",
                 )}
                 item={item}
+                labelId={binding}
                 view={view}
                 save={save}
                 kind={kind}

@@ -40,6 +40,29 @@ class OfflineEquipmentTest {
         }
     }
 
+    @Test
+    fun scanNeedsUniqueLiveAssignmentAndKeepsLeadingZeroes() {
+        assertEquals("4936155fe632843951d8b300cfe3d2b1b210a3e9efe86c89799d1144fad396a5",
+            equipmentTagDigest("site", byteArrayOf(0, 1, 2, 3)))
+        for (invalid in listOf(byteArrayOf(), byteArrayOf(8, 1, 2, 3), ByteArray(7))) {
+            assertThrows(IllegalArgumentException::class.java) { equipmentTagDigest("site", invalid) }
+        }
+        val view = JSONObject(catalog)
+        val label = JSONObject("""{"id":"one","item":"key","starts":100,"kind":"qr","digest":"abc"}""")
+        val labels = org.json.JSONArray().put(label)
+        view.put("labels", labels)
+        val move = issue().put("label", "one")
+        checkMovement(view, move, interval)
+        label.put("item", "other")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        label.put("item", "key").put("ends", 104)
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        label.remove("ends")
+        labels.put(JSONObject("""{"id":"two","item":"other","kind":"qr","digest":"abc"}"""))
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, move, interval) }
+        checkMovement(view, issue(), interval)
+    }
+
     private fun JSONObject.key() = getJSONArray("items").getJSONObject(0)
     private fun JSONObject.current() = key().getJSONObject("current")
 

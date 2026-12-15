@@ -62,13 +62,15 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
 internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
     string? Recipient = null);
 internal sealed record EquipmentView(long Permissions, long Now, string Zone, Guid Revision, EquipmentPolicy? Policy,
-    Place[] Places, Party[] Parties, EquipmentItem[] Items, EquipmentPolicy? Standard = null, EquipmentPolicy? Local = null, Guid[]? Blocked = null);
+    Place[] Places, Party[] Parties, EquipmentItem[] Items, EquipmentPolicy? Standard = null, EquipmentPolicy? Local = null, Guid[]? Blocked = null,
+    Guid? LabelScope = null, EquipmentLabel[]? Labels = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, Guid? Previous, string Kind, bool Confirmed,
     Guid? Place = null, string? Condition = null, bool? Usable = null, Guid? Person = null, string? Visitor = null,
     Guid? Company = null, bool Affiliation = false, string? Purpose = null, long? Due = null, string? Reason = null,
     bool Emergency = false, string? Declaration = null, byte[]? Ink = null, Guid? Target = null,
-    long? Occurred = null, bool Late = false, string? Missing = null);
+    long? Occurred = null, bool Late = false, string? Missing = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Label = null);
 internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
 internal static class Equipment
 {

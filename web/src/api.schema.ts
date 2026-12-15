@@ -422,6 +422,11 @@ export type EquipmentPolicy = {
   journal?: boolean;
 };
 
+export type LabelInput = {
+  kind: string;
+  value: string;
+};
+
 export type EquipmentChange = {
   action: string;
   place?: null | Place;
@@ -441,6 +446,9 @@ export type EquipmentChange = {
    * @pattern ^-?(?:0|[1-9]\d*)$
    */
   until?: number | string | null;
+  label?: null | LabelInput;
+  /** @nullable */
+  retire?: string | null;
 };
 
 export type EquipmentItem = {
@@ -451,6 +459,20 @@ export type EquipmentItem = {
   current: Custody;
   /** @nullable */
   recipient?: string | null;
+};
+
+export type EquipmentLabel = {
+  id: string;
+  item: string;
+  kind: string;
+  digest: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  starts: number | string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  ends?: number | string | null;
 };
 
 export type EquipmentView = {
@@ -468,6 +490,10 @@ export type EquipmentView = {
   local?: null | EquipmentPolicy;
   /** @nullable */
   blocked?: string[] | null;
+  /** @nullable */
+  labelScope?: string | null;
+  /** @nullable */
+  labels?: EquipmentLabel[] | null;
 };
 
 export type EstablishmentInput = {
@@ -943,6 +969,8 @@ export type Movement = {
   late?: boolean;
   /** @nullable */
   missing?: string | null;
+  /** @nullable */
+  label?: string | null;
 };
 
 export type NewEmployee = {

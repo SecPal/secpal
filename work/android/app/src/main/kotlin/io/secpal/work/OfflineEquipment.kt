@@ -116,6 +116,15 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
     }
     require(view.allows(41) && view.allows(bit) && move.getBoolean("confirmed"))
     val item = view.rows("items").single { it.getString("id") == move.getString("item") }
+    if (!move.isNull("label")) {
+        val labels = view.rows("labels")
+        val label = labels.single { it.getString("id") == move.getString("label") }
+        val starts = label.getLong("starts")
+        require(label.getString("item") == item.getString("id") && label.isNull("ends"))
+        require(starts <= at.earliestEpochMillis && (move.isNull("occurred") || starts <= move.getLong("occurred")))
+        require(labels.count { it.getString("kind") == label.getString("kind") &&
+            it.getString("digest") == label.getString("digest") } == 1)
+    }
     val state = item.getJSONObject("current")
     require(view.getString("revision") == move.getString("policy") && !view.isNull("policy"))
     require(item.getString("revision") == move.getString("revision") && move.field("previous") == state.field("last"))
@@ -178,4 +187,14 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
         require(move.getString("declaration") == statement)
     } else require(move.isNull("declaration") && (action != "issue" || proof != "required"))
     return projection
+}
+
+// Android Tag.id order is part of the registration format, including zeroes.
+// Reject absent IDs and the ISO 14443 Type A random ID prefix.
+internal fun equipmentTagDigest(site: String, id: ByteArray): String {
+    require(id.size in setOf(4, 7, 8, 10) && id.any { it.toInt() != 0 })
+    require(id.size != 4 || id[0].toInt() != 8)
+    val hex = java.util.HexFormat.of().withUpperCase().formatHex(id)
+    return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$site/nfc/$hex".toByteArray(Charsets.UTF_8)))
 }

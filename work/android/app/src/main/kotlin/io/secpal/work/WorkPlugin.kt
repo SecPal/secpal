@@ -5,6 +5,7 @@ package io.secpal.work
 
 import android.content.Context
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -465,6 +466,99 @@ class WorkPlugin : Plugin() {
         call.resolve()
     }
 
+    // Reader mode is owned by a single visible stock request. Never dispatch
+    // NDEF, launch an intent, or pass a tag or its raw identifier to JavaScript.
+    private var reading: PluginCall? = null
+    private var tagDisplay: AlertDialog? = null
+    private val readerTimer = Handler(Looper.getMainLooper())
+
+    private fun stopReader(call: PluginCall? = reading, digest: String? = null) {
+        if (call == null || call !== reading) return
+        reading = null
+        readerTimer.removeCallbacksAndMessages(null)
+        runCatching { NfcAdapter.getDefaultAdapter(context)?.disableReaderMode(activity) }
+        if (digest == null) call.reject("Label unavailable", "work_unavailable")
+        else call.resolve(JSObject().put("digest", digest))
+    }
+
+    @PluginMethod
+    fun cancelEquipmentTag(call: PluginCall) {
+        readerTimer.post {
+            if (reading?.getString("request") == call.getString("request")) stopReader()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun readEquipmentTag(call: PluginCall) {
+        readerTimer.post {
+            if (reading != null || destroyed || !activity.hasWindowFocus()) {
+                call.reject("Label unavailable", "work_unavailable")
+                return@post
+            }
+            reading = call
+            readerTimer.postDelayed({ stopReader(call) }, 20000)
+            executor.execute {
+                val site = call.getString("siteId").orEmpty()
+                val id = call.getString("sessionId")
+                val generation = offlineGeneration.get()
+                fun authorized(): Boolean = runCatching {
+                    if (call.getString("enrollment") != null) {
+                        val view = guardView(call)
+                        val access = view.authorization.access
+                        val path = "${WorkTransport.API}/tenants/${access.membership}/sites/${view.site}/guard-log/equipment"
+                        val permissions = transport().request(path, "GET", null, access.token).getLong("permissions")
+                        session.allows(view) && permissions and (1L shl 45) != 0L
+                    } else if (call.getString("viewId") != null) guardView(call).site.toString() == site
+                    else {
+                        offline().checkEquipmentScope(checkNotNull(id), site)
+                        offlineSession == id && generation == offlineGeneration.get()
+                    }
+                }.getOrDefault(false)
+                val allowed = authorized()
+                readerTimer.post start@{
+                    if (reading !== call) return@start
+                    try {
+                        check(allowed && !destroyed && activity.hasWindowFocus())
+                        val adapter = checkNotNull(NfcAdapter.getDefaultAdapter(context))
+                        check(adapter.isEnabled)
+                        val once = AtomicBoolean()
+                        adapter.enableReaderMode(activity, { tag ->
+                            if (once.compareAndSet(false, true)) {
+                                val digest = runCatching { equipmentTagDigest(site, tag.id) }.getOrNull()
+                                executor.execute {
+                                    val valid = authorized()
+                                    readerTimer.post {
+                                        val current = valid && reading === call && !destroyed && activity.hasWindowFocus()
+                                        val expected = call.getString("enrollment")
+                                        if (current && digest != null && digest == expected &&
+                                            runCatching { guardView(call) }.isSuccess) {
+                                            tagDisplay = AlertDialog.Builder(activity)
+                                                .setTitle("NFC · UID")
+                                                .setMessage(java.util.HexFormat.of().withUpperCase().formatHex(tag.id))
+                                                .setPositiveButton(android.R.string.ok, null).show()
+                                        }
+                                        stopReader(call, digest.takeIf { current })
+                                    }
+                                }
+                            }
+                        }, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_V or
+                            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
+                    } catch (_: Exception) {
+                        stopReader(call)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun handleOnPause() {
+        stopReader()
+        tagDisplay?.dismiss()
+        tagDisplay = null
+        super.handleOnPause()
+    }
+
     override fun handleOnStop() {
         confirmation?.dismiss()
         val picking = synchronized(offlineTransition) {
@@ -586,6 +680,7 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun closeGuardView(call: PluginCall) {
         try {
+            readerTimer.post { tagDisplay?.dismiss() }
             session.closeGuardView(call.getString("sessionId"), UUID.fromString(call.getString("viewId")))
             discardStaleExport()
             call.resolve()
@@ -768,6 +863,7 @@ class WorkPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         destroyed = true
+        stopReader()
         confirmation?.dismiss()
         session.clear()
         pendingExport = null

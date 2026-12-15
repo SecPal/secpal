@@ -12,6 +12,22 @@ internal static class EquipmentFixture
             if (!ok) throw new InvalidOperationException("Equipment fixture failed");
         }
         var site = Guid.NewGuid();
+        var medium = new LabelInput("qr", "00071234");
+        var digest = medium.Digest(site)!;
+        Check(digest.Length == 64 && digest != medium.Digest(Guid.NewGuid()));
+        foreach (var value in new[] { "71234", "00071234 ", " 00071234", "00071235" })
+            Check(new LabelInput("qr", value).Digest(site) != digest);
+        Check(new LabelInput("barcode", medium.Value).Digest(site) != digest);
+        Check(new LabelInput("nfc", "00010203").Digest(site) != null);
+        foreach (var value in new[] { "", "00000000", "08000001", "123", "0011223g" })
+            Check(new LabelInput("nfc", value).Digest(site) == null);
+        var objectId = Guid.NewGuid();
+        var label = new EquipmentLabel(Guid.NewGuid(), objectId, "qr", digest, 100, 200);
+        Check(label.Covers(objectId, 100, 150, 199));
+        Check(!label.Covers(objectId, 99, 150, 199));
+        Check(!label.Covers(objectId, 100, 150, 200));
+        Check(!label.Covers(objectId, 100, 200, 201));
+        Check(!label.Covers(Guid.NewGuid(), 100, 150, 199));
         var place = new Place(Guid.NewGuid(), "A", "partial");
         var company = new Party(Guid.NewGuid(), "Company", "company");
         var person = new Party(Guid.NewGuid(), "Visitor", "person");

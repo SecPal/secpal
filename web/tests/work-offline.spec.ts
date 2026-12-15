@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { prepareZXingModule, writeBarcode } from "zxing-wasm/writer";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -159,6 +162,8 @@ async function openWorkPage(page: Page) {
               "offlineLogbook",
               "importOfflineGuardOriginal",
               "recordOfflineGuardEntry",
+              "readEquipmentTag",
+              "cancelEquipmentTag",
               "signOutOffline",
               "removeListener",
             ].map((name) => ({ name, rtype: "promise" })),
@@ -1388,4 +1393,182 @@ test("equipment authority expires independently of the offline journal", async (
   await expect(title).toBeVisible();
   await expect(title).toHaveCount(0, { timeout: 4000 });
   await expect(page.getByText("Test site", { exact: true })).toBeVisible();
+});
+
+test("equipment packaged camera rejects two codes and NFC cannot overtake manual choice", async ({
+  page,
+}) => {
+  prepareZXingModule({
+    overrides: {
+      wasmBinary: new Uint8Array(
+        readFileSync("node_modules/zxing-wasm/dist/writer/zxing_writer.wasm"),
+      ).buffer,
+    },
+  });
+  const symbols = await Promise.all(
+    (["QRCode", "Code128"] as const).map(async (format, i) => {
+      const image = (
+        await writeBarcode(i ? "00071235" : "00071234", { format, scale: 5 })
+      ).image!;
+      return (
+        "data:image/png;base64," +
+        Buffer.from(await image.arrayBuffer()).toString("base64")
+      );
+    }),
+  );
+  const items = ["key", "radio"].map((id) => ({
+    id,
+    details: { name: id },
+    revision: "rev",
+    rules: { mode: "any", allowed: [] },
+    current: { status: "stored", condition: "good", usable: true },
+  }));
+  const labels = ["qr", "barcode", "nfc"].map((kind, i) => ({
+    id: "a" + i,
+    kind,
+    starts: 100,
+    item: i === 1 ? "radio" : "key",
+    digest: createHash("sha256")
+      .update("site/" + kind + "/" + ["00071234", "00071235", "00010203"][i])
+      .digest("hex"),
+  }));
+  let late: ((value: unknown) => void) | undefined;
+  let calls = 0;
+  let saved: unknown;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: unknown } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-stock" } };
+      if (method === "readEquipmentTag") {
+        if (!calls++)
+          return new Promise((resolve) => {
+            late = resolve;
+          });
+        return { digest: labels[2]!.digest };
+      }
+      if (method === "recordOfflineGuardEntry") saved = input.record?.movement;
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Site",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          equipment: {
+            permissions: 2 ** 41 + 2 ** 42 + 2 ** 44,
+            now: 1800000000000,
+            validForMillis: 60000,
+            zone: "Europe/Berlin",
+            revision: "site-rev",
+            policy: { receipt: "none" },
+            places: [{ id: "A", name: "Gate" }],
+            parties: [],
+            labelScope: "site",
+            labels,
+            items,
+          },
+        };
+      return {};
+    },
+  );
+  const external: string[] = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith("https://work-offline.test/"))
+      external.push(new URL(r.url()).origin);
+  });
+  await openWorkPage(page);
+  await page.evaluate((images) => {
+    let index = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      const frame = document.createElement("canvas");
+      frame.width = 800;
+      frame.height = 500;
+      const ctx = frame.getContext("2d")!;
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, 800, 500);
+      const n = index++;
+      for (const i of n === 0 ? [0, 1] : [n - 1]) {
+        const img = new Image();
+        img.src = images[i]!;
+        await img.decode();
+        ctx.drawImage(img, i ? 300 : 40, 100);
+      }
+      return frame.captureStream(10);
+    };
+  }, symbols);
+  const choice = page.getByLabel("Individual item");
+  const camera = page.getByRole("button", { name: "Scan QR / barcode" });
+  await choice.selectOption("radio");
+  await camera.click();
+  await expect(page.getByText(/Label unreadable/)).toBeVisible();
+  await expect(choice).toHaveValue("");
+  await camera.click();
+  await expect(choice).toHaveValue("key");
+  await camera.click();
+  await expect(choice).toHaveValue("radio");
+  expect(external).toEqual([]);
+  // A cancelled permission prompt can complete after the next stream has attached.
+  await page.evaluate(() => {
+    const source = document.createElement("canvas");
+    source.width = 640;
+    source.height = 480;
+    const a = source.captureStream(10),
+      b = source.captureStream(10);
+    let resolveA: (stream: MediaStream) => void;
+    const pending = new Promise<MediaStream>((resolve) => {
+      resolveA = resolve;
+    });
+    let first = true;
+    navigator.mediaDevices.getUserMedia = async () => {
+      if (first) {
+        first = false;
+        return pending;
+      }
+      return b;
+    };
+    Object.assign(window, {
+      releaseCamera: () => resolveA(a),
+      attachedCamera: () => [
+        a.active,
+        b.active,
+        document.querySelector("video")?.srcObject === b,
+      ],
+    });
+  });
+  const cancel = page.getByRole("button", { name: "Cancel scan" });
+  await camera.click();
+  await cancel.click();
+  await camera.click();
+  const attached = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { attachedCamera: () => boolean[] }
+      ).attachedCamera(),
+    );
+  await expect.poll(attached).toEqual([true, true, true]);
+  await page.evaluate(() =>
+    (window as unknown as { releaseCamera: () => void }).releaseCamera(),
+  );
+  await expect.poll(attached).toEqual([false, true, true]);
+  await cancel.click();
+  await expect.poll(attached).toEqual([false, false, false]);
+  const nfc = page.getByRole("button", { name: "Read NFC" });
+  await nfc.click();
+  await expect.poll(() => !!late).toBe(true);
+  await page.getByRole("button", { name: "Cancel scan" }).click();
+  await choice.selectOption("radio");
+  late!({ digest: labels[2]!.digest });
+  await expect(choice).toHaveValue("radio");
+  await nfc.click();
+  await expect(choice).toHaveValue("key");
+  expect(saved).toBeUndefined();
+  await page.getByRole("button", { name: "Record finding" }).click();
+  await page.getByLabel("Actual storage").selectOption("A");
+  await page.getByLabel("I confirm the actual action or observation.").check();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect
+    .poll(() => saved)
+    .toMatchObject({ kind: "found", item: "key", label: "a2" });
 });

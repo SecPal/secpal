@@ -6599,8 +6599,8 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
         name: kind,
         managedBy: "Gate",
         owner: "Customer",
-        serial: null,
-        inventory: null,
+        serial: "00017",
+        inventory: "000" + kind,
         mark: null,
       },
     });
@@ -6646,8 +6646,53 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   });
   const ready = await stock();
   const key = ready.items.find((i) => i.details.kind === "key")!;
+  const radio = ready.items.find((i) => i.details.kind === "radio")!;
+  const label = { kind: "qr", value: "00071234" };
+  const competing = await Promise.all(
+    [key, radio].map((i) =>
+      tenantPost(
+        a.page.request,
+        root(aWork) + "/equipment-admin",
+        {
+          action: "label",
+          id: i.id,
+          label: { kind: "nfc", value: "00010203" },
+        },
+        [204, 409],
+      ),
+    ),
+  );
+  expect(competing.map((r) => r.status()).sort()).toEqual([204, 409]);
+  await admin({ action: "label", id: key.id, label });
+  await admin({
+    action: "label",
+    id: key.id,
+    label: { kind: "barcode", value: "00071235" },
+  });
+  const labeled = await stock();
+  expect(labeled.labels).toHaveLength(3);
+  expect(labeled.items.map((i) => i.details.serial)).toEqual([
+    "00017",
+    "00017",
+  ]);
+  const qr = labeled.labels!.find((x) => x.kind === "qr")!;
+  const barcode = labeled.labels!.find((x) => x.kind === "barcode")!;
+  expect(qr.digest).toBe(
+    createHash("sha256")
+      .update(site + "/qr/00071234")
+      .digest("hex"),
+  );
+  expect(JSON.stringify(labeled)).not.toContain("00071234");
+  await post(
+    a.page,
+    aWork,
+    "equipment-admin",
+    { action: "label", id: radio.id, retire: qr.id },
+    409,
+  );
   const issue: ApiModels.Movement = {
     item: key.id,
+    label: qr.id,
     id: randomUUID(),
     policy: ready.revision,
     revision: key.revision,
@@ -6661,6 +6706,27 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   issue.ink = Buffer.alloc(5120, 13).toString("base64");
   const [left, right] = await Promise.all([book(issue), book(issue)]);
   expect(right).toEqual(left);
+  await admin({
+    action: "label",
+    id: key.id,
+    retire: qr.id,
+    label: { kind: "qr", value: "000071234" },
+  });
+  await post(
+    a.page,
+    aWork,
+    "equipment-admin",
+    { action: "label", id: radio.id, label },
+    409,
+  );
+  expect(await book(issue)).toEqual(left);
+  await book({ ...issue, label: barcode.id }, 409);
+  const historyLabels = await post<
+    { label: ApiModels.EquipmentLabel; replacement: string }[]
+  >(a.page, aWork, "equipment-admin", { action: "labels", id: key.id });
+  expect(
+    historyLabels.find((x) => x.label.id === qr.id)?.replacement,
+  ).toBeTruthy();
   await book({ ...issue, visitor: "Another" }, 409);
   expect(
     sql(
@@ -6734,12 +6800,29 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...intake, visitor: "Unexpected" },
     422,
   );
-  await post(primary.page, primaryWork, "equipment", intake);
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment-admin",
+    { action: "label", id: key.id, retire: barcode.id },
+    404,
+  );
   await post(
     primary.page,
     primaryWork,
     "equipment",
-    { ...issue, id: randomUUID(), previous: intake.id },
+    { ...intake, label: qr.id },
+    409,
+  );
+  await post(primary.page, primaryWork, "equipment", {
+    ...intake,
+    label: barcode.id,
+  });
+  await post(
+    primary.page,
+    primaryWork,
+    "equipment",
+    { ...issue, label: barcode.id, id: randomUUID(), previous: intake.id },
     422,
   );
   expect(
