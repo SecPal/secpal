@@ -54,7 +54,18 @@ internal sealed record OfflineTiming(long RoundTripMillis, long ProofAgeMillis, 
             var status = ReadClock(out var clock);
             var offset = clock.Seconds * 1000 + clock.Microseconds / 1000
                 - new DateTimeOffset(databaseUtc).ToUnixTimeMilliseconds();
-            return WithinBudget(status, clock.MaximumError, clock.EstimatedError, offset);
+            var reliable = WithinBudget(status, clock.MaximumError, clock.EstimatedError, offset);
+#if SECPAL_SYNTHETIC_WORK_INTEGRATION
+            if (!reliable)
+            {
+                var cause = status != 0 ? "kernel-status"
+                    : clock.MaximumError is < 0 or > 750_000 ? "kernel-maximum-error"
+                    : clock.EstimatedError is < 0 or > 750_000 ? "kernel-estimated-error"
+                    : offset < 0 ? "database-ahead" : "database-sample-age";
+                Console.Error.WriteLine($"::notice::Rejected synthetic WORK time sample ({cause})");
+            }
+#endif
+            return reliable;
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {

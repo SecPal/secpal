@@ -6649,17 +6649,18 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const radio = ready.items.find((i) => i.details.kind === "radio")!;
   const label = { kind: "qr", value: "00071234" };
   const competing = await Promise.all(
-    [key, radio].map((i) =>
-      tenantPost(
-        a.page.request,
-        root(aWork) + "/equipment-admin",
-        {
+    [key, radio].map(async (i) =>
+      a.page.request.post(root(aWork) + "/equipment-admin", {
+        headers: {
+          Origin: origin,
+          "X-CSRF-Token": await csrf(a.page.request),
+        },
+        data: {
           action: "label",
           id: i.id,
           label: { kind: "nfc", value: "00010203" },
         },
-        [204, 409],
-      ),
+      }),
     ),
   );
   expect(competing.map((r) => r.status()).sort()).toEqual([204, 409]);
