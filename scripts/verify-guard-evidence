@@ -376,6 +376,18 @@ def check_equipment(package, reference):
             if (signature["item"] != document["item"] or signature["id"] != document["id"]
                     or len(base64.b64decode(signature["ink"], validate=True)) != 5120):
                 raise ValueError("Receipt binding mismatch")
+    batch = document.get("batch")
+    if batch and batch != document["id"]:
+        shared = package["shared"]
+        root = shared["document"]
+        if (root["id"] != batch or root["batch"] != batch or root["site"] != document["site"]
+                or root["tenant"] != document["tenant"]
+                or {"id": document["id"], "item": document["item"]} not in root["scope"]):
+            raise ValueError("Invalid joint receipt link")
+        anchor = base64.b64decode(document["batchCheckpoint"], validate=True)
+        for missing in check_equipment(shared, anchor.hex()):
+            if missing in ("signature", "proof"):
+                remaining["shared." + missing] = None
     return sorted(remaining)
 
 

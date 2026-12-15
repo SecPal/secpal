@@ -57,29 +57,23 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             }
             val status = request.responseCode
             if (status !in 200..299) {
-                val reason = if (status == 409 && method == "POST" &&
-                    (path == "$API/enrollment" || path.endsWith("/guard-log/entries") || path.endsWith("/guard-log/entries-with-attachments")) &&
-                    request.contentType?.substringBefore(';') == "application/json") {
+                val reason = if (status == 409 && request.contentType?.substringBefore(';') == "application/json") {
                     runCatching {
-                        request.errorStream?.use { stream ->
-                            val bytes = stream.readNBytes(257)
-                            val expected = if (path == "$API/enrollment") "enrollment_restart" else "guard_retention"
-                            if (bytes.size <= 256 && JSONObject(bytes.toString(Charsets.UTF_8)).optString("reason") == expected)
-                                expected
-                            else null
-                        }
+                        request.errorStream?.use { stream -> conflictReason(method, path, stream.readNBytes(257)) }
                     }.getOrNull()
                 } else null
                 throw WorkRequestException(status, reason)
             }
             if (status == 204) return JSONObject()
+            val grant = method == "GET" && path.substringBefore('?') == "$API/offline/grant"
             val limit = when {
-                Uri.parse(path).path?.endsWith("/offline/grant") == true -> 524_288
+                grant -> MAX_AUTHORITY
                 path.endsWith("/guard-log/attachment") -> 5_593_000
                 "/guard-log/" in path -> 2_097_152
                 else -> 262_144
             }
             val data = request.inputStream.use { it.readNBytes(limit + 1) }
+            if (grant && data.size > limit) throw OfflineSnapshotTooLarge()
             if (data.size > limit) throw IOException("Work response exceeds the supported size")
             return JSONObject(data.toString(Charsets.UTF_8))
         } finally {
@@ -91,6 +85,19 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
         const val HOST = "android.product.preview.secpal.dev"
         const val ORIGIN = "https://$HOST"
         const val API = "/api/work/android"
+        const val SNAPSHOT_LIMIT = "offline_snapshot_limit"
+
+        internal fun conflictReason(method: String, path: String, data: ByteArray): String? {
+            if (data.size > 256) return null
+            val expected = when {
+                method == "GET" && path.substringBefore('?') == "$API/offline/grant" -> SNAPSHOT_LIMIT
+                method == "POST" && path == "$API/enrollment" -> "enrollment_restart"
+                method == "POST" && (path.endsWith("/guard-log/entries") ||
+                    path.endsWith("/guard-log/entries-with-attachments")) -> "guard_retention"
+                else -> return null
+            }
+            return expected.takeIf { JSONObject(data.toString(Charsets.UTF_8)).optString("reason") == it }
+        }
     }
 }
 

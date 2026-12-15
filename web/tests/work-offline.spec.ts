@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { Movement } from "../src/api.schema";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { prepareZXingModule, writeBarcode } from "zxing-wasm/writer";
@@ -195,6 +196,44 @@ async function openWorkPage(page: Page) {
     });
   });
   await page.goto("https://work-offline.test/");
+}
+
+for (const language of ["en", "de"]) {
+  test(`oversized site snapshot prevents stale offline work until reconnect (${language})`, async ({
+    page,
+  }) => {
+    let fits = false;
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: fits
+            ? { ready: true }
+            : { ready: false, reason: "offline_snapshot_limit" },
+        };
+      return {};
+    });
+    await openWorkPage(page);
+    const warning = page.getByRole("alert").filter({
+      hasText:
+        language === "de"
+          ? /zu groß für die Offline-Arbeit/
+          : /too large for offline work/,
+    });
+    const signIn = page.getByRole("button", {
+      name: language === "de" ? "Offline anmelden" : "Sign in offline",
+    });
+    await expect(warning).toBeVisible();
+    await expect(signIn).toHaveCount(0);
+    fits = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(signIn).toBeVisible();
+    await expect(warning).toHaveCount(0);
+  });
 }
 
 test("confidential capture binds the selected person and keeps private state out of handover", async ({
@@ -1329,7 +1368,13 @@ test("equipment receipt is invalidated on edit and key intake collects no return
   );
   await openWorkPage(page);
   await page.getByLabel("Individual item").selectOption("key");
+  await expect(
+    page.getByRole("button", { name: "Issue multiple items" }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "Issue", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Add another item" }),
+  ).toHaveCount(0);
   await page.getByLabel("One-time external recipient").fill("Test External");
   const confirm = page.getByLabel(
     "I confirm the actual action or observation.",
@@ -1359,6 +1404,104 @@ test("equipment receipt is invalidated on edit and key intake collects no return
   });
   for (const k of ["person", "visitor", "company", "ink", "declaration"])
     expect(captured[1]).not.toHaveProperty(k);
+});
+
+test("offline signature budget includes the statement and keeps optional unsigned issue available", async ({
+  page,
+}) => {
+  const captured: Movement[] = [];
+  let budget = 6000;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: Movement } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-budget" } };
+      if (method === "recordOfflineGuardEntry") {
+        captured.push(input.record!.movement);
+        return { state: "pending" };
+      }
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Gate",
+        timeZone: "UTC",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "UTC",
+          revision: "site-rev",
+          movementBytes: budget,
+          policy: { receipt: "optional" },
+          parties: [],
+          places: [],
+          items: [
+            {
+              id: "key",
+              details: { kind: "key", name: "Key / 1" },
+              revision: "rev",
+              rules: { mode: "any", allowed: [] },
+              current: { status: "stored", usable: true },
+            },
+          ],
+        },
+      };
+    },
+  );
+  const start = async () => {
+    await page.getByLabel("Individual item").selectOption("key");
+    await page.getByRole("button", { name: "Issue", exact: true }).click();
+    await page
+      .getByLabel("One-time external recipient")
+      .fill("Visitor / Gäste");
+  };
+  const submit = async () => {
+    await page
+      .getByLabel("I confirm the actual action or observation.")
+      .check();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+  };
+  await openWorkPage(page);
+  await start();
+  await expect(page.getByText(/Continue without a signature/)).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await submit();
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0]).not.toHaveProperty("declaration");
+  expect(captured[0]).not.toHaveProperty("ink");
+  budget = 62000;
+  await page.reload();
+  await start();
+  await signReceipt(page);
+  await submit();
+  await expect.poll(() => captured.length).toBe(2);
+  const signed = captured[1]!;
+  expect(signed.ink).toHaveLength(6828);
+  budget = Buffer.byteLength(
+    JSON.stringify({ ...signed, ink: "A".repeat(6828) }).replaceAll("/", "\\/"),
+  );
+  await page.reload();
+  await start();
+  await expect(page.locator("canvas")).toBeVisible();
+  // A real raster may add base64 slashes. Exercise the final size check.
+  await page.locator("canvas").evaluate((element: HTMLCanvasElement) => {
+    element.getContext("2d")!.fillRect(0, 0, 320, 40);
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  await expect(page.getByText(/too large to save offline/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Record", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Clear signature" }).click();
+  await expect(page.getByText(/too large to save offline/)).toHaveCount(0);
+  budget--;
+  await page.reload();
+  await start();
+  await expect(page.getByText(/Continue without a signature/)).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
 });
 
 test("equipment authority expires independently of the offline journal", async ({
@@ -2161,4 +2304,253 @@ test("equipment seals at a storage location bind exact numbers and static NFC in
   for (const move of captured)
     for (const key of ["place", "members", "person", "condition", "usable"])
       expect(move).not.toHaveProperty(key);
+});
+
+test("equipment batch shares one receipt, preserves each check and returns only selected loans", async ({
+  page,
+}) => {
+  const captured: Movement[] = [];
+  let tag = "member";
+  let movementBytes = 62000;
+  const items = [
+    { id: "radio", name: "Radio" },
+    { id: "set", name: "Gate set" },
+    { id: "lamp", name: "Lamp" },
+  ];
+  const any = { mode: "any", allowed: [] };
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: Movement } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "batch" } };
+      if (method === "readEquipmentTag") return { digest: tag };
+      if (method === "recordOfflineGuardEntry") {
+        captured.push(input.record!.movement);
+        return { state: "pending" };
+      }
+      if (method !== "offlineLogbook") return {};
+      const lines = captured.flatMap((m) => [m, ...(m.additional ?? [])]);
+      return {
+        siteName: "Gate",
+        timeZone: "UTC",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "UTC",
+          revision: "site-rev",
+          movementBytes,
+          policy: { receipt: "none", checks: ["identity", "integrity"] },
+          labelScope: "site",
+          labels: ["member", "set", "second"].map((digest) => ({
+            id: "tag-" + digest,
+            item: digest === "second" ? "set" : digest,
+            kind: "nfc",
+            digest,
+            starts: 1600000000000,
+          })),
+          parties: [
+            { id: "employee", name: "Employee", kind: "employee" },
+            { id: "external", name: "Courier", kind: "person" },
+          ],
+          places: [{ id: "storage", name: "Storage" }],
+          items: [
+            ...items.map(({ id, name }) => {
+              const last = lines.findLast((m) => m.item === id);
+              return {
+                id,
+                revision: id + "-rev",
+                details: { kind: id === "set" ? "keyset" : "equipment", name },
+                rules: any,
+                current: {
+                  status: last?.kind === "issue" ? "issued" : "stored",
+                  usable: true,
+                  last: last?.id,
+                  loan: last?.kind === "issue" ? last.id : null,
+                  personal: last?.kind === "issue",
+                },
+                ...(id === "set" && {
+                  members: ["member"],
+                  seal: {
+                    id: "seal",
+                    number: "007",
+                    starts: 1600000000000,
+                    status: "unchecked",
+                    last: "seal",
+                  },
+                }),
+              };
+            }),
+            {
+              id: "member",
+              containedIn: "set",
+              revision: "key-rev",
+              details: { kind: "key", name: "Gate key" },
+              current: { status: "contained" },
+              rules: {
+                mode: "listed",
+                allowed: [{ party: "employee" }],
+                purpose: true,
+                receipt: "required",
+              },
+            },
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const confirm = page.getByLabel(
+    "I confirm the actual action or observation.",
+  );
+  const verify = page.getByLabel("Individual identity verified in person");
+  const add = async (id: string) => {
+    await page.getByLabel("Add item or set").selectOption(id);
+    await button("Add").click();
+  };
+  await button("Issue multiple items").click();
+  await button("Read NFC").click();
+  await expect(page.getByText("Select the set as a unit.")).toBeVisible();
+  await add("radio");
+  tag = "set";
+  await button("Read NFC").click();
+  await expect(page.getByText(/Identified · nfc/)).toBeVisible();
+  tag = "second";
+  await button("Read NFC").click();
+  await expect(page.getByText(/is already selected/)).toBeVisible();
+  await add("lamp");
+  await button("Finish selection").click();
+  await expect(verify).toHaveCount(3);
+  await expect(page.getByLabel("Visual seal check")).toHaveValue("");
+  await page.getByLabel("Recipient", { exact: true }).selectOption("external");
+  await expect(page.getByText(/No approval for this person/)).toBeVisible();
+  await page.getByLabel("Personal assignment").check();
+  await expect(page.getByLabel("Recipient", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Company")).toHaveCount(0);
+  await expect(page.getByLabel("One-time external recipient")).toHaveCount(0);
+  await page.getByLabel("Recipient", { exact: true }).selectOption("employee");
+  await page.getByLabel("Purpose").nth(1).fill("Patrol");
+  await page.getByLabel("Visual seal check").selectOption("intact");
+  for (const check of await verify.all()) {
+    await expect(check).not.toBeChecked();
+    await check.check();
+  }
+  await expect(page.locator("canvas")).toHaveCount(1);
+  await signReceipt(page);
+  await confirm.check();
+  await page.getByLabel("Purpose").last().fill("Overnight");
+  await page.getByLabel("Purpose").last().clear();
+  await expect(confirm).toHaveCount(0);
+  await signReceipt(page);
+  await confirm.check();
+  await button("Remove").last().click();
+  await add("lamp");
+  // The unsigned request and raster fit, the full declaration does not.
+  movementBytes = 7800;
+  await button("Read NFC").click();
+  await expect(page.getByText(/is already selected/)).toBeVisible();
+  await button("Finish selection").click();
+  await expect(verify.last()).not.toBeChecked();
+  await verify.last().check();
+  await expect(confirm).toHaveCount(0);
+  await expect(
+    page.getByText(/required signature.*too large to save offline/),
+  ).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(button("Record")).toBeDisabled();
+  await expect(confirm).toHaveCount(0);
+  movementBytes = 62000;
+  await button("Add another item").click();
+  await button("Read NFC").click();
+  await expect(page.getByText(/is already selected/)).toBeVisible();
+  await button("Finish selection").click();
+  await expect(confirm).toHaveCount(0);
+  await signReceipt(page);
+  await confirm.check();
+  await verify.first().uncheck();
+  await verify.first().check();
+  await expect(confirm).toHaveCount(0);
+  await signReceipt(page);
+  await confirm.check();
+  await button("Record").click();
+  await button("Next recipient").click();
+  await expect(page.getByLabel("Personal assignment")).not.toBeChecked();
+  await expect(page.getByLabel("Recipient", { exact: true })).toHaveValue("");
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await button("Cancel").click();
+  expect(captured).toHaveLength(1);
+  const issue = captured[0]!,
+    all = [issue, ...issue.additional!];
+  expect(all.map((m) => m.item)).toEqual(["radio", "set", "lamp"]);
+  expect(new Set(all.map((m) => m.id)).size).toBe(3);
+  expect(issue.declaration?.split("\n")).toHaveLength(3);
+  for (const [i, m] of all.entries()) {
+    expect(m).toMatchObject({
+      kind: "issue",
+      personal: true,
+      identity: true,
+      person: "employee",
+      confirmed: true,
+      due: null,
+    });
+    expect(issue.declaration?.split("\n")[i]).toContain(
+      "(" + m.item + ") als Employee",
+    );
+    expect(issue.declaration?.split("\n")[i]).toMatch(
+      / Persönliche Überlassung\.$/,
+    );
+    if (i > 0)
+      for (const k of ["ink", "declaration", "additional"])
+        expect(m).not.toHaveProperty(k);
+  }
+  expect(all[1]).toMatchObject({
+    label: "tag-set",
+    members: ["member"],
+    purpose: "Patrol",
+    seal: { status: "intact" },
+  });
+  await button("Receive multiple items").click();
+  await add("set");
+  await add("radio");
+  await button("Finish selection").click();
+  await expect(page.getByLabel("Recipient")).toHaveCount(0);
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.getByLabel("Late documentation")).toHaveCount(0);
+  await expect(page.getByLabel("Set completeness")).toHaveValue("unchecked");
+  await page.getByLabel("Visual seal check").selectOption("broken");
+  for (const place of await page.getByLabel("Actual storage").all())
+    await place.selectOption("storage");
+  for (const check of await verify.all()) await check.check();
+  await expect(confirm).toHaveCount(0);
+  await page.getByLabel(/Reason \/ finding/).fill("Broken seal");
+  await confirm.check();
+  await button("Record").click();
+  await expect.poll(() => captured.length).toBe(2);
+  const intake = captured[1]!;
+  expect(intake).toMatchObject({
+    kind: "return",
+    item: "set",
+    previous: all[1]!.id,
+    inspection: "unchecked",
+    reason: "Broken seal",
+    additional: [{ kind: "return", item: "radio", previous: issue.id }],
+  });
+  for (const m of [intake, ...intake.additional!])
+    for (const field of [
+      "visitor",
+      "person",
+      "company",
+      "ink",
+      "declaration",
+      "personal",
+    ])
+      expect(m).not.toHaveProperty(field);
+  await page.getByLabel("Item or key set").selectOption("lamp");
+  await expect(button("Receive")).toBeVisible();
 });

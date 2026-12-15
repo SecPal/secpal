@@ -126,7 +126,8 @@ private fun JSONObject.inspect(move: JSONObject) {
 }
 
 // Called only on a fresh copy. The bridge never receives a predecessor's original or proof.
-internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
+internal fun projectEquipment(view: JSONObject, groups: List<JSONObject>) {
+    val pending = groups.flatMap { it.movementLines() }
     if (!view.allows(42)) view.put("parties", JSONArray())
     val items = view.rows("items")
     projectSeals(view, items, pending)
@@ -183,6 +184,7 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
             when (next.getString("kind")) {
                 "issue", "discrepancy" -> {
                     state.put("status", "issued").put("loan", id).put("due", next.opt("due"))
+                    state.put("personal", next.opt("personal"))
                     state.remove("place")
                     item.put("recipient", next.opt("recipient"))
                     if (!next.isNull("usedApproval")) state.put("usedApproval", next.getString("usedApproval"))
@@ -190,6 +192,7 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
                 "verify", "found", "return" -> {
                     state.put("status", "stored").put("place", next.getString("place"))
                     state.remove("loan")
+                    state.remove("personal")
                     state.remove("due")
                     item.remove("recipient")
                     if (state.isNull("case") && (next.getString("kind") == "found" ||
@@ -214,7 +217,7 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
     }
 }
 
-// The signed movement covers exactly one unit. Individual labels cannot
+// Each movement line covers exactly one unit. Individual labels cannot
 // identify a set, and neither a missing key nor a contained one moves alone.
 private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObject): List<JSONObject> {
     val id = item.getString("id")
@@ -245,7 +248,78 @@ private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObj
     }
 }
 
+internal fun JSONObject.movementLines(): List<JSONObject> =
+    if (isNull("additional")) listOf(this) else listOf(this) + rows("additional")
+
+// A fresh copy of the pending file is used for each session. A successor
+// can take back a loan without seeing the previous employee's recipient.
+internal fun pendingMovements(item: JSONObject, lines: List<JSONObject>, visible: Boolean, member: String): List<JSONObject> {
+    val unresolved = item.ids("unresolved")?.toSet()
+    if (visible && unresolved == null) {
+        if (item.getString("membership") != member) lines.forEach { it.remove("recipient") }
+        return listOf(lines.first())
+    }
+    return lines.filter { unresolved == null || it.getString("id") in unresolved }
+        .map { hiddenMovement(it, item.optString("state")) }
+}
+
+// A group remains one encrypted original until all of its lines have
+// terminal receipts. The server may resolve them independently on retry.
+internal fun withheldLines(movement: JSONObject, receipt: JSONObject): List<String> {
+    val lines = movement.movementLines()
+    val outcomes = receipt.rows("outcomes")
+    val expected = lines.map { it.getString("id") }
+    val byId = outcomes.associate { it.getString("id") to it.getString("state") }
+    require(outcomes.size == lines.size && byId.keys == expected.toSet())
+    val priority = listOf("withheld", "declined", "purged", "accepted")
+    require(byId.values.all { it in priority })
+    require(receipt.field("state") == priority.first { it in byId.values })
+    return expected.filter { byId[it] == "withheld" }
+}
+
+// Validate a single receipt against the effective rules of every unit and
+// every member. No line enters the outbox until the whole operation is valid.
 internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptureWindow): JSONObject {
+    val lines = move.movementLines()
+    val signed = !move.isNull("ink")
+    val personal = move.optBoolean("personal")
+    if (personal || !move.isNull("additional")) require(!view.getJSONObject("policy").isNull("checks"))
+    if (!move.isNull("additional")) {
+        require(lines.size > 1 && move.field("kind") in setOf("issue", "return"))
+        require(lines.map { it.getString("id") }.distinct().size == lines.size)
+        val units = mutableSetOf<String>()
+        for (line in lines) {
+            require(units.add(line.getString("item")) && line.ids("members").orEmpty().all(units::add))
+            require(!line.optBoolean("late") && line.isNull("occurred"))
+            require(listOf("kind", "person", "company", "visitor", "policy").all { line.field(it) == move.field(it) })
+            require(line.optBoolean("personal") == personal && line.optBoolean("affiliation") == move.optBoolean("affiliation"))
+            if (line !== move) require(line.isNull("additional") && line.isNull("ink") && line.isNull("declaration"))
+        }
+    }
+    val statements = mutableListOf<String>()
+    var acceptsInk = false
+    val projections = lines.map { line ->
+        require(!line.has("personal") || line.opt("personal") is Boolean)
+        require(!personal || line.getString("kind") == "issue")
+        checkLine(view, line, at, signed) { statement, allowed ->
+            acceptsInk = acceptsInk || allowed
+            statements.add(statement)
+        }
+    }
+    if (signed) {
+        require(acceptsInk && statements.size == lines.size && move.field("declaration") == statements.joinToString("\n"))
+        val ink = Base64.getDecoder().decode(move.getString("ink"))
+        require(ink.size == 5120 && ink.sumOf { it.countOneBits() } in 16..40959)
+    } else require(move.isNull("declaration"))
+    val first = projections.first()
+    if (projections.size > 1) first.put("additional", JSONArray(projections.drop(1)))
+    return first
+}
+
+private fun checkLine(
+    view: JSONObject, move: JSONObject, at: OfflineCaptureWindow, signed: Boolean,
+    statement: (String, Boolean) -> Unit,
+): JSONObject {
     val action = move.getString("kind")
     val bit = when (action) {
         "issue" -> 42
@@ -258,7 +332,18 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
         }
         else -> error("Online action")
     }
-    require(view.allows(41) && view.allows(bit) && move.getBoolean("confirmed"))
+    require(view.allows(41) && view.allows(bit) && move.opt("confirmed") == true)
+    require(move.isNull("target"))
+    require(move.field("missing") in setOf(null, "refused", "cancelled", "unavailable"))
+    require(move.field("condition") in setOf(null, "good", "damaged", "unchecked", "defective"))
+    if (action in setOf("issue", "discrepancy", "observe")) {
+        require(move.isNull("place") && move.isNull("condition") && move.isNull("usable"))
+    }
+    for ((field, max) in listOf("purpose" to 160, "reason" to 250, "visitor" to 100)) {
+        if (move.isNull(field)) continue
+        val text = requireNotNull(move.opt(field) as? String)
+        require(text.length in 1..max && text == text.trim() && text.none(Char::isISOControl))
+    }
     val items = view.rows("items")
     val item = items.single { it.getString("id") == move.getString("item") }
     require(action == "seal" || item.getJSONObject("details").field("kind") != "place")
@@ -302,6 +387,10 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
     val person = move.field("person")
     val company = move.field("company")
     val parties = view.rows("parties")
+    if (move.optBoolean("personal")) {
+        require(company == null && person != null && parties.any { it.field("id") == person && it.field("kind") == "employee" })
+        projection.put("personal", true)
+    }
     val name = if (person != null) {
         require(move.isNull("visitor"))
         parties.single { it.getString("kind") != "company" && it.getString("id") == person }.getString("name")
@@ -334,23 +423,21 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
         } else require(permits(rule))
     }
     val due = if (move.isNull("due")) null else move.getLong("due")
-    require(due == null || due > at.latestEpochMillis)
+    require(due == null || due > at.latestEpochMillis && due <= 253402300799999L)
     val standard = view.getJSONObject("policy").getString("receipt")
     val proofs = members.map { it.field("receipt") ?: standard } + (exception?.field("receipt") ?: rule.field("receipt") ?: standard)
-    if (!move.isNull("ink")) {
-        val ink = Base64.getDecoder().decode(move.getString("ink"))
-        require(proofs.any { it != "none" } && !recipient.isNullOrBlank() && move.isNull("missing") &&
-            ink.size == 5120 && ink.sumOf { it.countOneBits() } in 16..40959)
+    if (signed) {
+        require(!recipient.isNullOrBlank() && move.isNull("missing"))
         val until = due?.let { DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.ofEpochMilli(it)) } ?: "–"
         val title = item.getJSONObject("details").getString("name")
         val scope = item.ids("members")?.let {
             " Satzumfang: ${if (it.isEmpty()) "ohne Einzelregistrierung" else it.joinToString(", ")}."
         }.orEmpty()
-        val statement = "Ich bestätige den Empfang von $title (${item.getString("id")}) als $recipient. " +
+        val text = "Ich bestätige den Empfang von $title (${item.getString("id")}) als $recipient. " +
             "Zweck: ${move.field("purpose") ?: "–"}. Rückgabe (UTC): $until. " +
             "Ausnahme: ${exception?.getString("reason") ?: "–"}. Vorgang: ${move.getString("id")}.$scope"
-        require(move.getString("declaration") == statement)
-    } else require(move.isNull("declaration") && (action != "issue" || "required" !in proofs))
+        statement(if (move.optBoolean("personal")) "$text Persönliche Überlassung." else text, proofs.any { it != "none" })
+    } else require(action != "issue" || "required" !in proofs)
     return projection
 }
 

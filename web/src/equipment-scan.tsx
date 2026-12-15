@@ -73,6 +73,7 @@ type Scan = {
 } & (
   | {
       select: (label?: EquipmentLabel) => void;
+      picking?: boolean;
       reload: () => Promise<View | undefined>;
       seal?: never;
     }
@@ -254,6 +255,7 @@ export function EquipmentScan(props: Scan) {
               </Button>
             )}
             {!seal &&
+              !props.picking &&
               nfc &&
               view.validForMillis == null &&
               guardCan(view.permissions, 45) && (

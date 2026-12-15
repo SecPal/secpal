@@ -69,7 +69,8 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompleteFrom = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? AbsentThrough = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? UnknownThrough = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalGapCase = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalGapCase = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Personal = false);
 internal sealed record SealState(Guid Id, string Number, string Status, Guid Last, long Starts, long Latest,
     Guid? Case = null, Guid? Label = null, string? Kind = null, string? Digest = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -98,7 +99,13 @@ internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SealInput? Seal = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Quantity = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Identity = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckedCondition = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckedCondition = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Personal = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Movement[]? Additional = null)
+{
+    // Only the server can split a validated joint declaration into individual statements.
+    internal bool JointReceipt { get; init; }
+}
 internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
 internal static partial class Equipment
 {
@@ -146,7 +153,8 @@ internal static partial class Equipment
         $"Ich bestätige den Empfang von {item.Details.Name} ({item.Id:D}) als {recipient}. Zweck: {m.Purpose ?? "–"}. Rückgabe (UTC): " +
         (m.Due is long due ? DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) : "–")
         + $". Ausnahme: {(m.Emergency ? item.Rules.Emergency?.Reason : "–")}. Vorgang: {m.Id:D}."
-        + (m.Members == null ? "" : $" Satzumfang: {(m.Members.Length == 0 ? "ohne Einzelregistrierung" : string.Join(", ", m.Members))}.");
+        + (m.Members == null ? "" : $" Satzumfang: {(m.Members.Length == 0 ? "ohne Einzelregistrierung" : string.Join(", ", m.Members))}.")
+        + (m.Personal ? " Persönliche Überlassung." : "");
 
     // A verified, retained report can contradict availability without granting
     // authority, creating a loan or advancing the accepted movement chain.
@@ -215,6 +223,7 @@ internal static partial class Equipment
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
         var annotation = m.Kind is "correct" or "decline";
+        if (m.Additional != null || m.Personal && m.Kind != "issue") return null;
         if ((item.ContainedIn != null || item.Details.Kind == "place") && !annotation || !Checks(view, item, m)) return null;
         var c = item.Current;
         var isSet = item.Details.Kind == "keyset";
@@ -284,6 +293,7 @@ internal static partial class Equipment
                         Status = "stored",
                         Place = m.Place,
                         Loan = null,
+                        Personal = false,
                         Due = null,
                         Case = c.Case ?? m.Id,
                         Usable = m.Usable == true && usable
@@ -308,6 +318,7 @@ internal static partial class Equipment
                     Status = "stored",
                     Place = m.Place,
                     Loan = null,
+                    Personal = false,
                     Due = null,
                     Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" || next.Incomplete || ShortCount(item, m) ? m.Id : null)
                 });
@@ -316,7 +327,8 @@ internal static partial class Equipment
             || m.Kind == "issue" && m.Emergency && view.Blocked?.Contains(item.Id) == true || m.Due <= to || m.Missing is not (null or "refused" or "cancelled" or "unavailable")) return null;
         var person = view.Parties.SingleOrDefault(p => p.Id == m.Person && p.Kind != "company");
         var company = view.Parties.SingleOrDefault(p => p.Id == m.Company && p.Kind == "company");
-        if (m.Person.HasValue && person is null || m.Company.HasValue && company is null) return null;
+        if (m.Personal && (person is not { Kind: "employee", Employee: not null } || m.Company != null)
+            || m.Person.HasValue && person is null || m.Company.HasValue && company is null) return null;
         string? recipient = person?.Name ?? m.Visitor;
         if (company != null && recipient != null) recipient += " · " + company.Name;
         var rule = item.Rules;
@@ -341,7 +353,7 @@ internal static partial class Equipment
             var mode = required.Receipt ?? view.Policy.Receipt;
             if (mode == "required" || receipt == "none") receipt = mode;
         }
-        if (m.Ink != null ? !Marked(m.Ink) || receipt == "none" || m.Missing != null || recipient == null
+        if (m.Ink != null ? !Marked(m.Ink) || receipt == "none" && !m.JointReceipt || m.Missing != null || recipient == null
                 || m.Declaration != Declaration(item, m, recipient)
             : m.Declaration != null || m.Kind == "issue" && receipt == "required") return null;
         return new(next with
@@ -349,6 +361,7 @@ internal static partial class Equipment
             Status = "issued",
             Place = null,
             Loan = m.Id,
+            Personal = m.Personal,
             Due = m.Due,
             UsedApproval = exception?.Mode == "once" ? exception.Approval : c.UsedApproval,
             Case = c.Case ?? (m.Kind == "discrepancy" || exception?.Review == true ? m.Id : null)

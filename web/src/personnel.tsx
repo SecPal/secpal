@@ -25,6 +25,7 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import { PersonalEquipment } from "./equipment-personal";
 import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
 
@@ -34,6 +35,7 @@ type Employment = ApiModels.EmploymentSummary;
 type Terms = ApiModels.EmploymentTermsVersion;
 type Qualifications = ApiModels.QualificationSummary;
 export type PersonnelAccess = {
+  equipment?: boolean;
   tenant: number;
   organization: number;
   hardware: boolean;
@@ -531,6 +533,13 @@ function PersonnelDetail({
               </Text>
             )}
           </Group>
+          {access.equipment && (
+            <PersonalEquipment
+              path={path}
+              employee={id}
+              hardware={access.hardware}
+            />
+          )}
           {permitted(256) && (
             <details className={styles.disclosure}>
               <summary>{t("personnelEditRecord")}</summary>

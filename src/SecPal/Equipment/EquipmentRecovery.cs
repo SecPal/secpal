@@ -26,6 +26,48 @@ internal sealed partial class TenantWork
             throw new CryptographicException("Unconfirmed equipment projection");
     }
 
+    private static async Task VerifyBatches(NpgsqlConnection db, Guid org)
+    {
+        // A group can outlive individual disclosures and even spent events.
+        // Verify all surviving checkpoints, including a root with no parts.
+        await using var q = db.Command("""
+            SELECT e.site_id,e.id,e.item_id,e.nonce,e.document,e.checkpoint,e.batch_id,
+                NOT EXISTS (SELECT FROM jsonb_array_elements(NULLIF(e.document->'scope','null')) l
+                    WHERE NOT EXISTS (SELECT FROM secpal.equipment_event c
+                        WHERE (c.tenant_id,c.site_id,c.batch_id,c.id,c.item_id)=
+                        ($1,e.site_id,e.id,(l->>'id')::uuid,(l->>'item')::uuid))
+                    AND NOT EXISTS (SELECT FROM secpal.equipment_spent s
+                        WHERE (s.tenant_id,s.site_id,s.token)=($1,e.site_id,sha256(uuid_send((l->>'id')::uuid)))))
+            FROM secpal.equipment_event e WHERE e.tenant_id=$1 AND e.batch_id IS NOT NULL
+            ORDER BY e.site_id,e.batch_id,(e.id=e.batch_id) DESC
+            """, org);
+        await using var rows = await q.ExecuteReaderAsync();
+        JsonElement root = default;
+        byte[] checkpoint = [];
+        while (await rows.ReadAsync())
+        {
+            var id = rows.GetGuid(1);
+            var document = rows.GetFieldValue<JsonElement>(4);
+            var seal = rows.GetFieldValue<byte[]>(5);
+            if (!rows.GetBoolean(7) || document.GetProperty("id").GetGuid() != id
+                || document.GetProperty("item").GetGuid() != rows.GetGuid(2)
+                || document.GetProperty("site").GetGuid() != rows.GetGuid(0) || document.GetProperty("tenant").GetGuid() != org
+                || !GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(document, rows.GetFieldValue<byte[]>(3)),
+                    GuardIntegrity.Genesis).SequenceEqual(seal))
+                throw new CryptographicException("Invalid equipment group");
+            if (id == rows.GetGuid(6))
+            {
+                root = document;
+                checkpoint = seal;
+                var scope = root.GetProperty("scope");
+                if (scope.GetArrayLength() < 2 || scope[0].GetProperty("id").GetGuid() != id)
+                    throw new CryptographicException("Invalid equipment scope");
+            }
+            else if (!BoundToBatch(document, root, checkpoint))
+                throw new CryptographicException("Unbound equipment movement");
+        }
+    }
+
     internal static async Task<int> VerifyEquipmentAsync(NpgsqlDataSource database, IDataProtectionProvider keys, Guid org)
     {
         await using var db = await database.OpenConnectionAsync();
@@ -33,9 +75,10 @@ internal sealed partial class TenantWork
         await using (var readOnly = db.Command("SET TRANSACTION READ ONLY"))
             await readOnly.ExecuteNonQueryAsync();
 
+        await VerifyBatches(db, org);
         var inventory = new Dictionary<Guid, List<EquipmentItem>>();
         await using (var items = db.Command("""
-            SELECT i.site_id,i.id,i.projection::text,i.protected_projection,i.latest,p.event_id,i.details::text,i.revision,i.rules::text
+            SELECT i.site_id,i.id,i.projection::text,i.protected_projection,i.latest,p.event_id,i.details::text,i.revision,i.rules::text,p.ciphertext
             FROM secpal.equipment_item i LEFT JOIN secpal.equipment_part p ON
               (p.tenant_id,p.site_id,p.event_id,p.kind)=(i.tenant_id,i.site_id,(i.projection->>'loan')::uuid,'person')
             WHERE i.tenant_id=$1
@@ -51,6 +94,14 @@ internal sealed partial class TenantWork
                     || current.Loan != (reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5)))
                     throw new InvalidOperationException("Inconsistent current loan");
                 var site = reader.GetGuid(0);
+                if (current.Personal)
+                {
+                    if (current.Loan is not Guid loan) throw new CryptographicException("Missing personal loan");
+                    using var person = JsonDocument.Parse(EquipmentKey(keys, org, site, loan, "person")
+                        .Unprotect(reader.GetFieldValue<byte[]>(9)));
+                    if (AssignedEmployee(keys, org, site, loan, person.RootElement) == Guid.Empty)
+                        throw new CryptographicException("Missing employee reference");
+                }
                 if (!inventory.TryGetValue(site, out var stock)) inventory.Add(site, stock = []);
                 stock.Add(new(reader.GetGuid(1), Decode<Individual>(reader.GetString(6)), reader.GetGuid(7),
                     Decode<IssueRule>(reader.GetString(8)), current));

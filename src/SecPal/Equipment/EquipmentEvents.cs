@@ -47,20 +47,9 @@ internal sealed partial class TenantWork
             JsonSerializer.SerializeToElement(new { entry }), [], equipment: true);
     }
 
-    internal async Task<IResult> BookEquipment(Guid site, EquipmentView view, IDataProtectionProvider keys, Movement m,
-        OfflineGuardProvenance? offline)
+    private async Task<IResult> BookLine(Guid site, EquipmentView view, IDataProtectionProvider keys, Movement m,
+        OfflineGuardProvenance? offline, string body, EquipmentBatch? batch)
     {
-        if ((await EquipmentRows("SELECT true FROM secpal.equipment_spent WHERE tenant_id=$1 AND site_id=$2 AND token=sha256(uuid_send($3))",
-            r => r.GetBoolean(0), tenant, site, m.Id)).Any()) return Results.Ok(new GuardReceipt(m.Id, m.Id, "purged"));
-        var body = Encode(new { membershipId, actor, WorkEndpoint, m, offline?.EndpointPayloadDigest });
-        var replay = (await EquipmentRows("""
-            SELECT nonce,fingerprint,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
-                WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline' AND d.state='accepted')
-                THEN 'declined' ELSE state END FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
-            """, r => (Nonce: r.GetFieldValue<byte[]>(0), Fingerprint: r.GetFieldValue<byte[]>(1), State: r.GetString(2)), tenant, site, m.Id)).SingleOrDefault();
-        if (replay.Nonce != null)
-            return CryptographicOperations.FixedTimeEquals(EquipmentDigest(replay.Nonce, body), replay.Fingerprint)
-                ? Results.Ok(new GuardReceipt(m.Id, m.Id, replay.State)) : Changed();
         var item = view.Items.SingleOrDefault(i => i.Id == m.Item);
         if (item == null || view.Policy?.Categories is not { } days) return GuardUnavailable();
         var first = offline == null ? view.Now : DateTimeOffset.Parse(offline.CaptureEarliest).ToUnixTimeMilliseconds();
@@ -137,15 +126,20 @@ internal sealed partial class TenantWork
             else if (item.Members != null) scope = [];
         }
         var state = decision.Hold == null ? "accepted" : "withheld";
-        var journal = state == "accepted" && view.Policy.Journal ? Guid.NewGuid() : (Guid?)null;
+        var journal = state == "accepted" && view.Policy.Journal && batch?.Journaled != true ? Guid.NewGuid() : (Guid?)null;
         var mapping = journal != null ? await JournalTarget(site) : null;
         if (journal.HasValue && mapping == null) return Changed();
         var nonce = RandomNumberGenerator.GetBytes(32);
         var fingerprint = EquipmentDigest(nonce, body);
         var memberIds = m.Members?.ToHashSet();
+        var root = batch?.Original.Id == m.Id;
+        // A stock export can disclose the operational party, but it does not
+        // grant access to the personnel directory's cross-site identifier.
+        var employee = m.Personal && view.Parties.SingleOrDefault(p => p.Id == m.Person)?.Employee is Guid reference
+            ? PartKey(keys, site, m.Id, "employee").Protect(reference.ToByteArray()) : null;
         var parts = new Dictionary<string, string>
         {
-            ["person"] = Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, decision.Recipient }),
+            ["person"] = Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, employee, decision.Recipient }),
             ["movement"] = Encode(new
             {
                 m.Id,
@@ -159,6 +153,7 @@ internal sealed partial class TenantWork
                 m.Condition,
                 m.Usable,
                 m.Due,
+                m.Personal,
                 m.Emergency,
                 m.Affiliation,
                 m.Late,
@@ -186,14 +181,15 @@ internal sealed partial class TenantWork
                 m.Reason,
                 m.Purpose,
                 WorkEndpoint,
-                offline,
+                offline = batch == null || root ? offline : null,
                 rules = decision.Hold == null && !annotation ? item.Rules : null,
                 memberRules = decision.Hold == null && memberIds != null
                     ? view.Items.Where(i => memberIds.Contains(i.Id)).Select(i => new { i.Id, i.Rules }) : null,
                 view.Policy
             })
         };
-        if (m.Ink != null) parts["signature"] = Encode(new { m.Id, m.Item, m.Members, m.Declaration, m.Ink });
+        if (m.Ink != null && (batch == null || root))
+            parts["signature"] = Encode(new { m.Id, m.Item, m.Members, declaration = batch?.Original.Declaration ?? m.Declaration, m.Ink });
         // The signed envelope contains both recipient and (sometimes) ink. It cannot
         // outlive either. Keep the salted commitment independent of disclosure.
         var durations = new Dictionary<string, int>(days);
@@ -215,6 +211,9 @@ internal sealed partial class TenantWork
             m.Id,
             m.Kind,
             m.Previous,
+            batch = batch?.Original.Id,
+            batchCheckpoint = batch?.Checkpoint,
+            scope = root ? batch!.Original.Additional!.Prepend(batch.Original).Select(l => new { l.Id, l.Item }) : null,
             m.Target,
             state,
             decision.Hold,
@@ -233,9 +232,11 @@ internal sealed partial class TenantWork
         }, GuardInput.Json);
         var checkpoint = GuardIntegrity.Checkpoint(m.Id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis);
         await EquipmentSql("""
-            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id,composition_id,seal_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13)
-            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id), PersonnelInput.Db(composition), PersonnelInput.Db(sealId));
+            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id,composition_id,seal_id,batch_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14)
+            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id), PersonnelInput.Db(composition), PersonnelInput.Db(sealId), PersonnelInput.Db(batch?.Original.Id));
+        if (root) batch!.Checkpoint = checkpoint;
+        if (journal.HasValue && batch != null) batch.Journaled = true;
         foreach (var (kind, value) in parts)
             await EquipmentSql("""
                 INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)
@@ -265,8 +266,9 @@ internal sealed partial class TenantWork
             return Results.Ok(await EquipmentRows("""
                 SELECT id,received,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
                     WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=e.id::text AND d.document->>'kind'='decline' AND d.state='accepted')
-                    THEN 'declined' ELSE state END,document->>'kind',document->>'hold',journal,item_id,
-                    coalesce((document->>'historical')::boolean,false) FROM secpal.equipment_event e
+                    THEN 'declined' ELSE state END,document->>'kind',document->>'hold',coalesce(journal,(SELECT j.journal FROM secpal.equipment_event j
+                        WHERE (j.tenant_id,j.site_id,j.batch_id)=($1,$2,e.batch_id) AND j.journal IS NOT NULL)),item_id,
+                    coalesce((document->>'historical')::boolean,false),batch_id FROM secpal.equipment_event e
                 WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR EXISTS (
                     SELECT FROM secpal.equipment_component k WHERE (k.tenant_id,k.site_id,k.key_id)=($1,$2,$3)
                     AND k.item_id=e.item_id AND k.composition_id=e.composition_id))
@@ -278,6 +280,7 @@ internal sealed partial class TenantWork
                 id = r.GetGuid(0),
                 item = r.GetGuid(6),
                 historical = r.GetBoolean(7),
+                batch = r.IsDBNull(8) ? (Guid?)null : r.GetGuid(8),
                 received = r.GetDateTime(1),
                 state = r.GetString(2),
                 kind = r.GetString(3),
@@ -286,34 +289,27 @@ internal sealed partial class TenantWork
             }, tenant, site, id));
         if (!Allows(view.Permissions, EquipmentEvidence) || input.Action == "export" && !Allows(view.Permissions, EquipmentExport)
             || !GuardCriticalHardwareVerified) return GuardUnavailable();
-        var row = (await EquipmentRows("""
-            SELECT nonce,document,checkpoint FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
-            """, r => (Nonce: r.GetFieldValue<byte[]>(0), Document: r.GetFieldValue<JsonElement>(1), Checkpoint: r.GetFieldValue<byte[]>(2)),
-            tenant, site, id)).SingleOrDefault();
-        if (row.Nonce == null) return GuardUnavailable();
-        if (!GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(row.Document, row.Nonce), GuardIntegrity.Genesis)
-            .SequenceEqual(row.Checkpoint)) return GuardLocked();
-        var parts = await EquipmentRows("""
-            SELECT kind,ciphertext,expires FROM secpal.equipment_part WHERE tenant_id=$1 AND site_id=$2 AND event_id=$3
-            """, r =>
-        {
-            var kind = r.GetString(0);
-            var value = Encoding.UTF8.GetString(PartKey(keys, site, id, kind).Unprotect(r.GetFieldValue<byte[]>(1)));
-            if (Convert.ToHexStringLower(EquipmentDigest(row.Nonce, value)) != row.Document.GetProperty("seals").GetProperty(kind).GetString())
-                throw new CryptographicException();
-            return new { kind, value, expires = r.GetDateTime(2) };
-        }, tenant, site, id);
+        var row = await EquipmentEvidenceAsync(site, id, keys);
+        if (row == null) return GuardUnavailable();
+        var batch = row.Document.TryGetProperty("batch", out var b) && b.ValueKind == JsonValueKind.String ? b.GetGuid() : (Guid?)null;
+        var shared = batch is Guid first && first != id ? await EquipmentEvidenceAsync(site, first, keys, true) : null;
+        if (batch != null && batch != id && (shared == null || !BoundToBatch(row.Document, shared.Document, shared.Checkpoint)))
+            return GuardLocked();
         if (input.Action == "export")
-            return Results.Ok(new { row.Document, row.Nonce, row.Checkpoint, parts });
+            return Results.Ok(new { row.Document, row.Nonce, row.Checkpoint, row.Parts, shared });
         // The operational viewer receives no export package or offline credentials.
         JsonElement? Field(string kind, string field)
         {
-            var part = parts.SingleOrDefault(p => p.kind == kind);
-            return part != null && JsonSerializer.Deserialize<JsonElement>(part.value).TryGetProperty(field, out var value)
+            var source = kind == "signature" ? shared ?? row : row;
+            var part = source.Parts.SingleOrDefault(p => p.Kind == kind);
+            return part != null && JsonSerializer.Deserialize<JsonElement>(part.Value).TryGetProperty(field, out var value)
                 ? value : null;
         }
         return Results.Ok(new
         {
+            batch,
+            scope = batch == null ? (JsonElement?)null : (shared ?? row).Document.GetProperty("scope"),
+            personal = Field("movement", "personal"),
             recipient = Field("person", "recipient"),
             operatorId = Field("person", "membershipId"),
             purpose = Field("proof", "purpose"),
@@ -328,11 +324,46 @@ internal sealed partial class TenantWork
             quantity = Field("movement", "quantity"),
             identity = Field("movement", "identity"),
             checkedCondition = Field("movement", "checkedCondition"),
-            members = Field("movement", "members") ?? Field("signature", "members"),
+            members = Field("movement", "members") ?? (shared == null ? Field("signature", "members") : null),
             inspection = Field("movement", "inspection"),
             absent = Field("movement", "absent"),
             declaration = Field("signature", "declaration"),
             ink = Field("signature", "ink")
         });
+    }
+
+    private sealed record EquipmentPart(string Kind, string Value, DateTime Expires);
+    private sealed record EquipmentPackage(JsonElement Document, byte[] Nonce, byte[] Checkpoint, EquipmentPart[] Parts);
+
+    private static bool BoundToBatch(JsonElement line, JsonElement root, byte[] checkpoint) =>
+        line.GetProperty("batchCheckpoint").GetBytesFromBase64().SequenceEqual(checkpoint)
+        && line.GetProperty("batch").GetGuid() == root.GetProperty("id").GetGuid()
+        && root.GetProperty("batch").GetGuid() == root.GetProperty("id").GetGuid()
+        && root.GetProperty("scope").EnumerateArray().Any(l => l.GetProperty("id").GetGuid() == line.GetProperty("id").GetGuid()
+            && l.GetProperty("item").GetGuid() == line.GetProperty("item").GetGuid());
+
+    private async Task<EquipmentPackage?> EquipmentEvidenceAsync(Guid site, Guid id, IDataProtectionProvider keys, bool shared = false)
+    {
+        var row = (await EquipmentRows("""
+            SELECT nonce,document,checkpoint FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+            """, r => (Nonce: r.GetFieldValue<byte[]>(0), Document: r.GetFieldValue<JsonElement>(1), Checkpoint: r.GetFieldValue<byte[]>(2)),
+            tenant, site, id)).SingleOrDefault();
+        if (row.Nonce == null) return null;
+        if (row.Document.GetProperty("tenant").GetGuid() != tenant || row.Document.GetProperty("site").GetGuid() != site
+            || row.Document.GetProperty("id").GetGuid() != id
+            || !GuardIntegrity.Checkpoint(id, 1, GuardIntegrity.RequestFingerprint(row.Document, row.Nonce), GuardIntegrity.Genesis)
+                .SequenceEqual(row.Checkpoint)) throw new CryptographicException("Equipment checkpoint mismatch");
+        var parts = await EquipmentRows("""
+            SELECT kind,ciphertext,expires FROM secpal.equipment_part WHERE tenant_id=$1 AND site_id=$2 AND event_id=$3
+              AND (NOT $4 OR kind IN ('signature','proof'))
+            """, r =>
+        {
+            var kind = r.GetString(0);
+            var value = Encoding.UTF8.GetString(PartKey(keys, site, id, kind).Unprotect(r.GetFieldValue<byte[]>(1)));
+            if (Convert.ToHexStringLower(EquipmentDigest(row.Nonce, value)) != row.Document.GetProperty("seals").GetProperty(kind).GetString())
+                throw new CryptographicException();
+            return new EquipmentPart(kind, value, r.GetDateTime(2));
+        }, tenant, site, id, shared);
+        return new(row.Document, row.Nonce, row.Checkpoint, parts);
     }
 }

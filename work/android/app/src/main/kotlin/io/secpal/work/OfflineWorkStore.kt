@@ -19,6 +19,9 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
+internal const val MAX_AUTHORITY = 524_288
+internal class OfflineSnapshotTooLarge : java.io.IOException()
+
 // Owned by the WORK transport executor. Only the authenticated native workflow
 // may read a grant or handle queued evidence; this is outside the bridge API.
 internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
@@ -42,7 +45,9 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     // require refresh, but a prior copy of the authority file cannot be opened
     // after invalidation. This assumes an intact OS and Keystore.
     fun replaceAuthority(payload: ByteArray) {
-        require(payload.size in 1..MAX_AUTHORITY)
+        require(payload.isNotEmpty())
+        // Budget the final UTF-8 bytes including JSONObject escapes and boot timing.
+        if (payload.size > MAX_AUTHORITY) throw OfflineSnapshotTooLarge()
         invalidateAuthority()
         write(authority, payload, createKey(authorityKey))
     }
@@ -183,7 +188,6 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         const val CIPHER = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BYTES = 16
-        const val MAX_AUTHORITY = 524_288
         const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
         const val PENDING_BUDGET = 64L * 1024 * 1024
         const val PENDING_PREFIX = "pending-"

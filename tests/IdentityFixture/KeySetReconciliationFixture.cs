@@ -118,6 +118,59 @@ internal static class KeySetReconciliationFixture
         }
 
         var released = original.Members!.Except(current.Members!).Single();
+        // The released key still requires a signed receipt. A stale revision
+        // on the radio must preserve both captures and only withhold that line.
+        await tx.SaveAsync("batch");
+        var key = after.Items.Single(i => i.Id == released);
+        var radio = after.Items.Single(i => i.Details.Kind == "radio");
+        Movement Line(EquipmentItem item) => new(Guid.NewGuid(), item.Id, item.Revision, after.Revision,
+            item.Current.Last, "issue", true, Person: courier.Id, Due: after.Now + 3600000);
+        var loan = Line(key);
+        var stale = Line(radio) with { Revision = Guid.NewGuid() };
+        var batch = loan with
+        {
+            Declaration = Equipment.Declaration(key, loan, courier.Name) + "\n" + Equipment.Declaration(radio, stale, courier.Name),
+            Ink = Enumerable.Repeat((byte)13, 5120).ToArray(),
+            Additional = [stale]
+        };
+        var capture = proof with
+        {
+            CaptureEarliest = At(after.Now),
+            CaptureLatest = At(after.Now),
+            PersonalProofAt = At(after.Now),
+            Authority = proof.Authority! with { IssuedAt = At(after.Now) }
+        };
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var result = await work.BookEquipment(site, after, keys, batch, capture);
+            if (result is not IValueHttpResult { Value: GuardReceipt { State: "withheld",
+                Outcomes: [{ State: "accepted" } accepted, { State: "withheld" } held] } }
+                || accepted.Id != loan.Id || held.Id != stale.Id)
+                throw new InvalidOperationException("Lost individual outcomes on mixed batch or replay");
+        }
+        await using var saved = db.Command("""
+            SELECT count(*) FROM secpal.equipment_event e JOIN secpal.equipment_item i
+                ON (i.tenant_id,i.site_id,i.id)=(e.tenant_id,e.site_id,e.item_id)
+            WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.document->>'batch'=$3::uuid::text
+                AND ((e.id=$3 AND e.state='accepted' AND i.projection->>'loan'=e.id::text)
+                  OR (e.id=$4 AND e.state='withheld' AND i.projection->>'status'='uncertain'
+                      AND i.projection->>'loan' IS NULL))
+            """, tenant, site, loan.Id, stale.Id);
+        if ((long)(await saved.ExecuteScalarAsync())! != 2)
+            throw new InvalidOperationException("Mixed batch changed the wrong loan");
+        if (await work.BookEquipment(site, after, keys, batch, capture with { EndpointPayloadDigest = "other" })
+            is not IStatusCodeHttpResult { StatusCode: 409 })
+            throw new InvalidOperationException("Reused a batch receipt for another capture");
+        var reviewRadio = new Movement(Guid.NewGuid(), radio.Id, radio.Revision, after.Revision, radio.Current.Last,
+            "decline", true, Target: stale.Id, Reason: "Reviewed the stale radio report");
+        if (await work.BookEquipment(site, after, keys, reviewRadio, null)
+            is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }
+            || await work.BookEquipment(site, after, keys, batch, capture)
+            is not IValueHttpResult { Value: GuardReceipt { State: "declined",
+                Outcomes: [{ State: "accepted" }, { State: "declined" }] } })
+            throw new InvalidOperationException("Resolution did not preserve the accepted companion line");
+        await tx.RollbackAsync("batch");
+
         var first = Issue();
         await Book(first, proof, "accepted");
         await Book(first, proof, "accepted");

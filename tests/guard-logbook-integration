@@ -33,6 +33,23 @@ guard_check_after_work() {
     "$scratch/keyset.json" > "$scratch/changed-set.json"
   guard_reject scripts/verify-guard-evidence equipment "$scratch/changed-set.json" "$(<"$scratch/keyset-checkpoint")"
 
+  local batch
+  batch=$(jq -er '.document.id' "$scratch/batch.json")
+  pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$batch'" > "$scratch/batch-checkpoint"
+  scripts/verify-guard-evidence equipment "$scratch/batch.json" "$(<"$scratch/batch-checkpoint")"
+  jq -e '.parts[] | select(.kind=="signature") | .value | fromjson | .declaration | split("\n") | length == 3' "$scratch/batch.json"
+  jq '(.parts[] | select(.kind=="signature") | .value) |= (fromjson | .declaration |= split("\n")[0] | tojson)' \
+    "$scratch/batch.json" > "$scratch/changed-batch.json"
+  guard_reject scripts/verify-guard-evidence equipment "$scratch/changed-batch.json" "$(<"$scratch/batch-checkpoint")"
+
+  local child child_checkpoint
+  child=$(jq -er '.document.id' "$scratch/batch-child.json")
+  child_checkpoint=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$child' AND batch_id='$batch'")
+  scripts/verify-guard-evidence equipment "$scratch/batch-child.json" "$child_checkpoint"
+  jq '(.shared.parts[] | select(.kind=="signature") | .value) |= (fromjson | .declaration = "Changed" | tojson)' \
+    "$scratch/batch-child.json" > "$scratch/changed-child.json"
+  guard_reject scripts/verify-guard-evidence equipment "$scratch/changed-child.json" "$child_checkpoint"
+
   local report
   report=$(jq -er '.document.id' "$scratch/seal.json")
   pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$report'" > "$scratch/seal-checkpoint"
@@ -156,8 +173,22 @@ guard_check_attachment_restore() (
   export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
   export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
   local equipment=(dotnet "$synthetic_dir/SecPal.dll" --verify-equipment "$guard_organization")
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 2 original receipts.'
-  local report retired flip
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 3 original receipts.'
+  local batch
+  batch=$(jq -er '.document.id' "$scratch/batch.json")
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT encode(e.checkpoint,'hex') FROM secpal.equipment_event e
+    JOIN secpal.equipment_part p ON (p.tenant_id,p.site_id,p.event_id)=(e.tenant_id,e.site_id,e.id)
+    WHERE e.document->>'batch'='$batch' AND p.kind='signature'") == "$(<"$scratch/batch-checkpoint")" ]]
+  # The returned set's disclosures expired. Its checkpoint still binds it to the batch.
+  local returned_set flip
+  returned_set=$(jq -er '.document.scope[1].id' "$scratch/batch.json")
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_part WHERE event_id='$returned_set'") == 0 ]]
+  flip="UPDATE secpal.equipment_event SET checkpoint=set_byte(checkpoint,0,get_byte(checkpoint,0) # 1) WHERE id='$returned_set'"
+  pg --dbname=secpal_recovery -c "$flip"
+  guard_reject "${equipment[@]}"
+  pg --dbname=secpal_recovery -c "$flip"
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 3 original receipts.'
+  local report retired
   report=$(jq -er '.document.id' "$scratch/seal.json")
   retired=$(jq -er '.check.seal.assignment' "$scratch/seal-reconciliation.json")
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT encode(e.checkpoint,'hex') FROM secpal.equipment_event e
@@ -173,18 +204,22 @@ guard_check_attachment_restore() (
   pg --dbname=secpal_recovery -c "$flip"
   guard_reject "${equipment[@]}"
   pg --dbname=secpal_recovery -c "$flip"
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 2 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 3 original receipts.'
   local issue composition member
   issue=$(jq -er '.document.id' "$scratch/keyset.json")
   composition=$(jq -er '.document.composition' "$scratch/keyset.json")
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT encode(e.checkpoint,'hex') FROM secpal.equipment_event e
     JOIN secpal.equipment_hold h ON (h.tenant_id,h.site_id,h.event_id)=(e.tenant_id,e.site_id,e.id)
     WHERE e.id='$issue' AND h.until_at>now()") == "$(<"$scratch/keyset-checkpoint")" ]]
-  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_spent WHERE tenant_id='$guard_organization'") == 1 ]]
+  # The original verification and the subsequently returned and expired set loan are spent.
+  local closed
+  closed=$(jq -er '.after.items[] | select(.details.kind=="keyset") | .current.loan' "$scratch/set-reconciliation.json")
+  [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*), count(*) FILTER(WHERE token=sha256(uuid_send('$closed'::uuid)))
+    FROM secpal.equipment_spent WHERE tenant_id='$guard_organization'") == "2|1" ]]
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_component k
     JOIN secpal.equipment_item s ON (s.tenant_id,s.site_id,s.id)=(k.tenant_id,k.site_id,k.item_id)
     JOIN secpal.equipment_item i ON (i.tenant_id,i.site_id,i.id)=(k.tenant_id,k.site_id,k.key_id)
-    WHERE k.tenant_id='$guard_organization' AND k.active AND s.projection->>'status'='issued'
+    WHERE k.tenant_id='$guard_organization' AND k.active AND s.projection->>'status'='issued' AND s.projection->>'personal'='true'
       AND i.projection->>'status'='contained' AND i.projection->>'loan' IS NULL") == 1 ]]
   # Remove a historical member from this isolated restore only. A matching
   # current set and an intact receipt must not hide a changed previous set.
@@ -197,7 +232,7 @@ guard_check_attachment_restore() (
   pg --dbname=secpal_recovery -v member="$member" <<'SQL'
 INSERT INTO secpal.equipment_component SELECT * FROM json_populate_record(NULL::secpal.equipment_component, :'member');
 SQL
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 2 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 3 original receipts.'
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_item WHERE tenant_id='$guard_organization'
     AND projection->>'status'='stored' AND projection->>'loan' IS NULL") == 2 ]]
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_event e JOIN secpal.equipment_label l

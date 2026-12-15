@@ -36,17 +36,11 @@ import {
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
-import { apiRequest, apiWrite } from "./identity-client";
+import { useGuardSite } from "./guard-site";
 import { GuardLogbook, saveBrowserProof } from "./guard-logbook";
 import { EquipmentPanel, equipmentMask } from "./equipment";
 import { GuardSettings } from "./guard-admin";
-import {
-  guardCan,
-  guardDenied,
-  guardHasAny,
-  guardMask,
-  type GuardRequest,
-} from "./guard-client";
+import { guardCan, guardDenied, guardHasAny, guardMask } from "./guard-client";
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
@@ -638,67 +632,10 @@ function TenantGuardLog({
       <TenantFeedback error={proof.error} />
     </Stack>
   );
-  const [site, setSite] = useState("");
-  const [offset, setOffset] = useState(0);
-  const sites = useTenantQuery<ApiModels.SiteDirectory>(
-    `${path}/sites?state=active&offset=${offset}`,
-    true,
-    15000,
-  );
-  const request: GuardRequest = async (operation, value) => {
-    const company = operation.startsWith("company-");
-    const route = company ? operation.slice(8) : operation;
-    const target = company
-      ? `${path}/guard-log/${route}`
-      : `${path}/sites/${site}/guard-log/${route}`;
-    const response =
-      value === undefined
-        ? await apiRequest(target)
-        : await apiWrite(target, value);
-    return response.status === 204 ? undefined : response.json();
-  };
+  const { site, sites, request, picker } = useGuardSite(path, available);
   return (
     <Stack>
-      {available && !sites.isError && (
-        <NativeSelect
-          label={t("operationsSite")}
-          value={site}
-          onChange={(event) => setSite(event.currentTarget.value)}
-          data={[
-            { value: "", label: t("guardChoose") },
-            ...(sites.data?.sites.map((entry) => ({
-              value: entry.id,
-              label: entry.name,
-            })) ?? []),
-          ]}
-        />
-      )}
-      {available && !sites.isError && (
-        <Group>
-          {offset > 0 && (
-            <Button
-              variant="light"
-              onClick={() => {
-                setSite("");
-                setOffset(offset - 50);
-              }}
-            >
-              {t("guardPrevious")}
-            </Button>
-          )}
-          {sites.data?.hasMore && (
-            <Button
-              variant="light"
-              onClick={() => {
-                setSite("");
-                setOffset(offset + 50);
-              }}
-            >
-              {t("guardNext")}
-            </Button>
-          )}
-        </Group>
-      )}
+      {picker}
       {equipment ? (
         site &&
         available &&
@@ -770,7 +707,13 @@ export function TenantWorkArea() {
     (value, scope) => value | Number(scope.permissions),
     mask,
   );
+  const equipmentAccess =
+    !!effective &&
+    [effective, ...scopes, ...siteScopes].some((scope) =>
+      guardCan(scope.permissions, 41),
+    );
   const personnelAccess = {
+    equipment: equipmentAccess && Boolean(combined & 262144),
     tenant: mask,
     organization: combined,
     hardware: Boolean(effective?.hardwareVerified),

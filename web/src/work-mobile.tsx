@@ -272,7 +272,9 @@ function MobileWork() {
 
   const sessionId = local.data?.signedIn ? local.data.sessionId : undefined;
   const session = sessionId && sessionId !== retired ? sessionId : undefined;
-  const activeOffline = local.data?.offline?.sessionId;
+  const snapshotLimit =
+    local.data?.offline?.reason === "offline_snapshot_limit";
+  const activeOffline = !snapshotLimit && local.data?.offline?.sessionId;
   const offlineSession =
     activeOffline && activeOffline !== retiredOffline
       ? activeOffline
@@ -285,6 +287,11 @@ function MobileWork() {
       {error && (
         <Alert color="red" role="alert">
           {t("workFailed")}
+        </Alert>
+      )}
+      {snapshotLimit && (
+        <Alert color="orange" role="alert">
+          {t("offlineSnapshotLimit")}
         </Alert>
       )}
       {local.data && !local.data.id && (
@@ -358,19 +365,20 @@ function MobileWork() {
             >
               {t("signIn")}
             </Button>
-            {local.data.offline?.ready ? (
-              <Button
-                variant="light"
-                disabled={action.isPending}
-                onClick={() => action.mutate(native.signInOffline)}
-              >
-                {t("offlineSignIn")}
-              </Button>
-            ) : (
-              (local.data.noDefaultNetwork || !navigator.onLine) && (
-                <Text>{t("offlineNoAuthority")}</Text>
-              )
-            )}
+            {!snapshotLimit &&
+              (local.data.offline?.ready ? (
+                <Button
+                  variant="light"
+                  disabled={action.isPending}
+                  onClick={() => action.mutate(native.signInOffline)}
+                >
+                  {t("offlineSignIn")}
+                </Button>
+              ) : (
+                (local.data.noDefaultNetwork || !navigator.onLine) && (
+                  <Text>{t("offlineNoAuthority")}</Text>
+                )
+              ))}
             <Button
               variant="subtle"
               disabled={action.isPending || local.data.noDefaultNetwork}

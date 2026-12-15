@@ -838,7 +838,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
                 var snapshot = await work.EquipmentSnapshot(ticket.Site, authority.Permissions, keys, processing: true);
                 // Bind operational label creation to a seal-capable stock grant.
                 // Preserve an original with unresolved policy in protected review.
-                if (movement.Seal != null && ticket.SealPolicy != movement.Policy)
+                if ((movement.Seal != null || movement.Personal || movement.Additional != null) && ticket.SealPolicy != movement.Policy)
                     withholding ??= "policy-or-evidence";
                 var outcome = await work.BookEquipment(ticket.Site, snapshot, keys, movement, provenance with
                 {

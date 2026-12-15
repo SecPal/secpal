@@ -150,6 +150,7 @@ export type Custody = {
    */
   unknownThrough?: number | string | null;
   historicalGapCase?: boolean;
+  personal?: boolean;
 };
 
 export type OperationsAddress = {
@@ -533,6 +534,11 @@ export type EquipmentLabel = {
   ends?: number | string | null;
 };
 
+export type EquipmentOutcome = {
+  id: string;
+  state: string;
+};
+
 export type EquipmentView = {
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
@@ -867,6 +873,8 @@ export type GuardReceipt = {
   version: string;
   /** @nullable */
   state?: string | null;
+  /** @nullable */
+  outcomes?: EquipmentOutcome[] | null;
 };
 
 export type GuardRecord = {
@@ -1065,6 +1073,9 @@ export type Movement = {
   identity?: boolean | null;
   /** @nullable */
   checkedCondition?: string | null;
+  personal?: boolean;
+  /** @nullable */
+  additional?: Movement[] | null;
 };
 
 export type NewEmployee = {

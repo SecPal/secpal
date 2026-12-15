@@ -8147,6 +8147,492 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
   }
 });
 
+test("equipment batches preserve individual loans, personal scope and one signed statement", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic guard stock",
+  );
+  test.setTimeout(90_000);
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const clerk = await signedInOperationsFixture(browser, "tenant-seal-clerk");
+  const work = await selectOperationsTenant(manager.page, "Elbe Security GmbH");
+  const intake = await selectOperationsTenant(clerk.page, "Elbe Security GmbH");
+  const { tenant, site } = JSON.parse(
+    readFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "set-reconciliation.json"),
+      "utf8",
+    ),
+  );
+  const root = (path: string) => `${path}/sites/${site}/guard-log/equipment`;
+  const stock = () =>
+    readOperations(
+      manager.page,
+      root(work),
+    ) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange, status = 204) =>
+    tenantPost(manager.page.request, root(work) + "-admin", body, status);
+  const post = (body: ApiModels.Movement, status: number | number[] = 200) =>
+    tenantPost(manager.page.request, root(work), body, status);
+  const book = async (body: ApiModels.Movement) => {
+    const result = await (await post(body)).json();
+    expect(result).toMatchObject({ state: "accepted", entryId: body.id });
+    return result;
+  };
+  const lookup = (view: ApiModels.EquipmentView, id: string) =>
+    view.items.find((i) => i.id === id)!;
+  const move = (
+    view: ApiModels.EquipmentView,
+    id: string,
+    kind: string,
+  ): ApiModels.Movement => {
+    const item = lookup(view, id);
+    return {
+      id: randomUUID(),
+      item: id,
+      kind,
+      confirmed: true,
+      previous: item.current.last ?? null,
+      revision: item.revision,
+      policy: view.revision,
+      members: item.members,
+    };
+  };
+
+  await proveOperationsHardware(manager.page);
+  const before = await stock();
+  const set = before.items.find((i) => i.details.kind === "keyset")!;
+  const radio = before.items.find((i) => i.details.kind === "radio")!;
+  const rear = before.items.find((i) => i.details.name === "Rear")!;
+  const check = {
+    place: before.places[0]!.id,
+    condition: "good",
+    usable: true,
+  };
+  await book({
+    ...move(before, set.id, "return"),
+    ...check,
+    inspection: "complete",
+  });
+  await book({
+    ...move(before, rear.id, "seal"),
+    seal: { action: "apply", number: "000B-04" },
+  });
+  const employee: ApiModels.EmployeeSummary = (
+    await readOperations(manager.page, work + "/personnel?search=SITE-STAFF")
+  ).employees[0];
+  await admin({
+    action: "party",
+    party: {
+      id: randomUUID(),
+      kind: "employee",
+      employee: employee.id,
+      name: "Ignored",
+    },
+  });
+  const person = (await stock()).parties.find((p) => p.kind === "employee")!;
+  expect(person.name).toBe(`${employee.givenName} ${employee.familyName}`);
+  expect(person.employee).toBeFalsy();
+  const query = { action: "personal", id: employee.id };
+  const personal = async () => (await admin(query, 200)).json();
+  expect(await personal()).toEqual([]);
+  await admin({
+    action: "rule",
+    id: rear.id,
+    revision: rear.revision,
+    rule: {
+      mode: "listed",
+      allowed: [{ party: person.id, from: null, until: null }],
+      receipt: "required",
+      deadline: true,
+    },
+  });
+  await admin({
+    action: "local",
+    policy: {
+      ...before.local!,
+      checks: ["integrity", "number"],
+      journal: true,
+    },
+  });
+  const ready = await stock();
+  const readSeal = (view: ApiModels.EquipmentView) => {
+    const seal = lookup(view, rear.id).seal!;
+    return {
+      action: "check",
+      assignment: seal.id,
+      previous: seal.last,
+      expected: seal.number,
+      observed: seal.number,
+      status: "intact",
+    };
+  };
+  const loan = (id: string) => ({
+    ...move(ready, id, "issue"),
+    personal: true,
+    person: person.id,
+    purpose: "Patrol",
+  });
+  const head = loan(radio.id);
+  const unit = loan(set.id);
+  const key = {
+    ...loan(rear.id),
+    seal: readSeal(ready),
+    due: Number(ready.now) + 3600000,
+  };
+  const lines = [head, unit, key];
+  const declaration = lines
+    .map(
+      (m) =>
+        `Ich bestätige den Empfang von ${lookup(ready, m.item).details.name} (${m.item}) als ${person.name}. Zweck: Patrol. Rückgabe (UTC): ${m.due ? new Date(Number(m.due)).toISOString() : "–"}. Ausnahme: –. Vorgang: ${m.id}.` +
+        (m.members ? ` Satzumfang: ${m.members.join(", ")}.` : "") +
+        " Persönliche Überlassung.",
+    )
+    .join("\n");
+  const ink = Buffer.alloc(5120, 13).toString("base64");
+  const batch = { ...head, additional: [unit, key], declaration, ink };
+  const courier = ready.parties.find((p) => p.kind === "person")!;
+  await post({ ...head, person: courier.id }, 422);
+  await post({ ...head, person: null, visitor: person.name }, 422);
+  await post({ ...head, additional: [unit, key] }, 422);
+  await post({ ...head, additional: [unit, loan(set.members![0]!)] }, 422);
+  await post(
+    {
+      ...batch,
+      additional: [unit],
+      declaration: declaration.split("\n").slice(0, 2).join("\n"),
+    },
+    422,
+  );
+  await post(
+    {
+      ...batch,
+      additional: [unit, { ...key, due: null }],
+      declaration: declaration.replace(new Date(key.due).toISOString(), "–"),
+    },
+    422,
+  );
+  const external = { person: courier.id, personal: false };
+  await post(
+    {
+      ...batch,
+      ...external,
+      additional: [
+        { ...unit, ...external },
+        { ...key, ...external },
+      ],
+      declaration: declaration
+        .replaceAll(person.name, courier.name)
+        .replaceAll(" Persönliche Überlassung.", ""),
+    },
+    422,
+  );
+  await post(
+    {
+      ...batch,
+      declaration: declaration.replaceAll(" Persönliche Überlassung.", ""),
+    },
+    422,
+  );
+  for (const additional of [
+    [key, unit],
+    [unit, { ...key, purpose: "Changed" }],
+    [unit, { ...key, seal: undefined }],
+    [{ ...unit, members: [] }, key],
+  ])
+    await post({ ...batch, additional }, 422);
+  for (const additional of [
+    [unit, { ...key, person: courier.id }],
+    [unit, { ...key, personal: false }],
+    [unit, { ...key, ink, declaration }],
+    [unit, { ...key, kind: "return" }],
+    [unit, { ...key, id: unit.id }],
+    [unit, { ...key, item: unit.item }],
+    [unit, { ...key, additional: [head] }],
+  ])
+    await tenantPost(
+      clerk.page.request,
+      root(intake),
+      { ...batch, additional },
+      422,
+    );
+  await post(
+    { ...batch, additional: [unit, { ...key, previous: randomUUID() }] },
+    409,
+  );
+  expect((await stock()).items).toEqual(ready.items);
+  const ids = lines.map((m) => `'${m.id}'`).join(",");
+  expect(
+    sql(`SELECT count(*) FROM secpal.equipment_event WHERE id IN (${ids})`),
+  ).toBe("0");
+
+  const [receipt, replay] = await Promise.all([book(batch), book(batch)]);
+  expect(replay).toEqual(receipt);
+  expect(receipt.outcomes).toEqual(
+    lines.map(({ id }) => ({ id, state: "accepted" })),
+  );
+  await post(
+    { ...batch, additional: [unit, { ...key, purpose: "Changed" }] },
+    409,
+  );
+  await post(key, 409);
+  await post({ ...head, id: randomUUID(), additional: [unit] }, 409);
+  const issued = await stock();
+  const open = await personal();
+
+  // The personnel view opens the same site stock and protected proof.
+  const page = manager.page;
+  await page.goto(`/work/${work.split("/").at(-1)}`);
+  await page.getByRole("tab", { name: "Personnel directory" }).click();
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button(`Open record for ${person.name}`).click();
+  await button("Personal assignments").click();
+  await page
+    .getByRole("region", { name: "Personal assignments" })
+    .getByLabel("Site", { exact: true })
+    .selectOption(site);
+  await expect(page.getByText("Receipt signature on file")).toHaveCount(3);
+  await button("Stock and actions").first().click();
+  await expect(button("Receive")).toBeVisible();
+  await expect(button("Show history")).toHaveCount(0);
+  await button("View assignment proof").click();
+  await expect(page.getByText(`Batch · ${head.id}`)).toBeVisible();
+  await expect(
+    page.getByRole("img", { name: "Receipt signature" }),
+  ).toBeVisible();
+  await page.goto("about:blank");
+
+  const otherEmployee = (
+    await readOperations(manager.page, work + "/personnel?search=E-100")
+  ).employees[0];
+  expect(
+    await (
+      await admin({ action: "personal", id: otherEmployee.id }, 200)
+    ).json(),
+  ).toEqual([]);
+  expect(open).toHaveLength(3);
+  expect(JSON.stringify(open)).not.toContain(ink);
+  for (const m of lines) {
+    expect(lookup(issued, m.item)).toMatchObject({
+      recipient: person.name,
+      current: { loan: m.id, personal: true, status: "issued", place: null },
+    });
+    expect(open).toContainEqual(
+      expect.objectContaining({
+        item: m.item,
+        loan: m.id,
+        signed: true,
+        status: "issued",
+      }),
+    );
+    expect(
+      await (await admin({ action: "proof", id: m.id }, 200)).json(),
+    ).toMatchObject({ declaration, ink, recipient: person.name });
+  }
+  expect(lookup(issued, set.members![0]!).current.status).toBe("contained");
+  expect(lookup(issued, rear.id).seal?.last).toBe(key.id);
+  expect(
+    sql(`SELECT count(*), count(journal), count(*) FILTER(WHERE journal IS NOT NULL AND id='${head.id}')
+    FROM secpal.equipment_event WHERE id IN (${ids}) AND document->>'batch'='${head.id}'`),
+  ).toBe("3|1|1");
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.equipment_part WHERE event_id IN (${ids}) AND kind='signature'`,
+    ),
+  ).toBe("1");
+  const exported = await (
+    await admin({ action: "export", id: head.id }, 200)
+  ).json();
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "batch.json"),
+    JSON.stringify(exported),
+  );
+  const child = await (
+    await admin({ action: "export", id: key.id }, 200)
+  ).json();
+  expect(child.document.batchCheckpoint).toBe(exported.checkpoint);
+  expect(child.shared.document.scope).toEqual(
+    lines.map(({ id, item }) => ({ id, item })),
+  );
+  expect(
+    child.shared.parts.map((p: { kind: string }) => p.kind).sort(),
+  ).toEqual(["proof", "signature"]);
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "batch-child.json"),
+    JSON.stringify(child),
+  );
+  // The intake clerk has personnel scope for East only and no evidence permission.
+  const scoped = await (
+    await tenantPost(clerk.page.request, root(intake) + "-admin", query, 200)
+  ).json();
+  expect(scoped).toHaveLength(3);
+  for (const m of lines)
+    expect(scoped).toContainEqual(
+      expect.objectContaining({ loan: m.id, signed: null }),
+    );
+  for (const body of [
+    { ...query, id: otherEmployee.id },
+    { action: "proof", id: key.id },
+  ])
+    await tenantPost(clerk.page.request, root(intake) + "-admin", body, 404);
+  const history = await (
+    await tenantPost(
+      clerk.page.request,
+      root(intake) + "-admin",
+      { action: "history", id: set.members![0] },
+      200,
+    )
+  ).json();
+  expect(history).toContainEqual(
+    expect.objectContaining({ id: unit.id, item: set.id, batch: head.id }),
+  );
+  expect(JSON.stringify(history)).not.toContain(person.name);
+  expect(JSON.stringify(history)).not.toContain(ink);
+
+  const correction = {
+    ...move(issued, rear.id, "correct"),
+    target: key.id,
+    reason: "Patrol started at gate A",
+  };
+  await book(correction);
+  expect(lookup(await stock(), rear.id).current).toEqual(
+    lookup(issued, rear.id).current,
+  );
+
+  // Return the first item. An evidence hold on a different line must
+  // preserve the shared original and both outstanding personal loans.
+  await admin({ action: "local", policy: before.local! });
+  const mapped = await stock();
+  await book({ ...move(mapped, radio.id, "return"), ...check });
+  await admin({
+    action: "hold",
+    id: key.id,
+    reason: "Receipt review",
+    until: key.due,
+  });
+  sql(`UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id IN (${ids});
+    SET ROLE secpal_guard_retention;
+    SELECT secpal.expire_equipment('${tenant}','${site}')`);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.equipment_part WHERE kind='person' AND event_id IN (${ids})`,
+    ),
+  ).toBe("2");
+  const outstanding = await personal();
+  expect(outstanding).toHaveLength(2);
+  for (const m of [unit, key])
+    expect(outstanding).toContainEqual(
+      expect.objectContaining({ item: m.item, loan: m.id, signed: true }),
+    );
+  expect(
+    await (await admin({ action: "proof", id: key.id }, 200)).json(),
+  ).toMatchObject({ declaration, ink });
+  expect(await book(batch)).toEqual(receipt);
+  const returned = {
+    ...move(mapped, set.id, "return"),
+    ...check,
+    inspection: "complete",
+  };
+  const accepted = {
+    ...move(mapped, rear.id, "return"),
+    ...check,
+    seal: readSeal(mapped),
+  };
+  await post(
+    { ...returned, additional: [{ ...accepted, person: person.id }] },
+    422,
+  );
+  const take = { ...returned, additional: [accepted] };
+  expect(await book(take)).toEqual(await book(take));
+  expect(await personal()).toEqual([]);
+  const closed = await stock();
+  for (const id of [set.id, radio.id, rear.id]) {
+    const c = lookup(closed, id).current;
+    expect(c.status).toBe("stored");
+    expect(c.loan).toBeFalsy();
+    expect(c.personal).toBeFalsy();
+  }
+  // An ordinary loan to the same employee stays out of the personal list.
+  const temporary = {
+    ...move(closed, set.id, "issue"),
+    person: person.id,
+    purpose: "Rounds",
+  };
+  await book(temporary);
+  expect(await personal()).toEqual([]);
+  const intakeSet = {
+    ...move(closed, set.id, "return"),
+    ...check,
+    previous: temporary.id,
+    inspection: "complete",
+  };
+  await tenantPost(clerk.page.request, root(intake), intakeSet, 200);
+  // Keep a single personal loan active across the seal exercise and restore.
+  const assignment = {
+    ...move(closed, set.id, "issue"),
+    previous: intakeSet.id,
+    person: person.id,
+    personal: true,
+    purpose: "Personal set",
+  };
+  await book(assignment);
+  expect(await personal()).toMatchObject([
+    { item: set.id, loan: assignment.id, signed: false },
+  ]);
+
+  // Two independent users observed the same predecessor. Losing the radio
+  // cannot leave an accepted orphan key in a rejected batch.
+  await admin({
+    action: "rule",
+    id: rear.id,
+    revision: lookup(closed, rear.id).revision,
+    rule: { mode: "any", allowed: [], receipt: "none" },
+  });
+  const start = await stock();
+  const single = { ...move(start, radio.id, "issue"), visitor: "Single" };
+  const extra = { ...move(start, radio.id, "issue"), visitor: "Team" };
+  const pair = {
+    ...move(start, rear.id, "issue"),
+    visitor: "Team",
+    additional: [extra],
+  };
+  const [one, two] = await Promise.all([
+    tenantPost(clerk.page.request, root(intake), single, [200, 422]),
+    post(pair, [200, 409]),
+  ]);
+  const won = two.status() === 200;
+  if (won) expect((await two.json()).state).toBe("accepted");
+  if (one.status() === 200)
+    expect((await one.json()).state).toBe(won ? "withheld" : "accepted");
+  else expect(won).toBe(true);
+  const end = await stock();
+  expect(lookup(end, radio.id).current.loan).toBe(won ? extra.id : single.id);
+  expect(lookup(end, rear.id).current.loan).toBe(won ? pair.id : null);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.equipment_event WHERE id IN ('${pair.id}','${extra.id}')`,
+    ),
+  ).toBe(won ? "2" : "0");
+  for (const id of won ? [radio.id, rear.id] : [radio.id])
+    await book({ ...move(end, id, "found"), ...check });
+  for (const [file, { device, context }] of [
+    ["tenant-operations-A-keys", manager],
+    ["tenant-seal-clerk", clerk],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential(file, credentials);
+    await context.close();
+  }
+});
+
 test("physical seals preserve scoped custody and historical assignments", async ({
   browser,
 }, info) => {

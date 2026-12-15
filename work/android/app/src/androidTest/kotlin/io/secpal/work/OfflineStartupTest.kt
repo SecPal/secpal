@@ -33,6 +33,84 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun snapshotConflictIsSpecificToTheGrantRequest() {
+        val path = "${WorkTransport.API}/offline/grant?timeChallenge=example&equipment=true"
+        val body = """{"reason":"offline_snapshot_limit"}""".toByteArray()
+        assertEquals("offline_snapshot_limit", WorkTransport.conflictReason("GET", path, body))
+        assertTrue(WorkTransport.conflictReason("GET", path, body.copyOf(257)) == null)
+        assertTrue(WorkTransport.conflictReason("GET", path, """{"reason":"offline_roster_limit"}""".toByteArray()) == null)
+        assertTrue(WorkTransport.conflictReason("POST", path, body) == null)
+        assertTrue(WorkTransport.conflictReason("GET", "${WorkTransport.API}/offline/submit", body) == null)
+        assertEquals("guard_retention", WorkTransport.conflictReason("POST", "/guard-log/entries",
+            """{"reason":"guard_retention"}""".toByteArray()))
+    }
+
+    @Test
+    fun oversizedSnapshotStopsOfflineWorkAndPreservesOriginalUntilRefresh() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, id ->
+            val store = OfflineWorkStore(context, endpoint)
+            var disconnected = false
+            var remoteLimit = false
+            var overflowAfterReceipt = false
+            var transfers = 0
+            val original = """{"movement":{},"submission":{"ticket":"original"}}""".toByteArray()
+            val work = OfflineWork(context, endpoint, key, { disconnected }) { path, method, data ->
+                if (method == "GET") {
+                    if (remoteLimit) throw WorkRequestException(409, "offline_snapshot_limit")
+                    val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
+                    val grant = JSONObject().put("timeChallenge", challenge)
+                        .put("id", UUID.randomUUID().toString()).put("endpoint", endpoint.toString())
+                        .put("issuedAt", 10000L).put("expiresAt", 70000L)
+                        .put("rpId", WorkTransport.HOST).put("credentials", JSONArray().put(JSONObject()))
+                    if (overflowAfterReceipt && transfers == 2) {
+                        // This response fits on the wire. Escaped slashes leave
+                        // insufficient space for the device's timing envelope.
+                        val prefix = "ü" + "/".repeat(512)
+                        grant.put("padding", prefix)
+                        grant.put("padding", prefix + "x".repeat(MAX_AUTHORITY - grant.toString().toByteArray().size))
+                        assertEquals(MAX_AUTHORITY, grant.toString().toByteArray().size)
+                        assertTrue(grant.toString().replace("\\/", "/").toByteArray().size <= 524000)
+                    }
+                    grant
+                } else {
+                    assertEquals("original", checkNotNull(data).getString("ticket"))
+                    transfers++
+                    JSONObject().put("state", "accepted").put("entryId", id.toString()).put("version", id.toString())
+                }
+            }
+            fun limited(status: JSONObject) {
+                assertFalse(status.getBoolean("ready"))
+                assertEquals("offline_snapshot_limit", status.getString("reason"))
+                assertTrue(store.readAuthority() == null)
+                assertTrue(runCatching { work.begin() }.isFailure)
+            }
+            assertTrue(work.prepare { }.getBoolean("ready"))
+            store.append(id, original)
+            remoteLimit = true
+            limited(work.prepare { limited(it) })
+            assertEquals(1, transfers)
+            assertArrayEquals(original, store.readPending(id))
+            disconnected = true
+            limited(work.prepare { })
+            disconnected = false
+            remoteLimit = false
+            overflowAfterReceipt = true
+            limited(work.prepare { assertTrue(it.getBoolean("ready")) })
+            limited(work.status())
+            assertArrayEquals(original, store.readPending(id))
+            assertFalse(store.canShowPending(id))
+            assertEquals(2, transfers)
+            overflowAfterReceipt = false
+            val restored = work.prepare { }
+            assertTrue(restored.getBoolean("ready"))
+            assertFalse(restored.has("reason"))
+            assertEquals(3, transfers)
+            assertTrue(store.pendingRequests().isEmpty())
+        }
+    }
+
+    @Test
     fun startupKeepsPendingVisibleUntilTransferStarts() {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, id ->
@@ -115,6 +193,148 @@ class OfflineStartupTest {
                 assertArrayEquals(pending(seal), store.readPending(seal))
                 start()
                 assertEquals(listOf(loan, seal, seal, check), sent)
+                assertTrue(store.pendingRequests().isEmpty())
+            } finally {
+                for (id in store.pendingRequests()) store.hidePending(id)
+            }
+        }
+    }
+
+    @Test
+    fun signedGroupSurvivesHandoverLostReceiptAndMixedReconciliation() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            val store = OfflineWorkStore(context, endpoint)
+            val (returned, group, radio) = listOf(request, UUID.randomUUID(), UUID.randomUUID()).sorted()
+            val grant = UUID.randomUUID().toString()
+            val clocks = checkNotNull(WorkBootTime.read(context))
+            val keys = List(2) {
+                KeyPairGenerator.getInstance("EC").apply {
+                    initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+                }.generateKeyPair()
+            }
+            val users = JSONArray()
+            fun encode(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)
+            for ((n, signer) in keys.withIndex()) {
+                val credential = encode(byteArrayOf(n.toByte()))
+                users.put(JSONObject().put("id", grant).put("membership", "member-$n").put("ticket", "ticket-$n")
+                    .put("credential", credential).put("userHandle", credential).put("publicKey", encode(signer.public.encoded))
+                    .put("canRead", false).put("canWrite", false).put("expiresAt", 70000L)
+                    .put("equipment", JSONObject().put("expiresAt", 70000L)
+                        .put("permissions", (1L shl 41) or (1L shl (42 + n)))))
+            }
+            val catalog = JSONObject("""{"revision":"policy","policy":{"receipt":"required","checks":[]},
+                "parties":[{"id":"staff","name":"Sam","kind":"employee"}],"places":[{"id":"A"}],"items":[]}""")
+            for (id in listOf("key", "radio")) {
+                catalog.getJSONArray("items").put(JSONObject("""{"id":"$id","revision":"rev",
+                    "details":{"kind":"$id","name":"$id"},"rules":{"mode":"any","allowed":[]},
+                    "current":{"status":"stored","place":"A","condition":"good","usable":true}}"""))
+            }
+            val response = JSONObject().put("equipment", catalog).put("credentials", users).put("logbook", JSONObject())
+                .put("installation", "test").put("site", "site").put("timeZone", "UTC").put("siteName", "Test")
+                .put("tenant", "org").put("endpoint", endpoint.toString()).put("policy", "outer")
+                .put("timeChallenge", "synthetic").put("id", grant).put("rpId", WorkTransport.HOST)
+                .put("issuedAt", 10000L).put("expiresAt", 70000L)
+            val past = clocks.elapsedMillis - 5000
+            store.replaceAuthority(JSONObject().put("boot", clocks.bootCount).put("started", past).put("received", past)
+                .put("grant", response).toString().toByteArray())
+
+            fun disconnected() = OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }
+            fun authenticate(work: OfflineWork, n: Int): String {
+                val attempt = work.begin()
+                val proof = attempt.fido
+                val credential = byteArrayOf(n.toByte())
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val auth = digest.digest(proof.rpId.toByteArray()) + byteArrayOf(5, 0, 0, 0, 1)
+                val signature = java.security.Signature.getInstance("SHA256withECDSA").run {
+                    initSign(keys[n].private)
+                    update(auth)
+                    update(digest.digest(proof.clientDataJson))
+                    sign()
+                }
+                return work.finish(attempt, OfflineFidoAssertion(credential, proof.clientDataJson, auth, signature, credential))
+                    .getString("sessionId")
+            }
+            fun issue(id: UUID, item: String) = JSONObject("""{"id":"$id","item":"$item","kind":"issue",
+                "person":"staff","personal":true,"confirmed":true,"policy":"policy","revision":"rev"}""")
+            fun text(id: UUID, item: String) = "Ich bestätige den Empfang von $item ($item) als Sam. " +
+                "Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: $id. Persönliche Überlassung."
+            val movement = issue(group, "key").put("additional", JSONArray().put(issue(radio, "radio")))
+                .put("ink", encode(ByteArray(5120) { 1 })).put("declaration", text(group, "key") + "\n" + text(radio, "radio"))
+            fun pending(id: UUID) = JSONObject(store.readPending(id).toString(Charsets.UTF_8))
+            try {
+                val first = disconnected()
+                val a = authenticate(first, 0)
+                val budget = first.snapshot(a).getJSONObject("equipment").getInt("movementBytes")
+                first.record(a, JSONObject().put("movement", movement)) { it() }
+                val sealed = pending(group).getJSONObject("submission")
+                val signed = Base64.getDecoder().decode(sealed.getString("payload"))
+                assertTrue(budget in movement.toString().toByteArray().size..65_536)
+                assertTrue(budget + signed.size - movement.toString().toByteArray().size <= 65_536)
+                assertTrue(java.security.Signature.getInstance("SHA256withECDSA").run {
+                    initVerify(key.certificate.publicKey)
+                    update(signed)
+                    verify(Base64.getDecoder().decode(sealed.getString("signature")))
+                })
+                assertEquals(movement.toString(), JSONObject(signed.toString(Charsets.UTF_8)).getJSONObject("movement").toString())
+                assertEquals(1, store.pendingRequests().size)
+                first.clear()
+
+                val second = disconnected()
+                val b = authenticate(second, 1)
+                val items = second.snapshot(b).getJSONObject("equipment")
+                assertFalse(items.toString().contains("Sam") || items.toString().contains("staff") || items.has("ink"))
+                assertEquals(radio.toString(), items.rows("items").last().getJSONObject("current").getString("loan"))
+                val intake = JSONObject("""{"id":"$returned","item":"radio","kind":"return","previous":"$radio",
+                    "place":"A","confirmed":true,"policy":"policy","revision":"rev"}""")
+                second.record(b, JSONObject().put("movement", intake)) { it() }
+                assertEquals(listOf(radio.toString()), pending(returned).ids("movementAfter"))
+                val after = second.snapshot(b).getJSONObject("equipment").rows("items")
+                assertTrue(after.first().getJSONObject("current").getBoolean("personal"))
+                assertFalse(after.last().getJSONObject("current").has("personal"))
+                second.clear()
+
+                val sent = mutableListOf<UUID>()
+                var resolved = false
+                var loseRefresh = false
+                fun transfer() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
+                    if (method == "GET") {
+                        if (loseRefresh) throw IOException("Refresh interrupted")
+                        val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
+                        JSONObject(response.toString()).put("timeChallenge", challenge)
+                    } else {
+                        val submission = checkNotNull(data)
+                        val id = if (submission.getString("ticket") == "ticket-0") group else returned
+                        sent.add(id)
+                        val receipt = JSONObject().put("entryId", id.toString()).put("version", id.toString())
+                        if (id == returned) {
+                            loseRefresh = sent.size == 3
+                            receipt.put("state", "accepted")
+                        } else {
+                            assertEquals(sealed.getString("payload"), submission.getString("payload"))
+                            assertEquals(sealed.getString("signature"), submission.getString("signature"))
+                            if (sent.size == 1) throw IOException("Receipt interrupted")
+                            val state = if (resolved) "declined" else "withheld"
+                            receipt.put("state", state).put("outcomes", JSONArray()
+                                .put(JSONObject().put("id", group.toString()).put("state", state))
+                                .put(JSONObject().put("id", radio.toString()).put("state", "accepted")))
+                        }
+                    }
+                }.prepare { }
+                transfer()
+                assertEquals(listOf(group), sent)
+                assertFalse(store.canShowPending(group))
+                assertTrue(store.canShowPending(returned))
+                transfer()
+                assertEquals(listOf(group, group, returned), sent)
+                assertFalse(pending(group).has("unresolved"))
+                assertEquals(2, store.pendingRequests().size)
+                loseRefresh = false
+                transfer()
+                assertEquals(listOf(group.toString()), pending(group).ids("unresolved"))
+                assertEquals(listOf(group), store.pendingRequests())
+                resolved = true
+                transfer()
                 assertTrue(store.pendingRequests().isEmpty())
             } finally {
                 for (id in store.pendingRequests()) store.hidePending(id)

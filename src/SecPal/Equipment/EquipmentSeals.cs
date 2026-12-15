@@ -36,7 +36,7 @@ internal static partial class Equipment
     }
 
     internal static bool StandaloneSeal(EquipmentView view, EquipmentItem item, Movement m, long last) =>
-        m.Seal != null && m.Id != Guid.Empty && m.Confirmed && m.Policy == view.Revision && m.Revision == item.Revision
+        !m.Personal && m.Additional == null && m.Seal != null && m.Id != Guid.Empty && m.Confirmed && m.Policy == view.Revision && m.Revision == item.Revision
         && (view.Permissions & (long)Required(m)) == (long)Required(m)
         && Optional(m.Reason, 250) && m.Late == m.Occurred.HasValue
         && (!m.Late || m.Seal.Action == "check" && m.Occurred is > 0 && m.Occurred <= last && m.Reason != null)
