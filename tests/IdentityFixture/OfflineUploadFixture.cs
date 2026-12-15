@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -27,9 +28,12 @@ internal static class OfflineUploadFixture
         byte[] signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         var document = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            ticket = "fixture", payload, signature,
+            ticket = "fixture",
+            payload,
+            signature,
             attachments = new[] { new { source = "imported", bytes = original } },
-            reviewReceipt = true, archive = approval
+            reviewReceipt = true,
+            archive = approval
         });
 
         DefaultHttpContext Context(X509Certificate2? client, byte[]? body = null)
@@ -59,6 +63,39 @@ internal static class OfflineUploadFixture
         Check(!OfflineTiming.WithinBudget(0, 750_001, 0, 0));
         Check(!OfflineTiming.WithinBudget(0, 0, 0, -1));
         Check(!OfflineTiming.WithinBudget(0, 0, 0, 250));
+        Check(!OfflineTiming.WithinBudget(0, 0, 750_001, 0));
+        Check(!OfflineTiming.WithinBudget(0, -1, 0, 0));
+        Check(!OfflineTiming.WithinBudget(0, 0, -1, 0));
+        Check(OfflineTiming.WithinBudget(0, 750_000, 750_000, 0));
+
+        // The kernel reports TIME_OK separately from its flags. Never infer
+        // units from magnitude, including the first millisecond of a second.
+        var second = DateTime.UnixEpoch.AddSeconds(1_800_000_000);
+        foreach (var (flags, scale) in new[] { (0x0001, 1_000L), (0x2001, 1_000_000L) })
+        {
+            // Exercise the LP64 layout independently of the managed field names.
+            var sample = new byte[208];
+            BitConverter.TryWriteBytes(sample.AsSpan(24), 750_000L);
+            BitConverter.TryWriteBytes(sample.AsSpan(32), 123_456L);
+            BitConverter.TryWriteBytes(sample.AsSpan(40), flags);
+            BitConverter.TryWriteBytes(sample.AsSpan(72), 1_800_000_000L);
+            BitConverter.TryWriteBytes(sample.AsSpan(80), 501 * scale - 1);
+            var clock = MemoryMarshal.Read<OfflineTiming.KernelTime>(sample);
+            Check(clock.MaximumError == 750_000 && clock.EstimatedError == 123_456);
+            Check(clock.OffsetMillis(second.AddMilliseconds(473)) == 27);
+            Check(clock.OffsetMillis(second.AddMilliseconds(454)) == 46);
+            Check(clock.OffsetMillis(second.AddMilliseconds(501)) == -1);
+            Check(clock.OffsetMillis(second.AddMilliseconds(251)) == 249);
+            Check(clock.OffsetMillis(second.AddMilliseconds(250)) == 250);
+            clock.Fraction = scale - 1;
+            Check(clock.OffsetMillis(second.AddMilliseconds(-1)) == 1);
+            Check(clock.OffsetMillis(second.AddTicks(9990)) == 0);
+            clock.Fraction = 1000 * scale;
+            Check(clock.OffsetMillis(second) == null);
+            clock.Fraction = -1;
+            Check(clock.OffsetMillis(second) == null);
+        }
+        Check(!OfflineTiming.Reliable(DateTime.SpecifyKind(second, DateTimeKind.Unspecified)));
 
         async Task RejectUnread(X509Certificate2? client, int status, bool known = true, long? size = null)
         {
