@@ -7722,12 +7722,382 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       authenticatorId: primary.device.authenticatorId,
     },
   );
-  saveCredential(
-    "tenant-Dual-key",
-    credentials.find((key) => key.isResidentCredential),
-  );
+  saveCredential("tenant-keyset-clerk", credentials);
+  const manager = await a.device.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: a.device.authenticatorId,
+  });
+  saveCredential("tenant-operations-A-keys", manager.credentials);
   await a.context.close();
   await alternate.context.close();
   await primary.context.close();
   await staff.context.close();
+});
+
+test("key sets preserve scoped custody, individual rules and movement evidence", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic guard stock",
+  );
+  test.setTimeout(90_000);
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const clerk = await signedInOperationsFixture(browser, "tenant-keyset-clerk");
+  const work = await selectOperationsTenant(manager.page, "Elbe Security GmbH");
+  const intake = await selectOperationsTenant(clerk.page, "Elbe Security GmbH");
+  const sites = (await readOperations(manager.page, work + "/sites"))
+    .sites as ApiModels.SiteOption[];
+  const site = sites.find((s) => s.name === "Same-day access review")!.id;
+  const other = sites.find((s) => s.id !== site)!.id;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${work.split("/").at(-1)}'`,
+  );
+  const root = (path: string, selected = site) =>
+    `${path}/sites/${selected}/guard-log/equipment`;
+  const stock = () =>
+    readOperations(
+      manager.page,
+      root(work),
+    ) as Promise<ApiModels.EquipmentView>;
+  const admin = (
+    body: ApiModels.EquipmentChange,
+    status: number | number[] = 204,
+  ) => tenantPost(manager.page.request, root(work) + "-admin", body, status);
+  const book = async (movement: ApiModels.Movement, status = 200) => {
+    const response = await tenantPost(
+      manager.page.request,
+      root(work),
+      movement,
+      status,
+    );
+    if (status === 200)
+      return (await response.json()) as ApiModels.GuardReceipt;
+  };
+  const lookup = (view: ApiModels.EquipmentView, id: string) =>
+    view.items.find((i) => i.id === id)!;
+  const changeRule = (
+    item: ApiModels.EquipmentItem,
+    rule: ApiModels.IssueRule,
+  ) => admin({ action: "rule", id: item.id, revision: item.revision, rule });
+
+  // Keep the guard snapshot fixed. This site permits unsigned, unmapped issues
+  // unless the individual item or one of its members requires a receipt.
+  const policy = {
+    action: "local",
+    policy: {
+      days: null,
+      purpose: "Key custody",
+      categories: null,
+      receipt: "none",
+      journal: false,
+    },
+  };
+  await admin(policy, 403);
+  await proveOperationsHardware(manager.page);
+  await admin(policy);
+  const initial = await stock();
+  const home = initial.places[0]!.id;
+  const key = initial.items.find((i) => i.details.kind === "key")!;
+  const radio = initial.items.find((i) => i.details.kind === "radio")!;
+  const check = { place: home, condition: "good", usable: true };
+  const move = (
+    item: ApiModels.EquipmentItem,
+    kind: string,
+  ): ApiModels.Movement => ({
+    id: randomUUID(),
+    item: item.id,
+    kind,
+    confirmed: true,
+    previous: item.current.last ?? null,
+    policy: initial.revision,
+    revision: item.revision,
+    members: item.members,
+  });
+  await admin({
+    action: "party",
+    party: { id: randomUUID(), kind: "person", name: "Courier" },
+  });
+  for (const [kind, name] of [
+    ["key", "Rear"],
+    ["keyset", "Gate set"],
+  ] as const)
+    await admin({
+      action: "item",
+      item: { ...key.details, kind, name, inventory: name },
+    });
+  const added = await stock();
+  const rear = added.items.find((i) => i.details.name === "Rear")!;
+  const set = added.items.find((i) => i.details.kind === "keyset")!;
+  const courier = added.parties.find((p) => p.name === "Courier")!.id;
+  expect(set.members).toEqual([]);
+  const verify = { ...move(set, "verify"), ...check, inspection: "complete" };
+  await book({ ...verify, members: undefined }, 422);
+  await book(verify);
+  await book({ ...move(rear, "verify"), ...check });
+  await changeRule(set, {
+    mode: "any",
+    allowed: [],
+    receipt: "none",
+    purpose: true,
+  });
+  const ready = await stock();
+  const members = [key.id, rear.id].sort();
+  const compose = (view: ApiModels.EquipmentView, keys: string[]) => ({
+    action: "compose",
+    id: set.id,
+    revision: lookup(view, set.id).revision,
+    members: keys,
+    placeId: home,
+    confirmed: true,
+  });
+  const assign = compose(ready, members);
+  for (const invalid of [
+    [key.id, key.id],
+    [radio.id],
+    [set.id],
+    [randomUUID()],
+  ])
+    await admin({ ...assign, members: invalid }, 409);
+  await admin({ ...assign, placeId: randomUUID() }, 409);
+  await admin({ ...assign, confirmed: false }, 409);
+  const history = { action: "compositions", id: set.id };
+  for (const request of [assign, history])
+    await tenantPost(clerk.page.request, root(intake) + "-admin", request, 404);
+  await tenantPost(
+    clerk.page.request,
+    root(intake, other) + "-admin",
+    history,
+    404,
+  );
+
+  // The intake clerk may now issue and read history at this site, but
+  // cannot see operators or protected originals.
+  sql(`SET ROLE secpal_migration;
+    WITH role AS (
+      INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
+      VALUES ('${tenant}', 'Synthetic key issue and history', ${2 ** 18 + 2 ** 41 + 2 ** 42 + 2 ** 49}) RETURNING id
+    )
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,site_id,identity_epoch,tenant_epoch,valid_from)
+    SELECT t.id,m.id,role.id,t.id,'${site}',u.authority_epoch,t.authority_epoch,statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id CROSS JOIN role WHERE m.id='${intake.split("/").at(-1)}'`);
+  const single = { ...move(key, "issue"), visitor: "Individual borrower" };
+  const [assembly, loan] = await Promise.all([
+    admin(assign, [204, 409]),
+    tenantPost(clerk.page.request, root(intake), single, [200, 422]),
+  ]);
+  if (loan.status() === 200) {
+    expect(assembly.status()).toBe(409);
+    expect(await loan.json()).toMatchObject({ state: "accepted" });
+    await admin(assign, 409);
+    await book({ ...move(key, "return"), ...check, previous: single.id });
+    await admin(assign);
+  } else expect(assembly.status()).toBe(204);
+
+  const assembled = await stock();
+  const original = lookup(assembled, set.id);
+  expect(original.members).toEqual(members);
+  expect(original.revision).not.toBe(assign.revision);
+  for (const id of members)
+    expect(lookup(assembled, id)).toMatchObject({
+      containedIn: set.id,
+      current: { status: "contained" },
+    });
+  await changeRule(lookup(assembled, rear.id), {
+    mode: "listed",
+    allowed: [{ party: courier, from: null, until: null }],
+    receipt: "required",
+    deadline: true,
+  });
+  const restricted = await stock();
+  const current = lookup(restricted, set.id);
+  expect(current.revision).not.toBe(original.revision);
+  const due = Number(restricted.now) + 3_600_000;
+  const issue = {
+    ...move(current, "issue"),
+    person: courier,
+    purpose: "Rounds",
+    due,
+  };
+  const declaration = `Ich bestätige den Empfang von Gate set (${set.id}) als Courier. Zweck: Rounds. Rückgabe (UTC): ${new Date(due).toISOString()}. Ausnahme: –. Vorgang: ${issue.id}.`;
+  const signed = {
+    ...issue,
+    ink: Buffer.alloc(5120, 13).toString("base64"),
+    declaration: declaration + " Satzumfang: " + members.join(", ") + ".",
+  };
+  await book(issue, 422);
+  await book({ ...signed, declaration }, 422);
+  await book({ ...signed, revision: original.revision }, 422);
+  await book({ ...signed, members: [key.id] }, 422);
+  await book({ ...signed, person: null, visitor: "Courier" }, 422);
+  await book(
+    {
+      ...signed,
+      due: null,
+      declaration: signed.declaration.replace(new Date(due).toISOString(), "–"),
+    },
+    422,
+  );
+  await book(
+    {
+      ...signed,
+      purpose: null,
+      declaration: signed.declaration.replace("Rounds", "–"),
+    },
+    422,
+  );
+  const standalone = {
+    ...move(lookup(restricted, key.id), "issue"),
+    visitor: "Individual borrower",
+  };
+  const [receipt, replay] = await Promise.all([
+    book(signed),
+    book(signed),
+    tenantPost(clerk.page.request, root(intake), standalone, 422),
+  ]);
+  expect(receipt).toMatchObject({ state: "accepted", entryId: issue.id });
+  expect(replay).toEqual(receipt);
+  await book({ ...signed, members: [] }, 409);
+  await admin(compose(restricted, []), 409);
+  const issued = await stock();
+  expect(lookup(issued, set.id).current.loan).toBe(issue.id);
+  expect(lookup(issued, key.id).current.loan).toBeFalsy();
+
+  const returned = {
+    ...move(lookup(issued, set.id), "return"),
+    ...check,
+    inspection: "incomplete",
+    absent: [rear.id],
+    reason: "Rear missing",
+  };
+  await book({ ...returned, reason: null }, 422);
+  await book({ ...returned, absent: [radio.id] }, 422);
+  await book({ ...returned, inspection: "complete" }, 422);
+  await tenantPost(clerk.page.request, root(intake), returned, 200);
+  const partial = await stock();
+  const short = lookup(partial, set.id);
+  expect(short.current).toMatchObject({
+    incomplete: true,
+    absent: [rear.id],
+    case: returned.id,
+  });
+  expect(short.current.loan).toBeFalsy();
+  expect(lookup(partial, rear.id).current.status).toBe("missing");
+  await admin(compose(partial, []), 409);
+  const retryId = randomUUID();
+  await book(
+    {
+      ...signed,
+      id: retryId,
+      previous: returned.id,
+      declaration: signed.declaration.replace(issue.id, retryId),
+    },
+    422,
+  );
+  await book({ ...move(short, "found"), ...check, inspection: "unchecked" });
+  const pending = lookup(await stock(), set.id);
+  expect(pending.current).toMatchObject({
+    incomplete: true,
+    absent: [rear.id],
+    case: returned.id,
+  });
+  const resolve = {
+    ...move(pending, "resolve"),
+    target: returned.id,
+    reason: "Recovered",
+  };
+  await book(resolve, 422);
+  await book({ ...resolve, ...check, inspection: "unchecked" }, 422);
+  await book({ ...resolve, ...check, inspection: "complete" });
+  const restored = await stock();
+  expect(lookup(restored, set.id).current.case).toBeFalsy();
+  await proveOperationsHardware(manager.page);
+  await admin(compose(restored, [key.id]));
+  const changed = await stock();
+  expect(lookup(changed, rear.id).current.status).toBe("stored");
+  expect(lookup(changed, set.id).members).toEqual([key.id]);
+  expect(await book(signed)).toEqual(receipt);
+  const proofs = (id: string) =>
+    admin({ action: "proof", id }, 200).then((r) => r.json());
+  expect(await proofs(issue.id)).toMatchObject({
+    members,
+    recipient: "Courier",
+    declaration: signed.declaration,
+  });
+  expect(await proofs(returned.id)).toMatchObject({
+    members,
+    inspection: "incomplete",
+    absent: [rear.id],
+  });
+  await tenantPost(
+    clerk.page.request,
+    root(intake) + "-admin",
+    { action: "proof", id: issue.id },
+    404,
+  );
+  const compositions = await (await admin(history, 200)).json();
+  expect(compositions).toMatchObject([
+    { members: [key.id], placeId: home, operatorId: work.split("/").at(-1) },
+    { members, placeId: home, operatorId: work.split("/").at(-1) },
+  ]);
+  await proveOperationsHardware(clerk.page);
+  const limited = await (
+    await tenantPost(clerk.page.request, root(intake) + "-admin", history, 200)
+  ).json();
+  expect(limited.map((c: { members: string[] }) => c.members)).toEqual([
+    [key.id],
+    members,
+  ]);
+  expect(JSON.stringify(limited)).not.toContain(work.split("/").at(-1)!);
+  const rearHistory = await (
+    await admin({ action: "history", id: rear.id }, 200)
+  ).json();
+  expect(rearHistory).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: issue.id, item: set.id }),
+      expect.objectContaining({ id: returned.id, item: set.id }),
+    ]),
+  );
+  const exported = await (
+    await admin({ action: "export", id: issue.id }, 200)
+  ).json();
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "keyset.json"),
+    JSON.stringify(exported),
+  );
+  await admin({
+    action: "hold",
+    id: issue.id,
+    reason: "Preserve receipt",
+    until: due,
+  });
+  const open = {
+    ...move(lookup(changed, set.id), "issue"),
+    visitor: "Courier",
+    purpose: "Rounds",
+  };
+  expect(await book(open)).toMatchObject({ state: "accepted" });
+  // Age the synthetic rows only. The maintenance login must preserve the
+  // held disclosure, the current borrower and a spent marker across restore.
+  sql(`UPDATE secpal.equipment_event SET received=now()-interval '31 days' WHERE id IN ('${verify.id}','${issue.id}','${open.id}');
+       UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id IN ('${verify.id}','${issue.id}','${open.id}');
+       SET ROLE secpal_guard_retention;
+       SELECT secpal.expire_equipment('${tenant}','${site}')`);
+  expect(await book(verify)).toMatchObject({ state: "purged" });
+  expect(await book(signed)).toEqual(receipt);
+  expect(lookup(await stock(), set.id).recipient).toBe("Courier");
+  const { credentials } = await clerk.device.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: clerk.device.authenticatorId },
+  );
+  saveCredential(
+    "tenant-Dual-key",
+    credentials.find((key) => key.isResidentCredential),
+  );
+  await manager.context.close();
+  await clerk.context.close();
 });

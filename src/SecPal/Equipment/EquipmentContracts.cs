@@ -58,9 +58,16 @@ internal sealed record EquipmentPolicy(string? Receipt, int? Days, Dictionary<st
 }
 internal sealed record Custody(string Status = "unchecked", Guid? Place = null, string Condition = "unchecked",
     bool Usable = false, Guid? Loan = null, long? Due = null, Guid? Case = null, Guid? Last = null,
-    long? Earliest = null, long? Latest = null, Guid? UsedApproval = null);
+    long? Earliest = null, long? Latest = null, Guid? UsedApproval = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Composition = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AssembledAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Incomplete = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null);
 internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
-    string? Recipient = null);
+    string? Recipient = null, Guid[]? Members = null, Guid? ContainedIn = null)
+{
+    internal Guid RuleRevision { get; init; } = Revision;
+}
 internal sealed record EquipmentView(long Permissions, long Now, string Zone, Guid Revision, EquipmentPolicy? Policy,
     Place[] Places, Party[] Parties, EquipmentItem[] Items, EquipmentPolicy? Standard = null, EquipmentPolicy? Local = null, Guid[]? Blocked = null,
     Guid? LabelScope = null, EquipmentLabel[]? Labels = null);
@@ -70,7 +77,10 @@ internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, 
     Guid? Company = null, bool Affiliation = false, string? Purpose = null, long? Due = null, string? Reason = null,
     bool Emergency = false, string? Declaration = null, byte[]? Ink = null, Guid? Target = null,
     long? Occurred = null, bool Late = false, string? Missing = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Label = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Label = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Members = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Inspection = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null);
 internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
 internal static class Equipment
 {
@@ -92,7 +102,8 @@ internal static class Equipment
     internal static string Declaration(EquipmentItem item, Movement m, string recipient) =>
         $"Ich bestätige den Empfang von {item.Details.Name} ({item.Id:D}) als {recipient}. Zweck: {m.Purpose ?? "–"}. Rückgabe (UTC): " +
         (m.Due is long due ? DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) : "–")
-        + $". Ausnahme: {(m.Emergency ? item.Rules.Emergency?.Reason : "–")}. Vorgang: {m.Id:D}.";
+        + $". Ausnahme: {(m.Emergency ? item.Rules.Emergency?.Reason : "–")}. Vorgang: {m.Id:D}."
+        + (m.Members == null ? "" : $" Satzumfang: {(m.Members.Length == 0 ? "ohne Einzelregistrierung" : string.Join(", ", m.Members))}.");
 
     // A verified, retained report can contradict availability without granting
     // authority, creating a loan or advancing the accepted movement chain.
@@ -102,13 +113,13 @@ internal static class Equipment
         if (withholding == null && Decide(view, item, m, first, last) is { } accepted) return accepted;
         var current = item.Current;
         var through = withholding == "capture-time" ? view.Now : last;
-        if (m.Confirmed && m.Kind is "issue" or "discrepancy" or "observe"
+        if (m.Confirmed && (m.Kind is "issue" or "discrepancy" or "observe" || m.Inspection == "incomplete")
             && !(current.Status == "stored" && current.Last != m.Previous && current.Earliest > through))
             current = Uncertain(current, m.Id, through);
         return new(current, withholding ?? "policy-or-evidence");
     }
 
-    private static Custody Uncertain(Custody current, Guid id, long through) =>
+    internal static Custody Uncertain(Custody current, Guid id, long through) =>
         current with
         {
             Status = "uncertain",
@@ -120,7 +131,19 @@ internal static class Equipment
 
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
+        if (item.ContainedIn != null && m.Kind is not ("correct" or "decline")) return null;
         var c = item.Current;
+        var isSet = item.Details.Kind == "keyset";
+        var inspecting = isSet && m.Place.HasValue && m.Kind is "found" or "verify" or "return" or "resolve";
+        if (isSet ? m.Members == null || item.Members == null || !item.Members.SequenceEqual(m.Members)
+            : m.Members != null) return null;
+        if (inspecting ? m.Inspection is not ("unchecked" or "complete" or "incomplete") : m.Inspection != null) return null;
+        if (m.Inspection == "incomplete"
+            ? m.Reason == null || m.Absent is { } absent && (absent.Distinct().Count() != absent.Length || absent.Except(item.Members!).Any())
+            : m.Absent != null) return null;
+        if (m.Kind == "resolve" && (m.Inspection == "incomplete" || c.Incomplete && m.Inspection != "complete")
+            || c.Incomplete && m.Kind == "issue"
+            || c.AssembledAt > (m.Occurred ?? first)) return null;
         if (view.Policy is null || !m.Confirmed || m.Item != item.Id || m.Id == Guid.Empty || m.Id == m.Previous
             || m.Revision != item.Revision || m.Policy != view.Revision || first > last
             || (view.Permissions & (long)Required(m.Kind)) != (long)Required(m.Kind)
@@ -141,6 +164,12 @@ internal static class Equipment
         var condition = m.Condition ?? c.Condition;
         var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
         var next = c with { Last = m.Id, Earliest = from, Latest = to, Condition = condition, Usable = usable };
+        if (m.Inspection is "complete" or "incomplete")
+            next = next with
+            {
+                Incomplete = m.Inspection == "incomplete",
+                Absent = m.Inspection == "incomplete" ? m.Absent ?? [] : null
+            };
         if (m.Previous != c.Last || to < c.Earliest || (m.Late || c.Status == "uncertain" && m.Place.HasValue) && from <= c.Latest)
         {
             // A physically identified intake separated in time from the current
@@ -183,7 +212,7 @@ internal static class Equipment
                     Place = m.Place,
                     Loan = null,
                     Due = null,
-                    Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" ? m.Id : null)
+                    Case = m.Kind == "resolve" ? null : c.Case ?? (m.Kind == "found" || next.Incomplete ? m.Id : null)
                 });
         }
         if (!outgoing || m.Place.HasValue || m.Person.HasValue && m.Visitor != null || m.Company.HasValue != m.Affiliation
@@ -202,6 +231,18 @@ internal static class Equipment
                 || exception.Mode == "once" && c.UsedApproval == exception.Approval
                 : rule.Mode == "closed" || rule.Mode == "listed" && !rule.Allowed.Any(Match)))) return null;
         var receipt = exception?.Receipt ?? rule.Receipt ?? view.Policy.Receipt;
+        // An exception applies only to the item whose approver issued it.
+        // Each member still needs its own ordinary, time-valid permission.
+        foreach (var key in item.Members ?? [])
+        {
+            var member = view.Items.SingleOrDefault(i => i.Id == key);
+            if (member == null || member.ContainedIn != item.Id || member.Details.Kind != "key") return null;
+            var required = member.Rules;
+            if (m.Kind == "issue" && (required.Mode == "closed" || required.Mode == "listed" && !required.Allowed.Any(Match)
+                || required.Purpose && m.Purpose == null || required.Deadline && !m.Due.HasValue)) return null;
+            var mode = required.Receipt ?? view.Policy.Receipt;
+            if (mode == "required" || receipt == "none") receipt = mode;
+        }
         if (m.Ink != null ? !Marked(m.Ink) || receipt == "none" || m.Missing != null || recipient == null
                 || m.Declaration != Declaration(item, m, recipient)
             : m.Declaration != null || m.Kind == "issue" && receipt == "required") return null;

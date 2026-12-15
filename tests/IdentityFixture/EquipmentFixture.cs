@@ -38,6 +38,35 @@ internal static class EquipmentFixture
         Check(policy?.Categories?["signature"] == 7 && policy.Categories["proof"] == 90);
         var view = new EquipmentView((long)TenantPermission.EquipmentMask, 100, "Europe/Berlin", site, policy,
             [place], [company, person], []);
+        // A later physical assembly is an observation, not an implicit return.
+        // An offline issue from before that boundary belongs to its old set.
+        var boundary = 150L;
+        var unit = Guid.NewGuid();
+        var keyId = Guid.NewGuid();
+        var priorState = new Custody("stored", place.Id, "good", true, Last: Guid.NewGuid(),
+            Earliest: 75, Latest: 75, Composition: Guid.NewGuid(), AssembledAt: 75);
+        var regular = new IssueRule("any", [], "none");
+        var key = new EquipmentItem(keyId, new("Key", "key", place.Id, "Owner", "Site", null, null, null),
+            Guid.NewGuid(), new("listed", [new(company.Id, 90, 110)], "none"), new("stored", place.Id, "good", true));
+        var after = new EquipmentItem(unit, key.Details with { Kind = "keyset" },
+            Guid.NewGuid(), regular, priorState with { Composition = Guid.NewGuid(), AssembledAt = boundary }, Members: []);
+        var old = new TenantWork.BeforeAssembly(unit, Guid.NewGuid(), after.RuleRevision, priorState, [keyId]);
+        TenantWork.BeforeAssembly[] before = [old, new(keyId, key.Revision, key.RuleRevision, new("contained"), null)];
+        var delayed = new Movement(Guid.NewGuid(), unit, old.Revision, site, priorState.Last, "issue", true,
+            Visitor: "Agent", Company: company.Id, Affiliation: true, Members: [keyId]);
+        MovementDecision? Historical(Movement m, long last = 105, long issued = 80, EquipmentItem? changed = null) =>
+            TenantWork.HistoricalDecision(view with { Items = [after, changed ?? key] }, after,
+                m, before, boundary, issued, 100, last);
+        Check(Historical(delayed) is { Hold: null, Recipient: "Agent · Company" } valid && valid.Next == after.Current);
+        Check(Historical(delayed, 110) == null && Historical(delayed, boundary) == null && Historical(delayed, issued: 74) == null);
+        Check(Historical(delayed with { Members = [] }) == null && Historical(delayed with { Revision = after.Revision }) == null);
+        Check(Historical(delayed with { Affiliation = false, Company = null }) == null);
+        Check(Historical(delayed, changed: key with { RuleRevision = Guid.NewGuid() }) == null);
+        var empty = delayed with { Revision = after.Revision, Members = [] };
+        Check(Equipment.Decide(view, after, empty, 155, 156)?.Next.Loan == empty.Id);
+        Check(Equipment.Decide(view, after, empty, 100, 105) == null);
+        var attached = key with { ContainedIn = unit, Current = new("contained") };
+        Check(Equipment.Decide(view, attached, delayed with { Item = keyId, Revision = key.Revision, Members = null }, 100, 105) == null);
         foreach (var type in new[] { "key", "radio" })
         {
             var rule = new IssueRule("listed", [new(company.Id, 90, 120), new(person.Id, 90, 105)]);

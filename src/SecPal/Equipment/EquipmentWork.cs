@@ -13,7 +13,8 @@ namespace SecPal.Tenants;
 
 internal sealed record EquipmentChange(string Action, Place? Place = null, Party? Party = null, Individual? Item = null,
     Guid? Id = null, Guid? Revision = null, IssueRule? Rule = null, Emergency? Emergency = null, EquipmentPolicy? Policy = null,
-    string? Reason = null, long? Until = null, LabelInput? Label = null, Guid? Retire = null);
+    string? Reason = null, long? Until = null, LabelInput? Label = null, Guid? Retire = null,
+    Guid[]? Members = null, Guid? PlaceId = null, bool Confirmed = false);
 
 internal static partial class TenantEndpoints
 {
@@ -89,6 +90,7 @@ internal sealed partial class TenantWork
             custody, r.IsDBNull(5) ? null : JsonSerializer.Deserialize<JsonElement>(
                 PartKey(keys, site, r.GetGuid(5), "person").Unprotect(r.GetFieldValue<byte[]>(6))).GetProperty("recipient").GetString());
         }, tenant, site);
+        items = ProjectSets(items, await Compositions(site, keys, "AND c.active"));
         if (membershipId != Guid.Empty && !processing && !browser)
             items = RestrictExceptions(items, await OwnExceptions(site, membershipId));
         var labels = processing ? [] : (await Labels(site, keys, "AND ends IS NULL ORDER BY id")).Select(a => a.Label).ToArray();
@@ -106,9 +108,9 @@ internal sealed partial class TenantWork
         if (!await CanChangeSiteAsync(site, ReadSites | ReadEquipment)) return GuardUnavailable();
         var mask = await GuardPermissionsAsync(site);
         if (!Allows(mask, ReadEquipment) || !await GuardAdmittedAsync()) return GuardUnavailable();
-        if (input?.Action == "label" && !Allows(mask, ManageEquipment)
-            || input?.Action == "labels" && !Allows(mask, EquipmentHistory)) return GuardUnavailable();
-        var view = await EquipmentSnapshot(site, mask, keys, browser, m != null, input?.Action == "label");
+        if (input?.Action is "label" or "compose" && !Allows(mask, ManageEquipment)
+            || input?.Action is "labels" or "compositions" && !Allows(mask, EquipmentHistory)) return GuardUnavailable();
+        var view = await EquipmentSnapshot(site, mask, keys, browser, m != null, input?.Action is "label" or "compose");
         if (m != null) return await BookEquipment(site, view, keys, m, null);
         if (input == null)
         {
@@ -123,6 +125,10 @@ internal sealed partial class TenantWork
         var id = Guid.NewGuid();
         switch (input.Action)
         {
+            case "compose" when item != null && Allows(mask, ManageEquipment):
+                return await Compose(site, view, keys, item, input);
+            case "compositions" when item != null && Allows(mask, EquipmentHistory):
+                return await CompositionHistory(site, keys, item, mask);
             case "labels" when item != null && Allows(mask, EquipmentHistory):
                 var history = await Labels(site, keys, "AND item_id=$3 ORDER BY starts DESC,id", item.Id);
                 return Results.Ok(history.Select(a => new
@@ -170,7 +176,7 @@ internal sealed partial class TenantWork
                     return Changed();
                 await EquipmentSql("DELETE FROM secpal.equipment_party WHERE tenant_id=$1 AND site_id=$2 AND id=$3", tenant, site, input.Id.Value);
                 break;
-            case "item" when Allows(mask, ManageEquipment) && input.Item is { Kind: "key" or "radio" } d
+            case "item" when Allows(mask, ManageEquipment) && input.Item is { Kind: "key" or "radio" or "keyset" } d
                 && view.Places.Any(p => p.Id == d.Home) && Equipment.Valid(d.Name) && Equipment.Valid(d.Owner) && Equipment.Valid(d.ManagedBy)
                 && Equipment.Optional(d.Serial) && Equipment.Optional(d.Inventory) && Equipment.Optional(d.Mark):
                 await EquipmentSql("""

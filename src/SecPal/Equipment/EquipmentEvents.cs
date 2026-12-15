@@ -68,11 +68,11 @@ internal sealed partial class TenantWork
         if (m.Emergency) view = view with { Blocked = await OwnExceptions(site, membershipId) };
         EquipmentLabel? binding = null;
         var hold = offline?.WithholdingReason;
+        var issued = offline == null ? first : offline.Authority is { } authority
+            ? DateTimeOffset.Parse(authority.IssuedAt).ToUnixTimeMilliseconds() : 0;
         if (m.Label is Guid labelId)
         {
             var candidate = (await Labels(site, keys, "AND item_id=$3 AND id=$4", item.Id, labelId)).SingleOrDefault()?.Label;
-            var issued = offline == null ? first : offline.Authority is { } authority
-                ? DateTimeOffset.Parse(authority.IssuedAt).ToUnixTimeMilliseconds() : 0;
             if (candidate == null || !candidate.Covers(item.Id, issued, first, last)
                 || m.Occurred is long occurred && occurred < candidate.Starts
                 || offline == null && candidate.Ends != null)
@@ -82,8 +82,11 @@ internal sealed partial class TenantWork
             }
             else binding = candidate;
         }
-        var decision = offline == null ? Equipment.Decide(view, item, m, first, last)
-            : Equipment.Reconcile(view, item, m, first, last, hold);
+        Guid? composition = item.ContainedIn == null ? item.Current.Composition : null;
+        var historical = false;
+        MovementDecision? decision;
+        if (offline == null) decision = Equipment.Decide(view, item, m, first, last);
+        else (decision, composition, historical) = await ReconcileSet(site, keys, view, item, m, issued, first, last, hold);
         if (decision == null) return Results.UnprocessableEntity();
         if (m.Target is Guid target && decision.Hold == null)
         {
@@ -129,12 +132,28 @@ internal sealed partial class TenantWork
                 m.Occurred,
                 m.Missing,
                 m.Label,
+                m.Members,
+                m.Inspection,
+                m.Absent,
+                composition,
+                historical,
                 binding,
                 decision.Next
             }),
-            ["proof"] = Encode(new { m.Confirmed, m.Reason, m.Purpose, WorkEndpoint, offline, item.Rules, view.Policy })
+            ["proof"] = Encode(new
+            {
+                m.Confirmed,
+                m.Reason,
+                m.Purpose,
+                WorkEndpoint,
+                offline,
+                rules = decision.Hold == null ? item.Rules : null,
+                memberRules = decision.Hold == null && m.Members != null
+                    ? view.Items.Where(i => m.Members.Contains(i.Id)).Select(i => new { i.Id, i.Rules }) : null,
+                view.Policy
+            })
         };
-        if (m.Ink != null) parts["signature"] = Encode(new { m.Id, m.Item, m.Declaration, m.Ink });
+        if (m.Ink != null) parts["signature"] = Encode(new { m.Id, m.Item, m.Members, m.Declaration, m.Ink });
         // The signed envelope contains both recipient and (sometimes) ink. It cannot
         // outlive either. Keep the salted commitment independent of disclosure.
         var durations = new Dictionary<string, int>(days);
@@ -160,6 +179,8 @@ internal sealed partial class TenantWork
             state,
             decision.Hold,
             labelId = binding?.Id,
+            composition,
+            historical,
             first = first.ToString(),
             last = last.ToString(),
             received = GuardInput.Instant(now),
@@ -170,19 +191,14 @@ internal sealed partial class TenantWork
         }, GuardInput.Json);
         var checkpoint = GuardIntegrity.Checkpoint(m.Id, 1, GuardIntegrity.RequestFingerprint(document, nonce), GuardIntegrity.Genesis);
         await EquipmentSql("""
-            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)
-            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id));
+            INSERT INTO secpal.equipment_event(tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,journal,label_id,composition_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
+            """, tenant, site, item.Id, m.Id, state, nonce, fingerprint, document.GetRawText(), checkpoint, PersonnelInput.Db(journal), PersonnelInput.Db(binding?.Id), PersonnelInput.Db(composition));
         foreach (var (kind, value) in parts)
             await EquipmentSql("""
                 INSERT INTO secpal.equipment_part VALUES ($1,$2,$3,$4,$5,$6)
                 """, tenant, site, m.Id, kind, PartKey(keys, site, m.Id, kind).Protect(Encoding.UTF8.GetBytes(value)), now.AddDays(durations[kind]));
-        if (item.Current != decision.Next && await EquipmentSql("""
-            UPDATE secpal.equipment_item SET projection=$4::jsonb,latest=$5,protected_projection=$7 WHERE tenant_id=$1 AND site_id=$2 AND id=$3
-                AND latest IS NOT DISTINCT FROM $6::uuid
-            """, tenant, site, item.Id, Encode(decision.Next), PersonnelInput.Db(decision.Next.Last), PersonnelInput.Db(item.Current.Last),
-            PartKey(keys, site, item.Id, "current").Protect(Encoding.UTF8.GetBytes(Encode(decision.Next)))) != 1)
-            return Changed();
+        if (item.Current != decision.Next) await SaveCustody(site, keys, item, decision.Next);
         if (mapping is { } destination) await MapMovement(site, m, journal!.Value, m.Occurred ?? first, destination.Book, destination.Template);
         return Results.Ok(new GuardReceipt(m.Id, m.Id, state));
     }
@@ -192,11 +208,15 @@ internal sealed partial class TenantWork
         if (!Allows(view.Permissions, EquipmentHistory) || input.Id is not Guid id) return GuardUnavailable();
         if (input.Action == "history")
             return Results.Ok(await EquipmentRows("""
-                SELECT id,received,state,document->>'kind',document->>'hold',journal FROM secpal.equipment_event
-                WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3 ORDER BY received DESC,id LIMIT 100
+                SELECT id,received,state,document->>'kind',document->>'hold',journal,item_id FROM secpal.equipment_event e
+                WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR EXISTS (
+                    SELECT FROM secpal.equipment_component k WHERE (k.tenant_id,k.site_id,k.key_id)=($1,$2,$3)
+                    AND k.item_id=e.item_id AND k.composition_id=e.composition_id))
+                ORDER BY received DESC,id LIMIT 100
                 """, r => new
             {
                 id = r.GetGuid(0),
+                item = r.GetGuid(6),
                 received = r.GetDateTime(1),
                 state = r.GetString(2),
                 kind = r.GetString(3),
@@ -228,7 +248,8 @@ internal sealed partial class TenantWork
         JsonElement? Field(string kind, string field)
         {
             var part = parts.SingleOrDefault(p => p.kind == kind);
-            return part == null ? null : JsonSerializer.Deserialize<JsonElement>(part.value).GetProperty(field);
+            return part != null && JsonSerializer.Deserialize<JsonElement>(part.value).TryGetProperty(field, out var value)
+                ? value : null;
         }
         return Results.Ok(new
         {
@@ -237,6 +258,9 @@ internal sealed partial class TenantWork
             purpose = Field("proof", "purpose"),
             reason = Field("proof", "reason"),
             missing = Field("movement", "missing"),
+            members = Field("movement", "members") ?? Field("signature", "members"),
+            inspection = Field("movement", "inspection"),
+            absent = Field("movement", "absent"),
             declaration = Field("signature", "declaration"),
             ink = Field("signature", "ink")
         });

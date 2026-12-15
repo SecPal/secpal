@@ -14,6 +14,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { date, options, useLanguage, type View } from "./equipment";
 import { guardCan, type GuardRequest } from "./guard-client";
+import { Contents, itemName } from "./equipment-keysets";
 import type { EquipmentChange, EquipmentItem, Movement } from "./api.schema";
 
 type Props = {
@@ -36,6 +37,7 @@ export function EquipmentAdmin({
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [kind, change] = useState("person");
+  const [itemKind, setItemKind] = useState("key");
   const actions = [
     ["place", l("Verwahrungsort", "Storage location"), 45],
     ["item", l("Gegenstand", "Item"), 45],
@@ -59,8 +61,7 @@ export function EquipmentAdmin({
   const rule = item?.rules;
   const policy = action === "standard" ? view.standard : view.local;
   const timeHint = "2026-12-14T08:30+01:00";
-  if (!actions.some((a) => can(a[2])))
-    return can(49) && can(50) ? control : null;
+  if (!actions.some((a) => can(a[2]))) return can(49) ? control : null;
   return (
     <details>
       <summary>{l("Verwaltung", "Administration")}</summary>
@@ -85,6 +86,7 @@ export function EquipmentAdmin({
           value={action}
           onChange={(e) => {
             choose(e.currentTarget.value);
+            setItemKind("key");
             select("");
             setError(false);
           }}
@@ -214,12 +216,23 @@ export function EquipmentAdmin({
                 <>
                   <NativeSelect
                     name="kind"
+                    value={itemKind}
+                    onChange={(e) => setItemKind(e.currentTarget.value)}
                     label={l("Art", "Type")}
                     data={[
                       { value: "key", label: l("Schlüssel", "Key") },
+                      { value: "keyset", label: l("Schlüsselsatz", "Key set") },
                       { value: "radio", label: l("Funkgerät", "Radio") },
                     ]}
                   />
+                  {itemKind === "keyset" && (
+                    <Text size="sm">
+                      {l(
+                        "Der Satz wird als Einheit geführt. Nach der Anfangsfeststellung können Sie im Bestand vorhandene Einzelschlüssel zuordnen.",
+                        "The set is tracked as a unit. After verifying initial custody, you can link existing keys in stock.",
+                      )}
+                    </Text>
+                  )}
                   <NativeSelect
                     name="home"
                     label={l("Übliche Verwahrung", "Usual storage")}
@@ -337,7 +350,13 @@ export function EquipmentAdmin({
                     data={options(
                       view.items.map((i) => ({
                         id: i.id,
-                        name: i.details.name,
+                        name:
+                          i.details.name +
+                          (i.details.kind === "keyset"
+                            ? l(" · Satz", " · set")
+                            : i.containedIn
+                              ? l(" · im Satz", " · set member")
+                              : ""),
                       })),
                     )}
                     value={selected}
@@ -346,6 +365,27 @@ export function EquipmentAdmin({
                   />
                   {rule && (
                     <Stack key={selected + item?.revision}>
+                      {item?.members && (
+                        <Contents
+                          view={view}
+                          members={item.members}
+                          absent={item.current.absent}
+                        />
+                      )}
+                      {item?.containedIn && (
+                        <Text>
+                          {l("Im Satz", "In set")} ·{" "}
+                          {itemName(view, item.containedIn)}
+                        </Text>
+                      )}
+                      {(item?.containedIn || !!item?.members?.length) && (
+                        <Text size="sm">
+                          {l(
+                            "Auch bei einer Satzausnahme gelten die regulären Regeln jedes Schlüssels. Die strengste Nachweispflicht gilt für den gesamten Satz.",
+                            "Each key’s regular rules apply even with a set exception. The strictest receipt requirement applies to the whole set.",
+                          )}
+                        </Text>
+                      )}
                       {action === "rule" ? (
                         <>
                           <NativeSelect
@@ -491,6 +531,7 @@ export function EquipmentAdmin({
 
 type Entry = {
   id: string;
+  item: string;
   kind: string;
   received: string;
   state: string;
@@ -498,6 +539,9 @@ type Entry = {
   journal?: string;
 };
 type ReceiptView = {
+  members?: string[] | null;
+  absent?: string[] | null;
+  inspection?: string | null;
   recipient?: string | null;
   operatorId?: string | null;
   purpose?: string | null;
@@ -507,10 +551,18 @@ type ReceiptView = {
   ink?: string | null;
 };
 
-function Receipt({ proof }: { proof: ReceiptView }) {
+function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
   const l = useLanguage();
   return (
     <Stack gap="xs">
+      {proof.members && (
+        <Contents
+          view={view}
+          members={proof.members}
+          inspection={proof.inspection}
+          absent={proof.absent}
+        />
+      )}
       <Text>
         {l("Empfang", "Recipient")} · {proof.recipient ?? "–"}
       </Text>
@@ -567,7 +619,11 @@ export function History({
   const [reason, write] = useState(""),
     [until, setUntil] = useState("");
   const can = (bit: number) => guardCan(view.permissions, bit);
+  const entry = rows.find((r) => r.id === id);
+  const ownItem = entry?.item === item.id;
+  const [busy, setBusy] = useState(false);
   async function run(action: string) {
+    setBusy(true);
     fail(false);
     show(null);
     try {
@@ -583,6 +639,7 @@ export function History({
           kind: action,
           id: crypto.randomUUID(),
           item: item.id,
+          members: item.members ?? undefined,
           policy: view.revision,
           revision: item.revision,
           previous: item.current.last ?? null,
@@ -616,52 +673,79 @@ export function History({
       } else show(value);
     } catch {
       fail(true);
+    } finally {
+      setBusy(false);
     }
   }
   return (
     <Stack>
-      <Button variant="light" onClick={() => run("history")}>
+      <Button disabled={busy} variant="light" onClick={() => run("history")}>
         {l("Historie anzeigen", "Show history")}
       </Button>
       {rows.length > 0 && (
         <NativeSelect
           label={l("Beleg", "Record")}
+          disabled={busy}
           value={id}
           onChange={(e) => {
             select(e.currentTarget.value);
+            write("");
+            setUntil("");
             show(null);
           }}
           data={options(
             rows.map((r) => ({
               id: r.id,
-              name: [r.received, r.kind, r.state, r.reason].join(" "),
+              name: [
+                r.item !== item.id ? itemName(view, r.item) : "",
+                r.received,
+                r.kind,
+                r.state,
+                r.reason,
+              ]
+                .filter(Boolean)
+                .join(" "),
             })),
           )}
         />
       )}
-      {id && (
+      {entry && (
         <>
+          {!ownItem && (
+            <Text>
+              {l("Bewegung des Schlüsselsatzes", "Key set movement")} ·{" "}
+              {itemName(view, entry.item)}
+            </Text>
+          )}
           {can(50) && (
             <Group>
-              <Button onClick={() => run("proof")}>
+              <Button disabled={busy} onClick={() => run("proof")}>
                 {l("Nachweis ansehen", "View proof")}
               </Button>
-              {can(51) && <Button onClick={() => run("export")}>Export</Button>}
+              {can(51) && (
+                <Button disabled={busy} onClick={() => run("export")}>
+                  Export
+                </Button>
+              )}
             </Group>
           )}
-          {proof && <Receipt proof={proof} />}
-          <TextInput
-            label={l("Grund / Richtigstellung", "Reason / correction")}
-            value={reason}
-            onChange={(e) => write(e.currentTarget.value)}
-          />
-          {can(44) && (
-            <Button disabled={!reason} onClick={() => run("correct")}>
+          {proof && <Receipt proof={proof} view={view} />}
+          {(can(52) ||
+            (ownItem &&
+              (can(44) || (can(48) && entry.state === "withheld")))) && (
+            <TextInput
+              label={l("Grund / Richtigstellung", "Reason / correction")}
+              value={reason}
+              onChange={(e) => write(e.currentTarget.value)}
+            />
+          )}
+          {ownItem && can(44) && (
+            <Button disabled={busy || !reason} onClick={() => run("correct")}>
               {l("Eigenen Beleg berichtigen", "Correct own record")}
             </Button>
           )}
-          {can(48) && rows.find((r) => r.id === id)?.state === "withheld" && (
-            <Button disabled={!reason} onClick={() => run("decline")}>
+          {ownItem && can(48) && entry.state === "withheld" && (
+            <Button disabled={busy || !reason} onClick={() => run("decline")}>
               {l("Begründet zurückweisen", "Decline with reason")}
             </Button>
           )}
@@ -676,7 +760,7 @@ export function History({
                 onChange={(e) => setUntil(e.currentTarget.value)}
               />
               <Button
-                disabled={!reason || (!!until && !date(until))}
+                disabled={busy || !reason || (!!until && !date(until))}
                 onClick={() => run("hold")}
               >
                 {l("Löschsperre dokumentieren", "Record hold decision")}

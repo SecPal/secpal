@@ -249,10 +249,14 @@ fi
 stop_app
 start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+stop_app
+# Race two personal sessions on independent connections, with a fresh rate budget.
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+start_app
+browser_test identity.spec.ts --project desktop --grep "key sets preserve scoped custody"
 source tests/guard-logbook-integration
 guard_check_after_work
 stop_app
-export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "production WORK rejects"

@@ -3,6 +3,7 @@
 
 package io.secpal.work
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.format.DateTimeFormatterBuilder
@@ -12,6 +13,9 @@ private fun JSONObject.rows(key: String) = getJSONArray(key).let { values ->
     (0 until values.length()).map(values::getJSONObject)
 }
 private fun JSONObject.field(key: String): String? = if (isNull(key)) null else getString(key)
+private fun JSONObject.ids(key: String): List<String>? = if (isNull(key)) null else getJSONArray(key).let { values ->
+    List(values.length()) { requireNotNull(values.get(it) as? String) }
+}
 private fun JSONObject.allows(bit: Int) = getLong("permissions") and (1L shl bit) != 0L
 
 // Both ends of the qualified interval are inclusive. A reported historical
@@ -38,8 +42,33 @@ private fun order(state: JSONObject, move: JSONObject): Order {
 // physical custody. Only a later, independently confirmed intake supersedes it.
 internal fun hiddenMovement(move: JSONObject, disposition: String): JSONObject {
     val result = JSONObject().put("item", move.getString("item")).put("unconfirmed", true)
+        .put("members", move.opt("members"))
     if (disposition == "withheld" || disposition == "clarification") {
         result.put("previous", move.opt("previous")).put("latest", move.opt("latest"))
+    }
+    return result
+}
+
+// A refreshed catalog may have split the set or attached a former standalone
+// key. Never apply the old loan to its new owner or release the original keys.
+private fun pendingByItem(items: List<JSONObject>, pending: List<JSONObject>): Map<String, List<JSONObject>> {
+    val byId = items.associateBy { it.getString("id") }
+    val result = mutableMapOf<String, MutableList<JSONObject>>()
+    for (move in pending) {
+        val id = move.getString("item")
+        val item = byId[id]
+        val members = move.ids("members")
+        // Legacy individual projections have no revision. They remain valid
+        // until a key has participated in a composition.
+        if (item != null && item.isNull("containedIn") && item.ids("members") == members &&
+            (move.optBoolean("unconfirmed") || move.field("revision") == item.field("revision") ||
+                members == null && item.getJSONObject("current").isNull("assembledAt"))) {
+            result.getOrPut(id) { mutableListOf() }.add(move)
+            continue
+        }
+        val affected = (members.orEmpty() + id).map { byId[it]?.field("containedIn") ?: it }.toSet()
+        val hidden = if (move.optBoolean("unconfirmed")) move else hiddenMovement(move, "")
+        for (root in affected) result.getOrPut(root) { mutableListOf() }.add(hidden)
     }
     return result
 }
@@ -51,15 +80,19 @@ private fun JSONObject.uncertain() {
 
 // Called only on a fresh copy. The bridge never receives a predecessor's original or proof.
 internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
-    if (!view.allows(42)) view.put("parties", org.json.JSONArray())
-    for (item in view.rows("items")) {
-        if (!view.allows(42)) item.put("rules", JSONObject().put("mode", "closed").put("allowed", org.json.JSONArray()))
-        val moves = pending.filter { it.getString("item") == item.getString("id") }.toMutableList()
+    if (!view.allows(42)) view.put("parties", JSONArray())
+    val items = view.rows("items")
+    val movesByItem = pendingByItem(items, pending)
+    for (item in items) {
+        if (!view.allows(42)) item.put("rules", JSONObject().put("mode", "closed").put("allowed", JSONArray()))
+        val moves = movesByItem[item.getString("id")]?.toMutableList() ?: continue
         val state = item.getJSONObject("current")
         moves.removeAll { move ->
             move.optBoolean("unconfirmed") && !move.isNull("latest") &&
-                state.getString("status") == "stored" && state.field("last") != move.field("previous") &&
-                !state.isNull("earliest") && state.getLong("earliest") > move.getLong("latest")
+                state.getString("status") == "stored" && !state.isNull("earliest") &&
+                state.getLong("earliest") > move.getLong("latest") &&
+                (state.field("last") != move.field("previous") ||
+                    !state.isNull("assembledAt") && state.getLong("assembledAt") > move.getLong("latest"))
         }
         if (moves.any { it.optBoolean("unconfirmed") }) {
             item.put("pending", true)
@@ -96,6 +129,17 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
                     state.remove("loan")
                     state.remove("due")
                     item.remove("recipient")
+                    when (next.field("inspection")) {
+                        "complete" -> {
+                            state.put("incomplete", false)
+                            state.remove("absent")
+                        }
+                        "incomplete" -> {
+                            state.put("incomplete", true).put("absent", next.opt("absent") ?: JSONArray())
+                        }
+                    }
+                    if (state.isNull("case") && (next.getString("kind") == "found" || state.optBoolean("incomplete")))
+                        state.put("case", id)
                 }
                 else -> state.uncertain()
             }
@@ -103,6 +147,45 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
             if (!next.isNull("usable")) state.put("usable", next.getBoolean("usable"))
             if (state.optString("condition") !in setOf("good", "damaged")) state.put("usable", false)
         }
+    }
+    val sets = items.filter { !it.isNull("members") }.associateBy { it.getString("id") }
+    for (key in items) {
+        val parent = sets[key.field("containedIn")] ?: continue
+        val missing = key.getString("id") in parent.getJSONObject("current").ids("absent").orEmpty()
+        key.getJSONObject("current").put("status", if (missing) "missing" else "contained").put("usable", false)
+            .remove("place")
+        if (parent.optBoolean("pending")) key.put("pending", true)
+    }
+}
+
+// The signed movement covers exactly one unit. Individual labels cannot
+// identify a set, and neither a missing key nor a contained one moves alone.
+private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObject): List<JSONObject> {
+    val id = item.getString("id")
+    require(item.isNull("containedIn") && items.none { id in it.ids("members").orEmpty() })
+    val members = item.ids("members")
+    require((item.getJSONObject("details").optString("kind") == "keyset") == (members != null))
+    require(move.ids("members") == members)
+    if (members == null || move.getString("kind") !in setOf("verify", "found", "return")) {
+        require(move.isNull("inspection") && move.isNull("absent"))
+    } else {
+        when (move.field("inspection")) {
+            "unchecked", "complete" -> require(move.isNull("absent"))
+            "incomplete" -> {
+                val absent = move.ids("absent").orEmpty()
+                require(absent.distinct().size == absent.size && members.containsAll(absent))
+                require(!move.field("reason").isNullOrBlank())
+            }
+            else -> throw IllegalArgumentException("Invalid inspection")
+        }
+    }
+    if (members == null) return emptyList()
+    val keys = items.filter { it.field("containedIn") == id }
+    require(members.size <= 100 && members == members.distinct().sorted())
+    require(keys.map { it.getString("id") }.sorted() == members)
+    return keys.map {
+        require(it.getJSONObject("details").getString("kind") == "key" && it.isNull("members"))
+        it.getJSONObject("rules")
     }
 }
 
@@ -115,7 +198,9 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
         else -> error("Online action")
     }
     require(view.allows(41) && view.allows(bit) && move.getBoolean("confirmed"))
-    val item = view.rows("items").single { it.getString("id") == move.getString("item") }
+    val items = view.rows("items")
+    val item = items.single { it.getString("id") == move.getString("item") }
+    val members = memberRules(items, item, move)
     if (!move.isNull("label")) {
         val labels = view.rows("labels")
         val label = labels.single { it.getString("id") == move.getString("label") }
@@ -131,10 +216,15 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
     require(move.field("previous") != move.getString("id"))
     require(move.isNull("occurred") == !move.optBoolean("late"))
     if (move.optBoolean("late")) require(action != "issue" && move.getLong("occurred") in 1..at.latestEpochMillis)
+    if (!state.isNull("assembledAt")) {
+        val first = if (move.isNull("occurred")) at.earliestEpochMillis else move.getLong("occurred")
+        require(first >= state.getLong("assembledAt"))
+    }
     if (action in setOf("discrepancy", "observe") || move.optBoolean("late"))
         require(move.getString("reason").isNotBlank())
     val projection = JSONObject().put("earliest", at.earliestEpochMillis).put("latest", at.latestEpochMillis)
-    for (field in listOf("id", "item", "previous", "kind", "condition", "usable", "place", "due", "late", "occurred"))
+    for (field in listOf("id", "item", "previous", "kind", "condition", "usable", "place", "due", "late", "occurred",
+        "revision", "members", "inspection", "absent"))
         if (!move.isNull(field)) projection.put(field, move.get(field))
     if (action !in setOf("issue", "discrepancy")) {
         require(listOf("person", "company", "visitor", "ink", "declaration", "purpose", "due", "missing").all(move::isNull))
@@ -159,11 +249,17 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
     fun eligible(window: JSONObject) = window.getString("party") in listOf(person, company) &&
         (window.isNull("from") || window.getLong("from") <= at.earliestEpochMillis) &&
         (window.isNull("until") || at.latestEpochMillis < window.getLong("until"))
+    fun permits(r: JSONObject) = r.getString("mode") == "any" ||
+        r.getString("mode") == "listed" && r.rows("allowed").any(::eligible)
     val exception = if (move.optBoolean("emergency")) rule.getJSONObject("emergency") else null
     if (action == "issue") {
         require(!recipient.isNullOrBlank() && state.getString("status") == "stored" && state.optBoolean("usable"))
-        require(!rule.optBoolean("purpose") || !move.field("purpose").isNullOrBlank())
-        require(!rule.optBoolean("deadline") || !move.isNull("due"))
+        require(!state.optBoolean("incomplete") && state.ids("absent").isNullOrEmpty())
+        require(members.all(::permits))
+        for (r in members + rule) {
+            require(!r.optBoolean("purpose") || !move.field("purpose").isNullOrBlank())
+            require(!r.optBoolean("deadline") || !move.isNull("due"))
+        }
         if (exception != null) {
             require(eligible(exception.getJSONObject("recipient")))
             if (exception.getString("mode") == "once") {
@@ -171,21 +267,26 @@ internal fun checkMovement(view: JSONObject, move: JSONObject, at: OfflineCaptur
                 require(approval != state.field("usedApproval"))
                 projection.put("usedApproval", approval)
             }
-        } else require(rule.getString("mode") == "any" || rule.getString("mode") == "listed" && rule.rows("allowed").any(::eligible))
+        } else require(permits(rule))
     }
     val due = if (move.isNull("due")) null else move.getLong("due")
     require(due == null || due > at.latestEpochMillis)
-    val proof = exception?.field("receipt") ?: rule.field("receipt") ?: view.getJSONObject("policy").getString("receipt")
+    val standard = view.getJSONObject("policy").getString("receipt")
+    val proofs = members.map { it.field("receipt") ?: standard } + (exception?.field("receipt") ?: rule.field("receipt") ?: standard)
     if (!move.isNull("ink")) {
         val ink = Base64.getDecoder().decode(move.getString("ink"))
-        require(proof != "none" && move.isNull("missing") && ink.size == 5120 && ink.sumOf { it.countOneBits() } in 16..40959)
+        require(proofs.any { it != "none" } && !recipient.isNullOrBlank() && move.isNull("missing") &&
+            ink.size == 5120 && ink.sumOf { it.countOneBits() } in 16..40959)
         val until = due?.let { DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.ofEpochMilli(it)) } ?: "–"
         val title = item.getJSONObject("details").getString("name")
+        val scope = item.ids("members")?.let {
+            " Satzumfang: ${if (it.isEmpty()) "ohne Einzelregistrierung" else it.joinToString(", ")}."
+        }.orEmpty()
         val statement = "Ich bestätige den Empfang von $title (${item.getString("id")}) als $recipient. " +
             "Zweck: ${move.field("purpose") ?: "–"}. Rückgabe (UTC): $until. " +
-            "Ausnahme: ${exception?.getString("reason") ?: "–"}. Vorgang: ${move.getString("id")}."
+            "Ausnahme: ${exception?.getString("reason") ?: "–"}. Vorgang: ${move.getString("id")}.$scope"
         require(move.getString("declaration") == statement)
-    } else require(move.isNull("declaration") && (action != "issue" || proof != "required"))
+    } else require(move.isNull("declaration") && (action != "issue" || "required" !in proofs))
     return projection
 }
 
