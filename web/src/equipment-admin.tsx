@@ -640,7 +640,6 @@ export function History({
           kind: action,
           id: crypto.randomUUID(),
           item: item.id,
-          members: item.members ?? undefined,
           policy: view.revision,
           revision: item.revision,
           previous: item.current.last ?? null,

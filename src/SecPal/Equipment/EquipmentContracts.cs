@@ -138,11 +138,12 @@ internal static class Equipment
 
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
-        if (item.ContainedIn != null && m.Kind is not ("correct" or "decline")) return null;
+        var annotation = m.Kind is "correct" or "decline";
+        if (item.ContainedIn != null && !annotation) return null;
         var c = item.Current;
         var isSet = item.Details.Kind == "keyset";
         var inspecting = isSet && m.Place.HasValue && m.Kind is "found" or "verify" or "return" or "resolve";
-        if (isSet ? m.Members == null || item.Members == null || !item.Members.SequenceEqual(m.Members)
+        if (isSet && !annotation ? m.Members == null || item.Members == null || !item.Members.SequenceEqual(m.Members)
             : m.Members != null) return null;
         if (inspecting ? m.Inspection is not ("unchecked" or "complete" or "incomplete") : m.Inspection != null) return null;
         if (m.Inspection == "incomplete"
@@ -166,6 +167,10 @@ internal static class Equipment
             || m.Purpose != null || m.Due != null || m.Ink != null || m.Declaration != null || m.Missing != null)) return null;
         if ((m.Kind is "correct" or "resolve" or "decline") != m.Target.HasValue) return null;
         if (m.Kind is "correct" or "observe" or "resolve" or "decline" or "discrepancy" && m.Reason is null) return null;
+        // An annotation addresses its original. It never advances or
+        // invalidates physical custody, even if a stale form was submitted.
+        if (annotation) return m.Previous == c.Last && !m.Late && m.Label == null ? new(c) : null;
+        if (m.Kind == "resolve" && m.Target != c.Case) return null;
         var from = m.Occurred ?? first;
         var to = m.Occurred ?? last;
         var condition = m.Condition ?? c.Condition;
@@ -201,10 +206,6 @@ internal static class Equipment
         {
             case "observe":
                 return new(next with { Status = "uncertain", Case = c.Case ?? m.Id });
-            case "correct":
-                return new(c);
-            case "decline":
-                return new(c);
             case "resolve" when c.Case == m.Target && m.Place is null && c.Status != "uncertain":
                 return new(c with { Case = null });
             case "return" when c.Loan == null:

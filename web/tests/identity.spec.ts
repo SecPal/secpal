@@ -8039,6 +8039,25 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
     { action: "proof", id: issue.id },
     404,
   );
+  const correction = {
+    ...move(lookup(changed, set.id), "correct"),
+    target: issue.id,
+    reason: "Inspection note",
+  };
+  await book(correction, 422);
+  await book({ ...correction, members: undefined });
+  expect(await proofs(correction.id)).toMatchObject({ members });
+  const heldKey = lookup(changed, key.id);
+  await book(
+    {
+      ...move(heldKey, "correct"),
+      previous: randomUUID(),
+      reason: "Stale correction",
+      target: issue.id,
+    },
+    422,
+  );
+  expect(lookup(await stock(), key.id).containedIn).toBe(set.id);
   const compositions = await (await admin(history, 200)).json();
   expect(compositions).toMatchObject([
     { members: [key.id], placeId: home, operatorId: work.split("/").at(-1) },
@@ -8060,6 +8079,7 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
     expect.arrayContaining([
       expect.objectContaining({ id: issue.id, item: set.id }),
       expect.objectContaining({ id: returned.id, item: set.id }),
+      expect.objectContaining({ id: correction.id, item: set.id }),
     ]),
   );
   const exported = await (

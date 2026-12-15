@@ -88,21 +88,33 @@ internal sealed partial class TenantWork
         if (offline == null) decision = Equipment.Decide(view, item, m, first, last);
         else (decision, composition, historical) = await ReconcileSet(site, keys, view, item, m, issued, first, last, hold);
         if (decision == null) return Results.UnprocessableEntity();
-        if (m.Target is Guid target && decision.Hold == null)
+        var scope = m.Members;
+        var annotation = m.Kind is "correct" or "decline";
+        if (m.Target is Guid target && annotation)
         {
-            var owner = (await EquipmentRows("""
-                SELECT p.ciphertext FROM secpal.equipment_part p JOIN secpal.equipment_event e
-                ON (e.tenant_id,e.site_id,e.id)=(p.tenant_id,p.site_id,p.event_id)
-                WHERE p.tenant_id=$1 AND p.site_id=$2 AND p.event_id=$3 AND e.item_id=$4 AND p.kind='person'
-                """, r => r.GetFieldValue<byte[]>(0), tenant, site, target, m.Item)).SingleOrDefault();
-            if (m.Kind == "correct" && (owner == null || JsonSerializer.Deserialize<JsonElement>(
-                PartKey(keys, site, target, "person").Unprotect(owner)).GetProperty("membershipId").GetGuid() != membershipId))
+            var source = (await EquipmentRows("""
+                SELECT e.composition_id,p.ciphertext,e.state='withheld' AND NOT EXISTS (
+                    SELECT FROM secpal.equipment_event d WHERE d.tenant_id=$1 AND d.site_id=$2
+                      AND d.document->>'target'=$3::uuid::text AND d.document->>'kind'='decline')
+                FROM secpal.equipment_event e LEFT JOIN secpal.equipment_part p
+                ON (e.tenant_id,e.site_id,e.id,'person')=(p.tenant_id,p.site_id,p.event_id,p.kind)
+                WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.id=$3 AND e.item_id=$4
+                """, r => new
+            {
+                Composition = r.IsDBNull(0) ? (Guid?)null : r.GetGuid(0),
+                Owner = r.IsDBNull(1) ? null : r.GetFieldValue<byte[]>(1),
+                Pending = r.GetBoolean(2)
+            }, tenant, site, target, m.Item)).SingleOrDefault();
+            if (source == null || m.Kind == "decline" && !source.Pending
+                || m.Kind == "correct" && (source.Owner == null || JsonSerializer.Deserialize<JsonElement>(
+                    PartKey(keys, site, target, "person").Unprotect(source.Owner)).GetProperty("membershipId").GetGuid() != membershipId))
                 return GuardUnavailable();
-            if (m.Kind == "decline" && !(await EquipmentRows("""
-                SELECT true FROM secpal.equipment_event WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3 AND id=$4 AND state='withheld'
-                  AND NOT EXISTS (SELECT FROM secpal.equipment_event d WHERE d.tenant_id=$1 AND d.site_id=$2
-                      AND d.document->>'target'=$4::uuid::text AND d.document->>'kind'='decline')
-                """, r => r.GetBoolean(0), tenant, site, m.Item, target)).Any()) return GuardUnavailable();
+            // The referenced event determines the affected keys. Today's set
+            // could contain different keys or have been separated entirely.
+            composition = source.Composition;
+            if (composition is Guid original)
+                scope = (await Compositions(site, keys, "AND c.id=$3 AND c.item_id=$4", original, item.Id)).Single().Record.Members;
+            else if (item.Members != null) scope = [];
         }
         var state = decision.Hold == null ? "accepted" : "withheld";
         var journal = state == "accepted" && view.Policy.Journal ? Guid.NewGuid() : (Guid?)null;
@@ -132,13 +144,13 @@ internal sealed partial class TenantWork
                 m.Occurred,
                 m.Missing,
                 m.Label,
-                m.Members,
+                members = scope,
                 m.Inspection,
                 m.Absent,
                 composition,
                 historical,
                 binding,
-                next = historical ? null : decision.Next
+                next = historical || annotation ? null : decision.Next
             }),
             ["proof"] = Encode(new
             {
@@ -147,7 +159,7 @@ internal sealed partial class TenantWork
                 m.Purpose,
                 WorkEndpoint,
                 offline,
-                rules = decision.Hold == null ? item.Rules : null,
+                rules = decision.Hold == null && !annotation ? item.Rules : null,
                 memberRules = decision.Hold == null && m.Members != null
                     ? view.Items.Where(i => m.Members.Contains(i.Id)).Select(i => new { i.Id, i.Rules }) : null,
                 view.Policy
