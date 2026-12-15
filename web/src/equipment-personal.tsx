@@ -21,6 +21,7 @@ type Assignment = {
   case?: string | null;
   status: string;
   signed: boolean | null;
+  passkey?: boolean;
 };
 
 type Props = { path: string; employee: string; hardware: boolean };
@@ -110,7 +111,15 @@ function Assignments({ path, employee, hardware }: Props) {
                     )}
                   </Text>
                 )}
-                {row.signed && (
+                {row.passkey && (
+                  <Text>
+                    {l(
+                      "Empfang mit Passkey bestätigt",
+                      "Passkey receipt on file",
+                    )}
+                  </Text>
+                )}
+                {row.signed && !row.passkey && (
                   <Text>
                     {l(
                       "Empfangsunterschrift vorhanden",

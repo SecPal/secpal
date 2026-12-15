@@ -374,8 +374,17 @@ def check_equipment(package, reference):
         if part["kind"] == "signature":
             signature = json.loads(value, object_pairs_hook=unique_pairs)
             if (signature["item"] != document["item"] or signature["id"] != document["id"]
-                    or len(base64.b64decode(signature["ink"], validate=True)) != 5120):
+                    or not signature["declaration"]):
                 raise ValueError("Receipt binding mismatch")
+            if "method" in signature:
+                if (signature["method"] != "passkey-uv-v1" or "ink" in signature
+                        or document["kind"] != "issue" or document["state"] != "accepted"
+                        or not signature["attempt"] or not signature["verifiedAt"]
+                        or any(len(base64.b64decode(signature[key], validate=True)) != 32
+                               for key in ("challenge", "assertionDigest"))):
+                    raise ValueError("Invalid passkey receipt")
+            elif len(base64.b64decode(signature["ink"], validate=True)) != 5120:
+                raise ValueError("Invalid handwritten receipt")
     batch = document.get("batch")
     if batch and batch != document["id"]:
         shared = package["shared"]

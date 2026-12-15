@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using Fido2NetLib;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using SecPal.Identity;
 using SecPal.Work;
@@ -9,7 +10,7 @@ using SecPal.Work;
 namespace SecPal.Tenants;
 
 internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
-    SessionStore sessions, Passkeys passkeys)
+    SessionStore sessions, Passkeys passkeys, IMemoryCache attempts)
 {
     internal async Task<PersonalTenant[]> PersonalAsync(ManagedSession session, CancellationToken cancellationToken)
     {
@@ -28,6 +29,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await LockAsync(connection, "selection", session.Hash, cancellationToken);
         await using var command = connection.Command("SELECT secpal.select_tenant($1, $2, $3, $4)",
             session.Hash, process.Id, settings.Origin, membershipId);
+        attempts.Remove(ReceiptSlot(session));
         var selected = await command.ExecuteScalarAsync(cancellationToken) is true;
         await transaction.CommitAsync(cancellationToken);
         return selected;
@@ -110,6 +112,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
 
         var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken);
         authority.WorkEndpoint = endpoint;
+        authority.ReceiptSlot = ReceiptSlot(session);
         if (permission is { } required && (authority.Permissions & (long)required) == 0)
         {
             return Denied("permission");
@@ -129,6 +132,9 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
+
+    private static string ReceiptSlot(ManagedSession session) =>
+        "equipment-receipt:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(session.Hash));
 
     internal static IResult Denied(string reason) =>
         Results.Json(new TenantDenial(reason), statusCode: StatusCodes.Status403Forbidden);

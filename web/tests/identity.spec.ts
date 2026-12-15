@@ -8942,3 +8942,308 @@ test("physical seals preserve scoped custody and historical assignments", async 
   await manager.context.close();
   await clerk.context.close();
 });
+
+test("equipment passkey receipts bind an active employee without a session change", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic WORK inventory",
+  );
+  test.setTimeout(90000);
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const { page, device } = manager;
+  const work = await selectOperationsTenant(page, "Elbe Security GmbH");
+  const { tenant, site } = savedOperationsCredential("set-reconciliation.json");
+  const path = work + "/sites/" + site + "/guard-log/equipment";
+  const stock = () =>
+    readOperations(page, path) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange, status = 204) =>
+    tenantPost(page.request, path + "-admin", body, status);
+  const submit = (body: ApiModels.ReceiptInput, status = 200) =>
+    tenantPost(page.request, path + "-receipt", body, status);
+  await proveOperationsHardware(page);
+  const before = await stock();
+  const person = before.parties.find((p) => p.kind === "employee")!;
+  const account = sql(`SELECT m.account_id FROM secpal.equipment_party p
+    JOIN secpal.employee_membership l USING(tenant_id,employee_id)
+    JOIN secpal.tenant_membership m ON (l.tenant_id,l.membership_id)=(m.tenant_id,m.id)
+    WHERE p.id='${person.id}' AND l.unlinked_at IS NULL`);
+  expect(account).toMatch(/^[a-f0-9-]{36}$/);
+  const employee = await browser.newPage({
+    baseURL: origin,
+    ignoreHTTPSErrors: true,
+  });
+  await employee.goto("/");
+  const recipientKey = await addVirtualKey(employee);
+  const ref = await fixtureTenantKey(
+    employee,
+    account,
+    "Receipt employee",
+    "passkey",
+  );
+  const sessions = () =>
+    sql(
+      `SELECT count(*) FROM secpal.identity_session WHERE account_id='${account}'`,
+    );
+  const count = sessions();
+  const place = before.places[0]!.id;
+  const check = { place, condition: "good", usable: true };
+  const move = (
+    view: ApiModels.EquipmentView,
+    id: string,
+    kind: string,
+  ): ApiModels.Movement => {
+    const item = view.items.find((i) => i.id === id)!;
+    return {
+      id: randomUUID(),
+      item: id,
+      revision: item.revision,
+      policy: view.revision,
+      previous: item.current.last ?? null,
+      kind,
+      confirmed: true,
+    };
+  };
+  const ids: string[] = [];
+  for (const name of ["Z Blue", "Z Green"]) {
+    await admin({
+      action: "item",
+      item: {
+        kind: "key",
+        name,
+        home: place,
+        owner: "Site",
+        managedBy: "Gate",
+        inventory: null,
+        serial: null,
+        mark: null,
+      },
+    });
+    const v = await stock();
+    const item = v.items.find((i) => i.details.name === name)!;
+    ids.push(item.id);
+    await tenantPost(
+      page.request,
+      path,
+      { ...move(v, item.id, "verify"), ...check },
+      200,
+    );
+    await admin({
+      action: "rule",
+      id: item.id,
+      revision: item.revision,
+      rule: {
+        mode: "listed",
+        allowed: [{ party: person.id, from: null, until: null }],
+        receipt: "passkey",
+      },
+    });
+  }
+  const first = ids[0]!,
+    second = ids[1]!;
+  const issue = (v: ApiModels.EquipmentView, id: string) => ({
+    ...move(v, id, "issue"),
+    person: person.id,
+    purpose: "Gate duty",
+  });
+  const one = issue(await stock(), first);
+  await tenantPost(page.request, path, one, 422);
+  await tenantPost(page.request, path, { ...one, missing: "refused" }, 422);
+  const begin = (movement: ApiModels.Movement) => ({
+    action: "begin",
+    attempt: randomUUID(),
+    movement,
+  });
+  // The earlier synthetic employment ended. A credential alone cannot receive stock.
+  await submit(begin(one), 404);
+  sql(`INSERT INTO secpal.employment_period(tenant_id,employee_id,employee_key,starts_on)
+    SELECT e.tenant_id,e.id,e.range_key,secpal.business_date(t.business_time_zone,now())
+    FROM secpal.employee e JOIN secpal.tenant t ON t.id=e.tenant_id
+    WHERE e.tenant_id='${tenant}' AND e.reference='SITE-STAFF'`);
+  const signed = async (movement: ApiModels.Movement, signer = employee) => {
+    const request = begin(movement);
+    const { declaration, options } = await (await submit(request)).json();
+    expect(options.userVerification).toBe("required");
+    expect(declaration).toContain(person.name);
+    expect(declaration).toContain(movement.id);
+    return {
+      ...request,
+      action: "finish",
+      declaration,
+      assertion: await fixtureAssertion(signer, options),
+    };
+  };
+  await submit(await signed(one, page), 409);
+  const cancelled = await signed(one);
+  await submit({ action: "cancel", attempt: cancelled.attempt });
+  await submit(cancelled, 409);
+  const stale = await signed(one);
+  const fresh = await signed(one);
+  await submit(stale, 409);
+  await submit({ ...fresh, declaration: fresh.declaration + "!" }, 409);
+  await submit(fresh, 409);
+  const changed = await signed(one);
+  await submit({ ...changed, movement: { ...one, purpose: "Other" } }, 409);
+  const reselected = await signed(one);
+  await selectOperationsTenant(page, "Elbe Security GmbH");
+  await submit(reselected, 409);
+  const oldPolicy = await signed(one);
+  const current = await stock();
+  const other = issue(current, second);
+  await admin({
+    action: "rule",
+    id: first,
+    revision: one.revision,
+    rule: {
+      mode: "listed",
+      allowed: [{ party: person.id, from: null, until: null }],
+      receipt: "passkey",
+    },
+  });
+  await submit(oldPolicy, 422);
+  const staleLine = await signed(other);
+  await tenantPost(
+    page.request,
+    path.replace(site, randomUUID()) + "-receipt",
+    staleLine,
+    404,
+  );
+  await submit(staleLine, 409);
+  const suspended = await signed(other);
+  sql(
+    `UPDATE secpal.tenant_membership SET state='suspended' WHERE tenant_id='${tenant}' AND account_id='${account}'`,
+  );
+  await submit(suspended, 404);
+  sql(
+    `UPDATE secpal.tenant_membership SET state='active' WHERE tenant_id='${tenant}' AND account_id='${account}'`,
+  );
+  await submit(suspended, 409);
+  expect(
+    (await stock()).items.find((i) => i.id === first)!.current.loan,
+  ).toBeNull();
+
+  // Present the recipient key in the operator's browser without signing in.
+  const { credentials } = await device.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: device.authenticatorId },
+  );
+  saveCredential("tenant-operations-A-keys", credentials);
+  await device.connection.send("WebAuthn.clearCredentials", {
+    authenticatorId: device.authenticatorId,
+  });
+  const personal = await recipientKey.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: recipientKey.authenticatorId },
+  );
+  await device.connection.send("WebAuthn.addCredential", {
+    authenticatorId: device.authenticatorId,
+    credential: personal.credentials[0]!,
+  });
+  await page.goto("/work/" + work.split("/").at(-1));
+  await page.getByRole("tab", { name: "Keys and equipment" }).click();
+  await page.getByLabel("Site", { exact: true }).selectOption(site);
+  await page.getByLabel("Item, set or storage location").selectOption(first);
+  await page.getByRole("button", { name: "Issue", exact: true }).click();
+  await page.getByLabel("Recipient", { exact: true }).selectOption(person.id);
+  const display = async () => {
+    await page
+      .getByLabel("I confirm the actual issue of the listed items.")
+      .check();
+    await page
+      .getByRole("button", { name: "Show statement to recipient" })
+      .click();
+    await expect(
+      page.getByText(/Ich bestätige den Empfang aller/),
+    ).toContainText("Z Blue");
+  };
+  await display();
+  await page.getByLabel("Purpose", { exact: true }).fill("Night shift");
+  await expect(page.getByText(/Ich bestätige den Empfang aller/)).toHaveCount(
+    0,
+  );
+  await display();
+  await expect(page.getByText(/Ich bestätige den Empfang aller/)).toContainText(
+    "Night shift",
+  );
+  await page
+    .getByRole("button", { name: "Confirm receipt with passkey and record" })
+    .click();
+  await expect(
+    page.getByText(`Z Blue · ${first.slice(-6)} · Server confirmed`, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.goto("about:blank");
+  const issued = await stock();
+  const singleId = issued.items.find((i) => i.id === first)!.current.loan!;
+  await tenantPost(
+    page.request,
+    path,
+    { ...move(issued, first, "return"), ...check },
+    200,
+  );
+  const after = await stock();
+  const pair = {
+    ...issue(after, first),
+    personal: true,
+    additional: [{ ...issue(after, second), personal: true }],
+  };
+  await page.goto("/");
+  const partial = await signed(pair, page);
+  await submit({ ...partial, movement: { ...pair, additional: null } }, 409);
+  const complete = await signed(pair, page);
+  expect(complete.declaration).toContain("Z Green");
+  expect(complete.declaration).toContain("Persönliche Überlassung");
+  const both = await Promise.all([submit(complete), submit(complete)]);
+  expect(await both[0].json()).toEqual(await both[1].json());
+  await submit({ ...complete, assertion: partial.assertion }, 409);
+  expect(sessions()).toBe(count);
+  const child = pair.additional[0]!.id;
+  await admin({
+    action: "hold",
+    id: child,
+    reason: "Receipt review",
+    until: Number(after.now) + 3600000,
+  });
+  sql(`UPDATE secpal.identity_credential SET revoked_at=now() WHERE reference='${ref}';
+    UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id IN ('${singleId}','${pair.id}') AND kind='signature';
+    SET ROLE secpal_guard_retention;
+    SELECT secpal.expire_equipment('${tenant}','${site}')`);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.equipment_part WHERE kind='signature' AND event_id='${singleId}'`,
+    ),
+  ).toBe("0");
+  expect(
+    await (await admin({ action: "proof", id: child }, 200)).json(),
+  ).toMatchObject({
+    declaration: complete.declaration,
+    method: "passkey-uv-v1",
+    ink: null,
+    operatorId: work.split("/").at(-1),
+  });
+  const personalLoans = await (
+    await admin(
+      {
+        action: "personal",
+        id: sql(
+          `SELECT employee_id FROM secpal.equipment_party WHERE id='${person.id}'`,
+        ),
+      },
+      200,
+    )
+  ).json();
+  expect(
+    personalLoans.filter((l: { passkey: boolean }) => l.passkey),
+  ).toHaveLength(2);
+  const exported = await (
+    await admin({ action: "export", id: pair.id }, 200)
+  ).json();
+  saveCredential("passkey-receipt.json", exported);
+  await employee.close();
+  await manager.context.close();
+});

@@ -191,6 +191,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
             operators.Aggregate(0L, (mask, member) => mask | member.Permissions), keys);
         // Old WORK clients cannot evaluate membership or combine rules.
         // Leave their original outbox and unrelated stock usable during rollout.
+        if (inventory != null) inventory = Equipment.OfflineReceipts(inventory);
         if (!keySets && inventory != null) inventory = Equipment.StandaloneStock(inventory);
         if (!seals && inventory != null) inventory = Equipment.WithoutSeals(inventory);
         var managers = matters ? await PeopleAsync(connection, hash, null, null, token, matters: true) : [];

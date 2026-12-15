@@ -134,6 +134,7 @@ var identitySettings = IdentitySettings.Read(builder.Configuration);
 if (identitySettings is not null)
 {
     builder.Services.AddIdentityWeb(identitySettings);
+    builder.Services.AddMemoryCache();
     builder.Services.AddSingleton<TenantStore>();
     builder.Services.AddSingleton<TenantHardware>();
 }

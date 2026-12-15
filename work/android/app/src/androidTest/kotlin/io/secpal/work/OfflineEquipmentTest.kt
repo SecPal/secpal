@@ -29,6 +29,33 @@ class OfflineEquipmentTest {
             "Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: a.")
 
     @Test
+    fun passkeyReceiptCannotUseTheOfflineQueueOrInk() {
+        val view = JSONObject(catalog)
+        view.getJSONObject("policy").put("receipt", "passkey")
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, issue(), interval) }
+        val unsigned = issue().apply { remove("ink"); remove("declaration") }
+        assertThrows(IllegalArgumentException::class.java) { checkMovement(view, unsigned, interval) }
+    }
+
+    @Test
+    fun onlineReceiptUsesThePinnedOriginAndExactServerChallenge() {
+        val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 5 })
+        val options = JSONObject().put("challenge", challenge).put("userVerification", "required")
+            .put("rpId", WorkTransport.HOST)
+        val request = EquipmentFidoRequest(options)
+        val data = JSONObject(String(request.clientDataJson, Charsets.UTF_8))
+        assertEquals(WorkTransport.ORIGIN, data.getString("origin"))
+        assertEquals(challenge, data.getString("challenge"))
+        val proof = OfflineFidoAssertion(byteArrayOf(1), request.clientDataJson, byteArrayOf(2), byteArrayOf(3), byteArrayOf(4))
+        assertEquals("AQ", request.answer(proof).getString("rawId"))
+        assertThrows(IllegalArgumentException::class.java) { request.answer(proof.copy(clientDataJson = byteArrayOf())) }
+        assertThrows(IllegalArgumentException::class.java) { request.answer(proof.copy(userHandle = null)) }
+        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(options.put("userVerification", "preferred")) }
+        options.put("userVerification", "required")
+        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(options.put("rpId", "other.invalid")) }
+    }
+
+    @Test
     fun approvalCoversWholeIntervalAndOriginalStatement() {
         val view = JSONObject(catalog)
         checkMovement(view, issue(), interval)

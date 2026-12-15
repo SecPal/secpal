@@ -139,7 +139,9 @@ internal sealed partial class TenantWork
             ? PartKey(keys, site, m.Id, "employee").Protect(reference.ToByteArray()) : null;
         var parts = new Dictionary<string, string>
         {
-            ["person"] = Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, employee, decision.Recipient }),
+            ["person"] = m.Passkey == null
+                ? Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, employee, decision.Recipient })
+                : Encode(new { membershipId, actor, m.Person, employee, decision.Recipient, passkey = true }),
             ["movement"] = Encode(new
             {
                 m.Id,
@@ -188,6 +190,12 @@ internal sealed partial class TenantWork
                 view.Policy
             })
         };
+        if (m.Passkey is { } receipt && (batch == null || root))
+            parts["signature"] = Encode(new
+            {
+                m.Id, m.Item, m.Members, method = "passkey-uv-v1", receipt.Declaration,
+                receipt.Attempt, receipt.VerifiedAt, receipt.Challenge, receipt.AssertionDigest
+            });
         if (m.Ink != null && (batch == null || root))
             parts["signature"] = Encode(new { m.Id, m.Item, m.Members, declaration = batch?.Original.Declaration ?? m.Declaration, m.Ink });
         // The signed envelope contains both recipient and (sometimes) ink. It cannot
@@ -199,6 +207,7 @@ internal sealed partial class TenantWork
             if (m.Ink != null) durations["proof"] = Math.Min(durations["proof"], days["signature"]);
         }
         durations["signature"] = Math.Min(days["signature"], days["person"]);
+        if (m.Passkey != null) durations["signature"] = Math.Min(durations["signature"], days["proof"]);
         var seals = parts.ToDictionary(x => x.Key, x => Convert.ToHexStringLower(EquipmentDigest(nonce, x.Value)));
         var accepted = decision.Hold == null ? (await EquipmentRows("SELECT statement_timestamp()", r => r.GetDateTime(0))).Single() : (DateTime?)null;
         if (offline != null && accepted is DateTime stamp && !SecPal.Work.OfflineTiming.Reliable(stamp)) return GuardLocked();
@@ -327,6 +336,7 @@ internal sealed partial class TenantWork
             members = Field("movement", "members") ?? (shared == null ? Field("signature", "members") : null),
             inspection = Field("movement", "inspection"),
             absent = Field("movement", "absent"),
+            method = Field("signature", "method"),
             declaration = Field("signature", "declaration"),
             ink = Field("signature", "ink")
         });

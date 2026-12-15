@@ -26,6 +26,11 @@ internal static partial class TenantEndpoints
         write.MapPost("/equipment", (HttpContext http, [Microsoft.AspNetCore.Mvc.FromServices] TenantStore store,
             Guid membershipId, Guid site, [Microsoft.AspNetCore.Mvc.FromServices] IDataProtectionProvider keys, Movement movement) =>
             run(http, store, membershipId, w => w.EquipmentAsync(site, keys, movement, null, browser))).Produces<GuardReceipt>();
+        write.MapPost("/equipment-receipt", (HttpContext http, [Microsoft.AspNetCore.Mvc.FromServices] TenantStore store,
+            Guid membershipId, Guid site, [Microsoft.AspNetCore.Mvc.FromServices] IDataProtectionProvider keys,
+            [Microsoft.AspNetCore.Mvc.FromServices] Passkeys passkeys,
+            [Microsoft.AspNetCore.Mvc.FromServices] Microsoft.Extensions.Caching.Memory.IMemoryCache attempts, ReceiptInput input) =>
+            run(http, store, membershipId, w => w.ConfirmEquipment(site, keys, passkeys, attempts, input)));
         if (browser)
             write.MapPost("/equipment-admin", (HttpContext http, [Microsoft.AspNetCore.Mvc.FromServices] TenantStore store,
                 Guid membershipId, Guid site, [Microsoft.AspNetCore.Mvc.FromServices] IDataProtectionProvider keys, EquipmentChange input) =>

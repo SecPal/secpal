@@ -26,24 +26,60 @@ internal data class OfflineFidoAssertion(
     val userHandle: ByteArray?,
 )
 
+internal interface WorkFidoRequest {
+    val rpId: String
+    val challenge: ByteArray
+    val clientDataJson: ByteArray
+    fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int?
+}
+
+// Construct only from the authenticated equipment-receipt response. Never
+// accept client data, RP or challenge supplied by the WebView.
+internal class EquipmentFidoRequest(options: JSONObject) : WorkFidoRequest {
+    override val rpId = WorkTransport.HOST
+    override val challenge = Base64.getUrlDecoder().decode(options.getString("challenge"))
+    init {
+        require(options.getString("rpId") == rpId && options.getString("userVerification") == "required")
+        require(challenge.size == 32 && (options.optJSONArray("allowCredentials")?.length() ?: 0) == 0)
+    }
+    override val clientDataJson = JSONObject().put("type", "webauthn.get")
+        .put("origin", WorkTransport.ORIGIN).put("crossOrigin", false)
+        .put("challenge", options.getString("challenge")).toString().toByteArray(Charsets.UTF_8)
+
+    // Never guess which account a recipient intends on a shared key.
+    override fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? = null
+
+    fun answer(proof: OfflineFidoAssertion): JSONObject {
+        require(proof.clientDataJson.contentEquals(clientDataJson))
+        fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val id = encode(proof.credentialId)
+        return JSONObject().put("id", id).put("rawId", id).put("type", "public-key")
+            .put("clientExtensionResults", JSONObject())
+            .put("response", JSONObject().put("clientDataJSON", encode(clientDataJson))
+                .put("authenticatorData", encode(proof.authenticatorData))
+                .put("signature", encode(proof.signature))
+                .put("userHandle", encode(requireNotNull(proof.userHandle))))
+    }
+}
+
 // Each operation owns the fresh challenge and the exact client data it passed
 // to CTAP. Only an assertion for that operation can open a personal session.
 internal class OfflineFidoProof(
     origin: String,
-    val rpId: String,
+    override val rpId: String,
     grant: UUID,
     private val eligibleUserHandles: List<ByteArray>,
-) {
+) : WorkFidoRequest {
     val nonce = ByteArray(32).also(SecureRandom()::nextBytes)
-    val challenge = sha256("SecPal WORK offline assertion v1\n$grant\n".toByteArray(Charsets.UTF_8) + nonce)
-    val clientDataJson = JSONObject()
+    override val challenge = sha256("SecPal WORK offline assertion v1\n$grant\n".toByteArray(Charsets.UTF_8) + nonce)
+    override val clientDataJson = JSONObject()
         .put("type", "webauthn.get")
         .put("origin", origin)
         .put("crossOrigin", false)
         .put("challenge", Base64.getUrlEncoder().withoutPadding().encodeToString(challenge))
         .toString().toByteArray(Charsets.UTF_8)
 
-    fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? =
+    override fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? =
         returnedUserHandles.indices.singleOrNull { index ->
             eligibleUserHandles.any { it.contentEquals(returnedUserHandles[index]) }
         }

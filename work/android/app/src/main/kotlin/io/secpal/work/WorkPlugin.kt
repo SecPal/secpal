@@ -162,6 +162,42 @@ class WorkPlugin : Plugin() {
     private val offlineImports = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     @Volatile private var offlineSigningIn = false
     @Volatile private var offlineSession: String? = null
+    private class Receipt(val view: GuardView, val attempt: UUID, val proof: EquipmentFidoRequest) {
+        @Volatile var answer: JSONObject? = null
+    }
+    @Volatile private var receipt: Receipt? = null
+    private var receiptReader: OfflineFidoTransport? = null
+    private val receiptTimer = Handler(Looper.getMainLooper())
+
+    private fun discardReceipt(pending: Receipt?) {
+        if (pending == null || receipt !== pending) return
+        receipt = null
+        receiptReader?.cancel()
+        receiptReader = null
+    }
+
+    private fun assertReceipt(call: PluginCall, view: GuardView) {
+        activity.runOnUiThread {
+            val pending = receipt
+            if (pending == null || pending.view !== view || !session.allows(view) || destroyed ||
+                pending.attempt.toString() != call.getObject("body")?.optString("attempt") ||
+                receiptReader != null || pending.answer != null || activity.isFinishing) {
+                call.reject("Receipt unavailable", "work_unavailable")
+                return@runOnUiThread
+            }
+            receiptReader = OfflineFidoTransport(activity, pending.proof) { proof ->
+                receiptReader = null
+                val response = proof?.let { runCatching { pending.proof.answer(it) }.getOrNull() }
+                if (response == null || receipt !== pending || !session.allows(view)) {
+                    call.reject("Receipt cancelled", "work_unavailable")
+                } else {
+                    pending.answer = response
+                    call.resolve()
+                }
+            }.also { it.start() }
+        }
+    }
+
     private var offlineReader: OfflineFidoTransport? = null
     private var offlineWork: OfflineWork? = null
     private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long)
@@ -560,6 +596,7 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnStop() {
+        discardReceipt(receipt)
         confirmation?.dismiss()
         val picking = synchronized(offlineTransition) {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
@@ -701,6 +738,10 @@ class WorkPlugin : Plugin() {
             call.reject("Work request is no longer available", "work_unavailable")
             return
         }
+        if (call.getString("operation") == "equipment-receipt" && call.getObject("body")?.optString("action") == "assert") {
+            assertReceipt(call, view)
+            return
+        }
         execute(call, sessionBound = true) { guardRequest(call, view) }
     }
 
@@ -716,13 +757,31 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("equipment", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
+        val attempt = if (name == "equipment-receipt") UUID.fromString(checkNotNull(body).getString("attempt")) else null
+        if (attempt != null) {
+            val pending = receipt
+            when (checkNotNull(body).getString("action")) {
+                "begin" -> receiptTimer.post { discardReceipt(pending) }
+                "cancel" -> if (attempt == pending?.attempt) receiptTimer.post { discardReceipt(pending) }
+                "finish" -> {
+                    check(pending != null && pending.view === view && pending.attempt == attempt)
+                    body.put("assertion", checkNotNull(pending.answer))
+                }
+                else -> error("Unknown receipt action")
+            }
+        }
         val result = transport().request(path, if (body == null) "GET" else "POST", body, authorization.access.token)
         check(session.allows(view))
+        if (attempt != null && body?.optString("action") == "begin") {
+            val pending = Receipt(view, attempt, EquipmentFidoRequest(result.getJSONObject("options")))
+            receipt = pending
+            receiptTimer.postDelayed({ discardReceipt(pending) }, 90_000)
+        }
         return result
     }
 
@@ -854,6 +913,7 @@ class WorkPlugin : Plugin() {
 
     private fun discardStaleExport() {
         activity.runOnUiThread {
+            discardReceipt(receipt?.takeUnless { session.allows(it.view) })
             pendingExport?.takeUnless(::exportIsCurrent)?.let { pending ->
                 pendingExport = null
                 pending.call.reject("Evidence package unavailable", "work_unavailable")
@@ -863,6 +923,8 @@ class WorkPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         destroyed = true
+        discardReceipt(receipt)
+        receiptTimer.removeCallbacksAndMessages(null)
         stopReader()
         confirmation?.dismiss()
         session.clear()
