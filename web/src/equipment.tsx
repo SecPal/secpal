@@ -220,9 +220,8 @@ function Capture({
     item.members && physical && (kind !== "resolve" || f.place)
       ? f.inspection || "unchecked"
       : undefined;
-  const absent = item.members?.filter((id) =>
-    f[id] === undefined ? c.absent?.includes(id) : !!f[id],
-  );
+  // Only the keys observed missing now belong in this original.
+  const absent = item.members?.filter((id) => !!f[id]);
   const reason =
     ["observe", "discrepancy", "resolve"].includes(kind) ||
     !!f.late ||
@@ -280,9 +279,9 @@ function Capture({
       (w.until == null || Number(w.until) > Number(view.latest ?? view.now))
     );
   }
-  const members = (item.members ?? []).map((id) =>
-    view.items.find((i) => i.id === id)!,
-  );
+  const byId = new Map(view.items.map((i) => [i.id, i]));
+  const parties = new Map(view.parties.map((p) => [p.id, p]));
+  const members = (item.members ?? []).map((id) => byId.get(id)!);
   const receipts = [
     exception?.receipt ?? rule.receipt ?? view.policy?.receipt,
     ...members.map((i) => i.rules.receipt ?? view.policy?.receipt),
@@ -366,15 +365,17 @@ function Capture({
                 <Stack gap="sm">
                   <Text size="sm">
                     {l(
-                      "Alle festgestellten Fehlteile auswählen. Weitere oder nicht identifizierte Fehlteile im Grund beschreiben.",
-                      "Select all keys known to be missing. Describe any other or unidentified missing keys in the reason.",
+                      "Jetzt festgestellte Fehlteile auswählen. Weitere Fehlteile im Grund beschreiben. Bekannte Lücken bleiben bis zur bestätigten Vollständigkeit offen.",
+                      "Select keys observed missing now. Describe any other gaps in the reason. Known gaps remain until completeness is verified.",
                     )}
                   </Text>
-                  {item.members?.map((id) => (
+                  {members.map(({ id }) => (
                     <Checkbox
                       key={id}
-                      label={l("Fehlt", "Missing") + " · " + itemName(view, id)}
-                      checked={absent?.includes(id) ?? false}
+                      label={
+                        l("Fehlt", "Missing") + " · " + identity(byId.get(id)!)
+                      }
+                      checked={!!f[id]}
                       onChange={(e) =>
                         edit(id, e.currentTarget.checked ? "yes" : "")
                       }
@@ -508,7 +509,7 @@ function Capture({
               )}
               {blockers.map((i) => (
                 <Text key={i.id} size="sm">
-                  {itemName(view, i.id)} ·{" "}
+                  {identity(i)} ·{" "}
                   {i.rules.mode === "closed"
                     ? l("Keine reguläre Ausgabe", "No regular issue")
                     : l(
@@ -527,13 +528,10 @@ function Capture({
                     windows.length > 0 && (
                       <details key={unit.id} className={styles.disclosure}>
                         <summary>
-                          {itemName(view, unit.id)} ·{" "}
-                          {l("Freigaben", "Authorizations")}
+                          {identity(unit)} · {l("Freigaben", "Authorizations")}
                         </summary>
                         {windows.map((w, index) => {
-                          const party = view.parties.find(
-                            (p) => p.id === w.party,
-                          );
+                          const party = parties.get(w.party);
                           return (
                             party && (
                               <Text key={index} size="sm">
@@ -790,14 +788,13 @@ export function Stock({
   const hasSets = view.items.some((i) => i.details.kind === "keyset");
   const grouped =
     !!item?.containedIn || c?.status === "contained" || c?.status === "missing";
+  const keys = new Map(view.items.map((i) => [i.id, i]));
   const validSet =
     item?.details.kind !== "keyset" ||
-    !!item.members?.every((id) =>
-      view.items.some(
-        (i) =>
-          i.id === id && i.details.kind === "key" && i.containedIn === item.id,
-      ),
-    );
+    !!item.members?.every((id) => {
+      const key = keys.get(id);
+      return key?.details.kind === "key" && key.containedIn === item.id;
+    });
   const actions = [
     [
       "verify",
@@ -967,7 +964,7 @@ export function Stock({
                 )}
                 {c.incomplete && (
                   <Alert color="orange">
-                    {!c.absent?.length &&
+                    {(c.unknownThrough != null || !c.absent?.length) &&
                       l(
                         "Fehlteil nicht einzeln identifiziert. ",
                         "Missing component unidentified. ",

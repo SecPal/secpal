@@ -1578,7 +1578,14 @@ test("equipment key set binds the scanned unit, combined rules, receipt and inco
   page,
 }) => {
   const captured: Record<string, unknown>[] = [];
-  const members = ["key-a", "key-b"];
+  const members = [
+    "key-a",
+    "key-b",
+    ...Array.from(
+      { length: 99 },
+      (_, n) => "key-c" + String(n).padStart(2, "0"),
+    ),
+  ];
   const any = { mode: "any", allowed: [] };
   let tag = "key-a";
   await page.exposeFunction(
@@ -1639,9 +1646,12 @@ test("equipment key set binds the scanned unit, combined rules, receipt and inco
             ...members.map((id, index) => ({
               id,
               containedIn: "set",
-              details: { kind: "key", name: index ? "Garage" : "Office" },
+              details: {
+                kind: "key",
+                name: index === 0 ? "Office" : index === 1 ? "Garage" : id,
+              },
               current: {
-                status: index && incomplete ? "missing" : "contained",
+                status: index === 1 && incomplete ? "missing" : "contained",
               },
               rules: index
                 ? { ...any, purpose: true, deadline: true }
@@ -1699,7 +1709,9 @@ test("equipment key set binds the scanned unit, combined rules, receipt and inco
     label: "tag-set",
     person: "staff",
     revision: "set-rev",
-    declaration: expect.stringMatching(/ Satzumfang: key-a, key-b\.$/),
+    declaration: expect.stringContaining(
+      " Satzumfang: " + members.join(", ") + ".",
+    ),
   });
   await expect(page.locator("canvas")).toHaveCount(0);
   await expect(page.getByLabel("Recipient")).toHaveCount(0);
@@ -1737,6 +1749,15 @@ test("equipment key set binds the scanned unit, combined rules, receipt and inco
   });
   expect(captured[2]).not.toHaveProperty("absent");
   await expect(issue).toHaveCount(0);
+  await page.getByRole("button", { name: "Record finding" }).click();
+  await page.getByLabel("Actual storage").selectOption("gate");
+  await inspection.selectOption("incomplete");
+  await expect(page.getByLabel(/Missing · Garage/)).not.toBeChecked();
+  await page.getByLabel(/Missing · Office/).check();
+  await page.getByLabel(/Reason \/ finding/).fill("Office key missing");
+  await confirm.check();
+  await record.click();
+  await expect.poll(() => captured[3]?.absent).toEqual(["key-a"]);
 });
 
 test("equipment key set works in German without registering individual keys", async ({

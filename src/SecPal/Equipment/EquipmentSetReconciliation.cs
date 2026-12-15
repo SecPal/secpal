@@ -18,9 +18,11 @@ internal sealed partial class TenantWork
             || m.Emergency || m.Kind is not ("issue" or "return" or "found" or "observe" or "discrepancy")) return null;
         var prior = item with { Revision = old.Revision, Members = old.Members, ContainedIn = null, Current = old.Current };
         var original = view.Items.ToDictionary(i => i.Id);
+        var revisions = before.ToDictionary(i => i.Item, i => i.Rule);
         foreach (var id in old.Members ?? [])
         {
-            if (!original.TryGetValue(id, out var key) || key.RuleRevision != before.Single(i => i.Item == id).Rule)
+            if (!original.TryGetValue(id, out var key) || !revisions.TryGetValue(id, out var revision)
+                || key.RuleRevision != revision)
                 return null;
             original[id] = key with { ContainedIn = item.Id };
         }

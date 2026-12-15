@@ -139,6 +139,17 @@ export type Custody = {
    * @pattern ^-?(?:0|[1-9]\d*)$
    */
   completeFrom?: number | string | null;
+  /**
+   * @nullable
+   * @items.pattern ^-?(?:0|[1-9]\d*)$
+   */
+  absentThrough?: (number | string)[] | null;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  unknownThrough?: number | string | null;
+  historicalGapCase?: boolean;
 };
 
 export type OperationsAddress = {

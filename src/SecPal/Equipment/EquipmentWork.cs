@@ -54,8 +54,11 @@ internal sealed partial class TenantWork
         EquipmentRows("SELECT id FROM secpal.equipment_item WHERE tenant_id=$1 AND site_id=$2 AND approved_by=$3",
             r => r.GetGuid(0), tenant, site, member);
 
-    private static EquipmentItem[] RestrictExceptions(EquipmentItem[] items, Guid[] blocked) =>
-        items.Select(i => blocked.Contains(i.Id) ? i with { Rules = i.Rules with { Emergency = null } } : i).ToArray();
+    private static EquipmentItem[] RestrictExceptions(EquipmentItem[] items, Guid[] blocked)
+    {
+        var excluded = blocked.ToHashSet();
+        return items.Select(i => excluded.Contains(i.Id) ? i with { Rules = i.Rules with { Emergency = null } } : i).ToArray();
+    }
 
     internal async Task<EquipmentView> EquipmentSnapshot(Guid site, long mask, IDataProtectionProvider keys, bool browser = false, bool processing = false, bool managingLabels = false)
     {

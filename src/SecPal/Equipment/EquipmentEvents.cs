@@ -122,6 +122,7 @@ internal sealed partial class TenantWork
         if (journal.HasValue && mapping == null) return Changed();
         var nonce = RandomNumberGenerator.GetBytes(32);
         var fingerprint = EquipmentDigest(nonce, body);
+        var memberIds = m.Members?.ToHashSet();
         var parts = new Dictionary<string, string>
         {
             ["person"] = Encode(new { membershipId, actor, m.Person, m.Visitor, m.Company, decision.Recipient }),
@@ -160,8 +161,8 @@ internal sealed partial class TenantWork
                 WorkEndpoint,
                 offline,
                 rules = decision.Hold == null && !annotation ? item.Rules : null,
-                memberRules = decision.Hold == null && m.Members != null
-                    ? view.Items.Where(i => m.Members.Contains(i.Id)).Select(i => new { i.Id, i.Rules }) : null,
+                memberRules = decision.Hold == null && memberIds != null
+                    ? view.Items.Where(i => memberIds.Contains(i.Id)).Select(i => new { i.Id, i.Rules }) : null,
                 view.Policy
             })
         };

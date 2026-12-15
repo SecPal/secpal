@@ -5,7 +5,7 @@ import { Alert, Button, Checkbox, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import type { EquipmentChange, EquipmentItem } from "./api.schema";
 import { instant, useLanguage, type View } from "./equipment";
-import { guardCan, type GuardRequest } from "./guard-client";
+import { guardCan, guardStatus, type GuardRequest } from "./guard-client";
 import styles from "./tenants.module.css";
 
 export function itemName(view: View, id: string) {
@@ -32,10 +32,16 @@ export function Contents({
   inspection?: string | null;
 }) {
   const l = useLanguage();
-  const listed = members.filter((id) => !absent?.includes(id));
+  const missing = new Set(absent);
+  const items = new Map(view.items.map((i) => [i.id, i]));
+  const name = (id: string) => {
+    const key = items.get(id);
+    return key ? identity(key) : id;
+  };
+  const listed = members.filter((id) => !missing.has(id));
   const keys = listed.map((id) => (
     <Text key={id} size="sm">
-      {itemName(view, id)}
+      {name(id)}
     </Text>
   ));
   return (
@@ -60,7 +66,7 @@ export function Contents({
       {absent?.map((id) => (
         <Text key={id} size="sm">
           <strong>{l("Fehlt", "Missing")} · </strong>
-          {itemName(view, id)}
+          {name(id)}
         </Text>
       ))}
       {keys.length > 6 ? (
@@ -116,7 +122,7 @@ export function CompositionAdmin({
   const [selected, select] = useState(members);
   const [confirmed, confirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState<"capacity" | "other">();
   const [history, show] = useState<Composition[]>();
   const candidates = view.items.filter(
     (i) =>
@@ -124,16 +130,16 @@ export function CompositionAdmin({
       (i.containedIn === item.id ||
         (!i.containedIn && available(i) && i.current.place === placeId)),
   );
-  const valid =
-    selected.length <= 100 &&
-    selected.every((id) => candidates.some((i) => i.id === id));
+  const availableIds = new Set(candidates.map((i) => i.id));
+  const selectedIds = new Set(selected);
+  const valid = selected.every((id) => availableIds.has(id));
   const changed =
     selected.length !== members.length ||
-    selected.some((id) => !members.includes(id));
+    members.some((id) => !selectedIds.has(id));
 
   async function send(input: EquipmentChange) {
     setBusy(true);
-    fail(false);
+    fail(undefined);
     try {
       const result = await request<Composition[]>("equipment-admin", input);
       if (input.action === "compositions") show(result);
@@ -142,8 +148,14 @@ export function CompositionAdmin({
         show(undefined);
         await refresh();
       }
-    } catch {
-      fail(true);
+    } catch (error) {
+      fail(
+        input.action === "compose" &&
+          error instanceof Error &&
+          guardStatus(error) === 422
+          ? "capacity"
+          : "other",
+      );
       confirm(false);
     } finally {
       setBusy(false);
@@ -192,8 +204,9 @@ export function CompositionAdmin({
                   <Checkbox
                     key={i.id}
                     disabled={busy}
-                    checked={selected.includes(i.id)}
+                    checked={selectedIds.has(i.id)}
                     onChange={(e) => {
+                      fail(undefined);
                       select(
                         e.currentTarget.checked
                           ? [...selected, i.id]
@@ -224,8 +237,8 @@ export function CompositionAdmin({
                     {!valid && (
                       <Alert color="orange">
                         {l(
-                          "Höchstens 100 verfügbare Schlüssel auswählen. Bei geändertem Bestand Zuordnung schließen und erneut öffnen.",
-                          "Select up to 100 available keys. If stock changed, close and reopen the composition.",
+                          "Bestand geändert. Zuordnung schließen und erneut öffnen.",
+                          "Stock changed. Close and reopen the composition.",
                         )}
                       </Alert>
                     )}
@@ -300,10 +313,15 @@ export function CompositionAdmin({
         ))}
         {failed && (
           <Alert role="alert" color="red">
-            {l(
-              "Zuordnung nicht bestätigt. Bestand, Rechte und Hardwarebestätigung prüfen.",
-              "Composition unconfirmed. Check stock, permissions and hardware proof.",
-            )}
+            {failed === "capacity"
+              ? l(
+                  "Satzumfang zu groß für eine Offline-Buchung mit Empfangsnachweis. Zuordnung prüfen.",
+                  "Set too large for an offline movement with a receipt. Check the composition.",
+                )
+              : l(
+                  "Zuordnung nicht bestätigt. Bestand, Rechte und Hardwarebestätigung prüfen.",
+                  "Composition unconfirmed. Check stock, permissions and hardware proof.",
+                )}
           </Alert>
         )}
       </Stack>

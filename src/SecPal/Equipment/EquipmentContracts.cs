@@ -63,7 +63,10 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AssembledAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Incomplete = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? Absent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompleteFrom = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompleteFrom = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? AbsentThrough = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? UnknownThrough = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalGapCase = false);
 internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision, IssueRule Rules, Custody Current,
     string? Recipient = null, Guid[]? Members = null, Guid? ContainedIn = null)
 {
@@ -133,10 +136,49 @@ internal static class Equipment
         {
             Status = "uncertain",
             Case = current.Case ?? id,
+            HistoricalGapCase = false,
             Latest = Math.Max(current.Latest ?? through, through),
             Place = null,
             Usable = false
         };
+
+    // Completeness and custody have separate timelines. Keep one upper
+    // bound per absent ID (in the same sorted order) and one for unnamed
+    // gaps. Only a strictly later complete inspection supersedes a gap.
+    private static Custody Inspect(Custody c, Movement m, long from, long to)
+    {
+        if (m.Inspection is not ("complete" or "incomplete") || c.CompleteFrom > to) return c;
+        var complete = m.Inspection == "complete" ? Math.Max(from, c.CompleteFrom ?? 0) : c.CompleteFrom;
+        var missing = new Dictionary<Guid, long>();
+        var unknown = c.UnknownThrough;
+        var prior = c.Absent ?? [];
+        // Pre-update projections have no per-key time. Their last confirmed
+        // observation bounds any previously known shortage.
+        var fallback = c.Latest ?? long.MaxValue;
+        if (c.Incomplete && prior.Length == 0) unknown ??= fallback;
+        for (var i = 0; i < prior.Length; i++)
+        {
+            var through = c.AbsentThrough?[i] ?? fallback;
+            if (!(complete > through)) missing[prior[i]] = through;
+        }
+        if (complete > unknown) unknown = null;
+        if (m.Inspection == "incomplete")
+        {
+            if (m.Absent is not { Length: > 0 }) unknown = Math.Max(unknown ?? 0, to);
+            foreach (var id in m.Absent ?? []) missing[id] = Math.Max(missing.GetValueOrDefault(id), to);
+        }
+        var incomplete = unknown.HasValue || missing.Count > 0;
+        var ids = incomplete ? missing.Keys.Order().ToArray() : null;
+        return c with
+        {
+            Incomplete = incomplete,
+            CompleteFrom = complete,
+            Absent = ids,
+            AbsentThrough = ids?.Select(id => missing[id]).ToArray(),
+            UnknownThrough = unknown,
+            Case = incomplete ? c.Case ?? m.Id : c.Case
+        };
+    }
 
     internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
     {
@@ -177,14 +219,17 @@ internal static class Equipment
         var to = m.Occurred ?? last;
         var condition = m.Condition ?? c.Condition;
         var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
-        var next = c with { Last = m.Id, Earliest = from, Latest = to, Condition = condition, Usable = usable };
-        if (m.Inspection is "complete" or "incomplete")
-            next = next with
-            {
-                Incomplete = m.Inspection == "incomplete",
-                CompleteFrom = m.Inspection == "complete" ? from : c.CompleteFrom,
-                Absent = m.Inspection == "incomplete" ? m.Absent ?? [] : null
-            };
+        var inspected = Inspect(c, m, from, to);
+        if (m.Kind == "resolve" && inspected.Incomplete) return null;
+        var next = inspected with
+        {
+            Last = m.Id,
+            Earliest = from,
+            Latest = to,
+            Condition = condition,
+            Usable = usable,
+            HistoricalGapCase = false
+        };
         if (m.Previous != c.Last || to < c.Earliest || (m.Late || c.Status == "uncertain" && m.Place.HasValue) && from <= c.Latest)
         {
             // A physically identified intake separated in time from the current
@@ -193,15 +238,13 @@ internal static class Equipment
             {
                 if (to < c.Earliest && c.Status is "stored" or "issued")
                 {
-                    // A later handover locates the unit, but only a later
-                    // complete inspection supersedes an observed shortage.
-                    if (m.Inspection != "incomplete" || c.CompleteFrom > to) return new(c);
-                    return new(c with
-                    {
-                        Incomplete = true,
-                        Absent = (c.Absent ?? []).Union(m.Absent ?? []).Order().ToArray(),
-                        Case = c.Case ?? m.Id
-                    });
+                    // Undo only the provisional case opened by an earlier
+                    // shortage if an intervening complete check settles it.
+                    if (c.HistoricalGapCase && !inspected.Incomplete)
+                        return new(inspected with { Case = null, HistoricalGapCase = false });
+                    if (c.Case == null && inspected.Incomplete)
+                        return new(inspected with { HistoricalGapCase = true });
+                    return new(inspected);
                 }
                 if (from > c.Latest && c.Status != "uncertain")
                     return new(next with
@@ -255,9 +298,10 @@ internal static class Equipment
         var receipt = exception?.Receipt ?? rule.Receipt ?? view.Policy.Receipt;
         // An exception applies only to the item whose approver issued it.
         // Each member still needs its own ordinary, time-valid permission.
+        var byId = item.Members is { Length: > 0 } ? view.Items.ToDictionary(i => i.Id) : null;
         foreach (var key in item.Members ?? [])
         {
-            var member = view.Items.SingleOrDefault(i => i.Id == key);
+            var member = byId!.GetValueOrDefault(key);
             if (member == null || member.ContainedIn != item.Id || member.Details.Kind != "key") return null;
             var required = member.Rules;
             if (m.Kind == "issue" && (required.Mode == "closed" || required.Mode == "listed" && !required.Allowed.Any(Match)

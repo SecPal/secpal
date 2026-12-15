@@ -74,8 +74,53 @@ private fun pendingByItem(items: List<JSONObject>, pending: List<JSONObject>): M
 }
 
 private fun JSONObject.uncertain() {
+    remove("historicalGapCase")
     put("status", "uncertain").put("usable", false)
     remove("place")
+}
+
+// Keep inspection evidence independent of the latest custody observation.
+// Each timestamp parallels one sorted absent ID, plus an unnamed gap.
+private fun JSONObject.inspect(move: JSONObject) {
+    val inspection = move.field("inspection")
+    if (inspection != "complete" && inspection != "incomplete") return
+    val occurred = if (move.optBoolean("late")) move.getLong("occurred") else null
+    val through = occurred ?: move.getLong("latest")
+    var complete = if (isNull("completeFrom")) 0L else getLong("completeFrom")
+    if (complete > through) return
+    if (inspection == "complete") {
+        complete = maxOf(complete, occurred ?: move.getLong("earliest"))
+        put("completeFrom", complete)
+    }
+    val missing = sortedMapOf<String, Long>()
+    val prior = ids("absent").orEmpty()
+    val fallback = if (isNull("latest")) Long.MAX_VALUE else getLong("latest")
+    var unknown = when {
+        !isNull("unknownThrough") -> getLong("unknownThrough")
+        optBoolean("incomplete") && prior.isEmpty() -> fallback
+        else -> 0L
+    }
+    val times = if (isNull("absentThrough")) null else getJSONArray("absentThrough")
+    for ((index, id) in prior.withIndex()) {
+        val last = times?.get(index)?.toString()?.toLong() ?: fallback
+        if (last >= complete) missing[id] = last
+    }
+    if (inspection == "incomplete") {
+        val observed = move.ids("absent").orEmpty()
+        if (observed.isEmpty()) unknown = maxOf(unknown, through)
+        for (id in observed) missing[id] = maxOf(missing[id] ?: 0L, through)
+    }
+    if (unknown > 0 && unknown >= complete) put("unknownThrough", unknown) else remove("unknownThrough")
+    val incomplete = !isNull("unknownThrough") || missing.isNotEmpty()
+    put("incomplete", incomplete)
+    if (incomplete) {
+        put("absent", JSONArray().apply { missing.keys.forEach { put(it) } })
+        put("absentThrough", JSONArray().apply { missing.values.forEach { put(it) } })
+        if (isNull("case")) put("case", move.getString("id"))
+    } else {
+        remove("absent")
+        remove("absentThrough")
+    }
 }
 
 // Called only on a fresh copy. The bridge never receives a predecessor's original or proof.
@@ -102,22 +147,24 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
         while (moves.isNotEmpty()) {
             // History-only observations share the current predecessor with a
             // subsequent real intake. They must never advance that predecessor.
-            val matching = moves.filter { it.field("previous") == state.field("last") }
-            val history = matching.filter { order(state, it) == Order.EARLIER_INTAKE }
-            for (earlier in history) {
-                val through = if (earlier.optBoolean("late")) earlier.getLong("occurred") else earlier.getLong("latest")
-                if (earlier.field("inspection") != "incomplete" ||
-                    !state.isNull("completeFrom") && state.getLong("completeFrom") > through) continue
-                // Preserve the newer custody and block issue until an actual
-                // completeness check supersedes the earlier missing keys.
-                val absent = (state.ids("absent").orEmpty() + earlier.ids("absent").orEmpty()).distinct().sorted()
-                state.put("incomplete", true).put("absent", JSONArray().apply { absent.forEach { put(it) } })
-                if (state.isNull("case")) state.put("case", earlier.getString("id"))
-                item.put("pending", true)
+            val previous = state.field("last")
+            moves.removeAll { move ->
+                val earlier = (move.field("previous") == previous || !move.isNull("inspection")) &&
+                    order(state, move) == Order.EARLIER_INTAKE
+                if (earlier && !move.isNull("inspection")) {
+                    val hadCase = !state.isNull("case")
+                    state.inspect(move)
+                    if (!hadCase && state.optBoolean("incomplete")) state.put("historicalGapCase", true)
+                    if (state.optBoolean("historicalGapCase") && !state.optBoolean("incomplete")) {
+                        state.remove("historicalGapCase")
+                        state.remove("case")
+                    }
+                    item.put("pending", true)
+                }
+                earlier
             }
-            moves.removeAll(history)
             if (moves.isEmpty()) break
-            val next = matching.singleOrNull { it !in history }
+            val next = moves.singleOrNull { it.field("previous") == previous }
             item.put("pending", true)
             if (next == null || order(state, next) != Order.NEXT) {
                 state.uncertain()
@@ -126,6 +173,8 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
             moves.remove(next)
             val id = next.getString("id")
             val occurred = next.opt("occurred")
+            state.inspect(next)
+            state.remove("historicalGapCase")
             state.put("last", id).put("earliest", occurred ?: next.getLong("earliest"))
                 .put("latest", occurred ?: next.getLong("latest"))
             when (next.getString("kind")) {
@@ -140,15 +189,6 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
                     state.remove("loan")
                     state.remove("due")
                     item.remove("recipient")
-                    when (next.field("inspection")) {
-                        "complete" -> {
-                            state.put("incomplete", false).put("completeFrom", state.getLong("earliest"))
-                            state.remove("absent")
-                        }
-                        "incomplete" -> {
-                            state.put("incomplete", true).put("absent", next.opt("absent") ?: JSONArray())
-                        }
-                    }
                     if (state.isNull("case") && (next.getString("kind") == "found" || state.optBoolean("incomplete")))
                         state.put("case", id)
                 }
@@ -160,9 +200,10 @@ internal fun projectEquipment(view: JSONObject, pending: List<JSONObject>) {
         }
     }
     val sets = items.filter { !it.isNull("members") }.associateBy { it.getString("id") }
+    val absent = sets.mapValues { it.value.getJSONObject("current").ids("absent").orEmpty().toHashSet() }
     for (key in items) {
         val parent = sets[key.field("containedIn")] ?: continue
-        val missing = key.getString("id") in parent.getJSONObject("current").ids("absent").orEmpty()
+        val missing = key.getString("id") in absent.getValue(parent.getString("id"))
         key.getJSONObject("current").put("status", if (missing) "missing" else "contained").put("usable", false)
             .remove("place")
         if (parent.optBoolean("pending")) key.put("pending", true)
@@ -184,7 +225,7 @@ private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObj
             "unchecked", "complete" -> require(move.isNull("absent"))
             "incomplete" -> {
                 val absent = move.ids("absent").orEmpty()
-                require(absent.distinct().size == absent.size && members.containsAll(absent))
+                require(absent.distinct().size == absent.size && members.toHashSet().containsAll(absent))
                 require(!move.field("reason").isNullOrBlank())
             }
             else -> throw IllegalArgumentException("Invalid inspection")
@@ -192,7 +233,7 @@ private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObj
     }
     if (members == null) return emptyList()
     val keys = items.filter { it.field("containedIn") == id }
-    require(members.size <= 100 && members == members.distinct().sorted())
+    require(members.zipWithNext().all { (left, right) -> left < right })
     require(keys.map { it.getString("id") }.sorted() == members)
     return keys.map {
         require(it.getJSONObject("details").getString("kind") == "key" && it.isNull("members"))

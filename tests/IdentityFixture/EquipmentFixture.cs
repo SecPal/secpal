@@ -83,6 +83,63 @@ internal static class EquipmentFixture
         Check(EarlierShortage(checkedSet) == checkedSet && EarlierShortage(checkedSet with { CompleteFrom = 100 }).Incomplete);
         var issuedSet = uncheckedSet.Current with { Status = "issued", Loan = Guid.NewGuid(), Place = null };
         Check(EarlierShortage(issuedSet) is { Incomplete: true, Place: null } openSet && openSet.Loan == issuedSet.Loan);
+        var large = Enumerable.Range(0, 101).Select(_ => Guid.NewGuid()).Order().ToArray();
+        var ring = uncheckedSet with { Members = large };
+        var stock = view with
+        {
+            Items = [ring, .. large.Select(id => attached with { Id = id, Rules = new("any", [], "required") })]
+        };
+        var handover = empty with
+        {
+            Members = large,
+            Previous = ring.Current.Last,
+            Ink = Enumerable.Repeat((byte)13, 5120).ToArray()
+        };
+        var statement = Equipment.Declaration(ring, handover, "Agent · Company");
+        Check(TenantWork.FitsSetCapture(large) && !TenantWork.FitsSetCapture(new Guid[1000]));
+        Check(Equipment.Decide(stock, ring, handover, 150, 151) == null);
+        Check(Equipment.Decide(stock, ring, handover with { Declaration = statement }, 150, 151)?.Next.Loan == handover.Id);
+        Check(statement.EndsWith(string.Join(", ", large) + ".", StringComparison.Ordinal));
+
+        var second = Guid.NewGuid();
+        var pair = uncheckedSet with { Members = [keyId, second] };
+        Custody Observe(Custody current, long at, string inspection, params Guid[] absent)
+        {
+            var move = shortage with
+            {
+                Id = Guid.NewGuid(),
+                Previous = current.Last,
+                Occurred = at,
+                Inspection = inspection,
+                Members = pair.Members,
+                Absent = inspection == "incomplete" ? absent : null
+            };
+            return Equipment.Decide(view, pair with { Current = current }, move, 180, 185)!.Next;
+        }
+        foreach (var other in new Guid[][] { [second], [] })
+        {
+            var a = Observe(priorState, 90, "incomplete", keyId);
+            var b = Observe(priorState, 110, "incomplete", other);
+            var ab = Observe(a, 110, "incomplete", other);
+            var ba = Observe(b, 90, "incomplete", keyId);
+            Check(ab.Incomplete && ba.Incomplete && ab.Case == a.Case && ba.Case == b.Case);
+            Check(ab.Absent!.SequenceEqual(other.Append(keyId).Order()) && ba.Absent!.SequenceEqual(ab.Absent));
+            Check(ab.UnknownThrough == ba.UnknownThrough && (ab.UnknownThrough != null) == (other.Length == 0));
+            var later = Observe(ba, 100, "complete");
+            Check(later.Incomplete && later.Absent!.SequenceEqual(other) && later.Last == b.Last);
+        }
+        foreach (var current in new[] { uncheckedSet.Current, issuedSet, issuedSet with { Case = Guid.NewGuid() } })
+        {
+            var t21 = Observe(Observe(current, 100, "complete"), 90, "incomplete", keyId);
+            var t12 = Observe(Observe(current, 90, "incomplete", keyId), 100, "complete");
+            Check(t21 == t12 && t12.Case == current.Case);
+            foreach (var result in new[] { t21, t12 })
+                Check(!result.Incomplete && result.Absent == null && result.CompleteFrom == 100
+                    && result.Last == current.Last && result.Place == current.Place && result.Loan == current.Loan);
+            var newer = Observe(current, 110, "incomplete", keyId);
+            Check(Observe(newer, 100, "complete").Absent!.Single() == keyId);
+        }
+
         var unrelated = key with { Id = Guid.NewGuid() };
         var legacyView = Equipment.StandaloneStock(view with
         {

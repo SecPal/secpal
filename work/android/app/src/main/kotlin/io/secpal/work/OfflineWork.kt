@@ -524,9 +524,11 @@ internal class OfflineWork(
         val view = JSONObject(catalog.toString()).put("permissions", rights.getLong("permissions"))
             .put("validForMillis", window.remainingMillis(time)).put("now", capture.earliestEpochMillis)
             .put("latest", capture.latestEpochMillis)
-        val blocked = current.credential.optJSONArray("blocked") ?: JSONArray()
-        for (item in objects(view,"items")) {
-            if ((0 until blocked.length()).any { blocked.getString(it)==item.getString("id") })
+        val blocked = current.credential.optJSONArray("blocked")?.let { ids ->
+            (0 until ids.length()).mapTo(hashSetOf(), ids::getString)
+        }.orEmpty()
+        for (item in objects(view, "items")) {
+            if (item.getString("id") in blocked)
                 item.getJSONObject("rules").remove("emergency")
         }
         val pending = mutableListOf<JSONObject>()

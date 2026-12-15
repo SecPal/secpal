@@ -207,6 +207,67 @@ class OfflineEquipmentTest {
     }
 
     @Test
+    fun largeSetBindsTheEntireSignedScope() {
+        val members = Array(101) { java.util.UUID.randomUUID().toString() }.sortedArray()
+        val view = keySet(*members)
+        view.member().getJSONObject("rules").put("receipt", "required")
+        val statement = "Ich bestätige den Empfang von K-017 (set) als Guest. " +
+            "Zweck: –. Rückgabe (UTC): –. Ausnahme: –. Vorgang: large. Satzumfang: " +
+            members.joinToString(", ") + "."
+        val signed = setIssue("large").put("members", ids(*members))
+            .put("ink", issue().getString("ink")).put("declaration", statement)
+        val projection = checkMovement(view, signed, issuedAt)
+        projectEquipment(view, listOf(projection))
+        assertEquals("large", view.current().getString("loan"))
+        assertFalse(projection.has("ink"))
+    }
+
+    @Test
+    fun partialFindingsAndDelayedCompleteChecksAreOrderedByObservation() {
+        fun observe(view: JSONObject, time: Long, inspection: String, vararg absent: String) {
+            val move = intake("at-$time", view.current().getString("last"), inspection)
+                .put("members", ids("a", "b")).put("late", true).put("occurred", time).put("reason", "Check")
+            if (inspection == "incomplete") move.put("absent", ids(*absent))
+            projectEquipment(view, listOf(checkMovement(view, move, recordedAt)))
+        }
+        fun initial() = keySet("a", "b").apply {
+            current().put("last", "base").put("earliest", 10).put("latest", 10)
+        }
+        for (reverse in listOf(false, true)) {
+            for (other in listOf(arrayOf("b"), emptyArray<String>())) {
+                val view = initial()
+                if (reverse) observe(view, 110, "incomplete", *other)
+                observe(view, 90, "incomplete", "a")
+                if (!reverse) observe(view, 110, "incomplete", *other)
+                assertEquals(1 + other.size, view.current().getJSONArray("absent").length())
+                assertEquals("missing", view.member().getJSONObject("current").getString("status"))
+                observe(view, 100, "complete")
+                assertEquals(true, view.current().getBoolean("incomplete"))
+                assertEquals(other.size, view.current().getJSONArray("absent").length())
+                assertEquals(other.isEmpty(), view.current().has("unknownThrough"))
+                assertEquals("contained", view.member().getJSONObject("current").getString("status"))
+            }
+            for (existingCase in listOf(false, true)) {
+                val view = initial()
+                observe(view, 130, "unchecked")
+                if (!existingCase) view.current().remove("case")
+                if (reverse) observe(view, 100, "complete")
+                observe(view, 90, "incomplete", "a")
+                if (!reverse) observe(view, 100, "complete")
+                assertFalse(view.current().getBoolean("incomplete"))
+                assertEquals(existingCase, view.current().has("case"))
+                assertEquals("at-130", view.current().getString("last"))
+                assertEquals("A", view.current().getString("place"))
+                view.current().put("status", "issued").put("loan", "new").remove("place")
+                observe(view, 110, "incomplete", "a")
+                observe(view, 105, "complete")
+                assertEquals("new", view.current().getString("loan"))
+                assertEquals("missing", view.member().getJSONObject("current").getString("status"))
+            }
+        }
+    }
+
+    @Test
     fun lateShortageNeedsANewerCompleteInspection() {
         for (complete in listOf(false, true)) {
             val view = keySet("key")
@@ -254,7 +315,8 @@ class OfflineEquipmentTest {
         assertThrows(IllegalArgumentException::class.java) {
             checkMovement(newer, setIssue("again", "other"), recordedAt)
         }
-        val checked = checkMovement(newer, intake("checked", "other", "complete"), recordedAt)
+        val checked = checkMovement(newer, intake("checked", "other", "complete"),
+            OfflineCaptureWindow(13999, 14001, 2010))
         val rebuilt = keySet("key")
         projectEquipment(rebuilt, listOf(checked, unchecked, partial, loan))
         assertEquals("contained", rebuilt.member().getJSONObject("current").getString("status"))

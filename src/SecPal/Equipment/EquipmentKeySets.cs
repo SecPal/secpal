@@ -4,6 +4,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
+using SecPal.Work;
 using Npgsql;
 using static SecPal.Tenants.TenantPermission;
 
@@ -60,6 +61,7 @@ internal sealed partial class TenantWork
         var items = stock.ToDictionary(i => i.Id);
         var sets = compositions.ToDictionary(c => c.Record.Item, c => c.Record);
         var parents = sets.Values.SelectMany(s => s.Members.Select(k => (Key: k, Set: s))).ToDictionary(p => p.Key, p => p.Set);
+        var absent = stock.SelectMany(i => i.Current.Absent ?? []).ToHashSet();
         foreach (var set in sets.Values)
             if (items[set.Item].Details.Kind != "keyset" || set.Members.Any(id => items[id].Details.Kind != "key"))
                 throw new CryptographicException("Invalid key set identity");
@@ -86,8 +88,7 @@ internal sealed partial class TenantWork
                         Encode(new { item.RuleRevision, c.AssembledAt }))).AsSpan(0, 16))
                     }
                     : item;
-            var unit = items[parent.Item].Current;
-            var missing = unit.Absent?.Contains(item.Id) == true;
+            var missing = absent.Contains(item.Id);
             return item with
             {
                 ContainedIn = parent.Item,
@@ -126,6 +127,19 @@ internal sealed partial class TenantWork
             throw new InvalidOperationException("Concurrent equipment custody change");
     }
 
+    internal static bool FitsSetCapture(Guid[] members)
+    {
+        // Two copies cover both the list plus receipt text and the list
+        // plus all missing IDs. Android may escape every base64 slash.
+        // Allow 6 KiB for the assertion (including 1024 client-data bytes)
+        // and capture metadata, 8 KiB for bounded text including its copy
+        // in the declaration (<= 1133 UTF-16 units at 6 bytes), and 2 KiB
+        // for movement field names, IDs, timestamps and fixed wording.
+        const int raster = 2 * ((5120 + 2) / 3 * 4);
+        return 2L * Encoding.UTF8.GetByteCount(Encode(members)) + raster + (6 + 8 + 2) * 1024
+            <= OfflineUploads.PayloadLimit;
+    }
+
     private async Task<IResult> Compose(Guid site, EquipmentView view, IDataProtectionProvider keys,
         EquipmentItem set, EquipmentChange input)
     {
@@ -135,19 +149,25 @@ internal sealed partial class TenantWork
         bool Present(Custody c) => c is { Status: "stored", Loan: null, Case: null, Incomplete: false, Usable: true }
             && c.Place == input.PlaceId && c.Latest < at;
         if (set.Members == null || set.Revision != input.Revision || !input.Confirmed || input.PlaceId is not Guid place
-            || !Present(set.Current) || input.Members is not { Length: <= 100 } requested
+            || !Present(set.Current) || input.Members is not { } requested
             || view.Policy?.Categories is not { } days) return Changed();
-        var members = requested.Distinct().Order().ToArray();
+        var attachedKeys = requested.ToHashSet();
+        var members = attachedKeys.Order().ToArray();
         if (requested.Length != members.Length || members.SequenceEqual(set.Members)) return Changed();
         var items = view.Items.ToDictionary(i => i.Id);
         foreach (var key in members)
             if (!items.TryGetValue(key, out var item) || item.Details.Kind != "key"
                 || item.ContainedIn != set.Id && (item.ContainedIn != null || !Present(item.Current))) return Changed();
 
+        // Whole-site grant size depends on the roster and other stock.
+        // Only this unit's movement must fit independently of either.
+        if (!FitsSetCapture(members))
+            return Results.UnprocessableEntity(new TenantDenial("equipment_capacity"));
         var id = Guid.NewGuid();
         var instant = DateTimeOffset.FromUnixTimeMilliseconds(at);
         var forget = instant.AddDays(days["person"]);
-        var before = set.Members.Union(members).Append(set.Id).Select(k => items[k])
+        var affected = set.Members.Union(members).ToArray();
+        var before = affected.Append(set.Id).Select(k => items[k])
             .Select(i => new BeforeAssembly(i.Id, i.Revision, i.RuleRevision, i.Current, i.Members)).ToArray();
         var record = new Assembly(id, set.Id, place, at, members, before, forget.ToUnixTimeMilliseconds());
         byte[] Seal(Guid revision, string purpose, object value) =>
@@ -184,10 +204,10 @@ internal sealed partial class TenantWork
             Place = members.Length == 0 ? null : place,
             Condition = members.Length == 0 ? "unchecked" : set.Current.Condition
         });
-        foreach (var key in set.Members.Union(members))
+        foreach (var key in affected)
         {
             var item = items[key];
-            var attached = members.Contains(key);
+            var attached = attachedKeys.Contains(key);
             var next = item.Current with
             {
                 Composition = attached ? id : null,

@@ -8005,8 +8005,18 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
     absent: [rear.id],
     case: returned.id,
   });
+  const additional = {
+    ...move(pending, "found"),
+    ...check,
+    inspection: "incomplete",
+    absent: [key.id],
+    reason: "Another gap",
+  };
+  await book(additional);
+  const both = lookup(await stock(), set.id);
+  expect(both.current).toMatchObject({ absent: members, case: returned.id });
   const resolve = {
-    ...move(pending, "resolve"),
+    ...move(both, "resolve"),
     target: returned.id,
     reason: "Recovered",
   };
@@ -8028,6 +8038,7 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
     recipient: "Courier",
     declaration: signed.declaration,
   });
+  expect(await proofs(additional.id)).toMatchObject({ absent: [key.id] });
   expect(await proofs(returned.id)).toMatchObject({
     members,
     inspection: "incomplete",
