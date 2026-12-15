@@ -33,6 +33,84 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun snapshotConflictIsSpecificToTheGrantRequest() {
+        val path = "${WorkTransport.API}/offline/grant?timeChallenge=example&equipment=true"
+        val body = """{"reason":"offline_snapshot_limit"}""".toByteArray()
+        assertEquals("offline_snapshot_limit", WorkTransport.conflictReason("GET", path, body))
+        assertTrue(WorkTransport.conflictReason("GET", path, body.copyOf(257)) == null)
+        assertTrue(WorkTransport.conflictReason("GET", path, """{"reason":"offline_roster_limit"}""".toByteArray()) == null)
+        assertTrue(WorkTransport.conflictReason("POST", path, body) == null)
+        assertTrue(WorkTransport.conflictReason("GET", "${WorkTransport.API}/offline/submit", body) == null)
+        assertEquals("guard_retention", WorkTransport.conflictReason("POST", "/guard-log/entries",
+            """{"reason":"guard_retention"}""".toByteArray()))
+    }
+
+    @Test
+    fun oversizedSnapshotStopsOfflineWorkAndPreservesOriginalUntilRefresh() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, id ->
+            val store = OfflineWorkStore(context, endpoint)
+            var disconnected = false
+            var remoteLimit = false
+            var overflowAfterReceipt = false
+            var transfers = 0
+            val original = """{"movement":{},"submission":{"ticket":"original"}}""".toByteArray()
+            val work = OfflineWork(context, endpoint, key, { disconnected }) { path, method, data ->
+                if (method == "GET") {
+                    if (remoteLimit) throw WorkRequestException(409, "offline_snapshot_limit")
+                    val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
+                    val grant = JSONObject().put("timeChallenge", challenge)
+                        .put("id", UUID.randomUUID().toString()).put("endpoint", endpoint.toString())
+                        .put("issuedAt", 10000L).put("expiresAt", 70000L)
+                        .put("rpId", WorkTransport.HOST).put("credentials", JSONArray().put(JSONObject()))
+                    if (overflowAfterReceipt && transfers == 2) {
+                        // This response fits on the wire. Escaped slashes leave
+                        // insufficient space for the device's timing envelope.
+                        val prefix = "ü" + "/".repeat(512)
+                        grant.put("padding", prefix)
+                        grant.put("padding", prefix + "x".repeat(MAX_AUTHORITY - grant.toString().toByteArray().size))
+                        assertEquals(MAX_AUTHORITY, grant.toString().toByteArray().size)
+                        assertTrue(grant.toString().replace("\\/", "/").toByteArray().size <= 524000)
+                    }
+                    grant
+                } else {
+                    assertEquals("original", checkNotNull(data).getString("ticket"))
+                    transfers++
+                    JSONObject().put("state", "accepted").put("entryId", id.toString()).put("version", id.toString())
+                }
+            }
+            fun limited(status: JSONObject) {
+                assertFalse(status.getBoolean("ready"))
+                assertEquals("offline_snapshot_limit", status.getString("reason"))
+                assertTrue(store.readAuthority() == null)
+                assertTrue(runCatching { work.begin() }.isFailure)
+            }
+            assertTrue(work.prepare { }.getBoolean("ready"))
+            store.append(id, original)
+            remoteLimit = true
+            limited(work.prepare { limited(it) })
+            assertEquals(1, transfers)
+            assertArrayEquals(original, store.readPending(id))
+            disconnected = true
+            limited(work.prepare { })
+            disconnected = false
+            remoteLimit = false
+            overflowAfterReceipt = true
+            limited(work.prepare { assertTrue(it.getBoolean("ready")) })
+            limited(work.status())
+            assertArrayEquals(original, store.readPending(id))
+            assertFalse(store.canShowPending(id))
+            assertEquals(2, transfers)
+            overflowAfterReceipt = false
+            val restored = work.prepare { }
+            assertTrue(restored.getBoolean("ready"))
+            assertFalse(restored.has("reason"))
+            assertEquals(3, transfers)
+            assertTrue(store.pendingRequests().isEmpty())
+        }
+    }
+
+    @Test
     fun startupKeepsPendingVisibleUntilTransferStarts() {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, id ->

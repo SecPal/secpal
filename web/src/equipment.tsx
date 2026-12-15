@@ -103,6 +103,10 @@ export function statement(item: EquipmentItem, m: Movement, name: string) {
     (m.personal ? " Persönliche Überlassung." : "")
   );
 }
+
+const rasterBytes = (320 * 128) / 8;
+const base64Length = 4 * Math.ceil(rasterBytes / 3);
+
 function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const l = useLanguage();
@@ -157,7 +161,7 @@ function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
           const pixels = e.currentTarget
             .getContext("2d")!
             .getImageData(0, 0, 320, 128).data;
-          const raster = new Uint8Array(5120);
+          const raster = new Uint8Array(rasterBytes);
           let n = 0;
           for (let p = 0; p < 40960; p++)
             if (pixels[p * 4 + 3]! >= 128) {
@@ -849,6 +853,21 @@ function Confirmation({
   };
   const oversized =
     view.movementBytes != null && encodedSize(m) > view.movementBytes;
+  // The raster has a fixed base64 length. Escaped slashes in the actual
+  // signature can still increase the size, so check the final record too.
+  const signatureTooLarge =
+    !missing &&
+    !ink &&
+    out &&
+    receipt !== "none" &&
+    view.movementBytes != null &&
+    encodedSize({ ...m, ink: "", declaration: label }) + base64Length >
+      view.movementBytes;
+  const showSignature =
+    !signatureTooLarge &&
+    !missing &&
+    (m.person || m.visitor) &&
+    (!issue || complete);
   const ready =
     complete && !oversized && (!issue || receipt !== "required" || !!ink);
   return (
@@ -880,7 +899,20 @@ function Confirmation({
               { value: "unavailable", label: l("Fehlt", "Missing") },
             ]}
           />
-          {!missing && (m.person || m.visitor) && (!issue || complete) && (
+          {signatureTooLarge && !oversized && (
+            <Alert color="orange">
+              {issue && receipt === "required"
+                ? l(
+                    "Mit Erklärung und Pflichtunterschrift ist der Vorgang zu groß für die Offline-Speicherung. Vor der Ausgabe die Auswahl verkleinern oder online buchen.",
+                    "With the statement and required signature, this record is too large to save offline. Reduce the selection or record it online before issue.",
+                  )
+                : l(
+                    "Mit Erklärung und Unterschrift ist der Vorgang zu groß für die Offline-Speicherung. Ohne Unterschrift fortfahren, die Auswahl verkleinern oder online buchen.",
+                    "With the statement and signature, this record is too large to save offline. Continue without a signature, reduce the selection or record it online.",
+                  )}
+            </Alert>
+          )}
+          {showSignature && (
             <Paper withBorder p="sm">
               {!i18n.language.startsWith("de") && (
                 <>
@@ -918,7 +950,7 @@ function Confirmation({
               />
             </Paper>
           )}
-          {issue && receipt === "required" && !ink && (
+          {issue && receipt === "required" && !ink && !signatureTooLarge && (
             <Alert>
               {l(
                 "Vor Ausgabe unterschreiben lassen. Bereits erfolgt? Als Abweichung dokumentieren.",

@@ -90,6 +90,7 @@ internal class OfflineWork(
     private val store = OfflineWorkStore(context, endpoint)
     private var session: PersonalSession? = null
     private var lastSubmission: UUID? = null
+    private var snapshotTooLarge = false
 
     internal class Grant(
         val response: JSONObject,
@@ -236,12 +237,16 @@ internal class OfflineWork(
                 .put("grant", grant.response).toString().toByteArray(Charsets.UTF_8)
             try {
                 store.replaceAuthority(persisted)
+                snapshotTooLarge = false
                 return grant
             } finally {
                 persisted.fill(0)
             }
-        } catch (failure: WorkRequestException) {
-            if (failure.status in setOf(401, 403, 404, 409, 412)) {
+        } catch (failure: IOException) {
+            if (failure is OfflineSnapshotTooLarge ||
+                failure is WorkRequestException && failure.status in setOf(401, 403, 404, 409, 412)) {
+                snapshotTooLarge = failure is OfflineSnapshotTooLarge ||
+                    failure is WorkRequestException && failure.status == 409 && failure.reason == WorkTransport.SNAPSHOT_LIMIT
                 clear()
                 store.invalidateAuthority()
             }
@@ -250,6 +255,9 @@ internal class OfflineWork(
     }
 
     fun status(): JSONObject {
+        // Keep the reason through polling and network loss, including a failed
+        // refresh after a receipt. Never expose pending work in this status.
+        if (snapshotTooLarge) return JSONObject().put("ready", false).put("reason", WorkTransport.SNAPSHOT_LIMIT)
         val current = session
         if (current != null) {
             val remaining = current.window.remainingMillis(now())

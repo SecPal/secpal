@@ -198,6 +198,44 @@ async function openWorkPage(page: Page) {
   await page.goto("https://work-offline.test/");
 }
 
+for (const language of ["en", "de"]) {
+  test(`oversized site snapshot prevents stale offline work until reconnect (${language})`, async ({
+    page,
+  }) => {
+    let fits = false;
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          offline: fits
+            ? { ready: true }
+            : { ready: false, reason: "offline_snapshot_limit" },
+        };
+      return {};
+    });
+    await openWorkPage(page);
+    const warning = page.getByRole("alert").filter({
+      hasText:
+        language === "de"
+          ? /zu groß für die Offline-Arbeit/
+          : /too large for offline work/,
+    });
+    const signIn = page.getByRole("button", {
+      name: language === "de" ? "Offline anmelden" : "Sign in offline",
+    });
+    await expect(warning).toBeVisible();
+    await expect(signIn).toHaveCount(0);
+    fits = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(signIn).toBeVisible();
+    await expect(warning).toHaveCount(0);
+  });
+}
+
 test("confidential capture binds the selected person and keeps private state out of handover", async ({
   context,
   page,
@@ -1368,6 +1406,104 @@ test("equipment receipt is invalidated on edit and key intake collects no return
     expect(captured[1]).not.toHaveProperty(k);
 });
 
+test("offline signature budget includes the statement and keeps optional unsigned issue available", async ({
+  page,
+}) => {
+  const captured: Movement[] = [];
+  let budget = 6000;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: Movement } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "offline-budget" } };
+      if (method === "recordOfflineGuardEntry") {
+        captured.push(input.record!.movement);
+        return { state: "pending" };
+      }
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Gate",
+        timeZone: "UTC",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "UTC",
+          revision: "site-rev",
+          movementBytes: budget,
+          policy: { receipt: "optional" },
+          parties: [],
+          places: [],
+          items: [
+            {
+              id: "key",
+              details: { kind: "key", name: "Key / 1" },
+              revision: "rev",
+              rules: { mode: "any", allowed: [] },
+              current: { status: "stored", usable: true },
+            },
+          ],
+        },
+      };
+    },
+  );
+  const start = async () => {
+    await page.getByLabel("Individual item").selectOption("key");
+    await page.getByRole("button", { name: "Issue", exact: true }).click();
+    await page
+      .getByLabel("One-time external recipient")
+      .fill("Visitor / Gäste");
+  };
+  const submit = async () => {
+    await page
+      .getByLabel("I confirm the actual action or observation.")
+      .check();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+  };
+  await openWorkPage(page);
+  await start();
+  await expect(page.getByText(/Continue without a signature/)).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await submit();
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0]).not.toHaveProperty("declaration");
+  expect(captured[0]).not.toHaveProperty("ink");
+  budget = 62000;
+  await page.reload();
+  await start();
+  await signReceipt(page);
+  await submit();
+  await expect.poll(() => captured.length).toBe(2);
+  const signed = captured[1]!;
+  expect(signed.ink).toHaveLength(6828);
+  budget = Buffer.byteLength(
+    JSON.stringify({ ...signed, ink: "A".repeat(6828) }).replaceAll("/", "\\/"),
+  );
+  await page.reload();
+  await start();
+  await expect(page.locator("canvas")).toBeVisible();
+  // A real raster may add base64 slashes. Exercise the final size check.
+  await page.locator("canvas").evaluate((element: HTMLCanvasElement) => {
+    element.getContext("2d")!.fillRect(0, 0, 320, 40);
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  await expect(page.getByText(/too large to save offline/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Record", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Clear signature" }).click();
+  await expect(page.getByText(/too large to save offline/)).toHaveCount(0);
+  budget--;
+  await page.reload();
+  await start();
+  await expect(page.getByText(/Continue without a signature/)).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+});
+
 test("equipment authority expires independently of the offline journal", async ({
   page,
 }) => {
@@ -2315,15 +2451,19 @@ test("equipment batch shares one receipt, preserves each check and returns only 
   await confirm.check();
   await button("Remove").last().click();
   await add("lamp");
-  movementBytes = 6000;
+  // The unsigned request and raster fit, the full declaration does not.
+  movementBytes = 7800;
   await button("Read NFC").click();
   await expect(page.getByText(/is already selected/)).toBeVisible();
   await button("Finish selection").click();
   await expect(verify.last()).not.toBeChecked();
   await verify.last().check();
   await expect(confirm).toHaveCount(0);
-  await signReceipt(page);
-  await expect(page.getByText(/too large to save offline/)).toBeVisible();
+  await expect(
+    page.getByText(/required signature.*too large to save offline/),
+  ).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(button("Record")).toBeDisabled();
   await expect(confirm).toHaveCount(0);
   movementBytes = 62000;
   await button("Add another item").click();

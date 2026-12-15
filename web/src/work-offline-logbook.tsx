@@ -27,7 +27,11 @@ import { guardLabel, type Answers } from "./guard-client";
 import { Stock, type View } from "./equipment";
 import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
-export type OfflineStatus = { ready?: boolean; sessionId?: string };
+export type OfflineStatus = {
+  ready?: boolean;
+  sessionId?: string;
+  reason?: "offline_snapshot_limit";
+};
 type ChangeKind = "corrected" | "supplemented" | "cancelled" | "flagged";
 type MatterKind = "opened" | "linked" | "closed" | "reopened";
 type MatterEvent = Pick<ApiModels.GuardEntry, "occurredAt" | "content"> & {
@@ -170,6 +174,8 @@ export const offlineMessages = {
     offlineSignIn: "Sign in offline",
     offlineNoAuthority:
       "Offline work is unavailable. Connect to refresh this device’s approval.",
+    offlineSnapshotLimit:
+      "This site's data is too large for offline work. Use WORK online and contact your administrator. Pending records remain protected. WORK will retry while connected.",
     offlineBook: "Offline guard logbook",
     offlineSaved: "Saved on this device. Waiting for server confirmation.",
     offlinePending: "Your entries awaiting confirmation",
@@ -233,6 +239,8 @@ export const offlineMessages = {
     offlineSignIn: "Offline anmelden",
     offlineNoAuthority:
       "Offline-Arbeit ist nicht verfügbar. Stelle eine Verbindung her, um die Gerätefreigabe zu aktualisieren.",
+    offlineSnapshotLimit:
+      "Die Daten dieses Objekts sind zu groß für die Offline-Arbeit. Nutze WORK online und informiere die Verwaltung. Ausstehende Einträge bleiben geschützt. WORK versucht die Aktualisierung bei bestehender Verbindung erneut.",
     offlineBook: "Offline-Wachbuch",
     offlineSaved: "Auf diesem Gerät gespeichert. Serverbestätigung steht aus.",
     offlinePending: "Deine Einträge ohne Serverbestätigung",
