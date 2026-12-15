@@ -101,8 +101,19 @@ internal sealed partial class TenantWork
         var declaration = text.ToString().TrimEnd();
         var context = Encode(new
         {
-            purpose = "secpal-equipment-receipt-v1", tenant, site, WorkEndpoint, membershipId, actor, slot,
-            input.Attempt, recipient, m, declaration, mask, view.Revision,
+            purpose = "secpal-equipment-receipt-v1",
+            tenant,
+            site,
+            WorkEndpoint,
+            membershipId,
+            actor,
+            slot,
+            input.Attempt,
+            recipient,
+            m,
+            declaration,
+            mask,
+            view.Revision,
             stock = units.Order().Select(id => stock[id])
         });
         if (input.Action == "begin")

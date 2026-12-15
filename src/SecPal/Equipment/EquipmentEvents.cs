@@ -193,8 +193,15 @@ internal sealed partial class TenantWork
         if (m.Passkey is { } receipt && (batch == null || root))
             parts["signature"] = Encode(new
             {
-                m.Id, m.Item, m.Members, method = "passkey-uv-v1", receipt.Declaration,
-                receipt.Attempt, receipt.VerifiedAt, receipt.Challenge, receipt.AssertionDigest
+                m.Id,
+                m.Item,
+                m.Members,
+                method = "passkey-uv-v1",
+                receipt.Declaration,
+                receipt.Attempt,
+                receipt.VerifiedAt,
+                receipt.Challenge,
+                receipt.AssertionDigest
             });
         if (m.Ink != null && (batch == null || root))
             parts["signature"] = Encode(new { m.Id, m.Item, m.Members, declaration = batch?.Original.Declaration ?? m.Declaration, m.Ink });
