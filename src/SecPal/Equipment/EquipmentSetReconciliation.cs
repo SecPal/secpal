@@ -34,11 +34,13 @@ internal sealed partial class TenantWork
         Guid site, IDataProtectionProvider keys, EquipmentView view, EquipmentItem item, Movement m,
         long issued, long first, long last, string? hold)
     {
-        if (item.ContainedIn == null && (item.Current.AssembledAt == null || item.Current.AssembledAt <= issued))
+        var assembled = item.Current.AssembledAt;
+        if (item.ContainedIn == null && (assembled == null || assembled < issued
+            || assembled == issued && item.Revision == m.Revision))
             return (Equipment.Reconcile(view, item, m, first, last, hold), item.Current.Composition, false);
 
         var changes = await Compositions(site, keys, """
-            AND c.starts > $4 AND (c.item_id=$3 OR EXISTS (SELECT FROM secpal.equipment_component k
+            AND c.starts >= $4 AND (c.item_id=$3 OR EXISTS (SELECT FROM secpal.equipment_component k
                 WHERE (k.tenant_id,k.site_id,k.composition_id,k.key_id)=($1,$2,c.id,$3)))
             ORDER BY c.starts LIMIT 1
             """, item.Id, issued);
@@ -52,7 +54,20 @@ internal sealed partial class TenantWork
         }
         if (change != null && hold == null && HistoricalDecision(view, item, m, change.Before, change.Starts,
             issued, first, last) is { } settled)
+        {
+            // The old predecessor remains unchanged on the current item.
+            // Replaying the same ID was handled before reconciliation. A
+            // different outgoing claim against that predecessor is a conflict.
+            if (m.Kind is "issue" or "discrepancy" && (await EquipmentRows("""
+                SELECT true FROM secpal.equipment_event
+                WHERE tenant_id=$1 AND site_id=$2 AND item_id=$3 AND state='accepted'
+                  AND document->>'historical'='true' AND document->>'kind' IN ('issue','discrepancy')
+                  AND document->>'revision'=$4::uuid::text
+                  AND document->>'previous' IS NOT DISTINCT FROM $5::uuid::text LIMIT 1
+                """, r => r.GetBoolean(0), tenant, site, item.Id, m.Revision, PersonnelInput.Db(m.Previous))).Any())
+                return (new(item.Current, "concurrent"), composition, false);
             return (settled, composition, true);
+        }
 
         // A genuine disagreement can involve several present units. Only
         // affect the original keys and their current custodians. Preserve

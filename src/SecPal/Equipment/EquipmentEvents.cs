@@ -138,7 +138,7 @@ internal sealed partial class TenantWork
                 composition,
                 historical,
                 binding,
-                decision.Next
+                next = historical ? null : decision.Next
             }),
             ["proof"] = Encode(new
             {
@@ -180,6 +180,7 @@ internal sealed partial class TenantWork
             decision.Hold,
             labelId = binding?.Id,
             composition,
+            m.Revision,
             historical,
             first = first.ToString(),
             last = last.ToString(),
@@ -208,7 +209,8 @@ internal sealed partial class TenantWork
         if (!Allows(view.Permissions, EquipmentHistory) || input.Id is not Guid id) return GuardUnavailable();
         if (input.Action == "history")
             return Results.Ok(await EquipmentRows("""
-                SELECT id,received,state,document->>'kind',document->>'hold',journal,item_id FROM secpal.equipment_event e
+                SELECT id,received,state,document->>'kind',document->>'hold',journal,item_id,
+                    coalesce((document->>'historical')::boolean,false) FROM secpal.equipment_event e
                 WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR EXISTS (
                     SELECT FROM secpal.equipment_component k WHERE (k.tenant_id,k.site_id,k.key_id)=($1,$2,$3)
                     AND k.item_id=e.item_id AND k.composition_id=e.composition_id))
@@ -217,6 +219,7 @@ internal sealed partial class TenantWork
             {
                 id = r.GetGuid(0),
                 item = r.GetGuid(6),
+                historical = r.GetBoolean(7),
                 received = r.GetDateTime(1),
                 state = r.GetString(2),
                 kind = r.GetString(3),

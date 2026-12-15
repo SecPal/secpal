@@ -8089,7 +8089,18 @@ test("key sets preserve scoped custody, individual rules and movement evidence",
        SELECT secpal.expire_equipment('${tenant}','${site}')`);
   expect(await book(verify)).toMatchObject({ state: "purged" });
   expect(await book(signed)).toEqual(receipt);
-  expect(lookup(await stock(), set.id).recipient).toBe("Courier");
+  const after = await stock();
+  expect(lookup(after, set.id).recipient).toBe("Courier");
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "set-reconciliation.json"),
+    JSON.stringify({
+      tenant,
+      site,
+      member: work.split("/").at(-1),
+      before: restored,
+      after,
+    }),
+  );
   const { credentials } = await clerk.device.connection.send(
     "WebAuthn.getCredentials",
     { authenticatorId: clerk.device.authenticatorId },

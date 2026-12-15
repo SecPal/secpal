@@ -517,6 +517,46 @@ function Capture({
                       )}
                 </Text>
               ))}
+              {item.members &&
+                [item, ...members].map((unit) => {
+                  const windows =
+                    unit === item && exception
+                      ? [exception.recipient]
+                      : unit.rules.allowed;
+                  return (
+                    windows.length > 0 && (
+                      <details key={unit.id} className={styles.disclosure}>
+                        <summary>
+                          {itemName(view, unit.id)} ·{" "}
+                          {l("Freigaben", "Authorizations")}
+                        </summary>
+                        {windows.map((w, index) => {
+                          const party = view.parties.find(
+                            (p) => p.id === w.party,
+                          );
+                          return (
+                            party && (
+                              <Text key={index} size="sm">
+                                {party.name} ·{" "}
+                                {party.kind === "company"
+                                  ? l("Firma", "Company")
+                                  : l("Person", "Person")}
+                                {w.from != null &&
+                                  " · " +
+                                    l("ab ", "from ") +
+                                    instant(w.from, view.zone)}
+                                {w.until != null &&
+                                  " · " +
+                                    l("vor ", "before ") +
+                                    instant(w.until, view.zone)}
+                              </Text>
+                            )
+                          );
+                        })}
+                      </details>
+                    )
+                  );
+                })}
             </Alert>
           )}
           {field("purpose", l("Zweck", "Purpose"), issue && requiresPurpose)}

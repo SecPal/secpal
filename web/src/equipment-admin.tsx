@@ -534,6 +534,7 @@ type Entry = {
   item: string;
   kind: string;
   received: string;
+  historical?: boolean;
   state: string;
   reason?: string;
   journal?: string;
@@ -711,6 +712,14 @@ export function History({
       )}
       {entry && (
         <>
+          {entry.historical && (
+            <Text>
+              {l(
+                "Vor der Änderung der Zuordnung erfasst. Die spätere Bestandsfeststellung bleibt wirksam.",
+                "Recorded before membership changed. The later physical check remains in effect.",
+              )}
+            </Text>
+          )}
           {!ownItem && (
             <Text>
               {l("Bewegung des Schlüsselsatzes", "Key set movement")} ·{" "}

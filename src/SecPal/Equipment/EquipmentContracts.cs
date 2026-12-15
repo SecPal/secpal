@@ -87,6 +87,13 @@ internal static class Equipment
     internal static bool Valid(string? text, int limit = 100) => TenantProfile.Label(text, limit) == text && text is not null;
     internal static bool Optional(string? text, int limit = 100) => text is null || Valid(text, limit);
 
+    internal static EquipmentView StandaloneStock(EquipmentView view)
+    {
+        var items = view.Items.Where(i => i.Details.Kind != "keyset" && i.ContainedIn == null).ToArray();
+        var ids = items.Select(i => i.Id).ToHashSet();
+        return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
+    }
+
     internal static TenantPermission Required(string kind) => kind switch
     {
         "issue" => TenantPermission.IssueEquipment,

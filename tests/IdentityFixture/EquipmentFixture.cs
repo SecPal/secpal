@@ -66,6 +66,13 @@ internal static class EquipmentFixture
         Check(Equipment.Decide(view, after, empty, 155, 156)?.Next.Loan == empty.Id);
         Check(Equipment.Decide(view, after, empty, 100, 105) == null);
         var attached = key with { ContainedIn = unit, Current = new("contained") };
+        var unrelated = key with { Id = Guid.NewGuid() };
+        var legacyView = Equipment.StandaloneStock(view with
+        {
+            Items = [after, attached, unrelated],
+            Labels = [label with { Item = unit }, label with { Item = keyId }, label with { Item = unrelated.Id }]
+        });
+        Check(legacyView.Items.SequenceEqual([unrelated]) && legacyView.Labels is [var visible] && visible.Item == unrelated.Id);
         Check(Equipment.Decide(view, attached, delayed with { Item = keyId, Revision = key.Revision, Members = null }, 100, 105) == null);
         foreach (var type in new[] { "key", "radio" })
         {
