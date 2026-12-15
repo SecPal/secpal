@@ -166,7 +166,7 @@ jobs:
       - name: Cache resolved Gradle dependencies on protected main
         if: github.ref == 'refs/heads/main' && github.ref_protected
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &gradle-modules
           path: |
             ~/.gradle/caches/modules-2
             !~/.gradle/caches/modules-2/*.lock
@@ -176,6 +176,12 @@ jobs:
               hashFiles('work/android/**/*.gradle', 'work/android/**/*.gradle.kts',
                 'work/android/**/gradle.properties', 'work/android/**/gradle-wrapper.*',
                 'work/android/build-verifier', 'scripts/vulnerability-gradle.init.gradle') }}
+          restore-keys: secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-
+      # Internal PRs can reuse downloaded modules. Resolve both graphs afresh.
+      - name: Restore Gradle dependencies for internal pull requests
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *gradle-modules
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
