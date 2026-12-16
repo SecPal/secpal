@@ -6394,6 +6394,28 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       )
     ).json();
     expect(after.history[0]).toEqual(checked);
+    const checklistProof: ApiModels.DutyProof = await (
+      await tenantPost(a.page.request, proofPath, { id: checked.id }, 200)
+    ).json();
+    const archivedPlan = checklistProof.events.find((event) => event.document)!;
+    expect(JSON.parse(archivedPlan.document!)).toEqual(checked);
+    const planCheckpoint = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${checked.id}'`,
+    );
+    const verifyPlan = (proof: ApiModels.DutyProof) => {
+      writeFileSync(file, JSON.stringify(proof));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        planCheckpoint,
+      ]);
+    };
+    expect(verifyPlan(checklistProof).status).toBe(0);
+    archivedPlan.document = archivedPlan.document!.replace(
+      "Hinge cracked",
+      "Repaired",
+    );
+    expect(verifyPlan(checklistProof).status).not.toBe(0);
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
