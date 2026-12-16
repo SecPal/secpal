@@ -25,6 +25,7 @@ COPY web/public/brand/ ./public/brand/
 RUN --network=none pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
+# Both .NET bases include Ubuntu's standalone Pebble binary. Build and runtime invoke dotnet directly.
 # Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.
 RUN glibc=2.43-2ubuntu2.8 \
     && set -- "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
@@ -33,6 +34,7 @@ RUN glibc=2.43-2ubuntu2.8 \
     && for pin do \
         test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
+    && rm -- /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -57,6 +59,7 @@ RUN glibc=2.43-2ubuntu2.8 shadow=1:4.17.4-2ubuntu3.1 \
     && for pin in "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" "$@"; do \
         test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
+    && rm -- /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS guard-validator
