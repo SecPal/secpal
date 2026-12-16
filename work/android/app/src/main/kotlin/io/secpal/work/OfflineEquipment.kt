@@ -426,6 +426,7 @@ private fun checkLine(
     require(due == null || due > at.latestEpochMillis && due <= 253402300799999L)
     val standard = view.getJSONObject("policy").getString("receipt")
     val proofs = members.map { it.field("receipt") ?: standard } + (exception?.field("receipt") ?: rule.field("receipt") ?: standard)
+    require(action != "issue" || "passkey" !in proofs)
     if (signed) {
         require(!recipient.isNullOrBlank() && move.isNull("missing"))
         val until = due?.let { DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.ofEpochMilli(it)) } ?: "–"

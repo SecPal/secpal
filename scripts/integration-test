@@ -260,6 +260,9 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "equipment batches preserve"
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "equipment passkey receipts"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "physical seals preserve"
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-seal-reconciliation
 source tests/guard-logbook-integration
@@ -405,7 +408,11 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
   (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
-  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|4|5|1' ]]
+  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|5|5|1' ]]
+# The receipt exercise adds a new period without reopening the employee's earlier one.
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*), count(p.ends_before)
+  FROM secpal.employment_period p JOIN secpal.employee e ON (e.tenant_id,e.id)=(p.tenant_id,p.employee_id)
+  WHERE e.reference='SITE-STAFF'") == '2|1' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
 0' ]]
 echo 'Logical restore retained personnel and employment history and denied contextless access.'

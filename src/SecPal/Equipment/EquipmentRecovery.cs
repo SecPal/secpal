@@ -211,9 +211,26 @@ internal sealed partial class TenantWork
                 if (kind == "signature")
                 {
                     using var signature = JsonDocument.Parse(original);
-                    if (signature.RootElement.GetProperty("id").GetGuid() != id
-                        || !Equipment.Marked(signature.RootElement.GetProperty("ink").GetBytesFromBase64()))
+                    var receipt = signature.RootElement;
+                    var valid = receipt.TryGetProperty("method", out var method)
+                        ? method.GetString() == "passkey-uv-v1" && !receipt.TryGetProperty("ink", out _)
+                            && document.GetProperty("kind").GetString() == "issue"
+                            && document.GetProperty("state").GetString() == "accepted"
+                            && receipt.GetProperty("attempt").GetGuid().Version == 4
+                            && receipt.GetProperty("declaration").GetString() is { Length: > 0 }
+                            && receipt.GetProperty("challenge").GetBytesFromBase64().Length == 32
+                            && receipt.GetProperty("assertionDigest").GetBytesFromBase64().Length == 32
+                        : Equipment.Marked(receipt.GetProperty("ink").GetBytesFromBase64());
+                    if (receipt.GetProperty("id").GetGuid() != id || receipt.GetProperty("item").GetGuid() != rows.GetGuid(2) || !valid)
                         throw new CryptographicException("Invalid receipt");
+                    if (receipt.TryGetProperty("recipientBinding", out var binding))
+                    {
+                        var recipient = Decode<ReceiptRecipient>(EquipmentKey(keys, org, site, id, "receipt-recipient")
+                            .Unprotect(binding.GetString()!));
+                        if (recipient.Party == Guid.Empty || recipient.Employee == Guid.Empty
+                            || recipient.Link == Guid.Empty || recipient.Membership == Guid.Empty)
+                            throw new CryptographicException("Missing receipt recipient");
+                    }
                     signatures++;
                 }
             }

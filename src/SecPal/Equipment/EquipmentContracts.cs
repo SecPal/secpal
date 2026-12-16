@@ -25,10 +25,10 @@ internal sealed record IssueRule(string Mode, RecipientWindow[] Allowed, string?
             && (window.From is null || window.Until is null || window.From < window.Until);
         return (Mode is "any" or "listed" or "closed") && Allowed is { Length: <= 100 }
             && Allowed.All(Known) && (Mode == "listed") == (Allowed.Length > 0)
-            && (Receipt is null or "none" or "optional" or "required")
+            && (Receipt is null or "none" or "optional" or "required" or "passkey")
             && (Emergency is null || Emergency is
             {
-                Mode: "prior" or "once", Receipt: "none" or "required" or "optional",
+                Mode: "prior" or "once", Receipt: "none" or "required" or "optional" or "passkey",
                 Recipient: { From: not null, Until: not null }
             } e && Known(e.Recipient) && Equipment.Valid(e.Reason, 160)
                 && e.Approval != Guid.Empty);
@@ -40,7 +40,7 @@ internal sealed record EquipmentPolicy(string? Receipt, int? Days, Dictionary<st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Checks = null)
 {
     internal static readonly string[] Kinds = ["movement", "person", "proof", "signature"];
-    internal bool Valid(bool standard) => (Receipt is "none" or "required" or "optional" || !standard && Receipt is null)
+    internal bool Valid(bool standard) => (Receipt is "none" or "required" or "optional" or "passkey" || !standard && Receipt is null)
         && (Checks == null || Checks.Length <= 5 && Checks.Distinct().Count() == Checks.Length
             && Checks.All(c => c is "quantity" or "identity" or "condition" or "integrity" or "number"))
         && Equipment.Valid(Purpose, 160) && (Days is >= 1 and <= 36500 || !standard && Days is null)
@@ -104,6 +104,7 @@ internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Movement[]? Additional = null)
 {
     // Only the server can split a validated joint declaration into individual statements.
+    internal PasskeyReceipt? Passkey { get; init; }
     internal bool JointReceipt { get; init; }
 }
 internal sealed record MovementDecision(Custody Next, string? Hold = null, string? Recipient = null);
@@ -118,6 +119,20 @@ internal static partial class Equipment
         var ids = items.Select(i => i.Id).ToHashSet();
         return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
     }
+
+    // Older clients understand closed issue rules. Preserve intake, observations
+    // and independently authorized emergency paths in the same offline grant.
+    internal static EquipmentView OfflineReceipts(EquipmentView view) => view with
+    {
+        Items = view.Items.Select(item =>
+        {
+            var rule = item.Rules;
+            if ((rule.Receipt ?? view.Policy?.Receipt) == "passkey")
+                rule = rule with { Mode = "closed", Allowed = [] };
+            if (rule.Emergency?.Receipt == "passkey") rule = rule with { Emergency = null };
+            return item with { Rules = rule };
+        }).ToArray()
+    };
 
     internal static EquipmentView WithoutSeals(EquipmentView view)
     {
@@ -220,7 +235,8 @@ internal static partial class Equipment
         };
     }
 
-    internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last)
+    internal static MovementDecision? Decide(EquipmentView view, EquipmentItem item, Movement m, long first, long last,
+        bool previewPasskey = false)
     {
         var annotation = m.Kind is "correct" or "decline";
         if (m.Additional != null || m.Personal && m.Kind != "issue") return null;
@@ -340,6 +356,7 @@ internal static partial class Equipment
                 || exception.Mode == "once" && c.UsedApproval == exception.Approval
                 : rule.Mode == "closed" || rule.Mode == "listed" && !rule.Allowed.Any(Match)))) return null;
         var receipt = exception?.Receipt ?? rule.Receipt ?? view.Policy.Receipt;
+        if (m.Kind == "issue" && (receipt == "passkey") != (m.Passkey != null || previewPasskey)) return null;
         // An exception applies only to the item whose approver issued it.
         // Each member still needs its own ordinary, time-valid permission.
         var byId = item.Members is { Length: > 0 } ? view.Items.ToDictionary(i => i.Id) : null;
@@ -351,6 +368,7 @@ internal static partial class Equipment
             if (m.Kind == "issue" && (required.Mode == "closed" || required.Mode == "listed" && !required.Allowed.Any(Match)
                 || required.Purpose && m.Purpose == null || required.Deadline && !m.Due.HasValue)) return null;
             var mode = required.Receipt ?? view.Policy.Receipt;
+            if (m.Kind == "issue" && (mode == "passkey") != (m.Passkey != null || previewPasskey)) return null;
             if (mode == "required" || receipt == "none") receipt = mode;
         }
         if (m.Ink != null ? !Marked(m.Ink) || receipt == "none" && !m.JointReceipt || m.Missing != null || recipient == null

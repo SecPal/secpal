@@ -53,6 +53,12 @@ import {
   type Draft,
   type Fields,
 } from "./equipment-selection";
+import {
+  PasskeyConfirmation,
+  ReceiptChannel,
+  type ReceiptStop,
+  type Save,
+} from "./equipment-receipt";
 import styles from "./tenants.module.css";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
@@ -185,7 +191,6 @@ function Signature({ onChange }: { onChange: (ink: string | null) => void }) {
     </Stack>
   );
 }
-type Save = (m: Movement) => Promise<void | GuardReceipt>;
 
 function prepare(
   item: EquipmentItem,
@@ -270,11 +275,14 @@ function prepare(
     exception?.receipt ?? rule.receipt ?? view.policy?.receipt,
     ...members.map((i) => i.rules.receipt ?? view.policy?.receipt),
   ];
-  const receipt = receipts.includes("required")
-    ? "required"
-    : receipts.includes("optional")
-      ? "optional"
-      : "none";
+  const passkey = issue && receipts.includes("passkey");
+  const receipt = passkey
+    ? "passkey"
+    : receipts.includes("required")
+      ? "required"
+      : receipts.includes("optional")
+        ? "optional"
+        : "none";
   const requiresPurpose = rule.purpose || members.some((i) => i.rules.purpose);
   const requiresDeadline =
     rule.deadline || members.some((i) => i.rules.deadline);
@@ -305,6 +313,10 @@ function prepare(
     (!issue ||
       (!!(person || m.visitor) &&
         allowed &&
+        (!passkey ||
+          (person?.kind === "employee" &&
+            !company &&
+            receipts.every((mode) => mode === "passkey"))) &&
         (!f.personal || person?.kind === "employee") &&
         (!f.company || !!company) &&
         (!requiresPurpose || !!m.purpose) &&
@@ -537,19 +549,24 @@ function MovementFields({
               )}
               <Text fw={600}>
                 {[
-                  receipt === "required"
+                  receipt === "passkey"
                     ? l(
-                        "Eine Unterschrift erforderlich",
-                        "One signature required",
+                        "Passkey erforderlich (online)",
+                        "Passkey required (online)",
                       )
-                    : receipt === "optional"
-                      ? l("Unterschrift optional", "Optional signature")
-                      : multiple
-                        ? l(
-                            "Keine eigene Unterschrift erforderlich",
-                            "No separate signature required",
-                          )
-                        : l("Keine Unterschrift", "No signature"),
+                    : receipt === "required"
+                      ? l(
+                          "Eine Unterschrift erforderlich",
+                          "One signature required",
+                        )
+                      : receipt === "optional"
+                        ? l("Unterschrift optional", "Optional signature")
+                        : multiple
+                          ? l(
+                              "Keine eigene Unterschrift erforderlich",
+                              "No separate signature required",
+                            )
+                          : l("Keine Unterschrift", "No signature"),
                   requiresPurpose &&
                     l("Zweck erforderlich", "Purpose required"),
                   requiresDeadline &&
@@ -851,6 +868,17 @@ function Confirmation({
     ...(lines.length > 1 && { additional: movements.slice(1) }),
     ...(ink && { ink, declaration: label }),
   };
+  if (issue && lines.some((line) => line.receipt === "passkey"))
+    return (
+      <PasskeyConfirmation
+        movement={m}
+        ready={complete && lines.every((line) => line.receipt === "passkey")}
+        save={save}
+        close={close}
+        busy={busy}
+        setBusy={setBusy}
+      />
+    );
   const oversized =
     view.movementBytes != null && encodedSize(m) > view.movementBytes;
   // The raster has a fixed base64 length. Escaped slashes in the actual
@@ -1283,6 +1311,7 @@ type Focus = {
 };
 
 export function EquipmentPanel({
+  onReceiptStop,
   scope,
   nfc,
   request,
@@ -1290,6 +1319,7 @@ export function EquipmentPanel({
   focus,
 }: {
   scope: string;
+  onReceiptStop?: ReceiptStop;
   nfc?: EquipmentNfc;
   request: GuardRequest;
   control?: ReactNode;
@@ -1311,42 +1341,47 @@ export function EquipmentPanel({
     await focus?.refresh();
   }
   return (
-    <Stock
-      view={q.data}
-      focus={focus}
-      nfc={nfc}
-      reload={async () => (await q.refetch({ throwOnError: true })).data}
-      admin={
-        control ? (
-          <EquipmentAdmin
-            view={q.data}
-            request={request}
-            refresh={refresh}
-            control={control}
-          />
-        ) : null
-      }
-      request={control || focus?.showProof ? request : undefined}
-      save={async (move) => {
-        let receipt: GuardReceipt;
-        try {
-          receipt = await request<GuardReceipt>("equipment", move);
-        } catch (error) {
-          if (
-            (move.kind === "issue" || move.kind === "return") &&
-            error instanceof Error &&
-            guardStatus(error) === 409
-          )
-            await refresh();
-          throw error;
+    <ReceiptChannel.Provider value={{ request, onStop: onReceiptStop }}>
+      <Stock
+        view={q.data}
+        focus={focus}
+        nfc={nfc}
+        reload={async () => (await q.refetch({ throwOnError: true })).data}
+        admin={
+          control ? (
+            <EquipmentAdmin
+              view={q.data}
+              request={request}
+              refresh={refresh}
+              control={control}
+            />
+          ) : null
         }
-        await refresh();
-        if (receipt.state !== "accepted" && !receipt.outcomes?.length)
-          throw Error("Stock change not accepted");
-        return receipt;
-      }}
-      refresh={refresh}
-    />
+        request={control || focus?.showProof ? request : undefined}
+        save={async (move, proof) => {
+          let receipt: GuardReceipt;
+          try {
+            receipt = await request<GuardReceipt>(
+              proof ? "equipment-receipt" : "equipment",
+              proof ?? move,
+            );
+          } catch (error) {
+            if (
+              (move.kind === "issue" || move.kind === "return") &&
+              error instanceof Error &&
+              guardStatus(error) === 409
+            )
+              await refresh();
+            throw error;
+          }
+          await refresh();
+          if (receipt.state !== "accepted" && !receipt.outcomes?.length)
+            throw Error("Stock change not accepted");
+          return receipt;
+        }}
+        refresh={refresh}
+      />
+    </ReceiptChannel.Provider>
   );
 }
 
@@ -1480,8 +1515,8 @@ export function Stock({
           kind={kind}
           reload={reload}
           focused={!!focus}
-          save={async (movement) => {
-            const receipt = await save(movement);
+          save={async (movement, proof) => {
+            const receipt = await save(movement, proof);
             const all = [movement, ...(movement.additional ?? [])];
             const states = new Map(
               receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),

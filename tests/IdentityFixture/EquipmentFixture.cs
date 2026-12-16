@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using SecPal.Tenants;
 
 internal static class EquipmentFixture
@@ -12,6 +14,12 @@ internal static class EquipmentFixture
             if (!ok) throw new InvalidOperationException("Equipment fixture failed");
         }
         var site = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        JsonElement Offer(Guid? endpoint, bool select) => JsonSerializer.SerializeToElement(
+            ((IValueHttpResult)TenantWork.ReceiptOffer("Test", "{}", account, endpoint, select)).Value);
+        Check(!Offer(null, true).TryGetProperty("userHandle", out _));
+        Check(!Offer(site, false).TryGetProperty("userHandle", out _));
+        Check(Offer(site, true).GetProperty("userHandle").GetBytesFromBase64().SequenceEqual(account.ToByteArray()));
         var medium = new LabelInput("qr", "00071234");
         var digest = medium.Digest(site)!;
         Check(digest.Length == 64 && digest != medium.Digest(Guid.NewGuid()));
@@ -71,6 +79,21 @@ internal static class EquipmentFixture
             Members = [keyId],
             Current = priorState with { Earliest = 130, Latest = 135 }
         };
+        var employee = new Party(Guid.NewGuid(), "Employee", "employee", Guid.NewGuid());
+        var online = regular with { Receipt = "passkey" };
+        var onlineSet = uncheckedSet with { Rules = online };
+        var handoff = new Movement(Guid.NewGuid(), unit, onlineSet.Revision, site, priorState.Last, "issue", true,
+            Person: employee.Id, Members: [keyId]);
+        var receiptView = view with { Parties = [employee], Items = [onlineSet, attached] };
+        Check(Equipment.Decide(receiptView, onlineSet, handoff, 140, 141, previewPasskey: true) == null);
+        receiptView = receiptView with { Items = [onlineSet, attached with { Rules = online }] };
+        Check(Equipment.Decide(receiptView, onlineSet, handoff, 140, 141, previewPasskey: true)?.Next.Loan == handoff.Id);
+        Check(Equipment.Decide(receiptView, onlineSet, handoff, 140, 141) == null);
+        Check(Equipment.Reconcile(receiptView, onlineSet, handoff, 140, 141, null).Hold == "policy-or-evidence");
+        Check(Equipment.OfflineReceipts(receiptView).Items.All(i => i.Rules.Mode == "closed"));
+        var irregular = handoff with { Kind = "discrepancy", Reason = "Already issued", Missing = "unavailable" };
+        Check(Equipment.Decide(receiptView, onlineSet, irregular, 140, 141)?.Next.Case == irregular.Id);
+
         var shortage = new Movement(Guid.NewGuid(), unit, uncheckedSet.Revision, site, priorState.Last, "found", true,
             Place: place.Id, Reason: "Missing key", Occurred: 100, Late: true, Members: [keyId],
             Inspection: "incomplete", Absent: [keyId]);

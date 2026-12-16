@@ -36,11 +36,15 @@ internal sealed partial class TenantWork
     }
 
     internal async Task<IResult> BookEquipment(Guid site, EquipmentView view, IDataProtectionProvider keys,
-        Movement m, OfflineGuardProvenance? offline)
+        Movement m, OfflineGuardProvenance? offline, string? receiptRequest = null)
     {
         var body = Encode(new { membershipId, actor, WorkEndpoint, m, offline?.EndpointPayloadDigest });
+        // Preserve the exact 043 fingerprint for all existing paths.
+        if (receiptRequest != null) body = Encode(new { body, receiptRequest });
+        bool replayOnly = receiptRequest != null && m.Passkey == null;
         if (m.Additional == null)
-            return await EquipmentReplay(site, m.Id, body) ?? await BookLine(site, view, keys, m, offline, body, null);
+            return await EquipmentReplay(site, m.Id, body) ?? (replayOnly ? Changed() :
+                await BookLine(site, view, keys, m, offline, body, null));
 
         if (m.Additional.Length == 0 || m.Kind is not ("issue" or "return")
             || m.Additional.Any(a => a == null || a.Ink != null || a.Declaration != null || a.Additional != null))
@@ -82,6 +86,7 @@ internal sealed partial class TenantWork
         }
         if (outcomes.Count > 0) return outcomes.Count == lines.Length ? Receipt() : Changed();
 
+        if (replayOnly) return Changed();
         if (offline == null && lines.Any(l => stock[l.Item].Current.Last != l.Previous)) return Changed();
         bool AcceptsInk(Movement line)
         {
@@ -101,7 +106,7 @@ internal sealed partial class TenantWork
         var batch = new EquipmentBatch(m);
         for (var n = 0; n < lines.Length; n++)
         {
-            var line = lines[n] with { Declaration = statements?[n], Ink = m.Ink, JointReceipt = m.Ink != null };
+            var line = lines[n] with { Passkey = m.Passkey, Declaration = statements?[n], Ink = m.Ink, JointReceipt = m.Ink != null };
             var result = await BookLine(site, view, keys, line, offline, Fingerprint(line.Id), batch);
             if (result is not IValueHttpResult { Value: GuardReceipt receipt }) return result;
             // TenantStore rolls back the whole interactive request on error.
@@ -148,7 +153,9 @@ internal sealed partial class TenantWork
                 loan.Issued,
                 view.Zone,
                 view.Now,
-                signed = Allows(view.Permissions, EquipmentHistory | EquipmentEvidence) ? loan.Signed : (bool?)null
+                signed = Allows(view.Permissions, EquipmentHistory | EquipmentEvidence) ? loan.Signed : (bool?)null,
+                passkey = Allows(view.Permissions, EquipmentHistory | EquipmentEvidence) && loan.Signed
+                    && person.RootElement.TryGetProperty("passkey", out var passkey) && passkey.GetBoolean()
             });
         }
         return Results.Ok(result);

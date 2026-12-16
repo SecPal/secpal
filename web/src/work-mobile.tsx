@@ -145,6 +145,10 @@ const native = registerPlugin<{
     input: Session & { record: OfflineRecord },
   ): Promise<void>;
   addListener(
+    event: "receiptStopped",
+    listener: (event: { attempt: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
     event: "offlineChanged",
     listener: () => void,
   ): Promise<PluginListenerHandle>;
@@ -183,6 +187,15 @@ const native = registerPlugin<{
     },
   ): Promise<ApiModels.SiteDetails>;
 }>("WorkEndpoint");
+
+function onReceiptStop(listener: (attempt: string) => void) {
+  const handle = native.addListener("receiptStopped", ({ attempt }) =>
+    listener(attempt),
+  );
+  return () => {
+    void handle.then((h) => h.remove()).catch(() => undefined);
+  };
+}
 
 function stockNfc(scope: Session | GuardScope) {
   return {
@@ -661,6 +674,7 @@ function MobileSession({
             site.data &&
             guardCan(site.data.permissions, 41) && (
               <EquipmentPanel
+                onReceiptStop={onReceiptStop}
                 key={viewId}
                 nfc={stockNfc({ sessionId, membershipId, siteId, viewId })}
                 scope={sessionId + "/" + membershipId + "/" + siteId}

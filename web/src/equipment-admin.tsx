@@ -59,7 +59,14 @@ export function EquipmentAdmin({
   const receipt = [
     { value: "none", label: l("Keine Unterschrift", "No signature") },
     { value: "optional", label: l("Optional", "Optional") },
-    { value: "required", label: l("Pflicht", "Required") },
+    {
+      value: "required",
+      label: l("Unterschrift erforderlich", "Signature required"),
+    },
+    {
+      value: "passkey",
+      label: l("Passkey erforderlich (online)", "Passkey required (online)"),
+    },
   ];
   const inherit = [
     { value: "", label: l("Übernehmen", "Inherit") },
@@ -613,6 +620,7 @@ type ReceiptView = InspectionProof & {
   reason?: string | null;
   missing?: string | null;
   declaration?: string | null;
+  method?: string | null;
   ink?: string | null;
 };
 
@@ -659,6 +667,11 @@ function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
       {proof.missing && (
         <Text>
           {l("Fehlender Nachweis", "Missing proof")} · {proof.missing}
+        </Text>
+      )}
+      {proof.method === "passkey-uv-v1" && (
+        <Text fw={600}>
+          {l("Passkey mit Benutzerverifizierung", "User-verified passkey")}
         </Text>
       )}
       {proof.declaration && (

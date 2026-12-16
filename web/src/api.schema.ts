@@ -1205,6 +1205,15 @@ export type QualificationVerification = {
   evidenceVersion: string;
 };
 
+export type ReceiptInput = {
+  action: string;
+  attempt: string;
+  movement?: null | Movement;
+  /** @nullable */
+  declaration?: string | null;
+  assertion?: unknown;
+};
+
 export type RecoveryProgress = {
   transactionId: string;
   purpose: string;
