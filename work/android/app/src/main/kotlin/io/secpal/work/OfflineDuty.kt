@@ -58,7 +58,9 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
         require(state in setOf("pending", "ok", "exception", "skipped", "na"))
         require(state != "na" || point.getBoolean("allowNa"))
         val collective = answer.getBoolean("collective")
-        require(!collective || state == "ok" && point.getBoolean("collective"))
+        require(!collective || state == "ok" && point.getBoolean("collective") && brief.rows("sources").none {
+            it.getBoolean("open") && point.getString("id") in it.ids("knownFor").orEmpty()
+        })
         val text = answer.field("observation")
         require(text == null || text.length <= 500 && '\u0000' !in text)
         if (state in setOf("exception", "skipped")) require(!text.isNullOrBlank())

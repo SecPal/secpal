@@ -13,7 +13,8 @@ using static SecPal.Tenants.TenantPermission;
 namespace SecPal.Tenants;
 
 internal sealed record DutyContext(Guid? Book, Guid? Before = null);
-internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open);
+internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? KnownFor = null);
 internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
 internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
     DutyNotice[]? Notices = null,
@@ -89,10 +90,10 @@ internal sealed partial class TenantWork
             SELECT e.id,e.last_event,content.document->21->>'title',content.document->>12,e.matter_state IS NOT NULL
             {GuardStreamJoin}
             WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.book_id=$3::uuid AND e.recipient_membership IS NULL
-                AND NOT e.cancelled AND (e.matter_state='open' OR EXISTS (
+                AND e.offline_review IS NULL AND NOT e.cancelled AND (e.matter_state='open' OR EXISTS (
                     SELECT FROM secpal.guard_entry root WHERE (root.tenant_id,root.site_id,root.book_id,root.id)=
                     (e.tenant_id,e.site_id,e.book_id,e.matter_id) AND root.matter_state='open'
-                    AND root.recipient_membership IS NULL AND NOT root.cancelled))
+                    AND root.recipient_membership IS NULL AND root.offline_review IS NULL AND NOT root.cancelled))
             ORDER BY e.occurred_at DESC,e.id
             """, r => new DutySource(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetBoolean(4)),
             tenant, site, PersonnelInput.Db(book));
@@ -175,6 +176,12 @@ internal sealed partial class TenantWork
             var plans = await DutyPlansAsync(site, book);
             var stock = stockAccess ? DutyInventory.Project(await EquipmentSnapshot(site, (long)ReadEquipment, keys)) : null;
             brief = current with { Plan = plans.Active, Stock = stock };
+            if (book != null && plans.Active is { Points.Length: > 0 } && current.Sources.Any(s => s.Open))
+            {
+                var links = await EquipmentRows("SELECT entry_id,point_id FROM secpal.duty_point_links($1,$2,$3)",
+                    r => (r.GetGuid(0), r.GetGuid(1)), tenant, site, book.Value);
+                brief = WithKnownMatters(brief, links);
+            }
             var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
             if (input == null)
             {

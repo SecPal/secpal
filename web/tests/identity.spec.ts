@@ -7060,6 +7060,212 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
   }
 }
 
+test("duty known matters follow the check across independent declarations", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  a.page.setDefaultTimeout(9000);
+  b.page.setDefaultTimeout(9000);
+  const workA = await selectOperationsTenant(a.page, "Elbe Security GmbH");
+  const workB = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberA = workA.split("/").at(-1)!;
+  const memberB = workB.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberA}'`,
+  );
+  const sites = (await readOperations(a.page, workA + "/sites"))
+    .sites as ApiModels.SiteSummary[];
+  const site = sites.find((s) => s.name === "Independent access review")!.id;
+  const role = randomUUID(),
+    planner = randomUUID(),
+    book = randomUUID(),
+    category = randomUUID(),
+    template = randomUUID(),
+    point = randomUUID();
+  const root = (work: string) => work + "/sites/" + site + "/guard-log";
+  try {
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.guard_book(tenant_id,site_id,id,name,general) VALUES ('${tenant}','${site}','${book}','Warehouse',true);
+      INSERT INTO secpal.guard_category VALUES ('${tenant}','${category}','${site}');
+      INSERT INTO secpal.guard_template VALUES ('${tenant}','${category}','${site}','${template}',NULL,
+        '{"label":{"original":"Warehouse observation"},"fields":[]}',true,false);
+      INSERT INTO secpal.guard_retention_policy VALUES ('${tenant}','${site}','${category}',30);
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+        ('${tenant}','${role}','Warehouse read ${role}', (3::bigint << 53) + 16777216 + 262144),
+        ('${tenant}','${planner}','Warehouse manage ${planner}', (8::bigint << 53) + 33554432 + 1073741824);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,r.id,t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id JOIN secpal.tenant_role r ON r.tenant_id=t.id
+      WHERE (r.id='${role}' AND m.id IN ('${memberA}','${memberB}')) OR (r.id='${planner}' AND m.id='${memberA}')`);
+    const get = async (page: Page, work: string): Promise<ApiModels.DutyView> =>
+      (
+        await tenantPost(page.request, root(work) + "/duty-view", { book }, 200)
+      ).json();
+    const before = await get(a.page, workA);
+    const plan = {
+      book,
+      company: false,
+      previous: null,
+      standard: before.plans!.standard?.version ?? null,
+      inherit: false,
+      points: [
+        {
+          id: point,
+          label: "Door hinge",
+          required: true,
+          collective: true,
+          allowNa: false,
+          photo: false,
+          action: null,
+        },
+      ],
+      functionKinds: [],
+    };
+    await tenantPost(b.page.request, root(workB) + "/duty-plans", plan, 404);
+    await tenantPost(a.page.request, root(workA) + "/duty-plans", plan, 200);
+    const matter: ApiModels.GuardReceipt = await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/entries",
+        {
+          requestId: requestId(),
+          bookId: book,
+          categoryId: category,
+          templateVersion: template,
+          occurredAt: "2026-10-25T02:25:00+02:00",
+          content: { title: "Door does not latch", answers: {} },
+          confidential: false,
+          openMatter: true,
+        },
+        201,
+      )
+    ).json();
+    const initial = await get(a.page, workA);
+    expect(initial.brief.sources[0]?.knownFor).toBeUndefined();
+    const confirm = {
+      requestId: requestId(),
+      book,
+      revision: initial.revision,
+      decision: "accepted",
+      confirmed: true,
+      note: "First worker private note",
+      checks: [
+        {
+          point,
+          state: "exception",
+          observation: "Side hinge worn",
+          source: matter.entryId,
+          collective: false,
+        },
+      ],
+    };
+    await tenantPost(a.page.request, root(workA) + "/duty", confirm, 200);
+    await tenantPost(a.page.request, root(workA) + "/duty", confirm, 200);
+    const next = await get(b.page, workB);
+    expect(next.brief.sources[0]).toMatchObject({
+      entry: matter.entryId,
+      knownFor: [point],
+    });
+    expect(JSON.stringify(next)).not.toMatch(
+      /First worker private note|Side hinge worn/,
+    );
+    await b.page.goto("/work/" + memberB);
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    const button = (name: string) =>
+      b.page.getByRole("button", { name, exact: true });
+    await expect(
+      b.page.getByText("Previously reported here and still open"),
+    ).toBeVisible();
+    await expect(button("Confirm group")).toHaveCount(0);
+    await button("Record continuing issue").click();
+    await expect(b.page.getByLabel("Known open matter")).toHaveValue(
+      matter.entryId,
+    );
+    await b.page
+      .getByLabel("Observation or reason for Door hinge")
+      .fill("Still open at inspection");
+    await b.page.getByRole("radio", { name: /I take operational/ }).check();
+    await button("Review declaration").click();
+    const saved = b.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root(workB) + "/duty",
+    );
+    await button("Confirm declaration").click();
+    const response = await saved;
+    expect(response.status(), await response.text()).toBe(200);
+    const recorded: ApiModels.DutyDocument = await response.json();
+    expect(recorded.statement.checks![0]).toMatchObject({
+      source: matter.entryId,
+      observation: "Still open at inspection",
+    });
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_entry WHERE book_id='${book}'`),
+    ).toBe("1");
+    const change = async (
+      kind: string,
+      expectedVersion: string,
+    ): Promise<ApiModels.GuardReceipt> =>
+      (
+        await tenantPost(
+          a.page.request,
+          root(workA) + "/change",
+          {
+            entryId: matter.entryId,
+            change: {
+              requestId: requestId(),
+              expectedVersion,
+              kind,
+              reason: "Warehouse follow-up",
+            },
+          },
+          200,
+        )
+      ).json();
+    const closed = await change("closed", matter.version);
+    const later = await get(b.page, workB);
+    expect(later.brief.sources).toEqual([]);
+    expect(later.history[0]).toEqual(recorded);
+    await change("reopened", closed.version);
+    const reopened = await get(b.page, workB);
+    expect(reopened.brief.sources[0]).toMatchObject({
+      entry: matter.entryId,
+      knownFor: [point],
+    });
+    expect(reopened.history[0]).toEqual(recorded);
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    for (const [file, { device, context }] of [
+      ["tenant-operations-A-keys", a],
+      ["tenant-operations-B-keys", b],
+    ] as const) {
+      const { credentials } = await device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: device.authenticatorId },
+      );
+      saveCredential(file, credentials);
+      await context.close();
+    }
+  }
+});
+
 test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
   browser,
 }, info) => {

@@ -125,6 +125,7 @@ DECLARE
 BEGIN
     IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
         OR EXISTS (SELECT FROM secpal.offline_duty_brief())
+        OR EXISTS (SELECT FROM secpal.offline_duty_links())
         THEN RAISE EXCEPTION 'Ordinary logbook access granted duty'; END IF;
     UPDATE secpal.tenant_role SET permissions=permissions | (1::bigint << 53) WHERE tenant_id=org;
     IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
@@ -157,6 +158,7 @@ BEGIN
         OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,true) p WHERE p.permissions=7 AND p.membership_id=member)<>1
         OR EXISTS (SELECT FROM secpal.work_offline_duty_people('https://other.invalid',cert))
         OR (SELECT count(*) FROM secpal.offline_duty_brief())<>1
+        OR EXISTS (SELECT FROM secpal.offline_duty_links())
         OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,false,true) p WHERE p.permissions=3 AND p.membership_id=member)<>1
         OR (SELECT count(*) FROM secpal.duty_plan)<>2
         OR EXISTS (SELECT FROM secpal.duty_plan WHERE site_id<>location)

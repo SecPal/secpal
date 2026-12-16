@@ -230,6 +230,8 @@ export type DutySource = {
   title: string;
   occurred: string;
   open: boolean;
+  /** @nullable */
+  knownFor?: string[] | null;
 };
 
 export type DutyNotice = {

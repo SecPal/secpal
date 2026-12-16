@@ -66,15 +66,19 @@ internal sealed partial class TenantWork
                 Decode<DutySource[]>(r.GetString(3)), Decode<DutyNotice[]>(r.GetString(4)));
             return (Book: book, Brief: brief);
         });
+        var links = areas.Any(a => a.Brief.Sources.Any(s => s.Open))
+            ? await EquipmentRows("SELECT entry_id,point_id FROM secpal.offline_duty_links()", r => (r.GetGuid(0), r.GetGuid(1)))
+            : [];
         var result = new List<OfflineDutyArea>();
         foreach (var area in areas)
         {
             var plan = (await DutyPlansAsync(site, area.Book)).Active;
+            var linked = WithKnownMatters(area.Brief with { Plan = plan }, links);
             var unsupported = !supportsPlans && plan is { Points.Length: > 0 }
-                || !supportsFunctions && plan?.FunctionKinds is { Length: > 0 };
+                || !supportsFunctions && (plan?.FunctionKinds is { Length: > 0 } || linked.Sources.Any(s => s.KnownFor != null));
             result.Add(unsupported
                 ? new OfflineDutyArea(area.Book, area.Brief with { Sources = [], Notices = [] }, null)
-                : OfflineDutyArea.Prepare(area.Book, area.Brief with { Plan = plan }));
+                : OfflineDutyArea.Prepare(area.Book, linked));
         }
         return result.ToArray();
     }

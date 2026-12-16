@@ -44,6 +44,12 @@ Name up to 32 checks. Select required checks, checks eligible for collective con
 
 Review open checks, missing required photos and operational actions before accepting or refusing. A personal declaration can document incomplete work. It never certifies compliance or authorizes unsafe work. A changed briefing requires review again. Answers for unchanged points are retained. The receipt contains the effective version and ordered answers, including the method of confirmation and any missing evidence. The offline client uses its approved snapshot. Prepare a fresh grant after changing a plan. Linking a matter records the reference only. Automatic reports and stock movements are separate work.
 
+## Continuing matters
+
+Migration 054 links a checklist point to ordinary open matters explicitly selected on an earlier declaration in the same site and book. Only matters already visible in the briefing can appear at that point. The link carries no observations, names, photos or private notes from a previous declaration. A closed matter disappears from the current check. Reopening restores its reference. Historical receipts keep their own knowledge at the time.
+
+Select **Record continuing issue** and describe the current observation. The point requires individual attention and stays out of collective confirmation while its linked matter is open. An observation with a reference creates no second matter. A new discrepancy can be recorded separately. Changing a duty response does not resolve a logbook matter.
+
 ## Expected and observed stock
 
 Migration 052 adds a joint offline permission window for stock inspection. Reading the stock section of a declaration, its photos or export also requires current equipment read access. Movement rights and personal receipt requirements remain independent. Choose **Inspect stock** by hand or identify a candidate with a supported label reader. Record the observed identity and location, access, condition, function, usability, seal and exact count as applicable. A scan leaves the observations unanswered. The expected count excludes issued keys and individual members of sets. Check the contents separately from the container. A seal number is text, including leading zeroes.

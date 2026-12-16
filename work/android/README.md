@@ -40,6 +40,8 @@ The Android workflow checks the merged release manifest and runs debug instrumen
 
 ## Disconnected duty declaration candidate
 
+Build code `2026121613` adds checklist references for previously reported matters. Prepare a linked open matter with two synthetic workers. On the second sign-in verify the title and individual observation requirement. Check that the first worker's private notes are absent. Repeat after closure and reopening with fresh snapshots.
+
 Build code `2026121612` supports versioned functional checks. Configure a duty area requiring radio function tests. Prepare the grant and verify that identity alone leaves the test open. Record a failure offline and check the discrepancy, the original rule and the separate movement status on reconnection. Repeat after changing the rule and compare the earlier receipt.
 
 Build code `2026121611` separates required storage checks, expected stock and observations. Verify a set with two members as one identity and count its two registered keys. Compare a personal loan and a regular issue outside the cabinet. Run `OfflineStartupTest.dutyQuantitiesRespectTheConfiguredCustodyUnit` and confirm that changing custody does not change the earlier declaration.

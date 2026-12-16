@@ -25,7 +25,8 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
         {
             var check = checks[index];
             if (check == null || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
-                || check.Collective && (!point.Collective || check.State != "ok")
+                || check.Collective && (!point.Collective || check.State != "ok"
+                    || brief.Sources.Any(s => s.Open && s.KnownFor?.Contains(point.Id) == true))
                 || check.State == "na" && !point.AllowNa
                 || !GuardInput.Text(check.Observation, 500, check.State is "exception" or "skipped")
                 || check.State is "pending" or "ok" && check.Observation != null
@@ -41,6 +42,18 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
 
 internal sealed partial class TenantWork
 {
+    private static DutyBrief WithKnownMatters(DutyBrief brief, (Guid Entry, Guid Point)[] links)
+    {
+        if (brief.Plan is not { Points.Length: > 0 } plan || links.Length == 0) return brief;
+        var points = plan.Points.Select(p => p.Id).ToHashSet();
+        var byEntry = links.Where(l => points.Contains(l.Point)).ToLookup(l => l.Entry, l => l.Point);
+        return brief with
+        {
+            Sources = brief.Sources.Select(s => s.Open && byEntry.Contains(s.Entry)
+                ? s with { KnownFor = byEntry[s.Entry].Distinct().Order().ToArray() } : s).ToArray()
+        };
+    }
+
     private async Task<DutyPlans> DutyPlansAsync(Guid site, Guid? book)
     {
         var plans = await EquipmentRows("""

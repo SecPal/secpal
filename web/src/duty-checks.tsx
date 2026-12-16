@@ -44,7 +44,15 @@ export function currentChecks(
   return (
     brief?.plan?.points.map((point) => {
       const prior = draft[point.id];
-      if (prior && samePoint(point, prior.point)) return prior.answer;
+      if (
+        prior &&
+        samePoint(point, prior.point) &&
+        !(
+          prior.answer.collective &&
+          brief.sources.some((s) => s.open && s.knownFor?.includes(point.id))
+        )
+      )
+        return prior.answer;
       return {
         point: point.id,
         state: "pending",
@@ -119,8 +127,11 @@ export function DutyChecks({
   const plan = brief.plan;
   if (!plan?.points.length) return null;
   const points = plan.points;
+  const known = (point: DutyPoint) =>
+    brief.sources.filter((s) => s.open && s.knownFor?.includes(point.id));
   const batch = points.filter(
-    (p, i) => p.collective && answers[i]?.state === "pending",
+    (p, i) =>
+      p.collective && answers[i]?.state === "pending" && !known(p).length,
   );
   const missing = points.filter((p, i) => {
     const a = answers[i];
@@ -203,6 +214,27 @@ export function DutyChecks({
                 {point.required ? " · " + t("checkRequired") : ""}
                 {!point.collective ? " · " + t("checkSingle") : ""}
               </Text>
+              {known(point).map((source) => (
+                <Alert key={source.entry} title={t("checkKnownAtPoint")}>
+                  <Text>{source.title}</Text>
+                  {change &&
+                    !answer.source &&
+                    ["pending", "exception"].includes(answer.state) && (
+                      <Button
+                        variant="light"
+                        onClick={() =>
+                          update({
+                            state: "exception",
+                            collective: false,
+                            source: source.entry,
+                          })
+                        }
+                      >
+                        {t("checkContinue")}
+                      </Button>
+                    )}
+                </Alert>
+              ))}
               {change ? (
                 <NativeSelect
                   label={t("checkResult", { name: point.label })}
