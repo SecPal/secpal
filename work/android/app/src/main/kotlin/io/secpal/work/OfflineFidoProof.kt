@@ -35,10 +35,21 @@ internal interface WorkFidoRequest {
 
 // Construct only from the authenticated equipment-receipt response. Never
 // accept client data, RP or challenge supplied by the WebView.
-internal class EquipmentFidoRequest(options: JSONObject) : WorkFidoRequest {
+internal class EquipmentFidoRequest(offer: JSONObject) : WorkFidoRequest {
+    private val options = offer.getJSONObject("options")
+    private val expected = Base64.getDecoder().decode(offer.getString("userHandle"))
+    val declaration = offer.getString("declaration")
+    @Volatile var unmatched = false
+        private set
+
+    // Only the statement may cross the bridge. Neither account selectors
+    // nor server options or raw assertions are part of the WebView response.
+    fun display() = JSONObject().put("declaration", declaration)
+
     override val rpId = WorkTransport.HOST
     override val challenge = Base64.getUrlDecoder().decode(options.getString("challenge"))
     init {
+        require(expected.size == 16 && declaration.isNotBlank())
         require(options.getString("rpId") == rpId && options.getString("userVerification") == "required")
         require(challenge.size == 32 && (options.optJSONArray("allowCredentials")?.length() ?: 0) == 0)
     }
@@ -46,11 +57,19 @@ internal class EquipmentFidoRequest(options: JSONObject) : WorkFidoRequest {
         .put("origin", WorkTransport.ORIGIN).put("crossOrigin", false)
         .put("challenge", options.getString("challenge")).toString().toByteArray(Charsets.UTF_8)
 
-    // Never guess which account a recipient intends on a shared key.
-    override fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? = null
+    // A selector is not proof. Only the server can accept the current credential.
+    override fun eligibleAssertionIndex(returnedUserHandles: List<ByteArray>): Int? {
+        val index = returnedUserHandles.indices.singleOrNull { expected.contentEquals(returnedUserHandles[it]) }
+        if (index == null) unmatched = true
+        return index
+    }
 
     fun answer(proof: OfflineFidoAssertion): JSONObject {
         require(proof.clientDataJson.contentEquals(clientDataJson))
+        require(!unmatched && expected.contentEquals(proof.userHandle)) {
+            unmatched = true
+            "Receipt key unavailable"
+        }
         fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         val id = encode(proof.credentialId)
         return JSONObject().put("id", id).put("rawId", id).put("type", "public-key")

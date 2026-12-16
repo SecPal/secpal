@@ -56,6 +56,7 @@ import {
 import {
   PasskeyConfirmation,
   ReceiptChannel,
+  type ReceiptStop,
   type Save,
 } from "./equipment-receipt";
 import styles from "./tenants.module.css";
@@ -1310,6 +1311,7 @@ type Focus = {
 };
 
 export function EquipmentPanel({
+  onReceiptStop,
   scope,
   nfc,
   request,
@@ -1317,6 +1319,7 @@ export function EquipmentPanel({
   focus,
 }: {
   scope: string;
+  onReceiptStop?: ReceiptStop;
   nfc?: EquipmentNfc;
   request: GuardRequest;
   control?: ReactNode;
@@ -1338,7 +1341,7 @@ export function EquipmentPanel({
     await focus?.refresh();
   }
   return (
-    <ReceiptChannel.Provider value={{ request, native: !!nfc }}>
+    <ReceiptChannel.Provider value={{ request, onStop: onReceiptStop }}>
       <Stock
         view={q.data}
         focus={focus}

@@ -223,6 +223,14 @@ internal sealed partial class TenantWork
                         : Equipment.Marked(receipt.GetProperty("ink").GetBytesFromBase64());
                     if (receipt.GetProperty("id").GetGuid() != id || receipt.GetProperty("item").GetGuid() != rows.GetGuid(2) || !valid)
                         throw new CryptographicException("Invalid receipt");
+                    if (receipt.TryGetProperty("recipientBinding", out var binding))
+                    {
+                        var recipient = Decode<ReceiptRecipient>(EquipmentKey(keys, org, site, id, "receipt-recipient")
+                            .Unprotect(binding.GetString()!));
+                        if (recipient.Party == Guid.Empty || recipient.Employee == Guid.Empty
+                            || recipient.Link == Guid.Empty || recipient.Membership == Guid.Empty)
+                            throw new CryptographicException("Missing receipt recipient");
+                    }
                     signatures++;
                 }
             }

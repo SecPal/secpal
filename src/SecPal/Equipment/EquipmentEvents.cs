@@ -201,7 +201,10 @@ internal sealed partial class TenantWork
                 receipt.Attempt,
                 receipt.VerifiedAt,
                 receipt.Challenge,
-                receipt.AssertionDigest
+                receipt.AssertionDigest,
+                // Preserve the original relationship even after reassignment. A
+                // stock export must not disclose cross-site personnel identifiers.
+                recipientBinding = PartKey(keys, site, m.Id, "receipt-recipient").Protect(Encode(receipt.Recipient))
             });
         if (m.Ink != null && (batch == null || root))
             parts["signature"] = Encode(new { m.Id, m.Item, m.Members, declaration = batch?.Original.Declaration ?? m.Declaration, m.Ink });

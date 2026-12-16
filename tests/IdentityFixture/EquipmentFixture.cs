@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using SecPal.Tenants;
 
 internal static class EquipmentFixture
@@ -12,6 +14,12 @@ internal static class EquipmentFixture
             if (!ok) throw new InvalidOperationException("Equipment fixture failed");
         }
         var site = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        JsonElement Offer(Guid? endpoint, bool select) => JsonSerializer.SerializeToElement(
+            ((IValueHttpResult)TenantWork.ReceiptOffer("Test", "{}", account, endpoint, select)).Value);
+        Check(!Offer(null, true).TryGetProperty("userHandle", out _));
+        Check(!Offer(site, false).TryGetProperty("userHandle", out _));
+        Check(Offer(site, true).GetProperty("userHandle").GetBytesFromBase64().SequenceEqual(account.ToByteArray()));
         var medium = new LabelInput("qr", "00071234");
         var digest = medium.Digest(site)!;
         Check(digest.Length == 64 && digest != medium.Digest(Guid.NewGuid()));

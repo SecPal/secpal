@@ -9069,7 +9069,10 @@ test("equipment passkey receipts bind an active employee without a session chang
     WHERE e.tenant_id='${tenant}' AND e.reference='SITE-STAFF'`);
   const signed = async (movement: ApiModels.Movement, signer = employee) => {
     const request = begin(movement);
-    const { declaration, options } = await (await submit(request)).json();
+    const offer = await (await submit(request)).json();
+    expect(offer).not.toHaveProperty("userHandle");
+    const { declaration, options } = offer;
+    expect(options.allowCredentials ?? []).toHaveLength(0);
     expect(options.userVerification).toBe("required");
     expect(declaration).toContain(person.name);
     expect(declaration).toContain(movement.id);
@@ -9080,7 +9083,14 @@ test("equipment passkey receipts bind an active employee without a session chang
       assertion: await fixtureAssertion(signer, options),
     };
   };
-  await submit(await signed(one, page), 409);
+  const wrongKey = await signed(one, page);
+  await submit(wrongKey, 409);
+  await submit(wrongKey, 409);
+  const wrongHandle = await signed(one);
+  (
+    wrongHandle.assertion.response as AuthenticatorAssertionResponseJSON
+  ).userHandle = Buffer.alloc(16).toString("base64url");
+  await submit(wrongHandle, 409);
   const cancelled = await signed(one);
   await submit({ action: "cancel", attempt: cancelled.attempt });
   await submit(cancelled, 409);
@@ -9212,7 +9222,27 @@ test("equipment passkey receipts bind an active employee without a session chang
     reason: "Receipt review",
     until: Number(after.now) + 3600000,
   });
-  sql(`UPDATE secpal.identity_credential SET revoked_at=now() WHERE reference='${ref}';
+  // Historical receipts must not follow the account to another employee.
+  const beforeReassignment = await (
+    await admin({ action: "export", id: pair.id }, 200)
+  ).json();
+  const binding = JSON.parse(
+    beforeReassignment.parts.find(
+      (part: { kind: string }) => part.kind === "signature",
+    ).value,
+  ).recipientBinding;
+  expect(binding).toEqual(expect.any(String));
+  expect(JSON.stringify(beforeReassignment)).not.toContain(account);
+  const newLink = randomUUID();
+  sql(`WITH prior AS (
+      UPDATE secpal.employee_membership SET unlinked_at=now()
+      WHERE tenant_id='${tenant}' AND membership_id='${membership}' AND unlinked_at IS NULL
+      RETURNING tenant_id,membership_id,linked_by
+    )
+    INSERT INTO secpal.employee_membership (id,tenant_id,employee_id,membership_id,linked_by)
+      SELECT '${newLink}',prior.tenant_id,e.id,prior.membership_id,prior.linked_by
+      FROM prior JOIN secpal.employee e ON e.tenant_id=prior.tenant_id AND e.reference='W-200';
+    UPDATE secpal.identity_credential SET revoked_at=now() WHERE reference='${ref}';
     UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id IN ('${singleId}','${pair.id}') AND kind='signature';
     SET ROLE secpal_guard_retention;
     SELECT secpal.expire_equipment('${tenant}','${site}')`);
@@ -9246,6 +9276,20 @@ test("equipment passkey receipts bind an active employee without a session chang
   const exported = await (
     await admin({ action: "export", id: pair.id }, 200)
   ).json();
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.employee_membership WHERE id='${newLink}' AND unlinked_at IS NULL`,
+    ),
+  ).toBe("1");
+  expect(exported.checkpoint).toEqual(beforeReassignment.checkpoint);
+  expect(
+    exported.parts.find((part: { kind: string }) => part.kind === "signature")
+      .value,
+  ).toEqual(
+    beforeReassignment.parts.find(
+      (part: { kind: string }) => part.kind === "signature",
+    ).value,
+  );
   saveCredential("passkey-receipt.json", exported);
   await employee.close();
   await manager.context.close();

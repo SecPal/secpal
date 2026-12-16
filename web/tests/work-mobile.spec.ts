@@ -15,6 +15,7 @@ test.use({
 
 declare global {
   interface Window {
+    receiptStopped: (event: { attempt: string }) => void;
     attachmentFixture: {
       holdPhoto: boolean;
       holdUpload: boolean;
@@ -59,7 +60,11 @@ test("native WORK discards tenant and site state when the session changes", asyn
   const handled = deferred();
   const delayedSite = deferred();
   const siteStarted = deferred();
-  const guardPermissions = 2 ** 24 + 2 ** 25 + 2 ** 35;
+  const guardPermissions = 2 ** 24 + 2 ** 25 + 2 ** 35 + 2 ** 41 + 2 ** 42;
+  type Receipt = { action: string; attempt: string; assertion?: unknown };
+  const receipts: Receipt[] = [];
+  let rejectKey = true;
+  let loseAnswer = true;
   const previewStarted = deferred();
   const previewResponse = deferred();
   const content = { title: "Synthetic evidence", answers: {} };
@@ -99,6 +104,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         membershipId?: string;
         offset?: number;
         operation?: string;
+        body?: Receipt;
         viewId?: string;
       },
     ) => {
@@ -198,6 +204,48 @@ test("native WORK discards tenant and site state when the session changes", asyn
           summary: { customerName: "Synthetic customer" },
           permissions: guardPermissions,
         };
+      }
+      if (method === "guard" && input?.operation === "equipment")
+        return {
+          now: Date.now(),
+          zone: "Europe/Berlin",
+          permissions: guardPermissions,
+          revision: "site-rev",
+          policy: { receipt: "passkey", checks: [] },
+          parties: [{ id: "employee", kind: "employee", name: "Recipient" }],
+          places: [{ id: "place", name: "Office" }],
+          items: [
+            {
+              id: "key",
+              details: { kind: "key", name: "Blue" },
+              rules: { mode: "any", allowed: [] },
+              revision: "rev",
+              current: {
+                status: "stored",
+                condition: "good",
+                usable: true,
+                place: "place",
+              },
+            },
+          ],
+        };
+      if (method === "guard" && input?.operation === "equipment-receipt") {
+        const body = input.body!;
+        receipts.push(body);
+        if (body.action === "begin")
+          return { declaration: "Personal declaration for Blue" };
+        if (body.action === "assert" && rejectKey) {
+          rejectKey = false;
+          return { error: "receipt_key" };
+        }
+        if (body.action === "finish") {
+          if (loseAnswer) {
+            loseAnswer = false;
+            return { error: "work_unavailable" };
+          }
+          return { state: "accepted" };
+        }
+        return {};
       }
       if (method === "guard" && input?.operation === "setup")
         return {
@@ -312,8 +360,15 @@ test("native WORK discards tenant and site state when the session changes", asyn
             ],
           },
         ],
-        nativeCallback() {
-          return "work-offline-listener";
+        nativeCallback(
+          _plugin: string,
+          _method: string,
+          input: { eventName: string },
+          callback: Window["receiptStopped"],
+        ) {
+          if (input.eventName === "receiptStopped")
+            window.receiptStopped = callback;
+          return input.eventName;
         },
         async nativePromise(_plugin: string, method: string, input: unknown) {
           const workFixture = (
@@ -353,6 +408,51 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await page.getByRole("button", { name: "More sites" }).click();
   await firstSite.click();
   await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const statement = page.getByText("Personal declaration for Blue");
+  const consent = page.getByLabel(
+    "I confirm the actual issue of the listed items.",
+  );
+  const openReceipt = async () => {
+    await page.getByLabel("Individual item").selectOption("key");
+    await button("Issue").click();
+    await page
+      .getByLabel("Recipient", { exact: true })
+      .selectOption("employee");
+  };
+  const present = async () => {
+    await expect(consent).not.toBeChecked();
+    await consent.check();
+    await button("Show statement to recipient").click();
+    await expect(statement).toBeVisible();
+  };
+  await openReceipt();
+  await present();
+  const stopped = receipts[0]!.attempt;
+  await page.evaluate((attempt) => window.receiptStopped({ attempt }), stopped);
+  await expect(statement).toHaveCount(0);
+  await expect(page.getByText(/Confirmation interrupted/)).toBeVisible();
+  await present();
+  await page.evaluate((attempt) => window.receiptStopped({ attempt }), stopped);
+  const confirm = button("Confirm receipt with passkey and record");
+  await confirm.click();
+  await expect(page.getByText(/No unique matching passkey/)).toBeVisible();
+  await present();
+  await confirm.click();
+  await button("Retry unchanged").click();
+  await expect(
+    page.getByText("Blue · key · Server confirmed", { exact: true }),
+  ).toBeVisible();
+  const finishes = receipts.filter((r) => r.action === "finish");
+  expect(finishes).toHaveLength(2);
+  expect(finishes[1]).toEqual(finishes[0]);
+  expect(receipts.filter((r) => r.action === "assert")).toHaveLength(2);
+  expect(receipts.every((r) => r.assertion === undefined)).toBe(true);
+  expect(
+    new Set(receipts.filter((r) => r.action === "begin").map((r) => r.attempt))
+      .size,
+  ).toBe(3);
   const record = page.getByRole("tab", { name: "Record an event" });
   const draft = page.getByLabel("Short description");
   await record.click();
@@ -505,7 +605,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(draft).toHaveValue("");
   await category.selectOption("fixture-category");
   await expect(original).toHaveCount(0);
+  await openReceipt();
+  await present();
   await company.selectOption("member-b");
+  await expect(statement).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Second site · Berlin" }),
   ).toBeVisible();
@@ -523,6 +626,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await signIn.click();
   await expect(company).toHaveValue("");
   await expect(company.locator("option")).toHaveCount(2);
+  await expect(statement).toHaveCount(0);
+  expect(receipts.filter((r) => r.action === "finish")).toHaveLength(2);
   delayed.resolve();
   delayedSite.resolve();
   await expect(company).toHaveValue("");

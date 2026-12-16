@@ -42,17 +42,39 @@ class OfflineEquipmentTest {
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 5 })
         val options = JSONObject().put("challenge", challenge).put("userVerification", "required")
             .put("rpId", WorkTransport.HOST)
-        val request = EquipmentFidoRequest(options)
+        val handle = ByteArray(16) { it.toByte() }
+        val offer = JSONObject().put("options", options).put("declaration", "Receipt")
+            .put("userHandle", Base64.getEncoder().encodeToString(handle))
+        val request = EquipmentFidoRequest(offer)
+        assertEquals(1, request.display().length())
+        assertEquals("Receipt", request.display().getString("declaration"))
+        val other = handle.reversedArray()
+        assertEquals(1, request.eligibleAssertionIndex(listOf(other, handle, other)))
+        assertEquals(0, request.eligibleAssertionIndex(listOf(handle, other)))
+        for (candidates in listOf(emptyList(), listOf(other), listOf(handle, other, handle))) {
+            val rejected = EquipmentFidoRequest(offer)
+            assertEquals(null, rejected.eligibleAssertionIndex(candidates))
+            assertEquals(true, rejected.unmatched)
+        }
         val data = JSONObject(String(request.clientDataJson, Charsets.UTF_8))
         assertEquals(WorkTransport.ORIGIN, data.getString("origin"))
         assertEquals(challenge, data.getString("challenge"))
-        val proof = OfflineFidoAssertion(byteArrayOf(1), request.clientDataJson, byteArrayOf(2), byteArrayOf(3), byteArrayOf(4))
+        val proof = OfflineFidoAssertion(byteArrayOf(1), request.clientDataJson, byteArrayOf(2), byteArrayOf(3), handle)
         assertEquals("AQ", request.answer(proof).getString("rawId"))
         assertThrows(IllegalArgumentException::class.java) { request.answer(proof.copy(clientDataJson = byteArrayOf())) }
-        assertThrows(IllegalArgumentException::class.java) { request.answer(proof.copy(userHandle = null)) }
-        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(options.put("userVerification", "preferred")) }
-        options.put("userVerification", "required")
-        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(options.put("rpId", "other.invalid")) }
+        for (wrong in listOf(null, other)) {
+            val rejected = EquipmentFidoRequest(offer)
+            assertThrows(IllegalArgumentException::class.java) { rejected.answer(proof.copy(userHandle = wrong)) }
+            assertEquals(true, rejected.unmatched)
+        }
+        // A failed attempt does not poison a new server offer.
+        assertEquals("AQ", EquipmentFidoRequest(offer).answer(proof).getString("rawId"))
+        options.put("userVerification", "preferred")
+        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(offer) }
+        options.put("userVerification", "required").put("rpId", "other.invalid")
+        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(offer) }
+        options.put("rpId", WorkTransport.HOST)
+        assertThrows(IllegalArgumentException::class.java) { EquipmentFidoRequest(offer.put("userHandle", "AQ==")) }
     }
 
     @Test

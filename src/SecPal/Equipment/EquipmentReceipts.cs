@@ -18,10 +18,22 @@ internal sealed record ReceiptInput(string Action, Guid Attempt, Movement? Movem
     string? Declaration = null, JsonElement? Assertion = null);
 
 internal sealed record PasskeyReceipt(Guid Attempt, string Declaration, DateTime VerifiedAt,
-    byte[] Challenge, byte[] AssertionDigest);
+    byte[] Challenge, byte[] AssertionDigest, ReceiptRecipient Recipient);
+
+internal sealed record ReceiptRecipient(Guid Party, Guid Employee, Guid Link, Guid Membership);
 
 internal sealed partial class TenantWork
 {
+    // A native client that can keep the selector outside the WebView explicitly
+    // opts in. Older clients forward the entire begin response to JavaScript.
+    internal static IResult ReceiptOffer(string declaration, string json, Guid account, Guid? endpoint, bool select)
+    {
+        var options = JsonSerializer.Deserialize<JsonElement>(json);
+        if (endpoint.HasValue && select)
+            return Results.Ok(new { declaration, options, userHandle = account.ToByteArray() });
+        return Results.Ok(new { declaration, options });
+    }
+
     internal string? ReceiptSlot { get; set; }
     private sealed record PendingReceipt(Guid Attempt, byte[] Nonce, string Options, long Started);
 
@@ -29,7 +41,7 @@ internal sealed partial class TenantWork
     // operation. A failed verification must consume the attempt even when the
     // credential counter and the entire booking roll back. Nothing is restored.
     internal async Task<IResult> ConfirmEquipment(Guid site, IDataProtectionProvider keys,
-        Passkeys passkeys, IMemoryCache attempts, ReceiptInput input)
+        Passkeys passkeys, IMemoryCache attempts, ReceiptInput input, bool select)
     {
         if (ReceiptSlot is not { } slot || input.Attempt.Version != 4) return GuardUnavailable();
         var pending = attempts.Get<PendingReceipt>(slot);
@@ -55,8 +67,17 @@ internal sealed partial class TenantWork
         }
 
         var recipient = (await EquipmentRows("""
-            SELECT account_id,version FROM secpal.equipment_receipt_recipient($1,$2,$3)
-            """, r => new { Account = r.GetGuid(0), Version = r.GetFieldValue<byte[]>(1) },
+            SELECT r.account_id,r.version,l.employee_id,l.id,l.membership_id
+            FROM secpal.equipment_receipt_recipient($1,$2,$3) r
+            JOIN secpal.equipment_party p ON (p.tenant_id,p.site_id,p.id)=($1,$2,$3)
+            JOIN secpal.employee_membership l ON (l.tenant_id,l.employee_id)=(p.tenant_id,p.employee_id)
+                AND l.unlinked_at IS NULL
+            """, r => new
+        {
+            Account = r.GetGuid(0),
+            Version = r.GetFieldValue<byte[]>(1),
+            Subject = new ReceiptRecipient(party, r.GetGuid(2), r.GetGuid(3), r.GetGuid(4))
+        },
             tenant, site, party)).SingleOrDefault();
         if (recipient == null || recipient.Account == actor) return GuardUnavailable();
         view = view with { Blocked = await OwnExceptions(site, membershipId) };
@@ -125,7 +146,7 @@ internal sealed partial class TenantWork
             var json = options.ToJson();
             attempts.Set(slot, new PendingReceipt(input.Attempt, nonce, json, TimeProvider.System.GetTimestamp()),
                 TimeSpan.FromSeconds(90));
-            return Results.Ok(new { declaration, options = JsonSerializer.Deserialize<JsonElement>(json) });
+            return ReceiptOffer(declaration, json, recipient.Account, WorkEndpoint, select);
         }
 
         var challenge = AssertionOptions.FromJson(pending!.Options).Challenge;
@@ -138,7 +159,7 @@ internal sealed partial class TenantWork
             return Changed();
 
         var proof = new PasskeyReceipt(input.Attempt, declaration, now, challenge,
-            EquipmentDigest(challenge, input.Assertion.Value.GetRawText()));
+            EquipmentDigest(challenge, input.Assertion.Value.GetRawText()), recipient.Subject);
         return await BookEquipment(site, view, keys, m with { Passkey = proof }, null, request);
     }
 }

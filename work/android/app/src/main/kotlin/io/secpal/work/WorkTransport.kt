@@ -40,6 +40,8 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
         val request = connection(Uri.parse(ORIGIN + path))
         try {
             request.requestMethod = method
+            if (method == "POST" && path.endsWith("/guard-log/equipment-receipt") && body?.optString("action") == "begin")
+                request.setRequestProperty("SecPal-Receipt-Selection", "1")
             if (token != null) request.setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 request.setRequestProperty("Content-Type", "application/json")

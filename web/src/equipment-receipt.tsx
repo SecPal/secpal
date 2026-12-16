@@ -11,13 +11,14 @@ export type Save = (
   movement: Movement,
   receipt?: ReceiptInput,
 ) => Promise<void | GuardReceipt>;
+export type ReceiptStop = (listener: (attempt: string) => void) => () => void;
 export const ReceiptChannel = createContext<{
   request: GuardRequest;
-  native: boolean;
+  onStop?: ReceiptStop;
 } | null>(null);
 type Offer = {
   declaration: string;
-  options: PublicKeyCredentialRequestOptionsJSON;
+  options?: PublicKeyCredentialRequestOptionsJSON;
 };
 
 export function PasskeyConfirmation({
@@ -39,14 +40,29 @@ export function PasskeyConfirmation({
   const channel = useContext(ReceiptChannel);
   const [checked, check] = useState(false);
   const [offer, show] = useState<Offer & { attempt: string }>();
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState<"key" | "stopped" | "unknown" | "failed">();
   const [retry, remember] = useState<ReceiptInput>();
-  const current = useRef<AbortController | null>(null);
+  const current = useRef<{
+    attempt: string;
+    controller: AbortController;
+    submitted: boolean;
+  } | null>(null);
+  const onStop = channel?.onStop;
 
   // The parent remounts this component on any edit or change of stock.
-  useEffect(() => () => current.current?.abort(), []);
+  useEffect(() => () => current.current?.controller.abort(), []);
+  useEffect(
+    () =>
+      onStop?.((attempt) => {
+        if (current.current?.attempt !== attempt) return;
+        fail(current.current.submitted ? "unknown" : "stopped");
+        clear();
+      }),
+    [onStop],
+  );
+
   function clear() {
-    current.current?.abort();
+    current.current?.controller.abort();
     current.current = null;
     show(undefined);
     remember(undefined);
@@ -56,13 +72,15 @@ export function PasskeyConfirmation({
   async function begin() {
     if (!channel) return;
     clear();
-    fail(false);
+    fail(undefined);
     const attempt = crypto.randomUUID();
     const controller = new AbortController();
-    current.current = controller;
+    const pending = { attempt, controller, submitted: false };
+    current.current = pending;
     const timeout = window.setTimeout(() => {
+      if (current.current !== pending) return;
       clear();
-      fail(true);
+      fail(pending.submitted ? "unknown" : "stopped");
     }, 90_000);
     controller.signal.addEventListener("abort", () => {
       clearTimeout(timeout);
@@ -79,23 +97,26 @@ export function PasskeyConfirmation({
       });
       if (!controller.signal.aborted) show({ ...result, attempt });
     } catch {
+      if (controller.signal.aborted) return;
       clear();
-      fail(true);
+      fail("failed");
     } finally {
       setBusy(false);
     }
   }
 
   async function finish() {
-    const signal = current.current?.signal;
-    if (!channel || !offer || !signal || signal.aborted) return;
+    const pending = current.current;
+    if (!channel || !offer || !pending || pending.controller.signal.aborted)
+      return;
+    const signal = pending.controller.signal;
     setBusy(true);
     let submitted = retry;
     try {
       if (!submitted) {
         const { attempt, declaration, options } = offer;
         let assertion: unknown;
-        if (channel.native) {
+        if (onStop) {
           // The native reader uses only the options from the authenticated
           // response. The assertion never enters the WebView.
           await channel.request("equipment-receipt", {
@@ -103,6 +124,7 @@ export function PasskeyConfirmation({
             attempt,
           });
         } else {
+          if (!options) throw new Error();
           const key = await navigator.credentials.get({
             publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
             signal,
@@ -119,14 +141,27 @@ export function PasskeyConfirmation({
           assertion,
         };
       }
+      pending.submitted = true;
       await save(movement, submitted);
       close();
     } catch (error) {
       if (signal.aborted) return;
-      if (submitted && error instanceof Error && !guardStatus(error))
+      const status = error instanceof Error ? guardStatus(error) : 0;
+      if (submitted && (!status || status >= 500)) {
         remember(submitted);
-      else clear();
-      fail(true);
+        fail("unknown");
+      } else {
+        clear();
+        const code =
+          error instanceof Error && "code" in error ? error.code : "";
+        fail(
+          code === "receipt_key"
+            ? "key"
+            : code === "receipt_interrupted"
+              ? "stopped"
+              : "failed",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -139,7 +174,7 @@ export function PasskeyConfirmation({
           "Online only with the recipient’s own passkey. No sign-in. Personal devices are voluntary.",
         )}
       </Text>
-      {channel?.native && (
+      {onStop && (
         <Text>
           {l(
             "Einen persönlichen FIDO2-Schlüssel mit USB oder NFC verwenden.",
@@ -193,7 +228,13 @@ export function PasskeyConfirmation({
                   "Confirm receipt with passkey and record",
                 )}
           </Button>
-          <Button variant="light" onClick={clear}>
+          <Button
+            variant="light"
+            onClick={() => {
+              clear();
+              if (!retry) fail(undefined);
+            }}
+          >
             {l("Neu beginnen", "Start over")}
           </Button>
         </>
@@ -205,10 +246,25 @@ export function PasskeyConfirmation({
                 "Antwort unklar. Unverändert wiederholen oder Bestand prüfen.",
                 "Response unknown. Retry unchanged or check stock.",
               )
-            : l(
-                "Kein Empfang bestätigt. Bestand und Berechtigungen prüfen. Tatsächliche Abweichungen separat dokumentieren.",
-                "Receipt unconfirmed. Check stock and permissions. Document actual discrepancies separately.",
-              )}
+            : failed === "unknown"
+              ? l(
+                  "Buchung unklar. Vor einem neuen Versuch Bestand und Verlauf prüfen.",
+                  "Booking uncertain. Check stock and history before starting again.",
+                )
+              : failed === "key"
+                ? l(
+                    "Kein eindeutig passender Passkey. Persönlichen Sicherheitsschlüssel prüfen und neu beginnen.",
+                    "No unique matching passkey. Check the personal security key and start again.",
+                  )
+                : failed === "stopped"
+                  ? l(
+                      "Bestätigung unterbrochen. Angaben prüfen und die Erklärung erneut anzeigen.",
+                      "Confirmation interrupted. Review the details and show the statement again.",
+                    )
+                  : l(
+                      "Kein Empfang bestätigt. Bestand und Berechtigungen prüfen. Tatsächliche Abweichungen separat dokumentieren.",
+                      "Receipt unconfirmed. Check stock and permissions. Document actual discrepancies separately.",
+                    )}
         </Alert>
       )}
       <Button

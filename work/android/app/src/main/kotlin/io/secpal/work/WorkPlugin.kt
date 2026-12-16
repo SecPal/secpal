@@ -167,11 +167,15 @@ class WorkPlugin : Plugin() {
     }
     @Volatile private var receipt: Receipt? = null
     private var receiptReader: OfflineFidoTransport? = null
+    private val receiptGeneration = AtomicLong()
+    @Volatile private var stopped = false
     private val receiptTimer = Handler(Looper.getMainLooper())
 
-    private fun discardReceipt(pending: Receipt?) {
+    @Synchronized private fun discardReceipt(pending: Receipt?) {
         if (pending == null || receipt !== pending) return
         receipt = null
+        pending.answer = null
+        receiptTimer.removeCallbacksAndMessages(pending)
         receiptReader?.cancel()
         receiptReader = null
     }
@@ -179,7 +183,7 @@ class WorkPlugin : Plugin() {
     private fun assertReceipt(call: PluginCall, view: GuardView) {
         activity.runOnUiThread {
             val pending = receipt
-            if (pending == null || pending.view !== view || !session.allows(view) || destroyed ||
+            if (pending == null || pending.view !== view || !session.allows(view) || destroyed || stopped ||
                 pending.attempt.toString() != call.getObject("body")?.optString("attempt") ||
                 receiptReader != null || pending.answer != null || activity.isFinishing) {
                 call.reject("Receipt unavailable", "work_unavailable")
@@ -189,7 +193,8 @@ class WorkPlugin : Plugin() {
                 receiptReader = null
                 val response = proof?.let { runCatching { pending.proof.answer(it) }.getOrNull() }
                 if (response == null || receipt !== pending || !session.allows(view)) {
-                    call.reject("Receipt cancelled", "work_unavailable")
+                    discardReceipt(pending)
+                    call.reject("Receipt unavailable", if (pending.proof.unmatched) "receipt_key" else "receipt_interrupted")
                 } else {
                     pending.answer = response
                     call.resolve()
@@ -596,7 +601,12 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnStop() {
-        discardReceipt(receipt)
+        val pending = synchronized(this) {
+            stopped = true
+            receiptGeneration.incrementAndGet()
+            receipt.also { discardReceipt(it) }
+        }
+        if (pending != null) notifyListeners("receiptStopped", JSObject().apply { put("attempt", pending.attempt.toString()) })
         confirmation?.dismiss()
         val picking = synchronized(offlineTransition) {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
@@ -607,6 +617,7 @@ class WorkPlugin : Plugin() {
 
     override fun handleOnResume() {
         super.handleOnResume()
+        stopped = false
         // A task switch back to WORK without a picker result ends this excursion.
         // The returned URI must then be discarded even if Android delivers it later.
         offlineTimer.post {
@@ -742,10 +753,11 @@ class WorkPlugin : Plugin() {
             assertReceipt(call, view)
             return
         }
-        execute(call, sessionBound = true) { guardRequest(call, view) }
+        val generation = receiptGeneration.get()
+        execute(call, sessionBound = true) { guardRequest(call, view, generation) }
     }
 
-    private fun guardRequest(call: PluginCall, view: GuardView): JSONObject {
+    private fun guardRequest(call: PluginCall, view: GuardView, generation: Long): JSONObject {
         check(session.allows(view))
         val authorization = view.authorization
         val operation = checkNotNull(call.getString("operation"))
@@ -763,24 +775,32 @@ class WorkPlugin : Plugin() {
         require(valid)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
         val attempt = if (name == "equipment-receipt") UUID.fromString(checkNotNull(body).getString("attempt")) else null
+        var payload: JSONObject? = body
         if (attempt != null) {
             val pending = receipt
-            when (checkNotNull(body).getString("action")) {
+            val action = checkNotNull(body).getString("action")
+            if (action != "cancel") check(!stopped && receiptGeneration.get() == generation)
+            when (action) {
                 "begin" -> receiptTimer.post { discardReceipt(pending) }
                 "cancel" -> if (attempt == pending?.attempt) receiptTimer.post { discardReceipt(pending) }
                 "finish" -> {
                     check(pending != null && pending.view === view && pending.attempt == attempt)
-                    body.put("assertion", checkNotNull(pending.answer))
+                    check(body.getString("declaration") == pending.proof.declaration)
+                    payload = JSONObject(body.toString()).put("assertion", checkNotNull(pending.answer))
                 }
                 else -> error("Unknown receipt action")
             }
         }
-        val result = transport().request(path, if (body == null) "GET" else "POST", body, authorization.access.token)
+        val result = transport().request(path, if (payload == null) "GET" else "POST", payload, authorization.access.token)
         check(session.allows(view))
         if (attempt != null && body?.optString("action") == "begin") {
-            val pending = Receipt(view, attempt, EquipmentFidoRequest(result.getJSONObject("options")))
-            receipt = pending
-            receiptTimer.postDelayed({ discardReceipt(pending) }, 90_000)
+            val pending = Receipt(view, attempt, EquipmentFidoRequest(result))
+            synchronized(this) {
+                check(!destroyed && !stopped && receiptGeneration.get() == generation && session.allows(view))
+                receipt = pending
+                receiptTimer.postDelayed({ discardReceipt(pending) }, pending, 90_000)
+            }
+            return pending.proof.display()
         }
         return result
     }
