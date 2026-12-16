@@ -189,6 +189,7 @@ function DutyPanel({
           book={book || null}
           scope={scope}
           request={request}
+          books={setup.books}
           templates={setup.templates}
           rights={Number(setup.dutyPermissions)}
           proofControl={proofControl}
@@ -432,6 +433,7 @@ function DutyForm({
   book,
   request,
   rights,
+  books,
   templates,
   proofControl,
   verified,
@@ -440,6 +442,7 @@ function DutyForm({
   book: string | null;
   request: GuardRequest;
   rights: number;
+  books: GuardSetup["books"];
   templates: GuardSetup["templates"];
   proofControl?: ReactNode;
   verified: boolean;
@@ -449,6 +452,11 @@ function DutyForm({
   resume?: ResumeDuty;
 }) {
   const { t, i18n } = useTranslation();
+  const [priorArea, setPriorArea] = useState("");
+  const archives = books.filter((b) => b.archived);
+  const allowPrior =
+    !!(rights & (8 | 256 | 512 | 1024)) && (!!book || archives.length > 0);
+  const prior = allowPrior ? priorArea : "";
   const [pages, setPages] = useState<string[]>([]);
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
@@ -464,7 +472,7 @@ function DutyForm({
   const [switchError, setSwitchError] = useState(false);
   const view = useQuery({
     enabled: ready,
-    queryKey: ["guard", scope, "duty", book, rights, before],
+    queryKey: ["guard", scope, "duty", book, rights, before, prior],
     gcTime: 0,
     retry: false,
     refetchInterval: 15000,
@@ -474,7 +482,13 @@ function DutyForm({
       // at the earliest possible expiry, independently of the wall clock.
       const epoch = generation.current;
       const start = performance.now();
-      const data = await request<DutyView>("duty-view", { book, before });
+      const data = await request<DutyView>("duty-view", {
+        book,
+        before,
+        ...(prior
+          ? { priorTasks: { book: prior === "site" ? null : prior } }
+          : {}),
+      });
       const until = (data.brief.notices ?? []).reduce(
         (end, n) => (n.until ? Math.min(end, Date.parse(n.until)) : end),
         Infinity,
@@ -940,6 +954,30 @@ function DutyForm({
           {actions(receipt)}
         </Alert>
       )}
+      {allowPrior && !review && (
+        <NativeSelect
+          label={t("dutyTaskScope")}
+          disabled={
+            busy ||
+            updating ||
+            started ||
+            !!decision ||
+            !!note ||
+            files.length > 0
+          }
+          data={[
+            { value: "", label: t("dutyTaskCurrent") },
+            ...(book ? [{ value: "site", label: t("dutyTaskSite") }] : []),
+            ...archives.map((b) => ({
+              value: b.id,
+              label: t("dutyTaskArchive", { name: b.name }),
+            })),
+          ]}
+          value={prior}
+          onChange={(e) => setPriorArea(e.currentTarget.value)}
+        />
+      )}
+      {prior && !review && <Alert>{t("dutyTaskIndependent")}</Alert>}
       {!updating &&
         !review &&
         reports &&

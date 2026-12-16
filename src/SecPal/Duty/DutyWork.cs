@@ -12,7 +12,8 @@ using static SecPal.Tenants.TenantPermission;
 
 namespace SecPal.Tenants;
 
-internal sealed record DutyContext(Guid? Book, Guid? Before = null);
+internal sealed record DutyPriorScope(Guid? Book);
+internal sealed record DutyContext(Guid? Book, Guid? Before = null, DutyPriorScope? PriorTasks = null);
 internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? KnownFor = null);
 internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
@@ -73,7 +74,7 @@ internal static partial class TenantEndpoints
             run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection, keys))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyContext input) =>
-            run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, null, input.Before))).Produces<DutyView>();
+            run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, null, input.Before, priorTasks: input.PriorTasks))).Produces<DutyView>();
         write.MapPost("/duty", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyInput input) =>
             run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, input))).Produces<DutyDocument>();
@@ -122,7 +123,7 @@ internal sealed partial class TenantWork
     }
 
     internal async Task<IResult> DutyAsync(Guid site, IDataProtectionProvider keys, Guid? book, DutyInput? input, Guid? before = null,
-        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
+        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null, DutyPriorScope? priorTasks = null)
     {
         var required = ReadSites | ReadGuardLog | ReadDuty;
         var notice = input?.Decision is "notice" or "withdrawn";
@@ -198,6 +199,20 @@ internal sealed partial class TenantWork
             var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
             if (input == null)
             {
+                var taskBook = book;
+                if (priorTasks != null)
+                {
+                    if (await SiteAuthorityAsync(site) is not { Active: true } access ||
+                        (access.Permissions & (long)(ManageDuty | ResolveDuty)) == 0 &&
+                        (access.Actions & (DutyAction.SendReport | DutyAction.ReceiveReport)) == 0)
+                        return GuardUnavailable();
+                    taskBook = priorTasks.Book;
+                    if (taskBook == null ? book == null : (await EquipmentRows("""
+                        SELECT id FROM secpal.guard_book
+                        WHERE tenant_id=$1 AND site_id=$2 AND id=$3 AND archived_at IS NOT NULL
+                        """, r => r.GetGuid(0), tenant, site, taskBook.Value)).Length != 1)
+                        return GuardUnavailable();
+                }
                 var history = await EquipmentRows("""
                     SELECT document FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
                         AND membership_id=$3
@@ -215,8 +230,8 @@ internal sealed partial class TenantWork
                     history.Length > 50 ? history[49].Id : null,
                     await CanChangeSiteAsync(site, ManageDuty) ? plans : null,
                     stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : [],
-                    await DutyPostings(site, ids, keys), stockAccess, await DutyJournalQueueAsync(site, book),
-                    await DutyReportsAsync(site, book, ids, keys),
+                    await DutyPostings(site, ids, keys), stockAccess, await DutyJournalQueueAsync(site, taskBook),
+                    await DutyReportsAsync(site, taskBook, ids, keys),
                     CompanyActions.HasFlag(DutyAction.RouteReport), cancelled));
             }
             if (input.Revision != revision) return Changed();

@@ -3,6 +3,12 @@
 
 export const dutyTranslations = {
   de: {
+    dutyTaskScope: "Dienstbereich für offene Aufgaben",
+    dutyTaskCurrent: "Aktueller Dienstbereich",
+    dutyTaskSite: "Frühere objektweite Aufgaben ohne Buch",
+    dutyTaskArchive: "Archiviertes Buch · {{name}}",
+    dutyTaskIndependent:
+      "Die Auswahl gilt nur für die Aufgaben. Eine neue Erklärung bezieht sich auf den aktuellen Dienstbereich.",
     reportProof: "Versand- und Empfangsnachweise",
     reportCancelled:
       "Erklärung storniert. Bereits ausgeführte Folgen bleiben bestehen.",
@@ -212,6 +218,12 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutyTaskScope: "Duty area for outstanding actions",
+    dutyTaskCurrent: "Current duty area",
+    dutyTaskSite: "Former site-wide actions without a book",
+    dutyTaskArchive: "Archived book · {{name}}",
+    dutyTaskIndependent:
+      "This selection applies only to outstanding actions. A new declaration uses the current duty area.",
     reportProof: "Transmission and receipt history",
     reportCancelled:
       "Declaration cancelled. Completed actions remain in effect.",

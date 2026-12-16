@@ -410,11 +410,17 @@ export type DutyCheck = {
   report?: boolean | null;
 };
 
+export type DutyPriorScope = {
+  /** @nullable */
+  book: string | null;
+};
+
 export type DutyContext = {
   /** @nullable */
   book: string | null;
   /** @nullable */
   before?: string | null;
+  priorTasks?: null | DutyPriorScope;
 };
 
 export type DutyReading = {

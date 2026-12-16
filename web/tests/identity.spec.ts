@@ -8149,6 +8149,54 @@ test("duty known matters follow the check across independent declarations", asyn
     expect(
       sql(`SELECT count(*) FROM secpal.duty_journal WHERE site_id='${site}'`),
     ).toBe("3");
+    const priorQuery = { book: otherBook, priorTasks: { book } };
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-view",
+      priorQuery,
+      404,
+    );
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=statement_timestamp() WHERE id='${book}'`,
+    );
+    try {
+      isolated(await otherView());
+      const prior = await (
+        await tenantPost(
+          b.page.request,
+          root(workB) + "/duty-view",
+          priorQuery,
+          200,
+        )
+      ).json();
+      expect(prior.brief.book).toBe("Second warehouse");
+      expect(
+        prior.reports.outgoing.map(
+          (item: ApiModels.DutyReportTask) => item.status.declaration,
+        ),
+      ).toEqual([offline]);
+      expect(prior.reports.outgoing[0].book).toBe("Warehouse");
+      expect(prior.reports.outgoing[0].observation).toBe("");
+      await b.page.goto("/work/" + memberB);
+      await b.page
+        .getByRole("tab", { name: "Take over duty", exact: true })
+        .click();
+      await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+      const tasks = b.page.getByLabel("Duty area for outstanding actions");
+      await expect(tasks).toBeVisible();
+      const outgoing = b.page.getByRole("region", {
+        name: "Pending duty reports",
+      });
+      await expect(outgoing).toHaveCount(0);
+      await tasks.selectOption(book);
+      await expect(outgoing.getByText("Warehouse · Door hinge")).toBeVisible();
+      await tasks.selectOption("");
+      await expect(outgoing).toHaveCount(0);
+    } finally {
+      sql(
+        `SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=NULL WHERE id='${book}'`,
+      );
+    }
     sql(
       `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions - 33554432 - 1073741824 WHERE tenant_id='${tenant}' AND id='${role}'`,
     );
