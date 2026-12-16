@@ -9035,6 +9035,48 @@ test("consumable evidence retains proposals and movement details", async ({
   await page.goto("/work/" + member);
   await page.getByRole("tab", { name: "Keys and equipment" }).click();
   await page.getByLabel("Site", { exact: true }).selectOption(site);
+  await test.step("One disposable seal choice applies only to its material", async () => {
+    const admin = page
+      .locator("details")
+      .filter({ has: page.getByText("Administration", { exact: true }) });
+    await admin.locator("summary").click();
+    const setup = admin.getByLabel("Setup", { exact: true });
+    const type = admin.getByLabel("Type", { exact: true });
+    const seal = admin.getByLabel("Count disposable seals individually");
+    const unit = admin.getByLabel(/^Unit/);
+    await setup.selectOption("item");
+    await type.selectOption("material");
+    await seal.check();
+    await expect(unit).toHaveCount(0);
+    await admin.getByLabel("Usual storage").selectOption(a);
+    await admin.getByLabel(/^Name/).fill("Gate seals");
+    await admin.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(setup).toHaveValue("");
+    expect((await yard("Gate seals")).details).toMatchObject({
+      disposableSeal: true,
+      unit: "seal",
+    });
+
+    await setup.selectOption("item");
+    await type.selectOption("material");
+    await expect(seal).not.toBeChecked();
+    await expect(unit).toHaveValue("");
+    await seal.check();
+    await type.selectOption("equipment");
+    await type.selectOption("material");
+    await expect(seal).not.toBeChecked();
+    await expect(unit).toHaveValue("");
+    await unit.fill("litres");
+    await admin.getByLabel("Usual storage").selectOption(a);
+    await admin.getByLabel(/^Name/).fill("Cleaner");
+    await admin.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(setup).toHaveValue("");
+    expect((await yard("Cleaner")).details).toMatchObject({
+      disposableSeal: false,
+      unit: "litres",
+    });
+    await admin.locator("summary").click();
+  });
   await page
     .getByLabel("Material, item or location")
     .selectOption(lookup("Cable").id);

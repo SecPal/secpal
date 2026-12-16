@@ -52,6 +52,10 @@ export function EquipmentAdmin({
   const [kind, change] = useState("person");
   const [disposable, setDisposable] = useState(false);
   const [itemKind, setItemKind] = useState("key");
+  function changeItemKind(value: string) {
+    setItemKind(value);
+    setDisposable(false);
+  }
   const [inheritChecks, setInheritChecks] = useState(false);
   const checks = Object.entries(checkNames(l));
   const actions = [
@@ -121,7 +125,7 @@ export function EquipmentAdmin({
             setInheritChecks(
               e.currentTarget.value === "local" && view.local?.checks == null,
             );
-            setItemKind("key");
+            changeItemKind("key");
             select("");
             setError(false);
           }}
@@ -263,7 +267,7 @@ export function EquipmentAdmin({
                   <NativeSelect
                     name="kind"
                     value={itemKind}
-                    onChange={(e) => setItemKind(e.currentTarget.value)}
+                    onChange={(e) => changeItemKind(e.currentTarget.value)}
                     label={l("Art", "Type")}
                     data={[
                       { value: "key", label: l("Schlüssel", "Key") },
