@@ -500,7 +500,14 @@ def merge():
         }
         if gradle:
             checks.update({
-                "vulnerabilities.yml": {"assess": {"Android buildscript classpath qualified"}},
+                "vulnerabilities.yml": {"assess": {
+                    "Resolve Android and verifier dependencies without building",
+                    "Scan resolved Gradle graphs",
+                    "Verify the Android and verifier dependency snapshots",
+                    "Record complete assessment",
+                    "Compare the Android buildscript classpath with the exact base",
+                    "Android buildscript classpath qualified",
+                }},
             })
         else:
             checks.update({

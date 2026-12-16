@@ -120,7 +120,7 @@ jobs:
               # Keep the reviewed reporting tools. All assessed inputs come from the published tree.
               git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
               mkdir "$RUNNER_TEMP/assessment-tools"
-              cp scripts/{scan-vulnerabilities,vulnerability-report.py,effective_build.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
+              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,effective_build.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
               ASSESSMENT="$RUNNER_TEMP/assessment-tools/scan-vulnerabilities"
               printf 'ASSESSMENT=%s\n' "$ASSESSMENT" >> "$GITHUB_ENV"
               git switch --detach "$revision"
@@ -268,38 +268,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/vulnerabilities.yml/runs?branch=main&status=success&per_page=5"
-          candidates="$RUNNER_TEMP/automatic-assessments.tsv"
-          {
-            gh api "$workflow&event=schedule"
-            gh api "$workflow&event=repository_dispatch&actor=secpal-product-development%5Bbot%5D"
-          } | jq -sr --argjson repo "$GITHUB_REPOSITORY_ID" --argjson current "$GITHUB_RUN_ID" '
-            map(.workflow_runs[]) | map(select(
-              .id != $current and .conclusion == "success" and .head_branch == "main" and
-              .repository.id == $repo and .head_repository.id == $repo and
-              (.event == "schedule" or (.event == "repository_dispatch" and .actor.id == 365214297))
-            )) | sort_by(.created_at, .id) | reverse[] | [.id, .event, .head_sha, .run_attempt] | @tsv
-          ' > "$candidates"
-          while IFS=$'\t' read -r previous event revision attempt; do
-            available="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous/artifacts?name=vulnerability-assessment" --jq 'any(.artifacts[]; .name == "vulnerability-assessment" and .expired == false)')"
-            if [[ "$available" != true ]]; then
-              echo '::notice::Previous automatic assessment artifact is unavailable. Checking earlier runs.'
-              continue
-            fi
-            directory="$RUNNER_TEMP/previous-assessment"
-            gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name vulnerability-assessment --dir "$directory"
-            test -s "$directory/complete.json"
-            jq -e --arg sha "$revision" '.revision == $sha and (.findings | type) == "array"' "$directory/complete.json" >/dev/null
-            if [[ "$event" == repository_dispatch ]]; then
-              jq -e --arg sha "$revision" --argjson repo "$GITHUB_REPOSITORY_ID" --argjson run "$previous" --argjson attempt "$attempt" '
-                .event == "repository_dispatch" and .event_type == "secpal-vulnerability-fallback" and
-                .repository_id == $repo and .actor_id == 365214297 and .sender_id == 365214297 and
-                .ref == "refs/heads/main" and .sha == $sha and .run_id == $run and .run_attempt == $attempt
-              ' "$directory/trigger.json" >/dev/null
-            fi
-            printf 'VULNERABILITY_BASELINE=%s/complete.json\n' "$directory" >> "$GITHUB_ENV"
-            break
-          done < "$candidates"
+          baseline="$RUNNER_TEMP/previous-assessment.json"
+          "$(dirname "$ASSESSMENT")/vulnerability-dispatch" --baseline "$GITHUB_RUN_ID" > "$baseline"
+          if [[ -s "$baseline" ]]; then
+            printf 'VULNERABILITY_BASELINE=%s\n' "$baseline" >> "$GITHUB_ENV"
+          fi
       - name: Record complete assessment
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"

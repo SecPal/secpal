@@ -605,12 +605,30 @@ class MergeTests(unittest.TestCase):
     def test_gradle_current_and_complete_checks_are_required(self):
         self.step["name"] = "Android buildscript candidate identified"
         self.comparison["files"] = [{"status": "modified", "filename": POLICY["GRADLE_MANIFEST"]}]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "waiting for current CI"}):
-            self.invoke_merge()
+        import yaml
+
+        workflow = yaml.safe_load((SCRIPT.parent.parent / ".github/workflows/vulnerabilities.yml").read_text())
+        declared = [step.get("name") for step in workflow["jobs"]["assess"]["steps"]]
+        names = ("Resolve Android and verifier dependencies without building", "Scan resolved Gradle graphs",
+                 "Verify the Android and verifier dependency snapshots", "Record complete assessment",
+                 "Compare the Android buildscript classpath with the exact base", "Android buildscript classpath qualified")
+        for name in names:
+            self.assertEqual(declared.count(name), 1)
+        job, = self.workflow_jobs["actions/runs/72/attempts/2/jobs"]
+        steps = [dict(name=name, status="completed", conclusion="success") for name in names]
+        job["steps"] = [steps[-1]]
+        self.invoke_merge()
         self.command.assert_not_called()
+        for index, name in enumerate(names):
+            with self.subTest(skipped=name):
+                self.base_revisions = [BASE, BASE]
+                job["steps"] = steps.copy()
+                job["steps"][index] = steps[index] | {"conclusion": "skipped"}
+                self.invoke_merge()
+                self.command.assert_not_called()
+        job["steps"] = steps
         self.base_revisions = [BASE, BASE]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "qualified"}):
-            self.invoke_merge()
+        self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
     def set_nuget_workflow_evidence(self):
