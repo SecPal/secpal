@@ -43,7 +43,9 @@ internal sealed partial class TenantWork
 
     internal async Task<IResult> GuardSetupAsync(Guid site)
     {
-        var access = await GuardPermissionsAsync(site);
+        if (await SiteAuthorityAsync(site) is not { } authority || (authority.Permissions & GuardSiteRead) == 0)
+            return GuardUnavailable();
+        var access = authority.Permissions;
         if ((access & (long)TenantPermission.GuardLog) == 0)
         {
             return GuardUnavailable();
@@ -61,7 +63,7 @@ internal sealed partial class TenantWork
         var books = await TenantStore.ReadAsync(query, row => new GuardBook(row.GetGuid(0), row.GetString(1), row.GetBoolean(2),
             row.GetBoolean(3)), cancellationToken);
         var templates = await GuardTemplatesAsync(site);
-        return Results.Ok(new GuardSetup(BaseRights(access), BaseRights(Permissions), DutyRights(access), membershipId, MayReadConfidential(site), GuardCriticalHardwareVerified, books,
+        return Results.Ok(new GuardSetup(BaseRights(access), BaseRights(Permissions), DutyRights(access, authority.Actions), membershipId, MayReadConfidential(site), GuardCriticalHardwareVerified, books,
             Allows(access, TenantPermission.ManageGuardTemplates) ? templates : templates.Where(template => template.Enabled).ToArray()));
     }
 

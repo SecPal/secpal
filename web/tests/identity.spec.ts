@@ -6483,6 +6483,109 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       "Repaired",
     );
     expect(verifyPlan(checklistProof).status).not.toBe(0);
+
+    // Independent high-order duty actions never become legacy permissions.
+    // Use real tenant delegation and scope projection after hardware proof.
+    const actionRole = {
+      name: "Synthetic duty follow-up",
+      permissions: 2 ** 52,
+      dutyPermissions: 32767,
+    };
+    const rolesPath = workA + "/roles";
+    const assignmentsPath = workA + "/assignments";
+    const workerSetup = () => readOperations(b.page, root(workB) + "/setup");
+    expect((await workerSetup()).dutyPermissions).toBe(119);
+    await tenantPost(
+      a.page.request,
+      rolesPath,
+      { ...actionRole, dutyPermissions: 32768 },
+      400,
+    );
+    await tenantPost(
+      a.page.request,
+      rolesPath,
+      { ...actionRole, permissions: 31, dutyPermissions: 512 },
+      400,
+    );
+    await tenantPost(
+      a.page.request,
+      rolesPath,
+      { ...actionRole, permissions: 0, dutyPermissions: 512 },
+      403,
+    );
+    const cover = (actions: number) =>
+      sql(`SET ROLE secpal_migration;
+      UPDATE secpal.tenant_role SET permissions=(511::bigint << 53) + (1::bigint << 52) + 24, duty_actions=${actions}
+      WHERE id='${planner}'`);
+    cover(63);
+    await tenantPost(a.page.request, rolesPath, actionRole);
+    await tenantPost(a.page.request, rolesPath, {
+      name: "Only receive duty reports",
+      permissions: 0,
+      dutyPermissions: 512,
+    });
+    const defined: ApiModels.TenantRole[] = await readOperations(
+      a.page,
+      rolesPath,
+    );
+    expect(defined).toContainEqual(
+      expect.objectContaining({ permissions: 0, dutyPermissions: 512 }),
+    );
+    const added = defined.find((item) => item.name === actionRole.name)!;
+    expect(added).toMatchObject(actionRole);
+    const actionAssignment = {
+      membershipId: memberB,
+      roleId: added.id,
+      siteId: site,
+    };
+    const directory = async (): Promise<ApiModels.TenantAssignmentDirectory> =>
+      readOperations(a.page, assignmentsPath);
+    // Without routing authority even an otherwise covering grant is insufficient.
+    cover(31);
+    await tenantPost(a.page.request, assignmentsPath, actionAssignment, 403);
+    await tenantPost(
+      a.page.request,
+      rolesPath + "/" + added.id,
+      { name: "Routing test" },
+      403,
+    );
+    expect((await directory()).roles.some((item) => item.id === added.id)).toBe(
+      false,
+    );
+    cover(63);
+    await tenantPost(a.page.request, assignmentsPath, actionAssignment);
+    const grant = (await directory()).assignments.find(
+      (entry) => entry.roleId === added.id,
+    )!;
+    expect(grant).toMatchObject(actionAssignment);
+    const effective: ApiModels.EffectiveTenantPermission = await readOperations(
+      b.page,
+      workB + "/effective",
+    );
+    expect(effective.dutyPermissions).toBe(0);
+    expect(effective.sites.find((s) => s.id === site)?.dutyPermissions).toBe(
+      32767,
+    );
+    expect(
+      effective.sites
+        .filter((s) => s.id !== site)
+        .every((s) => Number(s.dutyPermissions) === 0),
+    ).toBe(true);
+    expect((await workerSetup()).dutyPermissions).toBe(32767);
+    expect(
+      (await readOperations(b.page, workB + "/sites/" + site)).dutyPermissions,
+    ).toBe(32767);
+    const revoke = assignmentsPath + "/" + grant.id + "/revoke";
+    cover(31);
+    expect((await directory()).assignments.some((e) => e.id === grant.id)).toBe(
+      false,
+    );
+    expect(
+      await (await tenantPost(a.page.request, revoke, undefined, 403)).json(),
+    ).toEqual({ reason: "target" });
+    cover(63);
+    await tenantPost(a.page.request, revoke);
+    expect((await workerSetup()).dutyPermissions).toBe(119);
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);

@@ -7,6 +7,17 @@ using System.Text.Json;
 namespace SecPal.Tenants;
 
 [Flags]
+internal enum DutyAction
+{
+    ReceiveReport = 1,
+    SendReport = 2,
+    Clarify = 4,
+    Hold = 8,
+    Delete = 16,
+    RouteReport = 32
+}
+
+[Flags]
 internal enum TenantPermission : long
 {
     ReadProfile = 1,
@@ -130,11 +141,13 @@ internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);
 internal sealed record TenantRole(Guid Id, string Name, long Permissions, int DutyPermissions)
 {
-    internal long Combined => Permissions | ((long)DutyPermissions << 53);
+    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
 }
 internal sealed record DefineTenantRole(string Name, long Permissions, int DutyPermissions = 0)
 {
-    internal long Combined => Permissions | ((long)DutyPermissions << 53);
+    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
 }
 internal sealed record RenameTenantRole(string Name);
 internal sealed record TenantAssignment(Guid Id, Guid MembershipId, Guid RoleId, string MembershipName, string RoleName,
@@ -147,11 +160,12 @@ internal sealed record EffectiveTenantPermission(long Permissions, bool Hardware
 internal sealed record TenantDenial(string Reason);
 
 internal sealed record TenantGrant(long Permissions, DateTime ValidFrom, DateTime? ValidUntil,
-    Guid? EstablishmentId, Guid? EmploymentPeriodId, bool EmploymentActive, Guid? SiteId)
+    Guid? EstablishmentId, Guid? EmploymentPeriodId, bool EmploymentActive, Guid? SiteId, DutyAction Actions = 0)
 {
     internal bool IsActive(DateTime now) => ValidFrom <= now && EmploymentActive;
 
-    internal bool Covers(TenantPermission operation, long permissions, DateTime from, DateTime? until) =>
+    internal bool Covers(TenantPermission operation, long permissions, DateTime from, DateTime? until, DutyAction actions) =>
+        (Actions & actions) == actions &&
         EstablishmentId is null && SiteId is null && EmploymentPeriodId is null && (Permissions & (permissions | (long)operation)) == (permissions | (long)operation)
         && ValidFrom <= from && (ValidUntil is null || until is not null && ValidUntil >= until);
 }

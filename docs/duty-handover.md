@@ -11,7 +11,7 @@ Review the server timestamp, open matters and their related entries. Add observa
 
 ## Access and storage
 
-Migration 046 leaves existing role values intact. The tenant role API represents the original 53 bits in `permissions` and the next nine bits in `dutyPermissions`. The latter defaults to zero on creation. The service combines both fields before applying the existing delegation, employment and scope rules. A synthetic administrator needs an explicit covering grant before delegating these rights. Use the existing isolated test provisioning procedure. Never install test authority in a reference deployment.
+Migration 046 leaves existing role values intact. The tenant role API represents the original 53 bits in `permissions` and a separate 15-bit value in `dutyPermissions`. Migration 057 keeps the first nine duty bits in the original database mask and stores the six additional online actions in `duty_actions`, initially zero. A single eligible grant must cover both parts of a delegation for its full duration. Scope and employment checks apply to both parts. The exact recovery masks 31, 65535 and 16777215 remain reserved for roles without additional actions. Assign extra actions separately when using one of these masks. No action is included in offline grants. A synthetic administrator needs an explicit covering grant before delegating these rights. Use the existing isolated test provisioning procedure. Never install test authority in a reference deployment.
 
 | Duty mask | Purpose |
 | --- | --- |
@@ -24,6 +24,12 @@ Migration 046 leaves existing role values intact. The tenant role API represents
 | 64 | Export evidence |
 | 128 | Manage retention |
 | 256 | Handle pending duty logbook actions at the site |
+| 512 | Receive duty reports |
+| 1024 | Transmit duty reports |
+| 2048 | Review withheld duty originals |
+| 4096 | Manage duty retention holds |
+| 8192 | Erase eligible duty records |
+| 16384 | Configure duty report routing |
 
 Reading also requires active site access, site read, ordinary logbook read and operational admission. Declaring requires read and declaration rights. The server selects ordinary sources from the chosen logbook only. The transaction records a personal immutable original and an ordered site checkpoint. The full request identity is scoped to the tenant and membership. A changed request cannot reuse a receipt.
 
