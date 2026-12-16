@@ -364,10 +364,22 @@ class GradleEvidenceTests(unittest.TestCase):
                 (path / "app-coverage.json").write_text(json.dumps({"graphs": {"app-build": {
                     "dependency_edges": {"root": [[f"{name}:{version}", f"{annotations}:{annotation_version}"]]},
                 }}}))
-            digest = hashlib.sha256((candidate / "app-build.gradle.lockfile").read_bytes()).hexdigest()
-            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": {"app-build": {"inventory": {"sha256": digest}}}}}}
+
+            def recorded(file):
+                return {"file": file, "sha256": hashlib.sha256((candidate / file).read_bytes()).hexdigest()}
+
+            graphs = {graph: dict(inventory=recorded(f"{graph}.gradle.lockfile"), manifest=recorded("app-coverage.json"))
+                      for graph in ("app", "app-build")}
+            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": graphs}}}
             with patch.dict(POLICY["check_gradle_evidence"].__globals__, {"maven_license": lambda *_: None}):
                 POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                for graph in graphs:
+                    for key in ("inventory", "manifest"):
+                        for field in ("file", "sha256"):
+                            with self.subTest(graph=graph, key=key, field=field), patch.dict(
+                                    graphs[graph][key], {field: "0" * 64}):
+                                with self.assertRaisesRegex(POLICY["ManualReview"], "differs from the assessed"):
+                                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
                 assessment["findings"].append({"input": "gradle", "package": annotations, "installed": "2.52.0"})
                 with self.assertRaisesRegex(POLICY["ManualReview"], "Trivy reported"):
                     POLICY["check_gradle_evidence"](base, head, candidate, assessment)

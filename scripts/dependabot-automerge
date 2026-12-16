@@ -115,13 +115,17 @@ def maven_license(name, version):
 def check_gradle_evidence(base, head, candidate, assessment):
     name, old, new = gradle_pin((base / GRADLE_MANIFEST).read_bytes(), (head / GRADLE_MANIFEST).read_bytes())
     base_inventory = base / "inventory"
-    require((base_inventory / "app.gradle.lockfile").read_bytes() == (candidate / "app.gradle.lockfile").read_bytes(),
+    files = {file: (candidate / file).read_bytes() for file in
+             ("app.gradle.lockfile", "app-build.gradle.lockfile", "app-coverage.json")}
+    require((base_inventory / "app.gradle.lockfile").read_bytes() == files["app.gradle.lockfile"],
             "The resolved Android app dependency configurations changed")
-    paths = [path / "app-build.gradle.lockfile" for path in (base_inventory, candidate)]
-    require(hashlib.sha256(paths[1].read_bytes()).hexdigest() ==
-            assessment["targets"]["gradle"]["gradle_graphs"]["app-build"]["inventory"]["sha256"],
-            "The candidate classpath does not match the assessed inventory")
-    previous, current = (set(path.read_text().splitlines()) for path in paths)
+    graphs = assessment["targets"]["gradle"]["gradle_graphs"]
+    for graph in ("app", "app-build"):
+        for key, file in (("inventory", f"{graph}.gradle.lockfile"), ("manifest", "app-coverage.json")):
+            expected = {"file": file, "sha256": hashlib.sha256(files[file]).hexdigest()}
+            require(graphs.get(graph, {}).get(key) == expected, f"The candidate {file} differs from the assessed {graph} {key}")
+    previous = set((base_inventory / "app-build.gradle.lockfile").read_text().splitlines())
+    current = set(files["app-build.gradle.lockfile"].decode().splitlines())
     removed, added = previous - current, current - previous
     changes = {name: (old, new)}
     if name == "com.google.guava:guava" and len(removed) == len(added) == 2:
@@ -140,7 +144,7 @@ def check_gradle_evidence(base, head, candidate, assessment):
             and removed == {f"{rewrites[coordinate]}={labels}" for coordinate, labels in entries.items()},
             "The resolved Gradle buildscript version or scope differs from the declared constraint")
 
-    reports = [json.loads((path / "app-coverage.json").read_bytes()) for path in (base_inventory, candidate)]
+    reports = [json.loads((base_inventory / "app-coverage.json").read_bytes()), json.loads(files["app-coverage.json"])]
     edges = [report["graphs"]["app-build"].pop("dependency_edges") for report in reports]
     require(GUAVA_ANNOTATIONS not in changes or [f"{name}:{new}", f"{GUAVA_ANNOTATIONS}:{changes[GUAVA_ANNOTATIONS][1]}"] in edges[1]["root"],
             "The resolved Guava buildscript graph lacks the expected Error Prone annotation dependency")
