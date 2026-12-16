@@ -36,7 +36,7 @@ const en = {
     "Sign in with a personal account passkey to view this page.",
   userPasskeys: "Passkeys",
   userSecondPasskey:
-    "Keep at least one passkey. Add an independent second passkey, such as a separate security key, so you can still sign in if your primary device or provider is unavailable.",
+    "Keep at least one passkey. With an independent second passkey, you can still sign in if your usual device or provider is unavailable.",
   userDefaultPasskey: "Passkey {{number}}",
   userSyncEligible: "Sync eligible",
   userDeviceBound: "Device-bound",
@@ -136,7 +136,7 @@ const de: Record<keyof typeof en, string> = {
     "Melden Sie sich mit dem Passkey eines persönlichen Kontos an, um diese Seite zu öffnen.",
   userPasskeys: "Passkeys",
   userSecondPasskey:
-    "Behalten Sie mindestens einen Passkey. Hinterlegen Sie einen unabhängigen zweiten Passkey, etwa auf einem separaten Sicherheitsschlüssel, damit Sie sich auch bei Ausfall Ihres primären Geräts oder Anbieters anmelden können.",
+    "Behalten Sie mindestens einen Passkey. Mit einem zweiten, unabhängigen Passkey können Sie sich auch anmelden, wenn Ihr übliches Gerät oder Ihr Anbieter ausfällt.",
   userDefaultPasskey: "Passkey {{number}}",
   userSyncEligible: "Synchronisierbar",
   userDeviceBound: "Gerätegebunden",
