@@ -12,7 +12,7 @@ internal sealed record EstablishmentInput(string Name, string? Location)
         && PersonnelInput.Optional(Location, 120, out var location) ? new EstablishmentInput(name, location) : null;
 }
 
-internal sealed record PersonnelScope(Guid Id, string Name, long Permissions);
+internal sealed record PersonnelScope(Guid Id, string Name, long Permissions, int DutyPermissions);
 internal sealed record EmployeeInput(string Reference, string GivenName, string FamilyName, string? Email, string? Phone)
 {
     internal EmployeeInput? Normalize() => TenantProfile.Label(Reference, 40) is { } reference

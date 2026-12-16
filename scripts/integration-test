@@ -248,6 +248,9 @@ if pg -c 'UPDATE secpal.site_establishment SET access_withdrawn_at = NULL, acces
 fi
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "personal duty declarations"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
 stop_app
 # Race two personal sessions on independent connections, with a fresh rate budget.

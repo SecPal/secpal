@@ -37,6 +37,8 @@ import {
   useTenantWrite,
 } from "./tenant-client";
 import { useGuardSite } from "./guard-site";
+import { DutyEntry } from "./duty";
+import { dutyPermissions } from "./duty-translations";
 import { GuardLogbook, saveBrowserProof } from "./guard-logbook";
 import { EquipmentPanel, equipmentMask } from "./equipment";
 import { GuardSettings } from "./guard-admin";
@@ -45,7 +47,13 @@ import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
 
-function PermissionList({ mask }: { mask: number }) {
+function PermissionList({
+  mask,
+  duty = 0,
+}: {
+  mask: number;
+  duty?: number | string;
+}) {
   const { t } = useTranslation();
   return (
     <List>
@@ -54,6 +62,12 @@ function PermissionList({ mask }: { mask: number }) {
         .map(([value, name]) => (
           <List.Item key={value}>{t(name)}</List.Item>
         ))}
+      {dutyPermissions.map(
+        (name, i) =>
+          Boolean(Number(duty) & (1 << i)) && (
+            <List.Item key={name}>{t(name)}</List.Item>
+          ),
+      )}
     </List>
   );
 }
@@ -275,7 +289,16 @@ function Roles({ path }: { path: string }) {
       .getAll("permission")
       .reduce((result, value) => result + Number(value), 0);
     change.mutate(
-      { path, value: { name: values.get("name"), permissions: mask } },
+      {
+        path,
+        value: {
+          name: values.get("name"),
+          permissions: mask,
+          dutyPermissions: values
+            .getAll("duty")
+            .reduce((n, v) => n + Number(v), 0),
+        },
+      },
       { onSuccess: () => form.reset() },
     );
   }
@@ -311,6 +334,14 @@ function Roles({ path }: { path: string }) {
                     />
                   ))}
                 </Stack>
+                {dutyPermissions.map((name, i) => (
+                  <Checkbox
+                    name="duty"
+                    key={name}
+                    value={1 << i}
+                    label={t(name)}
+                  />
+                ))}
               </Fieldset>
               <Button type="submit" w="fit-content" loading={change.isPending}>
                 {t("tenantDefineRole")}
@@ -324,7 +355,10 @@ function Roles({ path }: { path: string }) {
                 <Title order={3} size="h4">
                   {role.name}
                 </Title>
-                <PermissionList mask={Number(role.permissions)} />
+                <PermissionList
+                  mask={Number(role.permissions)}
+                  duty={role.dutyPermissions}
+                />
                 <Group
                   component="form"
                   align="flex-end"
@@ -383,12 +417,21 @@ function Assignments({
   const change = useTenantWrite();
   const [target, setTarget] = useState("");
   const [role, setRole] = useState("");
-  const roleMask = Number(
-    directory.data?.roles.find((option) => option.id === role)?.permissions ??
-      0,
-  );
+  const roleMask =
+    BigInt(
+      directory.data?.roles.find((option) => option.id === role)?.permissions ??
+        0,
+    ) |
+    (BigInt(
+      directory.data?.roles.find((option) => option.id === role)
+        ?.dutyPermissions ?? 0,
+    ) <<
+      53n);
   const sitePermissions =
-    BigInt(262144 | 524288 | 8388608) | guardMask | equipmentMask;
+    BigInt(262144 | 524288 | 8388608) |
+    guardMask |
+    equipmentMask |
+    (255n << 53n);
   const scopedPermissions =
     BigInt(32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768) |
     sitePermissions;
@@ -607,12 +650,14 @@ function TenantGuardLog({
   mask,
   hardware,
   available,
+  duty = false,
   equipment = false,
 }: {
   path: string;
   mask: number;
   hardware: boolean;
   available: boolean;
+  duty?: boolean;
   equipment?: boolean;
 }) {
   const { t } = useTranslation();
@@ -636,7 +681,18 @@ function TenantGuardLog({
   return (
     <Stack>
       {picker}
-      {equipment ? (
+      {duty ? (
+        site &&
+        available &&
+        !sites.isError && (
+          <DutyEntry
+            key={site}
+            scope={path + "/" + site}
+            request={request}
+            available={available}
+          />
+        )
+      ) : equipment ? (
         site &&
         available &&
         !sites.isError && (
@@ -736,7 +792,10 @@ export function TenantWorkArea() {
                   <Title order={3} size="h4">
                     {t("tenantWide")}
                   </Title>
-                  <PermissionList mask={mask} />
+                  <PermissionList
+                    mask={mask}
+                    duty={effective?.dutyPermissions}
+                  />
                 </>
               )}
               {[...scopes, ...siteScopes].map((scope) => (
@@ -744,7 +803,10 @@ export function TenantWorkArea() {
                   <Title order={3} size="h4">
                     {scope.name}
                   </Title>
-                  <PermissionList mask={Number(scope.permissions)} />
+                  <PermissionList
+                    mask={Number(scope.permissions)}
+                    duty={scope.dutyPermissions}
+                  />
                 </Stack>
               ))}
             </>
@@ -803,6 +865,27 @@ export function TenantWorkArea() {
       content: <Sites path={path} access={personnelAccess} />,
     });
   const guardAccess = guardDenied(access.error) ? undefined : access.data;
+  if (
+    guardAccess &&
+    [guardAccess, ...guardAccess.establishments, ...guardAccess.sites].some(
+      (a) => Number(a.dutyPermissions) & 1,
+    )
+  ) {
+    panels.splice(1, 0, {
+      key: "duty",
+      label: "dutyStart",
+      content: (
+        <TenantGuardLog
+          key={id}
+          path={path}
+          mask={mask}
+          hardware={guardAccess.hardwareVerified}
+          available={access.isSuccess}
+          duty
+        />
+      ),
+    });
+  }
   if (
     guardAccess &&
     (guardHasAny(guardAccess.permissions) ||

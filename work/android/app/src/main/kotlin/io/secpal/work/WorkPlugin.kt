@@ -769,7 +769,7 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("duty-view", "duty", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)

@@ -63,6 +63,14 @@ test("native WORK discards tenant and site state when the session changes", asyn
   const guardPermissions = 2 ** 24 + 2 ** 25 + 2 ** 35 + 2 ** 41 + 2 ** 42;
   type Receipt = { action: string; attempt: string; assertion?: unknown };
   const receipts: Receipt[] = [];
+  const declarations: unknown[] = [];
+  const brief = {
+    company: tenant.legalName,
+    site: "First site",
+    book: "General",
+    zone: "Europe/Berlin",
+    sources: [],
+  };
   let rejectKey = true;
   let loseAnswer = true;
   const previewStarted = deferred();
@@ -203,6 +211,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
           },
           summary: { customerName: "Synthetic customer" },
           permissions: guardPermissions,
+          dutyPermissions: 3,
         };
       }
       if (method === "guard" && input?.operation === "equipment")
@@ -251,6 +260,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         return {
           permissions: guardPermissions,
           companyPermissions: 0,
+          dutyPermissions: 3,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],
           templates: [
@@ -263,6 +273,18 @@ test("native WORK discards tenant and site state when the session changes", asyn
             },
           ],
         };
+      if (method === "guard" && input?.operation === "duty-view")
+        return { brief, asOf: time, history: [], revision: "current" };
+      if (method === "guard" && input?.operation === "duty") {
+        declarations.push(input.body);
+        if (declarations.length === 1) return { error: "work_unavailable" };
+        return {
+          brief,
+          id: "synthetic-receipt",
+          localTime: time,
+          statement: input.body,
+        };
+      }
       if (method === "guard" && input?.operation === "query")
         return { entries: [entry], next: null };
       if (method === "guard" && input?.operation === "history")
@@ -410,6 +432,27 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(page.getByRole("heading", { name: "First site" })).toBeVisible();
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  await page.getByRole("button", { name: "Take over duty" }).click();
+  await expect(button("Review declaration")).toBeDisabled();
+  await page.getByLabel("I refuse to take over duty.").check();
+  await button("Review declaration").click();
+  await button("Discard draft").click();
+  expect(declarations).toHaveLength(0);
+  await page.getByLabel(/I take operational responsibility/).check();
+  await button("Review declaration").click();
+  await button("Confirm declaration").click();
+  await expect(page.getByText(/Confirmation unavailable/)).toBeVisible();
+  await button("Confirm declaration").click();
+  await expect(
+    page.getByText("Confirmed by server", { exact: true }),
+  ).toBeVisible();
+  expect(declarations).toHaveLength(2);
+  expect(declarations[0]).toEqual(declarations[1]);
+  expect(declarations[0]).toMatchObject({
+    book: "general",
+    confirmed: true,
+    decision: "accepted",
+  });
   const statement = page.getByText("Personal declaration for Blue");
   const consent = page.getByLabel(
     "I confirm the actual issue of the listed items.",

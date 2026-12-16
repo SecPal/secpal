@@ -63,15 +63,25 @@ internal enum TenantPermission : long
     EquipmentExport = 1L << 51,
     EquipmentRetention = 1L << 52,
     EquipmentMask = ((1L << 53) - 1) ^ ((1L << 41) - 1),
+    ReadDuty = 1L << 53,
+    DeclareDuty = 1L << 54,
+    WriteDutyNotice = 1L << 55,
+    ManageDuty = 1L << 56,
+    AmendDuty = 1L << 57,
+    DutyEvidence = 1L << 58,
+    ExportDuty = 1L << 59,
+    DutyRetention = 1L << 60,
+    DutyMask = 255L << 53,
     GuardLog = ReadGuardLog | CreateGuardEntry | CorrectOwnGuardEntry | CorrectOtherGuardEntry | CancelGuardEntry
         | FlagGuardEntry | ManageGuardMatters | CreateConfidentialGuardEntry | ReadConfidentialGuardEntry | ManageGuardBooks
         | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes | ReviewOfflineGuardEntry | ArchiveConfidentialGuardEntry,
     SiteOperations = ReadSites | ManageSites | ManageSiteActivities,
-    SiteScoped = SiteOperations | GuardLog | EquipmentMask,
+    SiteScoped = SiteOperations | GuardLog | EquipmentMask | DutyMask,
     EstablishmentScoped = ReadOrganization | ManageOrganization | ReadPersonnel | ManagePersonnel
         | ReadEmployment | ManageEmployment | ReadQualifications | ManageQualifications | VerifyQualifications | SiteScoped,
     EmploymentDependent = EstablishmentScoped | ReadProfile,
-    Catalog = (1L << 53) - 1
+    BaseCatalog = (1L << 53) - 1,
+    Catalog = BaseCatalog | DutyMask
 }
 
 internal sealed record TenantProfile(string LegalName, string LegalForm, string? TradingName, string Street,
@@ -117,8 +127,14 @@ internal sealed record PersonalTenant(Guid MembershipId, string LegalName, strin
 internal sealed record TenantMembership(Guid Id, Guid AccountId, string DisplayName, string State);
 internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);
-internal sealed record TenantRole(Guid Id, string Name, long Permissions);
-internal sealed record DefineTenantRole(string Name, long Permissions);
+internal sealed record TenantRole(Guid Id, string Name, long Permissions, int DutyPermissions)
+{
+    internal long Combined => Permissions | ((long)DutyPermissions << 53);
+}
+internal sealed record DefineTenantRole(string Name, long Permissions, int DutyPermissions = 0)
+{
+    internal long Combined => Permissions | ((long)DutyPermissions << 53);
+}
 internal sealed record RenameTenantRole(string Name);
 internal sealed record TenantAssignment(Guid Id, Guid MembershipId, Guid RoleId, string MembershipName, string RoleName,
     DateTime ValidFrom, DateTime? ValidUntil, string Status, Guid? EstablishmentId, Guid? EmploymentPeriodId, Guid? SiteId);
@@ -126,7 +142,7 @@ internal sealed record CreateTenantAssignment(Guid MembershipId, Guid RoleId, Da
     Guid? EstablishmentId, Guid? EmploymentPeriodId, Guid? SiteId);
 internal sealed record TenantAssignmentDirectory(TenantMembership[] Memberships, TenantRole[] Roles, TenantAssignment[] Assignments,
     EstablishmentSummary[] Establishments, SiteOption[] Sites);
-internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites);
+internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites, int DutyPermissions);
 internal sealed record TenantDenial(string Reason);
 
 internal sealed record TenantGrant(long Permissions, DateTime ValidFrom, DateTime? ValidUntil,

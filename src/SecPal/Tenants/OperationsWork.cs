@@ -199,7 +199,7 @@ internal sealed partial class TenantWork
             site = new SiteInput(summary.Reference, summary.Name, Text(row, 9), ReadOperationsAddress(row, 10));
         }
 
-        return Results.Ok(new SiteDetails(summary, customer, site, permissions,
+        return Results.Ok(new SiteDetails(summary, customer, site, BaseRights(permissions), DutyRights(permissions),
             await SiteActivitiesAsync(id), await SiteEstablishmentHistoryAsync(id), await SiteResponsibilityHistoryAsync(id), today,
             summary.Active && MaySetSiteEstablishmentAccess() && await HasWithdrawableSiteEstablishmentAccessAsync(id)));
     }

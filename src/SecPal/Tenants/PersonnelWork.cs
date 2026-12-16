@@ -119,7 +119,7 @@ internal sealed partial class TenantWork
 
         var scopeMask = grants.Where(grant => grant.EstablishmentId == summary.EstablishmentId && grant.IsActive(now))
             .Aggregate(Permissions, (mask, grant) => mask | grant.Permissions);
-        return Results.Ok(new EmployeeDetails(summary, employee, scopeMask,
+        return Results.Ok(new EmployeeDetails(summary, employee, BaseRights(scopeMask),
             await PlacementsAsync(id, allowed),
             InScope(TenantPermission.ReadEmployment, summary.EstablishmentId) ? await EmploymentAsync(id) : null,
             InScope(TenantPermission.ReadQualifications, summary.EstablishmentId) ? await QualificationsAsync(id) : null,

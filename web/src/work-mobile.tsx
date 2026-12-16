@@ -31,6 +31,7 @@ import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
+import { DutyEntry } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
@@ -670,6 +671,18 @@ function MobileSession({
               )}
             </>
           )}
+          {site.data &&
+            Boolean(Number(site.data.dutyPermissions) & 1) &&
+            !guardDenied(site.error) &&
+            !guardDenied(status.error) && (
+              <DutyEntry
+                key={viewId}
+                scope={sessionId + "/" + membershipId + "/" + siteId}
+                request={guardRequest}
+                available={serverAvailable}
+                mobile
+              />
+            )}
           {serverAvailable &&
             site.data &&
             guardCan(site.data.permissions, 41) && (

@@ -220,6 +220,67 @@ export type DefineTenantRole = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions?: number | string;
+};
+
+export type DutySource = {
+  entry: string;
+  version: string;
+  title: string;
+  occurred: string;
+  open: boolean;
+};
+
+export type DutyBrief = {
+  company: string;
+  site: string;
+  /** @nullable */
+  book: string | null;
+  zone: string;
+  sources: DutySource[];
+};
+
+export type DutyContext = {
+  /** @nullable */
+  book: string | null;
+  /** @nullable */
+  before?: string | null;
+};
+
+export type DutyInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  revision: string;
+  decision: string;
+  /** @nullable */
+  note: string | null;
+  confirmed: boolean;
+};
+
+export type DutyDocument = {
+  format: string;
+  tenant: string;
+  site: string;
+  membership: string;
+  account: string;
+  /** @nullable */
+  endpoint: string | null;
+  id: string;
+  received: string;
+  localTime: string;
+  brief: DutyBrief;
+  statement: DutyInput;
+};
+
+export type DutyView = {
+  brief: DutyBrief;
+  revision: string;
+  asOf: string;
+  history: DutyDocument[];
+  /** @nullable */
+  next: string | null;
 };
 
 export type PersonnelScope = {
@@ -227,6 +288,8 @@ export type PersonnelScope = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type EffectiveTenantPermission = {
@@ -237,6 +300,8 @@ export type EffectiveTenantPermission = {
   nextChange: string | null;
   establishments: PersonnelScope[];
   sites: PersonnelScope[];
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type RecipientWindow = {
@@ -1016,6 +1081,8 @@ export type GuardSetup = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   companyPermissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
   membershipId: string;
   canReadConfidential: boolean;
   criticalHardwareVerified: boolean;
@@ -1336,6 +1403,8 @@ export type SiteDetails = {
   site: SiteInput;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
   activities: SiteActivity[];
   establishments: OperationalHistory[];
   responsibilities: OperationalHistory[];
@@ -1395,6 +1464,8 @@ export type TenantRole = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type TenantAssignmentDirectory = {

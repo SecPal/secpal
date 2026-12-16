@@ -4523,6 +4523,13 @@ test("production WORK rejects caller qualification even with an authorized membe
     expect(work.status()).toBe(403);
     expect(await work.json()).toEqual({ reason: "work_endpoint" });
   }
+  const duty = await tenantPost(
+    page.request,
+    `/api/work/tenants/${membershipId}/sites/${membershipId}/guard-log/duty-view`,
+    { book: null },
+    403,
+  );
+  expect(await duty.json()).toEqual({ reason: "work_endpoint" });
   const android = await page.request.get("/api/work/android/status", {
     headers: {
       Authorization: "Bearer copied-token",
@@ -5757,6 +5764,151 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
   } finally {
     await browser.close();
     proxy.close();
+  }
+});
+
+test("personal duty declarations are independent and repeatable in WORK", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+    true,
+  );
+  a.page.setDefaultTimeout(9000);
+  b.page.setDefaultTimeout(9000);
+  const workA = await selectOperationsTenant(a.page, "Elbe Security GmbH");
+  const workB = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberA = workA.split("/").at(-1)!;
+  const memberB = workB.split("/").at(-1)!;
+  const sites = (await readOperations(a.page, workA + "/sites"))
+    .sites as ApiModels.SiteSummary[];
+  const site = sites.find((s) => s.name === "Same-day access review")!.id;
+  const other = sites.find((s) => s.id !== site)!.id;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberA}'`,
+  );
+  const root = (work: string, id = site) => `${work}/sites/${id}/guard-log`;
+  const context = { book: null };
+  await tenantPost(a.page.request, root(workA) + "/duty-view", context, 404);
+  const role = randomUUID();
+  sql(`SET ROLE secpal_migration;
+    INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+    INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
+      VALUES ('${tenant}','${role}','Synthetic duty workers ${role}',(3::bigint << 53) + 16777216 + 262144);
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+    SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id IN ('${memberA}','${memberB}')`);
+  try {
+    await tenantPost(
+      a.page.request,
+      root(workA, other) + "/duty-view",
+      context,
+      404,
+    );
+    const declare = async (page: Page, work: string, de: boolean) => {
+      await page.goto("/work/" + work.split("/").at(-1));
+      await page
+        .getByRole("tab", {
+          name: de ? "Dienst übernehmen" : "Take over duty",
+          exact: true,
+        })
+        .click();
+      await page
+        .getByLabel(de ? "Objekt" : "Site", { exact: true })
+        .selectOption(site);
+      await page
+        .getByRole("radio", {
+          name: de ? /Ich übernehme/ : /I take operational/,
+        })
+        .check();
+      await page
+        .getByRole("button", {
+          name: de ? "Erklärung prüfen" : "Review declaration",
+        })
+        .click();
+      const saved = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === root(work) + "/duty",
+      );
+      await page
+        .getByRole("button", {
+          name: de ? "Verbindlich bestätigen" : "Confirm declaration",
+        })
+        .click();
+      const response = await saved;
+      expect(response.status(), await response.text()).toBe(200);
+      await expect(
+        page.getByText(de ? "Server bestätigt" : "Confirmed by server", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      return (await response.json()) as ApiModels.DutyDocument;
+    };
+    const first = await declare(a.page, workA, false);
+    const second = await declare(b.page, workB, true);
+    expect(first.membership).toBe(memberA);
+    expect(second.membership).toBe(memberB);
+    expect(first.id).not.toBe(second.id);
+    const replay = await tenantPost(
+      a.page.request,
+      root(workA) + "/duty",
+      first.statement,
+      200,
+    );
+    expect(await replay.json()).toEqual(first);
+    await tenantPost(
+      a.page.request,
+      root(workA) + "/duty",
+      { ...first.statement, note: "Changed" },
+      409,
+    );
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.duty_event WHERE site_id='${site}' AND kind='accepted'`,
+      ),
+    ).toBe("2");
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.equipment_event WHERE site_id='${site}'`,
+      ),
+    ).toBe("0");
+    expect(
+      sql("SET ROLE secpal_runtime; SELECT count(*) FROM secpal.duty_event")
+        .split("\n")
+        .at(-1),
+    ).toBe("0");
+    const mine = await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-view",
+      context,
+      200,
+    );
+    expect((await mine.json()).history).toEqual([second]);
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    for (const [file, { device, context }] of [
+      ["tenant-operations-A-keys", a],
+      ["tenant-operations-B-keys", b],
+    ] as const) {
+      const { credentials } = await device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: device.authenticatorId },
+      );
+      saveCredential(file, credentials);
+      await context.close();
+    }
   }
 });
 

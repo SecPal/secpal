@@ -3,6 +3,15 @@
 
 DO $$
 BEGIN
+    IF NOT EXISTS (SELECT FROM pg_class WHERE oid = 'secpal.duty_event'::regclass
+            AND relrowsecurity AND relforcerowsecurity)
+        OR has_table_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        OR has_any_column_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE')
+        OR has_table_privilege('secpal_backup', 'secpal.duty_event', 'INSERT,UPDATE,DELETE,TRUNCATE')
+        OR EXISTS (SELECT FROM pg_constraint WHERE conrelid='secpal.duty_event'::regclass AND contype='f'
+            AND (confdeltype <> 'a' OR confupdtype <> 'a'))
+    THEN RAISE EXCEPTION 'Duty originals must be immutable and scoped'; END IF;
+
     IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
         AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 14
     THEN RAISE EXCEPTION 'A guard table is missing forced row security'; END IF;
@@ -75,6 +84,7 @@ BEGIN
     PERFORM set_config('secpal.tenant', 'invalid', true);
     PERFORM set_config('secpal.session', 'invalid', true);
     IF secpal.guard_tenant() IS NOT NULL OR EXISTS (SELECT FROM secpal.guard_evidence)
+        OR EXISTS (SELECT FROM secpal.duty_event)
         OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_ots_export)
         OR EXISTS (SELECT FROM secpal.guard_attachment)
     THEN RAISE EXCEPTION 'Invalid guard tenant context granted access'; END IF;

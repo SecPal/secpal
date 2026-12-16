@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+export const dutyTranslations = {
+  de: {
+    dutyRead: "Dienstübernahmen lesen",
+    dutyDeclare: "Dienstübernahme erklären",
+    dutyNotices: "Übergabehinweise pflegen",
+    dutyManage: "Übernahmeregeln verwalten",
+    dutyAmend: "Dienstübernahmen berichtigen",
+    dutyEvidence: "Geschützte Dienstnachweise lesen",
+    dutyExport: "Dienstnachweise exportieren",
+    dutyRetention: "Aufbewahrung von Dienstnachweisen verwalten",
+    dutyStart: "Dienst übernehmen",
+    dutyAsOf:
+      "Serverstand vom {{time}} · Nur sichtbare, synchronisierte Daten. Ausstehende Vorgänge können fehlen.",
+    dutyMatters: "Offene Sachverhalte und zugehörige Einträge",
+    dutyEmpty: "Keine offenen Sachverhalte in dieser Ansicht.",
+    dutyNote: "Eigene Feststellungen und Abweichungen",
+    dutyAccept:
+      "Ich übernehme die operative Verantwortung mit den dokumentierten Abweichungen.",
+    dutyRefuse: "Ich verweigere die Dienstübernahme.",
+    dutyScope:
+      "Meine Erklärung betrifft meine eigenen Angaben und den tatsächlich geprüften Zustand. Sie bestätigt keine früheren Einträge und ist weder Haftungsanerkenntnis noch Sicherheitsfreigabe. Es erfolgt keine Zeit- oder Bestandsbuchung.",
+    dutyReview: "Erklärung prüfen",
+    dutyConfirm: "Verbindlich bestätigen",
+    dutyEdit: "Zurück zur Bearbeitung",
+    dutyCancel: "Entwurf verwerfen",
+    dutyHistory: "Meine letzten Erklärungen",
+    dutySaved: "Server bestätigt",
+    dutyChanged: "Der Stand hat sich geändert. Bitte erneut prüfen.",
+    dutyRetry: "Keine Bestätigung erhalten. Dieselbe Erklärung erneut senden.",
+    dutyRefresh: "Stand aktualisieren",
+    dutyReceipt: "Beleg",
+    dutyBook: "Dienstbereich",
+    dutyAccepted: "Übernommen",
+    dutyRefused: "Verweigert",
+  },
+  en: {
+    dutyRead: "Read duty handovers",
+    dutyDeclare: "Declare duty handover",
+    dutyNotices: "Manage handover notices",
+    dutyManage: "Manage handover rules",
+    dutyAmend: "Amend duty handovers",
+    dutyEvidence: "Read protected duty evidence",
+    dutyExport: "Export duty evidence",
+    dutyRetention: "Manage duty retention",
+    dutyStart: "Take over duty",
+    dutyAsOf:
+      "Server data as of {{time}} · Only visible, synchronized records. Pending operations may be missing.",
+    dutyMatters: "Open matters and related entries",
+    dutyEmpty: "No open matters in this view.",
+    dutyNote: "My observations and discrepancies",
+    dutyAccept:
+      "I take operational responsibility with the documented discrepancies.",
+    dutyRefuse: "I refuse to take over duty.",
+    dutyScope:
+      "This declaration covers my statements and the condition I actually checked. It does not confirm previous entries, acknowledge liability or authorize unsafe work. No time or inventory movement is recorded.",
+    dutyReview: "Review declaration",
+    dutyConfirm: "Confirm declaration",
+    dutyEdit: "Back to editing",
+    dutyCancel: "Discard draft",
+    dutyHistory: "My recent declarations",
+    dutySaved: "Confirmed by server",
+    dutyChanged: "The information has changed. Please review it again.",
+    dutyRetry: "Confirmation unavailable. Send the same declaration again.",
+    dutyRefresh: "Refresh information",
+    dutyReceipt: "Receipt",
+    dutyBook: "Duty area",
+    dutyAccepted: "Accepted",
+    dutyRefused: "Refused",
+  },
+};
+export const dutyPermissions = [
+  "dutyRead",
+  "dutyDeclare",
+  "dutyNotices",
+  "dutyManage",
+  "dutyAmend",
+  "dutyEvidence",
+  "dutyExport",
+  "dutyRetention",
+] as const;

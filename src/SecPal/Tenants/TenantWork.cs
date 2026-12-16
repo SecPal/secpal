@@ -12,6 +12,10 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
     internal long Permissions { get; } = grants.Where(grant => grant.EstablishmentId is null && grant.SiteId is null && grant.IsActive(now))
         .Aggregate(0L, (mask, grant) => mask | grant.Permissions);
 
+    // A JSON number can carry at most 53 independent bits in the WebView.
+    private static long BaseRights(long mask) => mask & (long)TenantPermission.BaseCatalog;
+    private static int DutyRights(long mask) => (int)(mask >> 53);
+
     internal bool HardwareVerified => hardware;
     internal Guid? WorkEndpoint { get; set; }
 
@@ -25,13 +29,13 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             .GroupBy(grant => grant.EstablishmentId!.Value)
             .ToDictionary(group => group.Key, group => group.Aggregate(0L, (mask, grant) => mask | grant.Permissions));
         var scopes = scopeMasks.Count == 0 ? [] : (await EstablishmentsAsync(scopeMasks.Keys.ToArray()))
-            .Select(unit => new PersonnelScope(unit.Id, unit.Name, scopeMasks[unit.Id])).ToArray();
+            .Select(unit => new PersonnelScope(unit.Id, unit.Name, BaseRights(scopeMasks[unit.Id]), DutyRights(scopeMasks[unit.Id]))).ToArray();
         var siteMasks = grants.Where(grant => grant.SiteId.HasValue && grant.IsActive(now))
             .GroupBy(grant => grant.SiteId!.Value)
             .ToDictionary(group => group.Key, group => group.Aggregate(0L, (mask, grant) => mask | grant.Permissions));
         var siteScopes = siteMasks.Count == 0 ? [] : (await SiteOptionsAsync(siteMasks.Keys.ToArray()))
-            .Select(site => new PersonnelScope(site.Id, site.Name, siteMasks[site.Id])).ToArray();
-        return Results.Ok(new EffectiveTenantPermission(Permissions, hardware, next, scopes, siteScopes));
+            .Select(site => new PersonnelScope(site.Id, site.Name, BaseRights(siteMasks[site.Id]), DutyRights(siteMasks[site.Id]))).ToArray();
+        return Results.Ok(new EffectiveTenantPermission(BaseRights(Permissions), hardware, next, scopes, siteScopes, DutyRights(Permissions)));
     }
 
     internal async Task<IResult> ProfileAsync()
@@ -145,7 +149,7 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         await using var command = connection.Command("""
             SELECT id, name, permissions FROM secpal.tenant_role WHERE tenant_id = $1 ORDER BY name, id
             """, tenant);
-        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), row.GetInt64(2)),
+        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), BaseRights(row.GetInt64(2)), DutyRights(row.GetInt64(2))),
             cancellationToken);
     }
 
@@ -188,9 +192,9 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
 
     internal async Task<IResult> ListAssignmentsAsync()
     {
-        var roles = (await RolesAsync()).Where(role => MayDelegate(TenantPermission.ManageAssignments, role.Permissions, now, now))
+        var roles = (await RolesAsync()).Where(role => MayDelegate(TenantPermission.ManageAssignments, role.Combined, now, now))
             .ToArray();
-        var sites = roles.Any(role => (role.Permissions & ~(long)TenantPermission.SiteScoped) == 0)
+        var sites = roles.Any(role => (role.Combined & ~(long)TenantPermission.SiteScoped) == 0)
             ? await ReadableSiteOptionsAsync() : [];
         await using var command = connection.Command("""
             SELECT a.id, a.membership_id, a.role_id, u.display_name, r.name, a.valid_from, a.valid_until,
