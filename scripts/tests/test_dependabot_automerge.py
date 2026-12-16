@@ -153,7 +153,7 @@ class QualificationTests(unittest.TestCase):
                 "draft": False,
                 "user": DEPENDABOT,
                 "head": {"repo": {"id": REPO_ID}, "sha": live_head},
-                "base": {"repo": {"id": REPO_ID}, "ref": "main"},
+                "base": {"repo": {"id": REPO_ID}, "ref": "main", "sha": BASE},
                 "commits": 1,
                 "changed_files": len(paths),
             },
@@ -383,7 +383,7 @@ class GradleEvidenceTests(unittest.TestCase):
                "path": f".github/workflows/{workflow}", "head_repository": {"id": REPO_ID},
                "repository": {"id": REPO_ID}, "pull_requests": [pr], "status": "completed", "conclusion": "success"}
         marker = "Android buildscript classpath qualified"
-        job = {"name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
+        job = {"run_id": 71, "run_attempt": 2, "head_sha": HEAD, "name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
         endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=10"
         responses = {endpoint: {"workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs": {"jobs": [job]}}
         check = POLICY["exact_workflow_jobs"]
@@ -408,6 +408,10 @@ class MergeTests(unittest.TestCase):
         }
         self.run = {
             "display_title": f"Dependabot PR {PR} at {HEAD} on {BASE}",
+            "event": "pull_request", "status": "completed", "head_sha": HEAD,
+            "repository": {"id": REPO_ID}, "path": ".github/workflows/dependabot-qualification.yml",
+            "pull_requests": [{"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
+                               "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}],
             "id": 18,
             "run_attempt": 1,
             "conclusion": "success",
@@ -422,13 +426,14 @@ class MergeTests(unittest.TestCase):
             "status": "ahead",
             "total_commits": 1,
             "commits": [{
-                "sha": HEAD,
+                "sha": HEAD, "parents": [{"sha": BASE}],
                 "author": DEPENDABOT,
                 "commit": {"verification": {"verified": True}},
             }],
             "files": [{"status": "modified", "filename": "web/pnpm-lock.yaml"}],
         }
         self.step = {"name": MARKER, "conclusion": "success"}
+        self.set_workflow_evidence()
         self.expected_merge = [
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
             "--merge", "--match-head-commit", HEAD,
@@ -450,12 +455,14 @@ class MergeTests(unittest.TestCase):
             workflow = path.split("/")[2]
             runs = self.runs if workflow == POLICY["WORKFLOW"] else self.workflow_runs[workflow]
             return {"workflow_runs": runs}
-        if path == f"compare/{BASE}...{HEAD}":
+        if path.startswith("compare/"):
             return self.comparison
         if path in self.workflow_jobs:
             return {"jobs": self.workflow_jobs[path]}
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
-        return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
+        return {"jobs": [{"name": "Qualify dependency update", "run_id": 18, "run_attempt": 1, "head_sha": HEAD,
+                          "conclusion": "success", "steps": [self.step, {"name": "Qualify the exact signed change",
+                                                                      "conclusion": "success"}]}]}
 
     def test_current_qualification_submits_only_the_expected_head(self):
         self.invoke_merge()
@@ -507,6 +514,28 @@ class MergeTests(unittest.TestCase):
             self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
+    def test_unrelated_parent_mixed_diff_and_stale_product_checks_cannot_merge(self):
+        for fault in ("parent", "mixed", "product", "old-attempt", "duplicate", "replacement", "signature"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                jobs = self.workflow_jobs["actions/runs/70/attempts/2/jobs"]
+                if fault == "parent":
+                    self.comparison["commits"][0]["parents"] = [{"sha": NEXT_BASE}]
+                elif fault == "mixed":
+                    self.comparison["files"].append({"filename": POLICY["PATHS"]["nuget"][1], "status": "modified"})
+                elif fault == "product":
+                    jobs[0]["steps"][1]["conclusion"] = "skipped"
+                elif fault == "old-attempt":
+                    jobs[0]["run_attempt"] = 1
+                elif fault == "duplicate":
+                    jobs.append(jobs[0])
+                elif fault == "replacement":
+                    self.runs.insert(0, self.run | {"status": "in_progress", "display_title": "different base"})
+                else:
+                    self.comparison["commits"][0]["commit"]["verification"]["verified"] = False
+                self.invoke_merge()
+                self.command.assert_not_called()
+
     def test_existing_service_cannot_enqueue_a_future_merge(self):
         self.has_queue = True
         with self.assertRaisesRegex(RuntimeError, "merge queue"):
@@ -526,9 +555,13 @@ class MergeTests(unittest.TestCase):
 
     def set_nuget_workflow_evidence(self):
         self.comparison["files"] = [{"status": "modified", "filename": file} for file in POLICY["PATHS"]["nuget"]]
+        self.set_workflow_evidence()
+
+    def set_workflow_evidence(self):
         pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
               "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}
         for workflow, run_id, job, steps in (
+            ("product.yml", 70, "Product verification", ["Test with PostgreSQL and Chromium", "Build and inspect reference image"]),
             ("android-work.yml", 71, "work-server", ["Build qualification server and web assets"]),
             ("vulnerabilities.yml", 72, "assess", ["Scan pnpm, NuGet and hashed Python source dependency graphs",
                                                     "Record complete assessment"]),
@@ -538,7 +571,7 @@ class MergeTests(unittest.TestCase):
                 "repository": {"id": REPO_ID}, "path": f".github/workflows/{workflow}", "pull_requests": [pr],
             }]
             self.workflow_jobs[f"actions/runs/{run_id}/attempts/2/jobs"] = [
-                {"name": job, "conclusion": "success", "steps": [{"name": step, "conclusion": "success"} for step in steps]},
+                {"name": job, "run_id": run_id, "run_attempt": 2, "head_sha": HEAD, "conclusion": "success", "steps": [{"name": step, "conclusion": "success"} for step in steps]},
             ]
 
     def test_nuget_requires_current_work_server_and_assessment(self):
@@ -585,7 +618,7 @@ class MergeTests(unittest.TestCase):
         self.set_nuget_workflow_evidence()
         self.workflow_runs["android-work.yml"][0]["conclusion"] = "failure"
         self.workflow_jobs["actions/runs/71/attempts/2/jobs"].append({
-            "name": "work-attestation-verifier", "conclusion": "failure", "steps": [],
+            "name": "work-attestation-verifier", "run_id": 71, "run_attempt": 2, "head_sha": HEAD, "conclusion": "failure", "steps": [],
         })
         self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
