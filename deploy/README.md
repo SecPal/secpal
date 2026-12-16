@@ -78,6 +78,25 @@ Reproduce the following comparisons using the archived `effective-guard-validato
 
 None of these changes qualifies for automatic editorial treatment.
 
+#### Six validator records reviewed on 16 December 2026
+
+The [App assessment 49812707954/1](https://github.com/SecPal/secpal/actions/runs/49812707954/attempts/1) and [scheduled assessment 49908603170/1](https://github.com/SecPal/secpal/actions/runs/49908603170/attempts/1) cover [the same publication](https://github.com/SecPal/secpal/actions/runs/49809513957/attempts/1) at `e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7`. Check the GitHub archive SHA-256 values `20c457d681f9a32be65cd84361de52de6d5b4bf3893370a0ef74d57cc9a60c2c` and `82076d44a6fed7908e8c20397dd82dd2a7e228831627fb834e0b1ba5d1864da8` respectively. The App report reproduced all 443 reviewed fingerprints. Six changed in the scheduled report. Within these six, only references and the vendor ratings shown below changed. In both archived Ubuntu 26.04 assessments on 16 December 2026, all six matches for amd64 `linux-libc-dev 7.0.0-48.48` in `effective-guard-validator` had severity `HIGH`, status `affected` and no recorded fixed version. Neither archived KEV catalog lists them.
+
+The [Ubuntu amd64 package](https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-libc-dev_7.0.0-48.48_amd64.deb) matches the [previously verified archive](https://github.com/SecPal/secpal/pull/100) by SHA-256. Hashing the 1,039 exported headers and two documentation files in [installed path order](../scripts/record-effective-build) reproduces the attested `linux-libc-dev 7.0.0-48.48` payload `579d104ddb5365ae40e7f13a3279ea9f1f4f36c39fbdb4250acf07773bee4f62`. For each record the Linux CNA description matches the raw description and all upstream fix references are present. The CNA Git and release ranges concern kernel implementations. No decision relies on a patched kernel version. All 16 files listed across the affected entries are absent, including the internal headers.
+
+| Linux CNA record | Added references and vendor ratings | Kernel code absent from this payload |
+| --- | --- | --- |
+| [CVE-2026-139149](https://cveawg.mitre.org/api/cve/CVE-2026-139149) | 54, AlmaLinux HIGH | NVMe target queue installation in `drivers/nvme/target/fabrics-cmd.c` |
+| [CVE-2026-139770](https://cveawg.mitre.org/api/cve/CVE-2026-139770) | 12, Rocky Linux HIGH | Distributed lock recovery in `fs/dlm/lock.c` |
+| [CVE-2026-139786](https://cveawg.mitre.org/api/cve/CVE-2026-139786) | 54, AlmaLinux HIGH | VMA locking in `mm/mmap_lock.c`, internal `include/linux/{mm_types,mmap_lock}.h`, VMA test helpers and process address documentation |
+| [CVE-2026-139788](https://cveawg.mitre.org/api/cve/CVE-2026-139788) | 54, AlmaLinux HIGH | CIPSO option handling in `net/ipv4/cipso_ipv4.c`, NetLabel, SELinux and Smack code, internal `include/net/{cipso_ipv4,netlabel}.h` |
+| [CVE-2026-143507](https://cveawg.mitre.org/api/cve/CVE-2026-143507) | 54, AlmaLinux HIGH | iSCSI target session negotiation in `drivers/target/iscsi/iscsi_target_nego.c` |
+| [CVE-2026-68103](https://cveawg.mitre.org/api/cve/CVE-2026-68103) | 1, ratings unchanged | GPU queue mapping in `drivers/gpu/drm/amd/amdgpu/amdgpu_userq.c` |
+
+New assessments use only `advisories` in the [review table](../scripts/linux-header-dispositions.json). For archived evidence and baseline selection the dispatcher verifies the successful automatic main attempt, trigger, archive digest, attested inventories, raw findings and alert delta. Only the verified run's exact source revision selects an `archive_replay` entry. Each pair replaces its current fingerprint with the previous full fingerprint during replay only. A missing or changed current approval invalidates the pair. Recheck or remove affected pairs when revising a review. Legacy summary hashes cannot use them. The dispatcher runs local code throughout.
+
+Replay must retain zero actionable findings for the App attempt and six for the scheduled attempt. The latter supplies six identities for the next automatic comparison. [Attempt 49732177655/1](https://github.com/SecPal/secpal/actions/runs/49732177655/attempts/1) still fails the raw evidence check and cannot supply a baseline.
+
 ### Historical PostgreSQL helper review
 
 [Assessment 49787704179](https://github.com/SecPal/secpal/actions/runs/49787704179) recorded the same Go library twice, once in `usr/bin/gosu` and once in `var/lib/db/sbom/gosu-1.20-r1.spdx.json`. Both files belong to Wolfi gosu 1.20-r1. The reviewed public PostgreSQL index is `sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256`, Linux amd64 manifest `sha256:7759d94313dc150f7e446982c32e969a2db3750d7e9375d569ff6986d6a96332`. The static executable SHA-256 is `71bdae3dc9ff876bbc3c7b047511a452cee3f448f9766fd72a16a436fe104bf4`.
