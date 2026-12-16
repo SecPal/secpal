@@ -8,16 +8,18 @@ using static SecPal.Tenants.TenantPermission;
 namespace SecPal.Tenants;
 
 internal sealed record DutyPoint(Guid Id, string Label, bool Required, bool Collective, bool AllowNa, bool Photo, string? Action,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyJournalRule? Journal = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyJournalRule? Journal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyReportRule? Report = null);
 internal sealed record DutyPlan(Guid Version, int Ordinal, bool Company, bool Inherit, DateTime Effective, DutyPoint[] Points,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? FunctionKinds = null);
 internal sealed record DutyPlans(DutyPlan? Standard, DutyPlan? Direct, bool ManageCompany)
 {
     internal DutyPlan? Active => Direct is { Inherit: false } ? Direct : Standard;
 }
-internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null, bool JournalRules = false);
+internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null, bool JournalRules = false, bool ReportRules = false);
 internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Journal = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Journal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Report = null)
 {
     internal static bool Valid(DutyBrief brief, DutyCheck[]? checks, int files)
     {
@@ -26,7 +28,9 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
         foreach (var (index, point) in points.Index())
         {
             var check = checks[index];
-            if (check == null || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
+            var report = check is { State: "exception", Source: null } ? point.Report : null;
+            if (check == null || (report == null ? check.Report != null : check.Report == null || report.Required && check.Report != true)
+                || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
                 || check.Collective && (!point.Collective || check.State != "ok"
                     || brief.Sources.Any(s => s.Open && s.KnownFor?.Contains(point.Id) == true))
                 || check.Journal != (check.State == "exception" && check.Source == null ? point.Journal?.Kind : null)
@@ -79,6 +83,7 @@ internal sealed partial class TenantWork
             || functions.Distinct().Count() != functions.Length || input.Inherit && functions.Length != 0
             || input.Points is not { Length: <= 32 } || input.Inherit && (input.Company || input.Points.Length != 0)
             || input.Points.Any(p => p == null || p.Id.Version != 4 || !GuardInput.Text(p.Label, 120, true)
+                || p.Report is { } report && (!GuardInput.Text(report.Purpose, 120, true) || report.Purpose.Any(char.IsControl))
                 || !GuardInput.Text(p.Action, 500) || p.Label.Any(char.IsControl))
             || input.Points.DistinctBy(p => p.Id).Count() != input.Points.Length
             || input.Points.DistinctBy(p => p.Label.Trim(), StringComparer.OrdinalIgnoreCase).Count() != input.Points.Length)
@@ -93,6 +98,13 @@ internal sealed partial class TenantWork
             return Changed();
         if (!input.JournalRules && (previous?.Points.Any(p => p.Journal != null) == true
             || plans.Standard?.Points.Any(p => p.Journal != null) == true)) return Changed();
+        if (input.Points.Any(p => p.Report != null) || previous?.Points.Any(p => p.Report != null) == true
+            || plans.Standard?.Points.Any(p => p.Report != null) == true)
+        {
+            if (!input.ReportRules) return Changed();
+            var actions = input.Company ? CompanyActions : (await SiteAuthorityAsync(site))?.Actions ?? 0;
+            if (!actions.HasFlag(DutyAction.RouteReport)) return GuardUnavailable();
+        }
         if (input.Points.Any(p => p.Journal != null))
         {
             var templates = await GuardTemplatesAsync(input.Company ? null : site);

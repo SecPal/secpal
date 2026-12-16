@@ -249,6 +249,12 @@ export type DutyJournalRule = {
   label: string;
 };
 
+export type DutyReportRule = {
+  purpose: string;
+  required: boolean;
+  urgent: boolean;
+};
+
 export type DutyPoint = {
   id: string;
   label: string;
@@ -259,6 +265,7 @@ export type DutyPoint = {
   /** @nullable */
   action: string | null;
   journal?: null | DutyJournalRule;
+  report?: null | DutyReportRule;
 };
 
 export type DutyPlan = {
@@ -399,6 +406,8 @@ export type DutyCheck = {
   source: string | null;
   /** @nullable */
   journal?: string | null;
+  /** @nullable */
+  report?: boolean | null;
 };
 
 export type DutyContext = {
@@ -558,6 +567,7 @@ export type DutyPlanInput = {
   /** @nullable */
   functionKinds?: string[] | null;
   journalRules?: boolean;
+  reportRules?: boolean;
 };
 
 export type DutyPlans = {
@@ -581,6 +591,41 @@ export type DutyProofTarget = {
   id: string;
 };
 
+export type DutyReportCommand = {
+  declaration: string;
+  point: string;
+  requestId: string;
+  acknowledge: boolean;
+};
+
+export type DutyReportStatus = {
+  declaration: string;
+  point: string;
+  state: string;
+  recorded: string;
+};
+
+export type DutyReportTask = {
+  status: DutyReportStatus;
+  label: string;
+  observation: string;
+  /** @nullable */
+  book: string | null;
+  rule: DutyReportRule;
+  created: string;
+  cancelled: boolean;
+};
+
+export type DutyReports = {
+  senders: boolean;
+  recipients: boolean;
+  unstaffed: boolean;
+  personal: DutyReportStatus[];
+  outgoing: DutyReportTask[];
+  incoming: DutyReportTask[];
+  receipts: DutyReportStatus[];
+};
+
 export type DutyView = {
   brief: DutyBrief;
   revision: string;
@@ -593,6 +638,9 @@ export type DutyView = {
   posted: DutyPosting[];
   stockAccess: boolean;
   journalQueue: DutyJournalQueue;
+  reports: DutyReports;
+  routeCompanyReports: boolean;
+  cancelled: string[];
 };
 
 export type PersonnelScope = {

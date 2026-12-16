@@ -22,6 +22,7 @@ import type {
   DutyDocument,
   DutyInput,
   DutyPlanInput,
+  DutyReportStatus,
   DutyView,
   GuardSetup,
 } from "./api.schema";
@@ -589,6 +590,8 @@ function DutyForm({
   const receipt =
     stockDenied && savedReceipt?.brief.stock ? null : savedReceipt;
   const [error, setError] = useState<Error | null>(null);
+  const reportRequests = useRef(new Map<string, string>());
+  const [reportError, setReportError] = useState("");
   const [postingError, setPostingError] = useState("");
   useEffect(() => {
     if (!stockDenied) return;
@@ -754,9 +757,79 @@ function DutyForm({
       setBusy(false);
     }
   }
+  const reports = view.data.reports;
+  const reportLabels: Record<string, string> = {
+    pending: "reportPending",
+    failed: "reportFailed",
+    delivered: "reportDelivered",
+    acknowledged: "reportAcknowledged",
+  };
+  async function actOnReport(status: DutyReportStatus, acknowledge: boolean) {
+    if (sending.current || !current()) return;
+    sending.current = true;
+    setBusy(true);
+    const { declaration, point } = status;
+    const key = declaration + point + acknowledge;
+    const id = reportRequests.current.get(key) ?? requestId();
+    reportRequests.current.set(key, id);
+    try {
+      await request("duty-report", {
+        declaration,
+        point,
+        requestId: id,
+        acknowledge,
+      });
+      reportRequests.current.delete(key);
+      setReportError("");
+      await refetch({ throwOnError: true });
+    } catch {
+      setReportError(key);
+      await refetch();
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
   function actions(d: DutyDocument) {
+    const cancelled = view.data?.cancelled?.includes(d.id);
+    const receipts =
+      reports?.receipts?.filter((r) => r.declaration === d.id) ?? [];
     return (
       <Group>
+        {cancelled && <Text fw={600}>{t("reportCancelled")}</Text>}
+        {!updating && receipts.length > 0 && (
+          <details>
+            <summary>{t("reportProof")}</summary>
+            {receipts.map((r, i) => (
+              <Text key={i}>
+                {d.brief.plan?.points.find((p) => p.id === r.point)?.label} ·{" "}
+                {t(reportLabels[r.state]!)} · {localTime(r.recorded)} ·{" "}
+                {stampZone}
+              </Text>
+            ))}
+          </details>
+        )}
+        {!updating &&
+          reports?.personal
+            .filter((r) => r.declaration === d.id)
+            .map((r) => (
+              <Stack gap={0} key={"report" + r.point}>
+                <Text fw={600}>
+                  {t("reportCurrent")} ·{" "}
+                  {d.brief.plan?.points.find((p) => p.id === r.point)?.label}
+                </Text>
+                <Text>
+                  {t(reportLabels[r.state]!)} · {localTime(r.recorded)} ·{" "}
+                  {stampZone}
+                </Text>
+                {!!(rights & 2) &&
+                  ["pending", "failed"].includes(r.state) &&
+                  !reports.senders && <Text>{t("reportNoSender")}</Text>}
+                {!!(rights & 2) &&
+                  r.state !== "acknowledged" &&
+                  !reports.recipients && <Text>{t("reportNoRecipient")}</Text>}
+              </Stack>
+            ))}
         {d.statement.checks
           ?.filter(
             (c) => c.journal && !d.journal?.some((p) => p.point === c.point),
@@ -776,6 +849,7 @@ function DutyForm({
                     {localTime(posted.posted)} · {stampZone}
                   </Text>
                 ) : (
+                  !cancelled &&
                   !!(rights & 2) &&
                   !review && (
                     <Button
@@ -787,9 +861,13 @@ function DutyForm({
                     </Button>
                   )
                 )}
-                {!posted && check.journal && !staffed(check.journal) && (
-                  <Alert>{t("journalUnstaffed")}</Alert>
-                )}
+                {!cancelled &&
+                  !!(rights & 2) &&
+                  !posted &&
+                  check.journal &&
+                  !staffed(check.journal) && (
+                    <Alert>{t("journalUnstaffed")}</Alert>
+                  )}
                 {!posted && postingError === d.id + check.point && (
                   <Alert role="alert">{t("journalError")}</Alert>
                 )}
@@ -862,6 +940,67 @@ function DutyForm({
           {actions(receipt)}
         </Alert>
       )}
+      {!updating &&
+        !review &&
+        reports &&
+        [false, true].map((incoming) => {
+          const tasks = incoming ? reports.incoming : reports.outgoing;
+          const name = t(incoming ? "reportIncoming" : "reportOutgoing");
+          return (
+            tasks.length > 0 && (
+              <Stack key={name} role="region" aria-label={name}>
+                <Title order={3}>{name}</Title>
+                {tasks.map(
+                  ({
+                    status,
+                    book,
+                    label,
+                    observation,
+                    rule,
+                    created,
+                    cancelled,
+                  }) => {
+                    const key = status.declaration + status.point + incoming;
+                    return (
+                      <Paper p="sm" key={key} withBorder>
+                        <Stack gap="xs">
+                          <Text fw={700}>
+                            {book ?? t("dutySiteWide")} · {label}
+                          </Text>
+                          <Text>{rule.purpose}</Text>
+                          {rule.urgent && <Alert>{t("reportUrgent")}</Alert>}
+                          <Text>
+                            {t("reportCreatedAt")} · {localTime(created)} ·{" "}
+                            {stampZone}
+                          </Text>
+                          {cancelled && <Alert>{t("reportCancelled")}</Alert>}
+                          {incoming && <Text>{observation}</Text>}
+                          <Text role="status">
+                            {t(reportLabels[status.state]!)} ·{" "}
+                            {localTime(status.recorded)} · {stampZone}
+                          </Text>
+                          {!reports.recipients && (
+                            <Alert>{t("reportNoRecipient")}</Alert>
+                          )}
+                          {reportError === key && (
+                            <Alert role="alert">{t("reportError")}</Alert>
+                          )}
+                          <Button
+                            disabled={busy}
+                            onClick={() => void actOnReport(status, incoming)}
+                          >
+                            {t(incoming ? "reportConfirm" : "reportSend")}
+                          </Button>
+                        </Stack>
+                      </Paper>
+                    );
+                  },
+                )}
+              </Stack>
+            )
+          );
+        })}
+      {reports?.unstaffed && !updating && <Alert>{t("reportUnstaffed")}</Alert>}
       {queue?.unstaffed && !updating && <Alert>{t("journalUncovered")}</Alert>}
       {!updating && !review && queue?.tasks?.length > 0 && (
         <Stack role="region" aria-label={t("journalTasks")}>
@@ -936,6 +1075,8 @@ function DutyForm({
             plans={view.data.plans}
             templates={templates ?? []}
             book={book}
+            routeCompany={view.data.routeCompanyReports}
+            routeSite={!!(rights & 16384)}
             apply={applyPlan}
           />
         )}
@@ -980,7 +1121,11 @@ function DutyForm({
                   </Text>
                 )}
                 {!editing && !stale && review.checks && (
-                  <DutyChecks brief={brief} answers={review.checks} />
+                  <DutyChecks
+                    brief={brief}
+                    reports={view.data.reports}
+                    answers={review.checks}
+                  />
                 )}
                 {!editing && !stale && (
                   <DutyInventoryPanel
@@ -1067,6 +1212,7 @@ function DutyForm({
                 <DutyChecks
                   brief={brief}
                   answers={answers}
+                  reports={view.data.reports}
                   draft={checks}
                   change={setChecks}
                   files={files}

@@ -2726,6 +2726,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
         {
           label: "Hinge",
           id: "hinge",
+          report: { required: false, purpose: "Repair", urgent: true },
           journal: {
             kind: "matter",
             category: "entry",
@@ -2995,7 +2996,13 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await observations.fill("Personal observations!");
   await expect(share).not.toBeChecked();
   await observations.fill("Personal observations");
+  const proposal = page.getByRole("checkbox", {
+    name: "Create a report for Hinge",
+  });
+  await expect(proposal).not.toBeChecked();
+  await proposal.check();
   await button("Review declaration").click();
+  await expect(page.getByText(/Report pending offline/)).toBeVisible();
   const summary = page.getByRole("heading", { name: "Declaration summary" });
   await expect(summary).toBeFocused();
   for (const offset of ["+02:00", "+01:00"]) {
@@ -3033,6 +3040,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           point: "hinge",
           state: "exception",
           observation: "Bolt bent",
+          report: true,
           journal: "matter",
           photo: "1",
         },

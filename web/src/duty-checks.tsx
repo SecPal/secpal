@@ -23,6 +23,7 @@ import type {
   DutyPlanInput,
   DutyPlans,
   DutyPosting,
+  DutyReports,
   GuardTemplate,
 } from "./api.schema";
 import type { GuardDraftFile } from "./guard-attachments";
@@ -55,6 +56,16 @@ export function currentChecks(
       )
         return {
           ...prior.answer,
+          report:
+            prior.answer.state === "exception" &&
+            !prior.answer.source &&
+            point.report
+              ? point.report.required ||
+                (prior.point.report?.required === false &&
+                  point.report.purpose === prior.point.report.purpose &&
+                  point.report.urgent === prior.point.report.urgent &&
+                  prior.answer.report === true)
+              : undefined,
           journal:
             prior.answer.state === "exception" && !prior.answer.source
               ? point.journal?.kind
@@ -125,6 +136,7 @@ export function DutyChecks({
   files = [],
   posted,
   offline,
+  reports,
 }: {
   brief: DutyBrief;
   answers: DutyCheck[];
@@ -133,6 +145,7 @@ export function DutyChecks({
   files?: GuardDraftFile[];
   posted?: DutyPosting[];
   offline?: boolean;
+  reports?: DutyReports;
 }) {
   const { t } = useTranslation();
   const plan = brief.plan;
@@ -283,6 +296,50 @@ export function DutyChecks({
                 ))}
               {answer.state === "exception" && (
                 <>
+                  {point.report && !answer.source && (
+                    <Alert
+                      title={t(
+                        point.report.required
+                          ? "reportRequired"
+                          : "reportSuggested",
+                      )}
+                    >
+                      <Text>{point.report.purpose}</Text>
+                      {point.report.urgent && (
+                        <Text fw={700}>{t("reportUrgent")}</Text>
+                      )}
+                      {change && !point.report.required && (
+                        <Checkbox
+                          checked={answer.report === true}
+                          label={t("reportOptIn", { name: point.label })}
+                          onChange={(e) =>
+                            update({ report: e.currentTarget.checked })
+                          }
+                        />
+                      )}
+                      {answer.report ? (
+                        <>
+                          <Text>
+                            {t(
+                              posted
+                                ? "reportCreated"
+                                : offline
+                                  ? "reportOffline"
+                                  : "reportIntent",
+                            )}
+                          </Text>
+                          {reports && !reports.senders && (
+                            <Text>{t("reportNoSender")}</Text>
+                          )}
+                          {reports && !reports.recipients && (
+                            <Text>{t("reportNoRecipient")}</Text>
+                          )}
+                        </>
+                      ) : (
+                        <Text>{t("reportDeclined")}</Text>
+                      )}
+                    </Alert>
+                  )}
                   {point.journal && (
                     <Alert
                       title={t(
@@ -377,11 +434,15 @@ export function DutyChecks({
 export function PlanEditor({
   plans,
   templates,
+  routeCompany,
+  routeSite,
   book,
   apply,
 }: {
   plans: DutyPlans;
   templates: GuardTemplate[];
+  routeCompany: boolean;
+  routeSite: boolean;
   book: string | null;
   apply: (plan: DutyPlanInput) => Promise<void>;
 }) {
@@ -399,6 +460,7 @@ export function PlanEditor({
       previous: plan?.version ?? null,
       inherit: false,
       journalRules: true,
+      reportRules: true,
       points:
         plan && !plan.inherit ? plan.points : (plans.standard?.points ?? []),
       functionKinds:
@@ -422,6 +484,12 @@ export function PlanEditor({
       </details>
     );
   const points = form.points;
+  const route = form.company ? routeCompany : routeSite;
+  const protectedReports =
+    !route &&
+    [plans.standard, !form.company && plans.direct].some(
+      (plan) => plan && plan.points.some((p) => p.report),
+    );
   const choices = templates.filter(
     (t) =>
       t.enabled &&
@@ -536,6 +604,67 @@ export function PlanEditor({
                       }
                     />
                   ))}
+                  {route && (
+                    <>
+                      <NativeSelect
+                        label={t("reportConfigure", { number: i + 1 })}
+                        value={
+                          point.report
+                            ? point.report.required
+                              ? "required"
+                              : "suggested"
+                            : ""
+                        }
+                        data={[
+                          { value: "", label: t("reportNone") },
+                          { value: "suggested", label: t("reportSuggested") },
+                          { value: "required", label: t("reportRequired") },
+                        ]}
+                        onChange={(e) =>
+                          update(i, {
+                            report: e.currentTarget.value
+                              ? {
+                                  purpose: point.report?.purpose ?? "",
+                                  urgent: point.report?.urgent ?? false,
+                                  required:
+                                    e.currentTarget.value === "required",
+                                }
+                              : null,
+                          })
+                        }
+                      />
+                      {point.report && (
+                        <>
+                          <TextInput
+                            label={t("reportPurpose", { number: i + 1 })}
+                            maxLength={120}
+                            required
+                            value={point.report.purpose}
+                            onChange={(e) =>
+                              update(i, {
+                                report: {
+                                  ...point.report!,
+                                  purpose: e.currentTarget.value,
+                                },
+                              })
+                            }
+                          />
+                          <Checkbox
+                            label={t("reportTimeCritical", { number: i + 1 })}
+                            checked={point.report.urgent}
+                            onChange={(e) =>
+                              update(i, {
+                                report: {
+                                  ...point.report!,
+                                  urgent: e.currentTarget.checked,
+                                },
+                              })
+                            }
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
                   <NativeSelect
                     label={t("journalConfigure", { number: i + 1 })}
                     data={[
@@ -617,6 +746,7 @@ export function PlanEditor({
             </Button>
           </>
         )}
+        {protectedReports && <Alert>{t("reportProtected")}</Alert>}
         {changed && <Alert role="alert">{t("checkChanged")}</Alert>}
         {error && <Alert role="alert">{t("checkSaveFailed")}</Alert>}
         <Group>
@@ -624,8 +754,14 @@ export function PlanEditor({
             loading={busy}
             disabled={
               changed ||
+              protectedReports ||
               (!form.inherit &&
-                points.some((p) => !p.label.trim() || missingTarget(p)))
+                points.some(
+                  (p) =>
+                    !p.label.trim() ||
+                    missingTarget(p) ||
+                    (p.report && !p.report.purpose.trim()),
+                ))
             }
             onClick={async () => {
               setBusy(true);

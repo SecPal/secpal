@@ -117,6 +117,7 @@ internal sealed partial class TenantWork
         fingerprint.AppendData(org.ToByteArray(bigEndian: true));
         var expected = new Dictionary<(Guid Site, Guid Member, Guid Declaration, Guid Photo), GuardAttachmentOriginal>();
         var held = new Dictionary<(Guid Site, Guid Member, Guid Request), List<OfflineGuardOriginal>>();
+        var reports = new HashSet<(Guid Site, Guid Declaration, Guid Point)>();
         var postings = new Dictionary<(Guid Site, Guid Declaration, Guid Point), DutyPosting?>();
         var captures = new HashSet<(Guid Site, Guid Member, Guid Request)>();
         long count = 0, originals = 0, photos = 0;
@@ -155,6 +156,7 @@ internal sealed partial class TenantWork
                 var automatic = 0;
                 foreach (var check in statement.Checks ?? [])
                 {
+                    if (check.Report == true) RequireDuty(reports.Add((site, document.Id, check.Point)));
                     if (check.Journal == null) continue;
                     var link = document.Journal?.SingleOrDefault(p => p.Point == check.Point);
                     var immediate = document.Capture == null && document.Brief.JournalReady?.Contains(check.Point) == true;
@@ -189,6 +191,32 @@ internal sealed partial class TenantWork
             }
         }
         RequireDuty(postings.Values.All(p => p == null));
+        await using (var issued = db.Command("""
+            SELECT site_id,membership_id,declaration,point,request_id,state,recorded,proof
+            FROM secpal.duty_report WHERE tenant_id=$1
+            ORDER BY site_id,declaration,point,CASE state WHEN 'failed' THEN 0 WHEN 'delivered' THEN 1 ELSE 2 END,request_id
+            """, org))
+        await using (var rows = await issued.ExecuteReaderAsync())
+        {
+            var delivered = new HashSet<(Guid, Guid, Guid)>();
+            while (await rows.ReadAsync())
+            {
+                var site = rows.GetGuid(0);
+                var handler = rows.GetGuid(1);
+                var request = rows.GetGuid(4);
+                var status = VerifyReport(keys, org, site, handler, request,
+                    new(rows.GetGuid(2), rows.GetGuid(3), rows.GetString(5), GuardInput.Instant(rows.GetDateTime(6))), rows.GetString(7));
+                var target = (site, status.Declaration, status.Point);
+                RequireDuty(reports.Contains(target) && status.State switch
+                {
+                    "failed" => true,
+                    "delivered" => delivered.Add(target),
+                    "acknowledged" => delivered.Remove(target),
+                    _ => false
+                });
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, request, status }))));
+            }
+        }
         await using (var source = db.Command("""
             SELECT c.site_id,c.membership_id,c.request_id,c.endpoint_id,c.evidence,c.payload_digest,c.declaration,d.document
             FROM secpal.duty_capture c LEFT JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.membership_id,d.id)=

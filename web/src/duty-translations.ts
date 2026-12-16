@@ -3,9 +3,45 @@
 
 export const dutyTranslations = {
   de: {
+    reportProof: "Versand- und Empfangsnachweise",
+    reportCancelled:
+      "Erklärung storniert. Bereits ausgeführte Folgen bleiben bestehen.",
+    reportUnstaffed:
+      "Für eine ausstehende Dienstmeldung in diesem Dienstbereich fehlt eine versandberechtigte Person.",
+    reportConfigure: "Dienstmeldung bei neuer Abweichung an Punkt {{number}}",
+    reportNone: "Keine Meldung",
+    reportSuggested: "Meldung vorschlagen",
+    reportRequired: "Verbindliche Meldung",
+    reportPurpose: "Meldezweck an Punkt {{number}}",
+    reportTimeCritical: "Punkt {{number}} ist zeitkritisch",
+    reportUrgent:
+      "Jetzt den betrieblichen Sofortweg nutzen. Nicht auf die Zustellung warten.",
+    reportOptIn: "Meldung für {{name}} anlegen",
+    reportProtected:
+      "Diese Vorlage erfordert die Berechtigung für Meldezuständigkeiten.",
+    reportIntent:
+      "Bei Bestätigung wird die Meldung auch bei Verweigerung angelegt. Nach Versand sehen berechtigte Empfänger am Objekt Punkt und Beobachtung.",
+    reportDeclined: "Es entsteht keine Meldung.",
+    reportCreated: "Meldung bei Bestätigung angelegt. Versand war offen.",
+    reportOffline:
+      "Meldung bleibt offline ausstehend. Berechtigte Empfänger am Objekt erhalten Punkt und Beobachtung erst nach Abgleich und Versand.",
+    reportNoSender: "Für den Versand fehlt eine berechtigte Person.",
+    reportNoRecipient: "Es fehlt ein berechtigter Empfänger.",
+    reportOutgoing: "Ausstehende Dienstmeldungen",
+    reportIncoming: "Posteingang für Dienstmeldungen",
+    reportSend: "An den Objektposteingang übermitteln",
+    reportConfirm: "Empfang bestätigen",
+    reportError:
+      "Vorgang ungeklärt. Stand aktualisieren oder erneut versuchen.",
+    reportPending: "Versand ausstehend",
+    reportFailed: "Versand fehlgeschlagen. Noch nicht zugestellt.",
+    reportDelivered: "Im Objektposteingang. Empfang unbestätigt.",
+    reportAcknowledged: "Empfang bestätigt",
+    reportCreatedAt: "Meldung angelegt",
+    reportCurrent: "Aktueller Meldestand",
     dutySummary: "Prüfzusammenfassung",
     journalUncovered:
-      "Für eine ausstehende Nachbuchung an diesem Objekt fehlt eine berechtigte zuständige Person.",
+      "Für eine ausstehende Nachbuchung in diesem Dienstbereich fehlt eine berechtigte zuständige Person.",
     journalUnstaffed:
       "Für diese Wachbuchfolge fehlt eine zuständige Person mit den erforderlichen Rechten.",
     journalTasks: "Ausstehende Wachbuchfolgen am Objekt",
@@ -176,9 +212,44 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    reportProof: "Transmission and receipt history",
+    reportCancelled:
+      "Declaration cancelled. Completed actions remain in effect.",
+    reportUnstaffed:
+      "A pending duty report in this duty area has no authorized sender.",
+    reportConfigure: "Duty report for a new discrepancy at point {{number}}",
+    reportNone: "No report",
+    reportSuggested: "Suggest a report",
+    reportRequired: "Mandatory report",
+    reportPurpose: "Reporting purpose at point {{number}}",
+    reportTimeCritical: "Point {{number}} is time-critical",
+    reportUrgent:
+      "Use the immediate operational channel now. Do not wait for delivery.",
+    reportOptIn: "Create a report for {{name}}",
+    reportProtected:
+      "Changing this checklist requires report routing permission.",
+    reportIntent:
+      "Confirmation creates a report even if you refuse duty. Authorized site recipients will see the check name and observation after transmission.",
+    reportDeclined: "No report will be created.",
+    reportCreated: "Report created at confirmation. Transmission was pending.",
+    reportOffline:
+      "Report pending offline. Authorized site recipients receive the check name and observation only after sync and transmission.",
+    reportNoSender: "No authorized sender assigned.",
+    reportNoRecipient: "No authorized recipient assigned.",
+    reportOutgoing: "Pending duty reports",
+    reportIncoming: "Duty report inbox",
+    reportSend: "Send to site inbox",
+    reportConfirm: "Acknowledge receipt",
+    reportError: "Outcome unknown. Refresh or try again.",
+    reportPending: "Pending transmission",
+    reportFailed: "Transmission failed. Not delivered.",
+    reportDelivered: "In the site inbox. Receipt unconfirmed.",
+    reportAcknowledged: "Receipt acknowledged",
+    reportCreatedAt: "Report created",
+    reportCurrent: "Current report status",
     dutySummary: "Declaration summary",
     journalUncovered:
-      "No assigned handler has the required permissions for a pending logbook action at this site.",
+      "No assigned handler has the required permissions for a pending logbook action in this duty area.",
     journalUnstaffed:
       "No assigned handler has the required permissions for this logbook action.",
     journalTasks: "Pending logbook actions at this site",

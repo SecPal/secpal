@@ -21,7 +21,7 @@ internal sealed record DutyBrief(string Company, string Site, string? Book, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? JournalReady = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyPosting[] Posted, bool StockAccess, DutyJournalQueue JournalQueue);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyPosting[] Posted, bool StockAccess, DutyJournalQueue JournalQueue, DutyReports Reports, bool RouteCompanyReports, Guid[] Cancelled);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
@@ -46,6 +46,9 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-report", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyReportCommand input) =>
+            run(http, store, membershipId, w => w.ActOnReportAsync(site, input, keys))).Produces<DutyReportStatus>();
         write.MapPost("/duty-journal", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyJournalTarget input) =>
             run(http, store, membershipId, w => w.PostDutyJournalAsync(site, input, keys))).Produces<DutyPosting>();
@@ -203,11 +206,18 @@ internal sealed partial class TenantWork
                             SELECT position FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3 AND id=$4))
                     ORDER BY position DESC LIMIT 51
                     """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before), stockAccess);
+                var ids = history.Take(50).Select(d => d.Id).ToArray();
+                var cancelled = await EquipmentRows("""
+                    SELECT target FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3
+                        AND kind='cancelled' AND target=ANY($4)
+                    """, r => r.GetGuid(0), tenant, site, membershipId, ids);
                 return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
                     history.Length > 50 ? history[49].Id : null,
                     await CanChangeSiteAsync(site, ManageDuty) ? plans : null,
                     stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : [],
-                    await DutyPostings(site, history.Take(50).Select(d => d.Id).ToArray(), keys), stockAccess, await DutyJournalQueueAsync(site)));
+                    await DutyPostings(site, ids, keys), stockAccess, await DutyJournalQueueAsync(site, book),
+                    await DutyReportsAsync(site, book, ids, keys),
+                    CompanyActions.HasFlag(DutyAction.RouteReport), cancelled));
             }
             if (input.Revision != revision) return Changed();
             if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();

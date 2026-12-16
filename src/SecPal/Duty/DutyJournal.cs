@@ -100,18 +100,22 @@ internal sealed partial class TenantWork
                     (c.tenant_id,c.site_id,c.target)=(d.tenant_id,d.site_id,d.id) AND c.kind='cancelled')
             """;
 
-    private async Task<DutyJournalQueue> DutyJournalQueueAsync(Guid site)
+    private async Task<DutyJournalQueue> DutyJournalQueueAsync(Guid site, Guid? book)
     {
+        var manager = await CanChangeSiteAsync(site, ManageDuty);
+        var handler = await CanChangeSiteAsync(site, ResolveDuty | CreateGuardEntry);
+        if (!manager && !handler && !await CanChangeSiteAsync(site, DeclareDuty)) return new(false, false, false, []);
         var staff = (await EquipmentRows("SELECT entries,matters FROM secpal.duty_journal_coverage($1,false)",
             r => (Entries: r.GetBoolean(0), Matters: r.GetBoolean(1)), site)).Single();
         // Expose only the presence of an actual uncovered obligation at this
         // site. A configured rule alone does not require deferred processing.
-        var unstaffed = (!staff.Entries || !staff.Matters) && (await EquipmentRows($"""
+        var unstaffed = manager && (!staff.Entries || !staff.Matters) && (await EquipmentRows($"""
             SELECT EXISTS (SELECT 1
             {PendingJournal}
+                AND d.book_id IS NOT DISTINCT FROM $5::uuid
                 AND NOT CASE WHEN a->>'journal'='matter' THEN $4 ELSE $3 END)
-            """, r => r.GetBoolean(0), tenant, site, staff.Entries, staff.Matters)).Single();
-        if (!await CanChangeSiteAsync(site, ResolveDuty | CreateGuardEntry))
+            """, r => r.GetBoolean(0), tenant, site, staff.Entries, staff.Matters, PersonnelInput.Db(book))).Single();
+        if (!handler)
             return new(staff.Entries, staff.Matters, unstaffed, []);
         var matters = await CanChangeSiteAsync(site, ManageGuardMatters);
         // Keep this projection separate from personal history. Even the
@@ -122,11 +126,11 @@ internal sealed partial class TenantWork
                 d.document::jsonb->'capture'->>'latest',
                 b.id IS NOT NULL AND secpal.guard_retention_days(d.tenant_id,d.site_id,(p->'journal'->>'category')::uuid) IS NOT NULL
             {PendingJournal}
-                AND ($3 OR a->>'journal'='entry')
+                AND d.book_id IS NOT DISTINCT FROM $4::uuid AND ($3 OR a->>'journal'='entry')
             ORDER BY d.position,p->>'id'
             """, r => new DutyJournalTask(new(r.GetGuid(0), r.GetGuid(1)), r.GetString(2), r.GetString(3), Text(r, 4),
             Decode<DutyJournalRule>(r.GetString(5)), GuardInput.Instant(r.GetDateTime(6)), Text(r, 7), Text(r, 8), r.GetBoolean(9)),
-            tenant, site, matters);
+            tenant, site, matters, PersonnelInput.Db(book));
         if (tasks.Length != 0)
         {
             var templates = await GuardTemplatesAsync(site);
@@ -147,9 +151,7 @@ internal sealed partial class TenantWork
         var document = (await EquipmentRows("""
             SELECT d.document FROM secpal.duty_event d
             WHERE d.tenant_id=$1 AND d.site_id=$2 AND ($5 OR d.membership_id=$3) AND d.id=$4
-              AND d.kind IN ('accepted','refused') AND NOT EXISTS (
-                 SELECT FROM secpal.duty_event c WHERE (c.tenant_id,c.site_id,c.target)=(d.tenant_id,d.site_id,d.id)
-                    AND c.kind='cancelled')
+              AND d.kind IN ('accepted','refused')
             """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, input.Declaration, resolve)).SingleOrDefault();
         if (document == null || !resolve && document.Brief.Stock != null && !await DutyStockAccess(site)
             || document.Statement.Checks?.SingleOrDefault(c => c.Point == input.Point) is not { Journal: not null } check)
@@ -159,6 +161,9 @@ internal sealed partial class TenantWork
             || (await DutyJournalReady(site, book, document.Brief.Plan))?.Contains(input.Point) != true) return GuardUnavailable();
         if ((await DutyPostings(site, [document.Id], keys)).SingleOrDefault(p => p.Point == input.Point) is { } prior)
             return Results.Ok(prior);
+        if ((await EquipmentRows("""
+            SELECT 1 FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND target=$3 AND kind='cancelled'
+            """, r => r.GetInt32(0), tenant, site, document.Id)).Length != 0) return GuardUnavailable();
         if (await RecordDutyJournal(document, check) is not { } link) return Changed();
         await SaveDutyPosting(site, link, keys);
         return Results.Ok(link);

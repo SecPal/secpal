@@ -21,6 +21,7 @@ import {
   type APIRequestContext,
   type Browser,
   type BrowserContext,
+  type Locator,
   type Page,
 } from "@playwright/test";
 
@@ -7374,7 +7375,19 @@ test("duty known matters follow the check across independent declarations", asyn
       functionKinds: [],
     };
     await tenantPost(b.page.request, root(workB) + "/duty-plans", plan, 404);
-    await tenantPost(a.page.request, root(workA) + "/duty-plans", plan, 200);
+    const routing = {
+      ...plan,
+      reportRules: true,
+      points: plan.points.map((p) => ({
+        ...p,
+        report: { purpose: "Repair", urgent: true, required: false },
+      })),
+    };
+    await tenantPost(a.page.request, root(workA) + "/duty-plans", routing, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=34 WHERE id='${planner}'`,
+    );
+    await tenantPost(a.page.request, root(workA) + "/duty-plans", routing, 200);
     const matter: ApiModels.GuardReceipt = await (
       await tenantPost(
         a.page.request,
@@ -7571,6 +7584,12 @@ test("duty known matters follow the check across independent declarations", asyn
     );
     await result.selectOption("exception");
     await observation.fill("Initial observation");
+    const proposal = a.page.getByRole("checkbox", {
+      name: "Create a report for Door hinge",
+    });
+    await expect(proposal).not.toBeChecked();
+    await proposal.check();
+    await proposal.uncheck();
     await a.page
       .getByRole("radio", { name: /I refuse to take over duty/ })
       .check();
@@ -7581,6 +7600,9 @@ test("duty known matters follow the check across independent declarations", asyn
       .selectOption({
         label: "Logbook entry with open matter · Warehouse observation",
       });
+    await a.page
+      .getByLabel("Duty report for a new discrepancy at point 1")
+      .selectOption("required");
     const applied = a.page.waitForResponse(
       (r) => new URL(r.url()).pathname === root(workA) + "/duty-plans",
     );
@@ -7634,6 +7656,12 @@ test("duty known matters follow the check across independent declarations", asyn
       ).toContainText("UTC+02:00 · Europe/Berlin");
       await expect(a.page.getByText(/Recorded on confirmation/)).toBeVisible();
       await expect(a.page.getByText(/No assigned handler/)).toHaveCount(0);
+      await expect(
+        a.page.getByText(/No authorized recipient assigned/),
+      ).toBeVisible();
+      await expect(
+        a.page.getByText(/Use the immediate operational channel/),
+      ).toBeVisible();
       await act("Back to editing").click();
       await expect(act("Review declaration")).toBeFocused();
       await expect(observation).toHaveValue("New crack in upper hinge");
@@ -7649,6 +7677,7 @@ test("duty known matters follow the check across independent declarations", asyn
     const posted: ApiModels.DutyDocument = await sentResponse.json();
     expect(posted.statement.decision).toBe("refused");
     expect(posted.statement.note).toBe("Private while reloading");
+    expect(posted.statement.checks?.[0]?.report).toBe(true);
     expect(posted.journal).toHaveLength(1);
     const link = posted.journal![0]!;
     expect(link).toMatchObject({ declaration: posted.id, point });
@@ -7673,6 +7702,178 @@ test("duty known matters follow the check across independent declarations", asyn
     expect(
       sql(`SELECT count(*) FROM secpal.guard_entry WHERE book_id='${book}'`),
     ).toBe("2");
+    const outbox = a.page.getByRole("region", { name: "Pending duty reports" });
+    await expect(outbox.getByText("Repair", { exact: true })).toBeVisible();
+    await expect(outbox.getByText("New crack in upper hinge")).toHaveCount(0);
+    const path = root(workA) + "/duty-report";
+    const turn = async (page: Page, button: Locator) => {
+      const expected = page.waitForResponse((response) =>
+        response.url().endsWith("/duty-report"),
+      );
+      await button.click();
+      const response = await expected;
+      expect(response.status(), await response.text()).toBe(200);
+      return {
+        receipt: await response.json(),
+        command: response.request().postDataJSON(),
+      };
+    };
+    const send = outbox.getByRole("button", { name: "Send to site inbox" });
+    const failed = await turn(a.page, send);
+    expect(failed.receipt).toMatchObject({
+      declaration: posted.id,
+      point,
+      state: "failed",
+    });
+    await expect(outbox.getByText(/Transmission failed/)).toBeVisible();
+    const receiving = randomUUID();
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions,duty_actions) VALUES
+        ('${tenant}','${receiving}','Warehouse inbox ${receiving}',0,1)`);
+    const otherBook = randomUUID();
+    sql(`SET ROLE secpal_migration; INSERT INTO secpal.guard_book(tenant_id,site_id,id,name,general)
+          VALUES ('${tenant}','${site}','${otherBook}','Second warehouse',false)`);
+    const differentArea = async (
+      page: Page,
+      work: string,
+    ): Promise<ApiModels.DutyView> =>
+      (
+        await tenantPost(
+          page.request,
+          root(work) + "/duty-view",
+          { book: otherBook },
+          200,
+        )
+      ).json();
+    expect((await differentArea(a.page, workA)).reports.outgoing).toEqual([]);
+    const setRecipient = (eligible: boolean) =>
+      sql(
+        `SET ROLE secpal_migration; ` +
+          (eligible
+            ? `
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${receiving}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberB}'`
+            : `UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${receiving}' AND revoked_at IS NULL`),
+      );
+    setRecipient(true);
+    expect(
+      await (
+        await tenantPost(a.page.request, path, failed.command, 200)
+      ).json(),
+    ).toEqual(failed.receipt);
+    expect((await get(b.page, workB)).reports.incoming).toEqual([]);
+    const success = await turn(a.page, send);
+    expect(success.receipt).toMatchObject({
+      declaration: posted.id,
+      point,
+      state: "delivered",
+    });
+    await expect(outbox).toHaveCount(0);
+    expect(
+      await (
+        await tenantPost(a.page.request, path, success.command, 200)
+      ).json(),
+    ).toEqual(success.receipt);
+    await tenantPost(
+      a.page.request,
+      path,
+      { ...success.command, point: randomUUID() },
+      409,
+    );
+    expect((await get(a.page, workA)).reports.incoming).toEqual([]);
+    const cancelOriginal = async (
+      page: Page,
+      work: string,
+      document: ApiModels.DutyDocument,
+    ) => {
+      await tenantPost(
+        page.request,
+        root(work) + "/duty",
+        {
+          book,
+          revision: document.statement.revision,
+          requestId: requestId(),
+          confirmed: true,
+          decision: "cancelled",
+          target: document.id,
+          reason: "Independent cancellation",
+        },
+        200,
+      );
+    };
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (16::bigint << 53) WHERE id IN ('${planner}','${role}')`,
+    );
+    await cancelOriginal(a.page, workA, posted);
+    const transmitted = await get(a.page, workA);
+    expect(transmitted.cancelled).toContain(posted.id);
+    expect(transmitted.reports.personal).toEqual([success.receipt]);
+    expect(transmitted.reports.receipts).toEqual([
+      failed.receipt,
+      success.receipt,
+    ]);
+    expect(transmitted.posted).toContainEqual(link);
+    const otherInbox = await differentArea(b.page, workB);
+    expect(otherInbox.reports.incoming).toEqual([]);
+    expect(JSON.stringify(otherInbox)).not.toContain(
+      "New crack in upper hinge",
+    );
+    const deliveredReport = (await get(b.page, workB)).reports;
+    expect(deliveredReport.incoming).toHaveLength(1);
+    expect(deliveredReport.incoming[0]).toMatchObject({
+      cancelled: true,
+      observation: "New crack in upper hinge",
+      status: success.receipt,
+    });
+    expect(JSON.stringify(deliveredReport)).not.toContain(
+      "Private while reloading",
+    );
+    setRecipient(false);
+    expect((await get(b.page, workB)).reports.incoming).toEqual([]);
+    const receive = root(workB) + "/duty-report";
+    await tenantPost(
+      b.page.request,
+      receive,
+      { ...success.command, requestId: requestId(), acknowledge: true },
+      404,
+    );
+    setRecipient(true);
+    await b.page.goto("/work/" + memberB);
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    const inbox = b.page.getByRole("region", { name: "Duty report inbox" });
+    await expect(inbox.getByText("New crack in upper hinge")).toBeVisible();
+    await expect(inbox.getByText(/Declaration cancelled/)).toBeVisible();
+    const acknowledged = await turn(
+      b.page,
+      inbox.getByRole("button", { name: "Acknowledge receipt" }),
+    );
+    expect(acknowledged.receipt).toMatchObject({
+      state: "acknowledged",
+      declaration: posted.id,
+      point,
+    });
+    expect(
+      await (
+        await tenantPost(b.page.request, receive, acknowledged.command, 200)
+      ).json(),
+    ).toEqual(acknowledged.receipt);
+    await expect(inbox).toHaveCount(0);
+    expect((await get(a.page, workA)).reports.personal).toEqual([
+      acknowledged.receipt,
+    ]);
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.duty_report WHERE declaration='${posted.id}'`,
+      ),
+    ).toBe("3");
+    setRecipient(false);
     const updated = await get(b.page, workB);
     expect(
       updated.brief.sources.find((s) => s.entry === link.entry)?.knownFor,
@@ -7704,11 +7905,18 @@ test("duty known matters follow the check across independent declarations", asyn
           point,
           state: "exception",
           observation: "Further crack on lower hinge",
+          report: true,
           collective: false,
           journal: "matter",
         },
       ],
     };
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty",
+      { ...finding, checks: [{ ...finding.checks[0], report: false }] },
+      400,
+    );
     await tenantPost(
       b.page.request,
       root(workB) + "/duty",
@@ -7758,6 +7966,32 @@ test("duty known matters follow the check across independent declarations", asyn
       matters: false,
       tasks: [],
     });
+    // This declaration is cancelled after acknowledgement. Neither the
+    // transmission nor the separately authorized posting is undone.
+    setRecipient(true);
+    const forB = {
+      ...pendingTarget,
+      requestId: requestId(),
+      acknowledge: false,
+    };
+    const sentForB = await (
+      await tenantPost(a.page.request, path, forB, 200)
+    ).json();
+    const seenByB = await (
+      await tenantPost(
+        b.page.request,
+        receive,
+        { ...forB, requestId: requestId(), acknowledge: true },
+        200,
+      )
+    ).json();
+    await cancelOriginal(b.page, workB, pending);
+    const cancelledB = await get(b.page, workB);
+    expect(cancelledB.reports.personal).toEqual([seenByB]);
+    expect(cancelledB.reports.receipts).toEqual([sentForB, seenByB]);
+    expect(cancelledB.posted).toContainEqual(first);
+    expect(cancelledB.cancelled).toContain(pending.id);
+    setRecipient(false);
     // A's assignment has ended before deferred delivery. The fixture
     // exercises the booking boundary after historical verification.
     sql(
@@ -7783,7 +8017,31 @@ test("duty known matters follow the check across independent declarations", asyn
       deferred,
       404,
     );
+    // A second active book must not disclose workload or content from the
+    // first. B retains personal historical receipts independently of scope.
+    sql(`SET ROLE secpal_migration;
+          UPDATE secpal.tenant_role SET permissions=(1::bigint << 53) + 16777216 + 262144 WHERE id='${role}'`);
+    const otherView = () => differentArea(b.page, workB);
+    const isolated = (value: ApiModels.DutyView) => {
+      expect(value.journalQueue.unstaffed).toBe(false);
+      expect(value.journalQueue.tasks).toEqual([]);
+      expect(value.reports.unstaffed).toBe(false);
+      expect(value.reports.outgoing).toEqual([]);
+      expect(value.reports.incoming).toEqual([]);
+      expect(JSON.stringify(value)).not.toContain(offline);
+      expect(JSON.stringify(value)).not.toContain(
+        "New damage during offline inspection",
+      );
+    };
+    isolated(await otherView());
+    isolated(await get(b.page, workB));
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=(11::bigint << 53) + 16777216 + 262144 + 33554432 + 1073741824 WHERE id='${role}'`,
+    );
+    isolated(await otherView());
     const unassigned = await get(b.page, workB);
+    expect(unassigned.reports.unstaffed).toBe(true);
+    expect(unassigned.reports.outgoing).toEqual([]);
     expect(unassigned.journalQueue).toEqual({
       unstaffed: true,
       entries: false,
@@ -7799,13 +8057,33 @@ test("duty known matters follow the check across independent declarations", asyn
         .getByRole("tab", { name: "Take over duty", exact: true })
         .click();
       await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+      await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
     };
     await openTasks();
     await expect(b.page.getByText(/No assigned handler/).first()).toBeVisible();
+    const evidence = b.page.locator("details").filter({
+      has: b.page
+        .locator("summary")
+        .filter({ hasText: "Transmission and receipt history" }),
+    });
+    await evidence.locator("summary").click();
+    await expect(evidence.getByText(/In the site inbox/)).toBeVisible();
+    await expect(evidence.getByText(/Receipt acknowledged/)).toBeVisible();
+    await expect(b.page.getByText(/Declaration cancelled/)).toBeVisible();
     sql(
-      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (256::bigint << 53) WHERE tenant_id='${tenant}' AND id='${role}'`,
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (256::bigint << 53),duty_actions=2 WHERE tenant_id='${tenant}' AND id='${role}'`,
     );
+    isolated(await otherView());
     const assigned = await get(b.page, workB);
+    expect(assigned.reports.unstaffed).toBe(false);
+    expect(
+      assigned.reports.outgoing.map((item) => item.status.declaration),
+    ).toEqual([offline]);
+    expect(
+      assigned.reports.outgoing.every(
+        (item) => item.status.state === "pending" && !item.observation,
+      ),
+    ).toBe(true);
     expect(assigned.journalQueue).toMatchObject({
       unstaffed: false,
       entries: true,

@@ -56,7 +56,7 @@ internal static class DutyRecoveryFixture
         if (brief.Plan?.Points is [var point] && point.Journal is { } journal)
             statement = statement with
             {
-                Checks = [new DutyCheck(point.Id, "exception", false, "New damage during offline inspection", null, null, journal.Kind)]
+                Checks = [new DutyCheck(point.Id, "exception", false, "New damage during offline inspection", null, null, journal.Kind, point.Report?.Required)]
             };
         var duty = new OfflineDutyInput(statement, brief, [], Stock: basis.Brief.Stock);
         if (pending)

@@ -187,6 +187,7 @@ guard_check_duty_restore() {
   for flip in \
     "UPDATE secpal.duty_photo SET ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0) # 1)" \
     "UPDATE secpal.duty_capture SET evidence=translate(evidence,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
+    "UPDATE secpal.duty_report SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_journal SET entry_id=version,version=entry_id" \
     "UPDATE secpal.duty_capture SET payload_digest=set_byte(payload_digest,0,get_byte(payload_digest,0) # 1)" \
     "UPDATE secpal.duty_event SET checkpoint=set_byte(checkpoint,0,get_byte(checkpoint,0) # 1)"; do

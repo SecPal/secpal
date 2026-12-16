@@ -59,6 +59,16 @@ internal static class OfflineUploadFixture
         var point = new DutyPoint(Guid.NewGuid(), "Gate", true, false, false, true, "Notify supervisor");
         var planned = brief with { Plan = new DutyPlan(Guid.NewGuid(), 1, true, false, expires, [point]) };
         var answer = new DutyCheck(point.Id, "exception", false, "Hinge damaged", "1", null);
+        DutyBrief Report(bool required) => planned with
+        {
+            Plan = planned.Plan! with { Points = [point with { Report = new("Alarm", required, true) }] }
+        };
+        Check(!DutyCheck.Valid(planned, [answer with { Report = true }], 1));
+        Check(!DutyCheck.Valid(Report(true), [answer with { Report = false }], 1));
+        Check(!DutyCheck.Valid(Report(false), [answer], 1));
+        Check(DutyCheck.Valid(Report(true), [answer with { Report = true }], 1));
+        Check(DutyCheck.Valid(Report(false), [answer with { Report = false }], 1));
+        Check(DutyCheck.Valid(Report(false), [answer with { Report = true }], 1));
         Check(DutyCheck.Valid(planned, [answer], 1));
         Check(!DutyCheck.Valid(planned, [answer], 0));
         Check(!DutyCheck.Valid(planned, [answer with { Observation = null }], 1));
