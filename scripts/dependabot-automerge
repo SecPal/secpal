@@ -23,6 +23,9 @@ REPO_ID = 1484729628
 DEPENDABOT_ID = 49699333
 APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
 WORKFLOW = "dependabot-qualification.yml"
+WORKFLOW_IDS = {WORKFLOW: 442355314, "product.yml": 442071482,
+                "android-work.yml": 444109891, "vulnerabilities.yml": 446668169}
+STATE = Path("/var/lib/secpal-dependabot")
 GRADLE_MANIFEST = "work/android/build.gradle"
 GRADLE_PINS = {"org.bitbucket.b_c:jose4j": "", "org.apache.commons:commons-lang3": "", "com.google.guava:guava": "-jre"}
 GRADLE_PIN = re.compile(r"(?m)^([ \t]+classpath\('(" + "|".join(map(re.escape, GRADLE_PINS)) + r"):)([^'\n]+)('\) \{)$")
@@ -387,10 +390,17 @@ def qualify():
 
 
 def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True):
-    runs = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=10")["workflow_runs"]
+    response = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=100")
+    runs = response["workflow_runs"]
     if not runs:
         return "waiting for current CI"
     run = runs[0]
+    # Results are ordered by creation. A later retry of an older run is not a replacement run.
+    if (type(response.get("total_count")) is not int or len(runs) != response["total_count"]
+            or any(r["workflow_id"] != WORKFLOW_IDS[workflow] for r in runs)
+            or any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
+                   or r["run_started_at"] >= run["run_started_at"] for r in runs[1:])):
+        return "ambiguous or incomplete CI history"
     if not (run["head_sha"] == head and run["event"] == "pull_request" and run["status"] == "completed"
             and run["path"] == f".github/workflows/{workflow}" and run["actor"]["id"] == DEPENDABOT_ID
             and run["head_repository"]["id"] == REPO_ID and run["repository"]["id"] == REPO_ID
@@ -403,10 +413,13 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
         return f"CI {run['conclusion']}"
     if workflow == WORKFLOW and run["display_title"] != f"Dependabot PR {number} at {head} on {base}":
         return "waiting for current qualification"
-    entries = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
+    response = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    entries = response["jobs"]
+    if type(response.get("total_count")) is not int or len(entries) != response["total_count"]:
+        return "incomplete job evidence"
     jobs = {job["name"]: job for job in entries}
     if len(jobs) != len(entries) or any(job["run_id"] != run["id"] or job["run_attempt"] != run["run_attempt"]
-                                         or job["head_sha"] != head for job in entries):
+                                         or job["head_sha"] != head or job["status"] != "completed" for job in entries):
         return "ambiguous or stale job evidence"
     for name, steps in required.items():
         job = jobs.get(name)
@@ -414,9 +427,11 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
             return f"individual qualification required ({name} job missing)"
         if job["conclusion"] != "success":
             return f"{name} job {job['conclusion']}"
-        passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
-        if steps - passed:
-            return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(steps - passed))})"
+        missing = {name for name in steps if [
+            (step["status"], step["conclusion"]) for step in job["steps"] if step["name"] == name
+        ] != [("completed", "success")]}
+        if missing:
+            return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(missing))})"
     return "qualified"
 
 
@@ -438,6 +453,12 @@ def merge():
             continue
         number, head = pr["number"], pr["headRefOid"]
         label = f"PR #{number} at {head}"
+        if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (base, head)):
+            raise ValueError("Invalid merge revisions")
+        attempt = STATE / f"merge-{base}-{head}"
+        if attempt.exists():
+            print(f"{label}: already submitted on {base}, check native result individually")
+            continue
         state = pr["mergeStateStatus"]
         if state not in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}:
             print(f"{label}: GitHub merge state {state}")
@@ -490,6 +511,11 @@ def merge():
             raise RuntimeError("The native merge queue needs its own current-base qualification before automatic submission")
         # GitHub enforces strict Product verification and all branch rules.
         if api(APP_GH, "branches/main")["commit"]["sha"] == base:
+            # Reserve only the actual submission, including a timeout or native rejection.
+            try:
+                attempt.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                continue
             subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
                             "--merge", "--match-head-commit", head], check=True)
         return
