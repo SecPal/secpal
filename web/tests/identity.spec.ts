@@ -5853,7 +5853,29 @@ test("personal duty declarations are independent and repeatable in WORK", async 
           exact: true,
         }),
       ).toBeVisible();
-      return (await response.json()) as ApiModels.DutyDocument;
+      const receipt = page.getByRole("status", {
+        name: de ? "Server bestätigt" : "Confirmed by server",
+      });
+      await expect(receipt).toBeFocused();
+      await expect(receipt.locator("time")).toHaveText(
+        de ? /\d{2}\.\d{2}\.\d{4}/ : /[A-Za-z]{3} \d+, \d{4}/,
+      );
+      await expect(receipt.getByText(/^UTC[+-]\d{2}:\d{2}$/)).toBeVisible();
+      await expect(
+        page.getByText(
+          /zusätzliche Bestätigung mit einem Hardware|Only privileged actions/,
+        ),
+      ).toHaveCount(0);
+      if (de)
+        await expect(
+          page.getByRole("heading", { level: 1, name: "Arbeitsbereich" }),
+        ).toBeVisible();
+      const doc = (await response.json()) as ApiModels.DutyDocument;
+      await receipt.locator("summary").click();
+      await expect(
+        receipt.getByText(doc.localTime, { exact: true }),
+      ).toBeVisible();
+      return doc;
     };
     const first = await declare(a.page, workA, false);
     const second = await declare(b.page, workB, true);

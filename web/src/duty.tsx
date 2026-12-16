@@ -14,7 +14,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   DutyBrief,
@@ -149,7 +149,16 @@ function Brief({ brief }: { brief: DutyBrief }) {
 }
 
 function Receipt({ document }: { document: DutyDocument }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // Preserve the recorded civil time even if time zone rules later change.
+  const local = document.localTime;
+  const offset = local.endsWith("Z") ? "+00:00" : local.slice(-6);
+  const civil = new Date(local.slice(0, 19) + "Z");
+  const stamp = new Intl.DateTimeFormat(i18n.language, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "UTC",
+  }).format(civil);
   return (
     <Paper p="sm" withBorder>
       <Text fw={700}>
@@ -158,11 +167,18 @@ function Receipt({ document }: { document: DutyDocument }) {
             ? "dutyAccepted"
             : "dutyRefused",
         )}{" "}
-        · {document.localTime} ({document.brief.zone})
+        · <time dateTime={local}>{stamp}</time>
+      </Text>
+      <Text size="sm">
+        <span style={{ whiteSpace: "nowrap" }}>UTC{offset}</span> ·{" "}
+        {document.brief.zone}
       </Text>
       <Text>{document.statement.note}</Text>
       <details>
         <summary>{t("dutyReceipt")}</summary>
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {local}
+        </Text>
         <Brief brief={document.brief} />
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
           {document.id}
@@ -201,6 +217,10 @@ function DutyForm({
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const confirmation = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (receipt) confirmation.current?.focus();
+  }, [receipt]);
   function clear() {
     setReview(null);
     decide("");
@@ -236,7 +256,13 @@ function DutyForm({
   return (
     <Stack>
       {receipt && (
-        <Alert role="status" title={t("dutySaved")}>
+        <Alert
+          ref={confirmation}
+          tabIndex={-1}
+          role="status"
+          aria-label={t("dutySaved")}
+          title={t("dutySaved")}
+        >
           <Receipt document={receipt} />
         </Alert>
       )}

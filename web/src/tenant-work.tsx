@@ -961,6 +961,30 @@ export function TenantWorkArea() {
       });
   }
   const selectedTab = panels.some(({ key }) => key === tab) ? tab : "effective";
+  // The verification control unlocks administration panels. Operational
+  // workflows present their own notices only at protected actions.
+  const protectedActions: Record<string, number> = {
+    effective:
+      30 |
+      64 |
+      256 |
+      1024 |
+      4096 |
+      8192 |
+      16384 |
+      32768 |
+      131072 |
+      524288 |
+      2097152 |
+      4194304 |
+      8388608,
+    profile: 2,
+    organization: 64 | 16384,
+    personnel: 256 | 1024 | 4096 | 8192 | 16384 | 32768,
+    customers: 131072,
+    sites: 524288 | 4194304 | 8388608,
+    activities: 2097152,
+  };
   const name = personal.isSuccess
     ? personal.data.find((entry) => entry.membershipId === id && entry.selected)
         ?.legalName
@@ -981,20 +1005,7 @@ export function TenantWorkArea() {
       {(effective || (tab === "guard" && guardAccess)) && (
         <>
           {Boolean(
-            combined &
-            (30 |
-              64 |
-              256 |
-              1024 |
-              4096 |
-              8192 |
-              16384 |
-              32768 |
-              131072 |
-              524288 |
-              2097152 |
-              4194304 |
-              8388608),
+            combined & (protectedActions[selectedTab ?? "effective"] ?? 0),
           ) &&
             !effective?.hardwareVerified && (
               <Paper withBorder p="md">
