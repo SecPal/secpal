@@ -90,7 +90,7 @@ internal static partial class Equipment
         // An unseen delta may already have been included in a physical count
         // or adjustment. Preserve both originals and flag both affected bins.
         Guid? Overlap(StockLevel level) => !count && !correction && level.ReviewedThrough >= (m.Occurred ?? first)
-            && (m.Late || input.Previous != material.Current.Last && input.Previous != level.Last) ? level.Review : null;
+            && (m.Late || input.Previous != level.Review) ? level.Review : null;
         var overlap = Overlap(source);
         var discrepancy = after < 0 || overlap != null || count && (stale || quantity != balance);
         var open = discrepancy ? source.Case ?? m.Id : correction ? null : source.Case;
@@ -112,7 +112,8 @@ internal static partial class Equipment
             destinationOverlap = Overlap(other);
             levels[target] = other with
             {
-                Balance = destination, Last = m.Id,
+                Balance = destination,
+                Last = m.Id,
                 Case = destinationOverlap == null ? other.Case : other.Case ?? m.Id,
                 Stale = destinationOverlap != null || other.Stale
             };

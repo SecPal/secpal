@@ -70,6 +70,16 @@ private fun applyStock(current: JSONObject, move: JSONObject) {
         val text = balance.stripTrailingZeros().toPlainString()
         require(decimal.matches(text))
         level.put("balance", text).put("last", id)
+        val at = if (move.isNull("occurred")) move.getLong("earliest") else move.getLong("occurred")
+        val through = level.optLong("reviewedThrough")
+        val review = kind in setOf("count", "adjust", "settle")
+        if (review) {
+            val end = if (move.isNull("occurred")) move.getLong("latest") else at
+            level.put("reviewedThrough", maxOf(through, end)).put("review", id)
+        } else if (at <= through && (move.optBoolean("late") || input.field("previous") != level.field("review"))) {
+            level.put("stale", true)
+            if (level.isNull("case")) level.put("case", id)
+        }
         if (kind == "count") {
             level.put("counted", input.getString("amount")).put("expected", input.getString("expected"))
             level.put("stale", move.optBoolean("late"))
@@ -115,6 +125,10 @@ internal fun projectStock(view: JSONObject, items: List<JSONObject>, pending: Li
                 val level = current.levels().single { it.field("place") == input.field("place") }
                 history.add(0, JSONObject().put("id", next.getString("id")).put("kind", next.getString("kind"))
                     .put("input", input).put("balance", level.getString("balance"))
+                    .put("stale", level.optBoolean("stale"))
+                    .put("destinationBalance", input.field("destination")?.let { to ->
+                        current.levels().single { it.field("place") == to }.getString("balance")
+                    })
                     .put("at", next.opt("occurred") ?: next.getLong("earliest"))
                     .put("unit", item.getJSONObject("details").getString("unit")))
             }

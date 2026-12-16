@@ -1454,6 +1454,9 @@ export function Stock({
   const material = item?.details.kind === "material";
   const place = item?.details.kind === "place";
   const hasMaterials = view.items.some((i) => i.details.kind === "material");
+  const hasUnits = view.items.some(
+    (i) => !["material", "place"].includes(i.details.kind),
+  );
   const hasPlaces = view.items.some((i) => i.details.kind === "place");
   const hasSets = view.items.some((i) => i.details.kind === "keyset");
   const grouped =
@@ -1663,22 +1666,20 @@ export function Stock({
           <Text size="sm">
             {l("Stand", "As of")} {instant(view.now, view.zone)} · {view.zone}
           </Text>
-          {view.policy && supportsBatch(view) && !editing && (
+          {view.policy && supportsBatch(view) && hasUnits && !editing && (
             <Group>
-              {guardCan(view.permissions, 42) &&
-                view.items.some((i) => selectable(i, "issue", view, keys)) && (
-                  <Button variant="light" onClick={() => start("issue")}>
-                    {result?.issue
-                      ? l("Nächster Empfänger", "Next recipient")
-                      : l("Sammelausgabe", "Issue multiple items")}
-                  </Button>
-                )}
-              {guardCan(view.permissions, 43) &&
-                view.items.some((i) => selectable(i, "return", view, keys)) && (
-                  <Button variant="light" onClick={() => start("return")}>
-                    {l("Sammelrücknahme", "Receive multiple items")}
-                  </Button>
-                )}
+              {guardCan(view.permissions, 42) && (
+                <Button variant="light" onClick={() => start("issue")}>
+                  {result?.issue
+                    ? l("Nächster Empfänger", "Next recipient")
+                    : l("Sammelausgabe", "Issue multiple items")}
+                </Button>
+              )}
+              {guardCan(view.permissions, 43) && (
+                <Button variant="light" onClick={() => start("return")}>
+                  {l("Sammelrücknahme", "Receive multiple items")}
+                </Button>
+              )}
             </Group>
           )}
           {view.labelScope && !editing && (
@@ -1725,7 +1726,7 @@ export function Stock({
           <NativeSelect
             label={
               hasMaterials
-                ? view.items.every((i) => i.details.kind === "material")
+                ? !hasUnits
                   ? l("Verbrauchsmaterial", "Consumable")
                   : l(
                       "Material, Gegenstand oder Ort",
