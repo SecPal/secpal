@@ -25,6 +25,7 @@ import type {
   RecipientWindow,
 } from "./api.schema";
 import { guardCan, guardStatus, type GuardRequest } from "./guard-client";
+import { Material } from "./equipment-stock";
 import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
 import {
   InspectionFields,
@@ -207,7 +208,15 @@ function prepare(
     rule = item.rules;
   const issue = kind === "issue",
     out = issue || kind === "discrepancy",
-    physical = ["verify", "found", "return", "resolve"].includes(kind);
+    physical = [
+      "verify",
+      "found",
+      "return",
+      "resolve",
+      "transfer",
+      "receive",
+      "inspect",
+    ].includes(kind);
   const person = view.parties.find((p) => p.id === f.person),
     company = view.parties.find((p) => p.id === f.company);
   const name =
@@ -233,6 +242,9 @@ function prepare(
     confirmed: false,
     item: item.id,
     ...checks.evidence,
+    ...(["inspect", "transfer", "retire"].includes(kind) && {
+      source: c.place,
+    }),
     ...(!checks.standalone && item.members && { members: item.members }),
     ...(inspection && { inspection }),
     ...(inspection === "incomplete" && { absent }),
@@ -254,7 +266,7 @@ function prepare(
       : {}),
     ...(physical
       ? {
-          place: f.place || undefined,
+          place: kind === "inspect" ? c.place : f.place || undefined,
           condition: f.condition || undefined,
           usable: f.condition ? !!f.usable : undefined,
         }
@@ -308,6 +320,7 @@ function prepare(
     Number(m.occurred) < Number(item.seal.starts);
   const ready =
     checks.valid &&
+    (kind !== "transfer" || m.place !== c.place) &&
     !beforeSeal &&
     !earlierComposition &&
     (!issue ||
@@ -421,13 +434,19 @@ function MovementFields({
     <Stack>
       {physical && (
         <>
-          <NativeSelect
-            required={kind !== "resolve" || c.status === "uncertain"}
-            label={l("Tatsächliche Verwahrung", "Actual storage")}
-            data={options(view.places)}
-            value={f.place ?? ""}
-            onChange={(e) => edit("place", e.currentTarget.value)}
-          />
+          {kind !== "inspect" && (
+            <NativeSelect
+              required={kind !== "resolve" || c.status === "uncertain"}
+              label={l("Tatsächliche Verwahrung", "Actual storage")}
+              data={options(
+                view.places.filter(
+                  (p) => kind !== "transfer" || p.id !== c.place,
+                ),
+              )}
+              value={f.place ?? ""}
+              onChange={(e) => edit("place", e.currentTarget.value)}
+            />
+          )}
           {inspection && (
             <>
               <NativeSelect
@@ -441,7 +460,7 @@ function MovementFields({
                     value: "complete",
                     label: l("Geprüft und vollständig", "Verified complete"),
                   },
-                  ...(kind === "resolve"
+                  ...(["resolve", "transfer"].includes(kind)
                     ? []
                     : [
                         {
@@ -1376,7 +1395,9 @@ export function EquipmentPanel({
           }
           await refresh();
           if (receipt.state !== "accepted" && !receipt.outcomes?.length)
-            throw Error("Stock change not accepted");
+            throw Object.assign(Error("Stock change not accepted"), {
+              status: 409,
+            });
           return receipt;
         }}
         refresh={refresh}
@@ -1430,7 +1451,9 @@ export function Stock({
   const item =
       binding && !assignment ? undefined : rows.find((i) => i.id === selected),
     c = item?.current;
+  const material = item?.details.kind === "material";
   const place = item?.details.kind === "place";
+  const hasMaterials = view.items.some((i) => i.details.kind === "material");
   const hasPlaces = view.items.some((i) => i.details.kind === "place");
   const hasSets = view.items.some((i) => i.details.kind === "keyset");
   const grouped =
@@ -1443,6 +1466,33 @@ export function Stock({
       l("Anfangsbestand feststellen", "Verify initial custody"),
       44,
       c?.status === "unchecked",
+    ],
+    [
+      "receive",
+      l("Zugang buchen", "Receive into stock"),
+      43,
+      view.stockEnabled && ["unchecked", "retired"].includes(c?.status ?? ""),
+    ],
+    [
+      "inspect",
+      l("Bestand und Zustand prüfen", "Check stock and condition"),
+      44,
+      view.stockEnabled && c?.status === "stored",
+    ],
+    [
+      "transfer",
+      l("Umlagern", "Move to another location"),
+      42,
+      view.stockEnabled &&
+        c?.status === "stored" &&
+        !c.incomplete &&
+        view.places.length > 1,
+    ],
+    [
+      "retire",
+      l("Abgang buchen", "Remove from stock"),
+      48,
+      view.stockEnabled && c?.status === "stored" && !c.incomplete,
     ],
     ["issue", l("Ausgeben", "Issue"), 42, !!item && canIssue(item)],
     ["return", l("Zurücknehmen", "Receive"), 43, !!c?.loan],
@@ -1464,8 +1514,8 @@ export function Stock({
   const online = view.validForMillis == null;
   const checkBlocked = item && cannotCheck(item, view);
   const allowed = [
-    ...(!grouped && !place ? actions : []),
-    ...(item && (online || view.policy?.checks)
+    ...(!grouped && !place && !material ? actions : []),
+    ...(item && !material && (online || view.policy?.checks)
       ? sealActions(l, item, online)
       : []),
   ].filter(
@@ -1482,7 +1532,17 @@ export function Stock({
           "seal-check",
           "seal-resolve",
         ].includes(key)) &&
-      !(checkBlocked && ["verify", "return", "found"].includes(key)),
+      !(
+        checkBlocked &&
+        [
+          "verify",
+          "return",
+          "found",
+          "inspect",
+          "transfer",
+          "receive",
+        ].includes(key)
+      ),
   );
   const changed = !!kind && sealVersion !== item?.seal?.last;
   const editing = !changed && allowed.some(([k]) => k === kind);
@@ -1605,18 +1665,20 @@ export function Stock({
           </Text>
           {view.policy && supportsBatch(view) && !editing && (
             <Group>
-              {guardCan(view.permissions, 42) && (
-                <Button variant="light" onClick={() => start("issue")}>
-                  {result?.issue
-                    ? l("Nächster Empfänger", "Next recipient")
-                    : l("Sammelausgabe", "Issue multiple items")}
-                </Button>
-              )}
-              {guardCan(view.permissions, 43) && (
-                <Button variant="light" onClick={() => start("return")}>
-                  {l("Sammelrücknahme", "Receive multiple items")}
-                </Button>
-              )}
+              {guardCan(view.permissions, 42) &&
+                view.items.some((i) => selectable(i, "issue", view, keys)) && (
+                  <Button variant="light" onClick={() => start("issue")}>
+                    {result?.issue
+                      ? l("Nächster Empfänger", "Next recipient")
+                      : l("Sammelausgabe", "Issue multiple items")}
+                  </Button>
+                )}
+              {guardCan(view.permissions, 43) &&
+                view.items.some((i) => selectable(i, "return", view, keys)) && (
+                  <Button variant="light" onClick={() => start("return")}>
+                    {l("Sammelrücknahme", "Receive multiple items")}
+                  </Button>
+                )}
             </Group>
           )}
           {view.labelScope && !editing && (
@@ -1662,14 +1724,21 @@ export function Stock({
           />
           <NativeSelect
             label={
-              hasPlaces
-                ? l(
-                    "Gegenstand, Satz oder Verwahrungsort",
-                    "Item, set or storage location",
-                  )
-                : hasSets
-                  ? l("Gegenstand oder Schlüsselsatz", "Item or key set")
-                  : l("Einzelgegenstand", "Individual item")
+              hasMaterials
+                ? view.items.every((i) => i.details.kind === "material")
+                  ? l("Verbrauchsmaterial", "Consumable")
+                  : l(
+                      "Material, Gegenstand oder Ort",
+                      "Material, item or location",
+                    )
+                : hasPlaces
+                  ? l(
+                      "Gegenstand, Satz oder Verwahrungsort",
+                      "Item, set or storage location",
+                    )
+                  : hasSets
+                    ? l("Gegenstand oder Schlüsselsatz", "Item or key set")
+                    : l("Einzelgegenstand", "Individual item")
             }
             value={item?.id ?? ""}
             onChange={(e) => {
@@ -1681,13 +1750,15 @@ export function Stock({
                 id: i.id,
                 name:
                   i.details.name +
-                  (i.details.kind === "place"
-                    ? l(" · Verwahrungsort", " · storage location")
-                    : i.details.kind === "keyset"
-                      ? l(" · Satz", " · set")
-                      : i.containedIn
-                        ? l(" · im Satz", " · set member")
-                        : "") +
+                  (i.details.kind === "material"
+                    ? l(" · Material", " · consumable")
+                    : i.details.kind === "place"
+                      ? l(" · Verwahrungsort", " · storage location")
+                      : i.details.kind === "keyset"
+                        ? l(" · Satz", " · set")
+                        : i.containedIn
+                          ? l(" · im Satz", " · set member")
+                          : "") +
                   (i.current.due && Number(i.current.due) <= Number(view.now)
                     ? l(" · überfällig", " · overdue")
                     : ""),
@@ -1700,7 +1771,28 @@ export function Stock({
         <Paper withBorder p="md" key={item.id} className={styles.actions}>
           <Stack>
             <Text fw={700}>{identity(item)}</Text>
-            <SealSummary item={item} view={view} />
+            {material ? (
+              <Material item={item} view={view} save={save} />
+            ) : (
+              <SealSummary item={item} view={view} />
+            )}
+            {!place && (
+              <Text size="sm">
+                {[
+                  l("Üblicher Ort", "Usual storage") +
+                    " · " +
+                    view.places.find((p) => p.id === item.details.home)?.name,
+                  item.details.owner &&
+                    l("Eigentum", "Owner") + " · " + item.details.owner,
+                  item.details.managedBy &&
+                    l("Verwaltung", "Managed by") +
+                      " · " +
+                      item.details.managedBy,
+                ]
+                  .filter(Boolean)
+                  .join(" / ")}
+              </Text>
+            )}
             {assignment && (
               <Text>
                 {l("Erkannt", "Identified")} · {assignment.kind} ·{" "}
@@ -1793,6 +1885,7 @@ export function Stock({
               )}
             {!focus &&
               request &&
+              !material &&
               ((!place && guardCan(view.permissions, 45)) ||
                 guardCan(view.permissions, 49)) && (
                 <LabelAdmin
@@ -1803,17 +1896,12 @@ export function Stock({
                   refresh={refresh}
                 />
               )}
-            {item.details.owner && (
-              <Text>
-                {l("Eigentümer", "Owner")} · {item.details.owner} ·{" "}
-                {l("Verwaltung", "Managed by")} · {item.details.managedBy}
-              </Text>
-            )}
-            {!grouped && !place && (
+            {!grouped && !place && !material && (
               <Text>
                 {[
                   (
                     {
+                      retired: l("Ausgemustert", "Removed from stock"),
                       issued: l("Ausgegeben", "Issued"),
                       stored: l("Verwahrt", "Stored"),
                       unchecked: l("Ungeprüft", "Unchecked"),
@@ -1840,11 +1928,13 @@ export function Stock({
                   .join(" · ")}
               </Text>
             )}
-            <Text>
-              {(item as EquipmentItem & { pending?: boolean }).pending
-                ? l("Lokal gespeichert", "Saved locally")
-                : l("Serverbestätigt", "Server confirmed")}
-            </Text>
+            {!material && (
+              <Text>
+                {(item as EquipmentItem & { pending?: boolean }).pending
+                  ? l("Lokal gespeichert", "Saved locally")
+                  : l("Serverbestätigt", "Server confirmed")}
+              </Text>
+            )}
             {!grouped && c.due && (
               <Text>
                 {instant(c.due, view.zone)}{" "}

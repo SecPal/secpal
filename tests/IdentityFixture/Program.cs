@@ -29,6 +29,12 @@ if (args is ["exercise-seal-reconciliation"])
     return 0;
 }
 
+if (args is ["exercise-stock"])
+{
+    await StockFixture.ExerciseAsync(Path.Combine(directory, "stock.json"));
+    return 0;
+}
+
 if (args is ["exercise-equipment"])
 {
     EquipmentFixture.Exercise();

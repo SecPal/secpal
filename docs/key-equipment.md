@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 SecPal Contributors
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# Site keys, key sets and radios
+# Site keys, equipment and consumables
 
 Migration 039 uses the existing admitted tenant and active site. Existing roles do not acquire any new rights. Use an authorized synthetic fixture with explicit scoped assignments for qualification. Do not edit an operational role to run the fixture. The normal administrator cannot delegate permissions they do not hold.
 
@@ -13,7 +13,25 @@ All access requires Read sites and Read stock. In the existing tenant role mask 
 
 Open Keys and equipment, select the site and expand Administration. Configure a company retention purpose, receipt requirement and number of days. Configure site overrides as needed. For automatic journal entries first configure the general book with an active non-confidential Information template without required fields, a resolved retention rule, and the book management permission. A site without inventory needs no setup.
 
-Create the named storage location and specify exclusive, documented shared or partially undocumented control. Register each object separately with ownership, management and usual place. The selected site owns the stock record. Optional identifiers are search aids. Verify actual initial custody, condition and usability before issuing. An item starts unchecked and closed to regular issue. Configure the recipient rule online. Select existing employee references with personnel authority or register a site-specific external person or firm. A one-time visitor needs no account. Confirm actual affiliation for each firm-based handover. Review the rule revision before replacing it. The time interval is inclusive at the beginning and exclusive at the end. Use an ISO timestamp with an explicit UTC offset. Display uses the site's current tenant business zone. A repeated local hour needs a distinct offset.
+Create the named storage location and specify exclusive, documented shared or partially undocumented control. Register each object with its usual place. Supply ownership and management independently when known. The selected site owns the stock record. Optional identifiers are search aids. Verify actual initial custody, condition and usability before issuing. An item starts unchecked and closed to regular issue. Configure the recipient rule online. Select existing employee references with personnel authority or register a site-specific external person or firm. A one-time visitor needs no account. Confirm actual affiliation for each firm-based handover. Review the rule revision before replacing it. The time interval is inclusive at the beginning and exclusive at the end. Use an ISO timestamp with an explicit UTC offset. Display uses the site's current tenant business zone. A repeated local hour needs a distinct offset.
+
+## Receipts, inspections and transfers
+
+Migration 045 adds general individual equipment and consumables to the existing site inventory. Register a tool as an individual item when it needs a return. Record receipt into stock at the actual location. An initial custody check can also establish existing stock. Use a follow-up inspection at the current location to record condition and actual usability independently. Damaged equipment can still be usable. Defective equipment stays blocked. Use a finding only for an actual discovery.
+
+Move a stored item or complete set to a different registered place with issue authority. Check the source, effective rules, set membership and condition before confirming. Contained keys travel with the set. A changed predecessor, outstanding loan or missing member prevents a regular transfer. The usual place, ownership, management and recipient assignments stay separate. Removal from stock requires resolution authority. Keep the original and use a receipt to bring an item back into stock.
+
+## Consumables
+
+Create a material at the site, name its unit and choose a usual place. Enter opening stock once per actual location using the receipt action. Use plain decimal quantities with up to 21 digits before the separator and six fractional digits. The form accepts a comma or point. Use a signed amount for an adjustment. Consumption and movement require issue authority. No borrower or return is involved. A transfer updates both locations in one transaction. For late documentation include the actual time with UTC offset and a reason.
+
+A physical count requires documentation authority and leaves the book balance unchanged. Compare the observed and expected quantities. A negative balance, unexpected count or time overlap opens a review. An earlier offline delta arriving after a count or correction can already be reflected in the observation. Compare both originals at both affected locations before acting on the displayed balance. A resolver can record a reasoned difference against the current basis or close the case without booking once the balance is nonnegative. A concurrent change invalidates a prepared correction. Refresh and check its basis before acting again. Earlier counts and corrections remain in history subject to retention.
+
+For disposable seals select the dedicated unit of one physical seal per piece. Only a confirmed application or replacement with an explicit material and source consumes one. A scan, check, opening, cancelled operation or unlinked application consumes none. A repeated submission of the same original preserves its receipt. Correct a mistaken quantity with a separate adjustment.
+
+After a lost response retry the same movement. Check synchronization before entering a new movement. Review withheld proposals using Show history and View proof with evidence rights and current hardware verification. The proposal and correction reason follow the protected proof deadline. Use Older records to reach earlier pages. Work from the recorded action, time and location instead of extrapolating from current custody. History access alone shows booked quantities without the personal evidence.
+
+For a synthetic check receive 24 cells at A, move nine to B, consume four there, count three against five, adjust by −2 and move two back. Expect A 17 and B 1. Replay the transfer and adjustment and check the same balances. Separately consume three online and four offline from ten in each arrival order. Both should leave three. Replace a linked seal from five and replay the replacement. Four should remain.
 
 ## Identify an item
 

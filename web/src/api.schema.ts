@@ -95,6 +95,27 @@ export type CsrfToken = {
   token: string;
 };
 
+export type StockLevel = {
+  place: string;
+  balance: string;
+  /** @nullable */
+  last: string | null;
+  /** @nullable */
+  case?: string | null;
+  /** @nullable */
+  counted?: string | null;
+  /** @nullable */
+  expected?: string | null;
+  stale?: boolean;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  reviewedThrough?: number | string | null;
+  /** @nullable */
+  review?: string | null;
+};
+
 export type Custody = {
   status?: string;
   /** @nullable */
@@ -151,6 +172,8 @@ export type Custody = {
   unknownThrough?: number | string | null;
   historicalGapCase?: boolean;
   personal?: boolean;
+  /** @nullable */
+  levels?: StockLevel[] | null;
 };
 
 export type OperationsAddress = {
@@ -408,14 +431,19 @@ export type Individual = {
   name: string;
   kind: string;
   home: string;
-  owner: string;
-  managedBy: string;
   /** @nullable */
-  inventory: string | null;
+  owner?: string | null;
   /** @nullable */
-  serial: string | null;
+  managedBy?: string | null;
   /** @nullable */
-  mark: string | null;
+  inventory?: string | null;
+  /** @nullable */
+  serial?: string | null;
+  /** @nullable */
+  mark?: string | null;
+  /** @nullable */
+  unit?: string | null;
+  disposableSeal?: boolean;
 };
 
 export type IssueRule = {
@@ -483,6 +511,8 @@ export type EquipmentChange = {
   /** @nullable */
   placeId?: string | null;
   confirmed?: boolean;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  offset?: number | string;
 };
 
 export type SealState = {
@@ -539,6 +569,41 @@ export type EquipmentOutcome = {
   state: string;
 };
 
+export type StockInput = {
+  material: string;
+  place: string;
+  amount: string;
+  /** @nullable */
+  destination?: string | null;
+  /** @nullable */
+  expected?: string | null;
+  /** @nullable */
+  basis?: string | null;
+  /** @nullable */
+  previous?: string | null;
+  /** @nullable */
+  case?: string | null;
+};
+
+export type StockRecord = {
+  id: string;
+  kind: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  at: number | string;
+  input: StockInput;
+  balance: string;
+  /** @nullable */
+  destinationBalance: string | null;
+  stale: boolean;
+  /** @nullable */
+  discrepancy: string | null;
+  unit: string;
+  /** @nullable */
+  overlap?: string | null;
+  /** @nullable */
+  destinationOverlap?: string | null;
+};
+
 export type EquipmentView = {
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
@@ -558,6 +623,9 @@ export type EquipmentView = {
   labelScope?: string | null;
   /** @nullable */
   labels?: EquipmentLabel[] | null;
+  stockEnabled?: boolean;
+  /** @nullable */
+  history?: StockRecord[] | null;
 };
 
 export type EstablishmentInput = {
@@ -1076,6 +1144,9 @@ export type Movement = {
   personal?: boolean;
   /** @nullable */
   additional?: Movement[] | null;
+  /** @nullable */
+  source?: string | null;
+  stock?: null | StockInput;
 };
 
 export type NewEmployee = {

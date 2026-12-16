@@ -14,7 +14,7 @@ namespace SecPal.Tenants;
 internal sealed record EquipmentChange(string Action, Place? Place = null, Party? Party = null, Individual? Item = null,
     Guid? Id = null, Guid? Revision = null, IssueRule? Rule = null, Emergency? Emergency = null, EquipmentPolicy? Policy = null,
     string? Reason = null, long? Until = null, LabelInput? Label = null, Guid? Retire = null,
-    Guid[]? Members = null, Guid? PlaceId = null, bool Confirmed = false);
+    Guid[]? Members = null, Guid? PlaceId = null, bool Confirmed = false, int Offset = 0);
 
 internal static partial class TenantEndpoints
 {
@@ -120,7 +120,7 @@ internal sealed partial class TenantWork
         return new(mask, new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
             admin || processing || managingLabels ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal, policy.Checks ?? []), places,
             rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null,
-            LabelScope: site, Labels: labels);
+            LabelScope: site, Labels: labels, StockEnabled: true);
     }
 
     internal async Task<IResult> EquipmentAsync(Guid site, IDataProtectionProvider keys, Movement? m, EquipmentChange? input, bool browser)
@@ -136,14 +136,18 @@ internal sealed partial class TenantWork
         {
             if ((mask & (long)(IssueEquipment | ManageEquipmentRules | ApproveEquipmentException)) == 0)
                 view = view with { Items = view.Items.Select(i => i with { Rules = IssueRule.Closed }).ToArray() };
-            return Results.Ok(view with { Blocked = await OwnExceptions(site, membershipId) });
+            return Results.Ok(view with
+            {
+                Blocked = await OwnExceptions(site, membershipId),
+                History = Allows(mask, EquipmentHistory) ? await StockHistory(site, keys) : null
+            });
         }
         if (!browser) return GuardUnavailable();
         if (input.Action == "personal" && input.Id is Guid employee) return await PersonalEquipment(site, view, keys, employee);
         if (input.Action is "history" or "proof" or "export" or "seals") return await EquipmentHistoryAsync(site, view, keys, input);
         if (!GuardCriticalHardwareVerified) return GuardHardwareRequired();
         var item = view.Items.SingleOrDefault(i => i.Id == input.Id);
-        if (item?.Details.Kind == "place" && input.Action is "rule" or "exception" or "label") return GuardUnavailable();
+        if (item?.Details.Kind is "place" or "material" && input.Action is "rule" or "exception" or "label") return GuardUnavailable();
         var id = Guid.NewGuid();
         switch (input.Action)
         {
@@ -203,8 +207,9 @@ internal sealed partial class TenantWork
                     return Changed();
                 await EquipmentSql("DELETE FROM secpal.equipment_party WHERE tenant_id=$1 AND site_id=$2 AND id=$3", tenant, site, input.Id.Value);
                 break;
-            case "item" when Allows(mask, ManageEquipment) && input.Item is { Kind: "key" or "radio" or "keyset" } d
-                && view.Places.Any(p => p.Id == d.Home) && Equipment.Valid(d.Name) && Equipment.Valid(d.Owner) && Equipment.Valid(d.ManagedBy)
+            case "item" when Allows(mask, ManageEquipment) && input.Item is { Kind: "key" or "radio" or "keyset" or "equipment" or "material" } d
+                && view.Places.Any(p => p.Id == d.Home) && Equipment.Valid(d.Name) && Equipment.Optional(d.Owner) && Equipment.Optional(d.ManagedBy)
+                && (d.Kind == "material" ? Equipment.Valid(d.Unit, 40) && (!d.DisposableSeal || d.Unit == "seal") : d.Unit == null && !d.DisposableSeal)
                 && Equipment.Optional(d.Serial) && Equipment.Optional(d.Inventory) && Equipment.Optional(d.Mark):
                 await EquipmentSql("""
                     INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)

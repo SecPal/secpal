@@ -142,6 +142,12 @@ BEGIN
     IF (SELECT count(*) FROM secpal.work_offline_people(origin,cert,false,false,false,true)
         WHERE permissions=32985349095424::bigint AND membership_id=member)<>1
         THEN RAISE EXCEPTION 'Wrong operational roster'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | 844424930131968::bigint WHERE tenant_id=org;
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_people(origin,cert,false,false,false,true,true)
+        WHERE permissions=877410279227392::bigint AND membership_id=member)
+        OR NOT EXISTS (SELECT FROM secpal.work_offline_people(origin,cert,false,false,false,true,false)
+        WHERE permissions=32985349095424::bigint AND membership_id=member)
+        THEN RAISE EXCEPTION 'Lost stock rights or changed legacy roster'; END IF;
     INSERT INTO secpal.equipment_place VALUES (org,location,container,'A','partial'),(org,other_site,gen_random_uuid(),'B','shared');
     BEGIN
         INSERT INTO secpal.equipment_item(tenant_id,site_id,id,home,details,revision,rules,projection)
@@ -168,6 +174,14 @@ BEGIN
     END;
     INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint,received,label_id)
         VALUES (org,location,key_id,request,'accepted',test_digest,test_digest,'{}',test_digest,stamp-interval '2 days',marker);
+    BEGIN
+        INSERT INTO secpal.equipment_event (tenant_id,site_id,item_id,id,state,nonce,fingerprint,document,checkpoint)
+            VALUES (org,location,radio,gen_random_uuid(),'accepted',test_digest,test_digest,
+                jsonb_build_object('sourcePlace',container,'targetPlace',
+                    (SELECT id FROM secpal.equipment_place WHERE tenant_id=org AND site_id=other_site LIMIT 1)),test_digest);
+        RAISE EXCEPTION 'Foreign destination accepted';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
     UPDATE secpal.equipment_label SET ends=2,retirement=test_digest,expires=stamp-interval '1 day' WHERE id=marker;
     INSERT INTO secpal.equipment_label(tenant_id,site_id,item_id,id,kind,digest,starts,registration)
         VALUES (org,location,radio,gen_random_uuid(),'qr',encode(test_digest,'hex'),86400003,test_digest);

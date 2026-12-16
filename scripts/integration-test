@@ -263,6 +263,13 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "equipment passkey receipts"
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "consumables preserve exact stock"
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-stock
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "consumable evidence retains"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "physical seals preserve"
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-seal-reconciliation
 source tests/guard-logbook-integration

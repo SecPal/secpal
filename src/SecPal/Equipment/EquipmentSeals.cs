@@ -16,7 +16,7 @@ internal static partial class Equipment
 
     internal static bool Checks(EquipmentView view, EquipmentItem item, Movement m)
     {
-        if (m.Kind is not ("issue" or "found" or "verify" or "return"))
+        if (m.Kind is not ("issue" or "found" or "verify" or "return" or "inspect" or "transfer" or "receive"))
             return m.Quantity == null && m.Identity == null && m.CheckedCondition == null
                 && (m.Kind == "seal" || m.Seal == null);
         var required = view.Policy?.Checks ?? [];
@@ -36,7 +36,7 @@ internal static partial class Equipment
     }
 
     internal static bool StandaloneSeal(EquipmentView view, EquipmentItem item, Movement m, long last) =>
-        !m.Personal && m.Additional == null && m.Seal != null && m.Id != Guid.Empty && m.Confirmed && m.Policy == view.Revision && m.Revision == item.Revision
+        item.Details.Kind != "material" && m.Source == null && !m.Personal && m.Additional == null && m.Seal != null && m.Id != Guid.Empty && m.Confirmed && m.Policy == view.Revision && m.Revision == item.Revision
         && (view.Permissions & (long)Required(m)) == (long)Required(m)
         && Optional(m.Reason, 250) && m.Late == m.Occurred.HasValue
         && (!m.Late || m.Seal.Action == "check" && m.Occurred is > 0 && m.Occurred <= last && m.Reason != null)

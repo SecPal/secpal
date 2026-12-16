@@ -15,7 +15,7 @@ internal sealed partial class TenantWork
         var old = before.SingleOrDefault(i => i.Item == item.Id);
         if (old == null || old.Current.Status != "stored" || old.Current.AssembledAt > issued
             || old.Revision != m.Revision || old.Rule != item.RuleRevision || issued > first || last >= boundary
-            || m.Emergency || m.Kind is not ("issue" or "return" or "found" or "observe" or "discrepancy")) return null;
+            || m.Emergency || m.Kind is not ("issue" or "return" or "found" or "observe" or "discrepancy" or "transfer" or "inspect" or "retire")) return null;
         var prior = item with { Revision = old.Revision, Members = old.Members, ContainedIn = null, Current = old.Current };
         var original = view.Items.ToDictionary(i => i.Id);
         var revisions = before.ToDictionary(i => i.Item, i => i.Rule);
@@ -77,7 +77,7 @@ internal sealed partial class TenantWork
         var through = hold == "capture-time" ? view.Now : last;
         var byId = view.Items.ToDictionary(i => i.Id);
         var next = item.Current;
-        if (m.Confirmed && (m.Kind is "issue" or "observe" or "discrepancy" || m.Inspection == "incomplete"))
+        if (m.Confirmed && (m.Kind is "issue" or "observe" or "discrepancy" or "transfer" or "inspect" or "retire" || m.Inspection == "incomplete"))
         {
             var affected = (before?.Members ?? m.Members ?? []).Append(item.Id)
                 .Where(id => id == item.Id || byId.TryGetValue(id, out var key) && key.Details.Kind == "key")

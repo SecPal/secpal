@@ -154,7 +154,15 @@ export function inspectionFor(
   view: View,
   f: Fields,
 ) {
-  const nested = ["issue", "return", "verify", "found"].includes(kind);
+  const nested = [
+    "issue",
+    "return",
+    "verify",
+    "found",
+    "transfer",
+    "inspect",
+    "receive",
+  ].includes(kind);
   const checks = nested ? (view.policy?.checks ?? []) : [];
   const quantity = checks.includes("quantity");
   const count = quantity && f.count ? Number(f.count) : undefined;
@@ -185,7 +193,13 @@ export function inspectionFor(
   const illegalIssue =
     kind === "issue" && (differs || deviation || f.condition === "defective");
   const reason = differs || deviation || (standalone && !check && !apply);
+  const material = view.items.find(
+    (i) => i.details.disposableSeal && i.id === f.material,
+  );
   const valid =
+    (!apply ||
+      !f.material ||
+      (!!material && view.places.some((p) => p.id === f.stockPlace))) &&
     !f.scanning &&
     (!quantity ||
       (count != null &&
@@ -206,6 +220,15 @@ export function inspectionFor(
         (!compare || !!observed))) &&
     !illegalIssue;
   const evidence: Partial<Movement> = {
+    ...(apply &&
+      material && {
+        stock: {
+          material: material.id,
+          place: f.stockPlace!,
+          amount: "1",
+          previous: material.current.last,
+        },
+      }),
     ...(quantity && { quantity: count }),
     ...(identity && { identity: !!f.identity }),
     ...(condition && { checkedCondition: f.condition }),
@@ -298,6 +321,47 @@ export function InspectionFields({
     );
   return (
     <>
+      {apply && view.items.some((i) => i.details.disposableSeal) && (
+        <>
+          <NativeSelect
+            label={l(
+              "Eine Plombe verbrauchen (optional)",
+              "Use one disposable seal (optional)",
+            )}
+            value={f.material ?? ""}
+            onChange={(e) =>
+              edit("material", e.currentTarget.value, { stockPlace: "" })
+            }
+            data={[
+              { value: "", label: l("Ohne Bestandsbuchung", "No stock entry") },
+              ...view.items
+                .filter((i) => i.details.disposableSeal)
+                .map((i) => ({ value: i.id, label: i.details.name })),
+            ]}
+          />
+          {f.material && (
+            <NativeSelect
+              required
+              label={l("Entnahmeort", "Take from")}
+              value={f.stockPlace ?? ""}
+              onChange={(e) => edit("stockPlace", e.currentTarget.value)}
+              data={[
+                "",
+                ...view.places.map((p) => ({
+                  value: p.id,
+                  label:
+                    p.name +
+                    " · " +
+                    (view.items
+                      .find((i) => i.id === f.material)
+                      ?.current.levels?.find((s) => s.place === p.id)
+                      ?.balance ?? "0"),
+                })),
+              ]}
+            />
+          )}
+        </>
+      )}
       {standalone && (
         <Text size="sm">
           {l(

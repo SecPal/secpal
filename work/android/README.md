@@ -70,6 +70,16 @@ Use synthetic stock and two personally authenticated operators on the approved X
 2. Issue the three units under one declaration. Repeat with a personal assignment to a registered employee. Restart WORK without rebooting and switch to a second authorized operator. Check the pending units and personal status remain visible without the first operator's recipient, declaration or signature. Return one unit and then the remainder without identifying a returner. Confirm only returned units become stored.
 3. Reconnect with the author signed out. Exercise competing custody on one unit, a lost receipt and an interrupted stock refresh. Verify retries preserve the signed original, return events follow their respective loans, and a mixed receipt leaves only unresolved units protected after refresh. Check each outcome and the journal mapping online. Record any remaining conflict and repeat after authorized disposition.
 
+## Offline stock qualification
+
+Build code 2026121603 introduces stock capture. Use an in-place update with the existing isolated signing authority. Keep any earlier outbox and refresh the grant for the new actions. Run the focused instrumentation on the authorized synthetic endpoint with the debug test build.
+
+```sh
+work/android/gradlew -p work/android :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.secpal.work.OfflineStartupTest#consumablesSurviveRestartHandoverAndLostReceipt
+```
+
+Record the exact APK, server revision, device, grant and outcome separately from JVM results. Verify the [consumable scenarios](../../docs/key-equipment.md#consumables) with two authorized operators. Disconnect, confirm an offline movement, restart and switch operators. Check that the signed author remains unchanged and that personal evidence stays private. Interrupt the reply after intake, restart and retry. Compare receipt IDs and both locations after refresh. Repeat with a normally ended grant, a revoked assignment and uncertain capture time. Confirm that later transfer gives no new capture rights. Review withheld originals on the authorized browser. A pending movement or a balance awaiting synchronization is provisional.
+
 ## Offline equipment seal qualification
 
 Use synthetic stock and a fresh [offline approval](../../docs/key-equipment.md) on the isolated installation. Preserve the previous outbox across the app update. Record the APK, endpoint, site, test accounts, network state and media used. Keep the following results separate.

@@ -8,8 +8,8 @@ namespace SecPal.Tenants;
 
 internal sealed record Place(Guid Id, string Name, string Control);
 internal sealed record Party(Guid Id, string Name, string Kind, Guid? Employee = null);
-internal sealed record Individual(string Name, string Kind, Guid Home, string Owner, string ManagedBy,
-    string? Inventory, string? Serial, string? Mark);
+internal sealed record Individual(string Name, string Kind, Guid Home, string? Owner = null, string? ManagedBy = null,
+    string? Inventory = null, string? Serial = null, string? Mark = null, string? Unit = null, bool DisposableSeal = false);
 internal sealed record RecipientWindow(Guid Party, long? From, long? Until)
 {
     internal bool Covers(long first, long last) => (!From.HasValue || From <= first) && (!Until.HasValue || last < Until);
@@ -70,7 +70,8 @@ internal sealed record Custody(string Status = "unchecked", Guid? Place = null, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? AbsentThrough = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? UnknownThrough = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalGapCase = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Personal = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Personal = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StockLevel[]? Levels = null);
 internal sealed record SealState(Guid Id, string Number, string Status, Guid Last, long Starts, long Latest,
     Guid? Case = null, Guid? Label = null, string? Kind = null, string? Digest = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -85,7 +86,7 @@ internal sealed record EquipmentItem(Guid Id, Individual Details, Guid Revision,
 }
 internal sealed record EquipmentView(long Permissions, long Now, string Zone, Guid Revision, EquipmentPolicy? Policy,
     Place[] Places, Party[] Parties, EquipmentItem[] Items, EquipmentPolicy? Standard = null, EquipmentPolicy? Local = null, Guid[]? Blocked = null,
-    Guid? LabelScope = null, EquipmentLabel[]? Labels = null);
+    Guid? LabelScope = null, EquipmentLabel[]? Labels = null, bool StockEnabled = false, StockRecord[]? History = null);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, Guid? Previous, string Kind, bool Confirmed,
     Guid? Place = null, string? Condition = null, bool? Usable = null, Guid? Person = null, string? Visitor = null,
@@ -101,7 +102,9 @@ internal sealed record Movement(Guid Id, Guid Item, Guid Revision, Guid Policy, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Identity = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckedCondition = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Personal = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Movement[]? Additional = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Movement[]? Additional = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Source = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StockInput? Stock = null)
 {
     // Only the server can split a validated joint declaration into individual statements.
     internal PasskeyReceipt? Passkey { get; init; }
@@ -154,10 +157,10 @@ internal static partial class Equipment
 
     internal static TenantPermission Required(string kind) => kind switch
     {
-        "issue" => TenantPermission.IssueEquipment,
-        "return" => TenantPermission.ReceiveEquipment,
-        "found" or "observe" or "discrepancy" or "correct" or "verify" => TenantPermission.DocumentEquipment,
-        "resolve" or "decline" => TenantPermission.ResolveEquipment,
+        "issue" or "transfer" or "consume" or "relocate" => TenantPermission.IssueEquipment,
+        "return" or "receive" or "supply" => TenantPermission.ReceiveEquipment,
+        "count" or "inspect" or "found" or "observe" or "discrepancy" or "correct" or "verify" => TenantPermission.DocumentEquipment,
+        "adjust" or "settle" or "retire" or "resolve" or "decline" => TenantPermission.ResolveEquipment,
         _ => TenantPermission.Catalog
     };
 
@@ -179,7 +182,7 @@ internal static partial class Equipment
         if (withholding == null && Decide(view, item, m, first, last) is { } accepted) return accepted;
         var current = item.Current;
         var through = withholding == "capture-time" ? view.Now : last;
-        if (m.Confirmed && (m.Kind is "issue" or "discrepancy" or "observe" || m.Inspection == "incomplete")
+        if (m.Confirmed && (m.Kind is "issue" or "discrepancy" or "observe" or "transfer" or "retire" or "inspect" || m.Inspection == "incomplete")
             && !(current.Status == "stored" && current.Last != m.Previous && current.Earliest > through
                 && (m.Inspection != "incomplete" || current.CompleteFrom > through)))
             current = Uncertain(current, m.Id, through);
@@ -239,11 +242,17 @@ internal static partial class Equipment
         bool previewPasskey = false)
     {
         var annotation = m.Kind is "correct" or "decline";
-        if (m.Additional != null || m.Personal && m.Kind != "issue") return null;
+        if (m.Stock != null || item.Details.Kind == "material" && !annotation || m.Additional != null || m.Personal && m.Kind != "issue") return null;
         if ((item.ContainedIn != null || item.Details.Kind == "place") && !annotation || !Checks(view, item, m)) return null;
         var c = item.Current;
         var isSet = item.Details.Kind == "keyset";
-        var inspecting = isSet && m.Place.HasValue && m.Kind is "found" or "verify" or "return" or "resolve";
+        var stored = m.Kind is "transfer" or "retire" or "inspect";
+        if (stored != m.Source.HasValue || stored && (m.Source == Guid.Empty || !view.Places.Any(p => p.Id == m.Source))
+            || m.Kind == "transfer" && (m.Place == null || m.Place == m.Source)
+            || m.Kind == "inspect" && m.Place != m.Source
+            || m.Kind == "retire" && (m.Place != null || m.Usable != null || m.Condition != null)
+            || m.Kind is "transfer" or "retire" && (c.Incomplete || m.Inspection == "incomplete")) return null;
+        var inspecting = isSet && m.Place.HasValue && m.Kind is "found" or "verify" or "return" or "resolve" or "receive" or "inspect" or "transfer";
         if (isSet && !annotation ? m.Members == null || item.Members == null || !item.Members.SequenceEqual(m.Members)
             : m.Members != null) return null;
         if (inspecting ? m.Inspection is not ("unchecked" or "complete" or "incomplete") : m.Inspection != null) return null;
@@ -274,7 +283,7 @@ internal static partial class Equipment
         if (m.Kind == "resolve" && m.Target != c.Case) return null;
         var from = m.Occurred ?? first;
         var to = m.Occurred ?? last;
-        var condition = m.Condition ?? c.Condition;
+        var condition = m.CheckedCondition ?? m.Condition ?? c.Condition;
         var usable = condition is "good" or "damaged" && (m.Usable ?? c.Usable);
         var inspected = Inspect(c, m, from, to);
         if (m.Kind == "resolve" && inspected.Incomplete) return null;
@@ -325,9 +334,14 @@ internal static partial class Equipment
                 return new(c with { Case = null });
             case "return" when c.Loan == null:
                 return null;
+            case "transfer" or "inspect" or "retire" when c.Status != "stored" || c.Loan != null || c.Place != m.Source:
+                return null;
+            case "retire":
+                return new(next with { Status = "retired", Place = null, Usable = false });
+            case "receive" when c.Status is not ("retired" or "unchecked"):
             case "verify" when c.Status != "unchecked":
                 return null;
-            case "return" or "found" or "verify" or "resolve":
+            case "return" or "found" or "verify" or "resolve" or "transfer" or "inspect" or "receive":
                 if (m.Place is null || m.Kind == "resolve" && c.Case != m.Target) return null;
                 return new(next with
                 {
