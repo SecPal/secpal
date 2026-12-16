@@ -22,8 +22,10 @@ internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null);
+internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
-    Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement);
+    Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyOrigin? Origin = null);
 
 internal static partial class TenantEndpoints
 {
@@ -114,23 +116,9 @@ internal sealed partial class TenantWork
                 || (input.Target.HasValue ? !GuardInput.Text(input.Reason, 500, true) : input.Reason != null))
                 return Results.BadRequest();
         }
-        var brief = await DutyBriefAsync(site, book);
-        if (brief == null) return GuardUnavailable();
-        var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
-        if (input == null)
-        {
-            var history = await EquipmentRows("""
-                SELECT document FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
-                    AND membership_id=$3 AND ($4::uuid IS NULL OR position < (
-                        SELECT position FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3 AND id=$4))
-                ORDER BY position DESC LIMIT 51
-                """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before));
-            return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
-                history.Length > 50 ? history[49].Id : null));
-        }
-        if (input.Revision != revision) return Changed();
-        if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
-        if (amendment)
+        DutyOrigin? origin = null;
+        DutyBrief brief;
+        if (amendment && input != null)
         {
             var original = (await EquipmentRows("""
                 SELECT d.document FROM secpal.duty_event d
@@ -140,14 +128,38 @@ internal sealed partial class TenantWork
                             AND c.kind='cancelled')
                 """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, input.Target!.Value)).SingleOrDefault();
             if (original == null) return GuardUnavailable();
-            book = original.Statement.Book;
+            // The amendment concerns the immutable declaration, including a
+            // site-wide or archived scope. No current book is substituted.
+            if (input.Book != original.Statement.Book || input.Revision != original.Statement.Revision)
+                return Changed();
+            origin = new(original.Statement.Decision, original.LocalTime);
             brief = original.Brief;
+        }
+        else
+        {
+            var current = await DutyBriefAsync(site, book);
+            if (current == null) return GuardUnavailable();
+            brief = current;
+            var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
+            if (input == null)
+            {
+                var history = await EquipmentRows("""
+                    SELECT document FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
+                        AND membership_id=$3 AND ($4::uuid IS NULL OR position < (
+                            SELECT position FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3 AND id=$4))
+                    ORDER BY position DESC LIMIT 51
+                    """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before));
+                return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
+                    history.Length > 50 ? history[49].Id : null));
+            }
+            if (input.Revision != revision) return Changed();
+            if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
         }
         // Never copy the shared briefing into a notice.
         if (notice) brief = brief with { Sources = [], Notices = [] };
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
-            Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input);
+            Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin);
         var body = Encode(document);
         var nonce = RandomNumberGenerator.GetBytes(32);
         var head = (await EquipmentRows("""

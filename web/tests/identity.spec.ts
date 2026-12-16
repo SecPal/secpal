@@ -6024,6 +6024,172 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       "refused",
     );
     expect(verify(proof).status).not.toBe(0);
+
+    // The original site-wide receipt remains reachable after the first book
+    // opens and a full page of newer declarations has accumulated.
+    const book = randomUUID();
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_book(tenant_id, site_id, id, name, general)
+      VALUES ('${tenant}','${site}','${book}','General',true)`);
+    const current = (await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty-view",
+        { book },
+        200,
+      )
+    ).json()) as ApiModels.DutyView;
+    expect(current.history.at(-1)).toEqual(first);
+    const bScope = (await (
+      await tenantPost(
+        b.page.request,
+        root(workB) + "/duty-view",
+        { book },
+        200,
+      )
+    ).json()) as ApiModels.DutyView;
+    expect(bScope.history).toEqual([second]);
+    for (let i = 1; i <= 50; i++) {
+      await tenantPost(
+        b.page.request,
+        root(workB) + "/duty",
+        {
+          ...second.statement,
+          book,
+          revision: bScope.revision,
+          requestId: requestId(),
+          note: "Round " + i,
+        },
+        200,
+      );
+    }
+    await b.page.goto("/work/" + memberB);
+    await b.page
+      .getByRole("tab", { name: "Dienst übernehmen", exact: true })
+      .click();
+    await b.page.getByLabel("Objekt", { exact: true }).selectOption(site);
+    await expect(b.page.getByText("Round 50", { exact: true })).toBeVisible();
+    await b.page
+      .getByRole("button", { name: "Nächste Seite", exact: true })
+      .click();
+    await expect(b.page.getByText("Round 50", { exact: true })).toHaveCount(0);
+    await b.page
+      .locator("summary")
+      .filter({ hasText: "Beleg" })
+      .first()
+      .click();
+    await expect(b.page.getByText(second.id, { exact: true })).toBeVisible();
+    await b.page
+      .getByRole("button", { name: "Vorherige Seite", exact: true })
+      .click();
+    await expect(b.page.getByText("Round 50", { exact: true })).toBeVisible();
+    await a.page.goto("/work/" + memberA);
+    await a.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await a.page.getByLabel("Site", { exact: true }).selectOption(site);
+    const amendOriginal = async (
+      target: ApiModels.DutyDocument,
+      area: string,
+    ) => {
+      const wrong = {
+        ...first.statement,
+        requestId: requestId(),
+        book,
+        revision: current.revision,
+        decision: "corrected",
+        target: target.id,
+        reason: "Updated details",
+        note: "Outer gate",
+      };
+      await tenantPost(a.page.request, root(workA) + "/duty", wrong, 409);
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty",
+        { ...wrong, book: target.statement.book },
+        409,
+      );
+      await a.page
+        .getByRole("button", { name: "Amend receipt", exact: true })
+        .first()
+        .click();
+      await a.page
+        .getByLabel("My observations and discrepancies")
+        .fill("Outer gate");
+      await a.page.getByLabel("Reason").fill("Updated details");
+      await a.page.getByRole("button", { name: "Review declaration" }).click();
+      const original = a.page
+        .getByRole("heading", { name: "Original declaration", exact: true })
+        .locator("..");
+      await expect(
+        original.getByText(area, { exact: false }).first(),
+      ).toBeVisible();
+      const saved = a.page.waitForResponse(
+        (r) => new URL(r.url()).pathname === root(workA) + "/duty",
+      );
+      await a.page.getByRole("button", { name: "Confirm declaration" }).click();
+      const response = await saved;
+      expect(response.status(), await response.text()).toBe(200);
+      const change = (await response.json()) as ApiModels.DutyDocument;
+      expect(change.statement.book).toEqual(target.statement.book);
+      expect(change.statement.revision).toEqual(target.statement.revision);
+      expect(change.statement.target).toEqual(target.id);
+      expect(change.origin).toEqual({
+        localTime: target.localTime,
+        decision: target.statement.decision,
+      });
+      expect(change.brief).toEqual(target.brief);
+      expect(
+        sql(
+          `SELECT coalesce(book_id::text,'site') FROM secpal.duty_event WHERE id='${change.id}'`,
+        ),
+      ).toBe(target.statement.book ?? "site");
+      const receipt = a.page.getByRole("status", {
+        name: "Confirmed by server",
+      });
+      await expect(
+        receipt.getByText(area, { exact: false }).first(),
+      ).toBeVisible();
+      await expect(receipt.locator("time")).toHaveCount(2);
+      await expect(receipt.locator("time").last()).toHaveAttribute(
+        "datetime",
+        target.localTime,
+      );
+    };
+    await amendOriginal(first, "Entire site");
+    const archived = randomUUID();
+    sql(`SET ROLE secpal_migration; INSERT INTO secpal.guard_book(tenant_id, site_id, id, name, general)
+      VALUES ('${tenant}','${site}','${archived}','Side entrance',false)`);
+    const scope = await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty-view",
+        { book: archived },
+        200,
+      )
+    ).json();
+    const historical = await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty",
+        {
+          ...first.statement,
+          requestId: requestId(),
+          book: archived,
+          revision: scope.revision,
+        },
+        200,
+      )
+    ).json();
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=statement_timestamp() WHERE id='${archived}'`,
+    );
+    await a.page.goto("/work/" + memberA);
+    await a.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await a.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await amendOriginal(historical, "Side entrance");
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);

@@ -71,6 +71,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
     zone: "Europe/Berlin",
     sources: [],
   };
+  let initialNotice = true;
+  const expireResponse = deferred();
+  const resumeResponse = deferred();
+  let resumed = false;
   let rejectKey = true;
   let loseAnswer = true;
   const previewStarted = deferred();
@@ -273,8 +277,52 @@ test("native WORK discards tenant and site state when the session changes", asyn
             },
           ],
         };
-      if (method === "guard" && input?.operation === "duty-view")
-        return { brief, asOf: time, history: [], revision: "current" };
+      if (method === "guard" && input?.operation === "duty-view") {
+        if (initialNotice) {
+          initialNotice = false;
+          return {
+            brief: {
+              ...brief,
+              notices: [
+                {
+                  id: "notice",
+                  text: "Change gates",
+                  published: time,
+                  until: "2026-12-01T04:05:08Z",
+                },
+              ],
+            },
+            asOf: time,
+            history: [],
+            revision: "notice",
+          };
+        }
+        await expireResponse.promise;
+        if (resumed) await resumeResponse.promise;
+        return {
+          brief,
+          asOf: "2026-12-01T04:05:08Z",
+          history: [
+            {
+              brief: {
+                ...brief,
+                notices: [
+                  {
+                    id: "notice",
+                    text: "Change gates",
+                    published: time,
+                    until: "2026-12-01T04:05:08Z",
+                  },
+                ],
+              },
+              localTime: time,
+              id: "prior",
+              statement: { decision: "accepted" },
+            },
+          ],
+          revision: "current",
+        };
+      }
       if (method === "guard" && input?.operation === "duty") {
         declarations.push(input.body);
         if (declarations.length === 1) return { error: "work_unavailable" };
@@ -434,14 +482,61 @@ test("native WORK discards tenant and site state when the session changes", asyn
     page.getByRole("button", { name, exact: true });
   await page.getByRole("button", { name: "Take over duty" }).click();
   await expect(button("Review declaration")).toBeDisabled();
+  await expect(page.getByText(/Change gates/)).toBeVisible();
+  await page
+    .getByLabel("My observations and discrepancies")
+    .fill("Keep my draft");
   await page.getByLabel("I refuse to take over duty.").check();
   await button("Review declaration").click();
+  await expect(button("Confirm declaration")).toBeEnabled();
+  await expect(page.getByText(/Change gates/)).toHaveCount(0);
+  await expect(button("Confirm declaration")).toBeDisabled();
+  expireResponse.resolve();
+  await expect(page.getByText(/information has changed/)).toBeVisible();
+  await expect(button("Confirm declaration")).toBeDisabled();
+  await button("Back to editing").click();
+  await expect(
+    page.getByLabel("My observations and discrepancies"),
+  ).toHaveValue("Keep my draft");
+  await button("Review declaration").click();
+  await expect(button("Confirm declaration")).toBeEnabled();
+  resumed = true;
+  await page.evaluate(() => {
+    window.attachmentFixture.foreground(false);
+    window.attachmentFixture.foreground(true);
+  });
+  await expect(button("Confirm declaration")).toBeDisabled();
+  resumeResponse.resolve();
+  await expect(button("Confirm declaration")).toBeEnabled();
   await button("Discard draft").click();
+  const prior = page.locator("summary").filter({ hasText: "Receipt" }).first();
+  await prior.click();
+  await expect(page.getByText(/Change gates/)).toBeVisible();
+  await prior.click();
   expect(declarations).toHaveLength(0);
+  const interrupt = async () => {
+    failure = "work_unavailable";
+    await button("Refresh approval status").click();
+    await expect(company).toBeHidden();
+    await expect(
+      page.getByText("Gate observations", { exact: true }),
+    ).toBeHidden();
+    failure = undefined;
+    await button("Refresh approval status").click();
+    await expect(company).toHaveValue("member-a");
+  };
+  const observations = page.getByLabel("My observations and discrepancies");
+  await observations.fill("Gate observations");
+  await interrupt();
+  await expect(observations).toHaveValue("Gate observations");
   await page.getByLabel(/I take operational responsibility/).check();
   await button("Review declaration").click();
   await button("Confirm declaration").click();
   await expect(page.getByText(/Confirmation unavailable/)).toBeVisible();
+  await interrupt();
+  await expect(page.getByText(/Confirmation unavailable/)).toBeVisible();
+  await expect(button("Discard draft")).toBeDisabled();
+  await expect(page.getByText("Gate observations")).toBeVisible();
   await button("Confirm declaration").click();
   await expect(
     page.getByText("Confirmed by server", { exact: true }),

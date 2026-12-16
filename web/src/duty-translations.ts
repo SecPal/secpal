@@ -3,6 +3,10 @@
 
 export const dutyTranslations = {
   de: {
+    dutySiteWide: "Gesamtes Objekt",
+    dutyOriginal: "Ursprüngliche Erklärung",
+    dutyOriginalBrief: "Lage bei der ursprünglichen Erklärung",
+    dutyRecordedNotices: "Damals gültige Hinweise",
     dutyActive: "Aktuelle Übergabehinweise",
     dutyNew: "Hinweis erstellen",
     dutyReplace: "Hinweis berichtigen",
@@ -48,6 +52,7 @@ export const dutyTranslations = {
     dutySaved: "Server bestätigt",
     dutyChanged: "Der Stand hat sich geändert. Bitte erneut prüfen.",
     dutyRetry: "Keine Bestätigung erhalten. Dieselbe Erklärung erneut senden.",
+    dutyUpdating: "Der aktuelle Stand wird erneut geprüft. Bitte warten.",
     dutyRefresh: "Stand aktualisieren",
     dutyReceipt: "Beleg",
     dutyBook: "Dienstbereich",
@@ -55,6 +60,10 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutySiteWide: "Entire site",
+    dutyOriginal: "Original declaration",
+    dutyOriginalBrief: "Situation at the original declaration",
+    dutyRecordedNotices: "Notices at the time",
     dutyActive: "Current handover notices",
     dutyNew: "Create notice",
     dutyReplace: "Correct notice",
@@ -100,6 +109,7 @@ export const dutyTranslations = {
     dutySaved: "Confirmed by server",
     dutyChanged: "The information has changed. Please review it again.",
     dutyRetry: "Confirmation unavailable. Send the same declaration again.",
+    dutyUpdating: "Checking the latest information. Please wait.",
     dutyRefresh: "Refresh information",
     dutyReceipt: "Receipt",
     dutyBook: "Duty area",

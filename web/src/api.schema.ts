@@ -275,6 +275,11 @@ export type DutyInput = {
   minutes?: string | null;
 };
 
+export type DutyOrigin = {
+  decision: string;
+  localTime: string;
+};
+
 export type DutyDocument = {
   format: string;
   tenant: string;
@@ -288,6 +293,7 @@ export type DutyDocument = {
   localTime: string;
   brief: DutyBrief;
   statement: DutyInput;
+  origin?: null | DutyOrigin;
 };
 
 export type DutyProofRow = {

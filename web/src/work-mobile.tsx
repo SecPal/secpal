@@ -676,7 +676,7 @@ function MobileSession({
             !guardDenied(site.error) &&
             !guardDenied(status.error) && (
               <DutyEntry
-                key={viewId}
+                key={`duty/${viewId}`}
                 scope={sessionId + "/" + membershipId + "/" + siteId}
                 request={guardRequest}
                 available={serverAvailable}

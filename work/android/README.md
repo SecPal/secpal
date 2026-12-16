@@ -38,6 +38,12 @@ work/android/build-verifier "$PWD/artifacts/android-attestation"
 
 The Android workflow checks the merged release manifest and runs debug instrumentation. It covers AppAuth and explicit hardware profiles. The qualification server workflow also runs the logging and certificate-bound OAuth regressions on Chromium and PostgreSQL. Reuse the identified signed APK for server-only updates.
 
+## Online duty handover candidate
+
+Build code `2026121605` identifies the online duty handover candidate after stock build `2026121604`. Earlier development archives with the stock build number are unsuitable for this update. Match the exact reviewed CI source revision, archive digest and unsigned APK checksum. Verify the signed package, version and signer independently before any authorized in-place update. Check outstanding originals under the old binding and confirm a recovery path first. Follow the replacement procedure below only in the approved synthetic environment.
+
+Check the site action, personal declaration, notice expiry, resume and unchanged retry after an interrupted reply. Compare the original area and timestamp when amending an archived receipt. The online candidate does not qualify disconnected duty capture.
+
 ## Replace a saved registration after an app update
 
 For a synthetic qualification update, keep the same app, Android profile, signing identity and data. Match the isolated server policy to the exact new APK version. Do not clear storage, uninstall, revoke the earlier endpoint, relax the version check or use a different user to get past a saved registration.

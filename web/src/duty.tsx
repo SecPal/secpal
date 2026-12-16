@@ -145,23 +145,32 @@ function DutyPanel({
   );
 }
 
+function Area({ brief }: { brief: DutyBrief }) {
+  const { t } = useTranslation();
+  return (
+    <Text fw={700}>
+      {[brief.company, brief.site, brief.book ?? t("dutySiteWide")].join(" · ")}
+    </Text>
+  );
+}
+
 function Brief({
   brief,
+  historical = false,
   change,
 }: {
   brief: DutyBrief;
+  historical?: boolean;
   change?: (action: string, id: string, text?: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   return (
     <Stack gap="xs">
-      <Text fw={700}>
-        {[brief.company, brief.site, brief.book].filter(Boolean).join(" · ")}
-      </Text>
+      <Area brief={brief} />
       {Boolean(brief.notices?.length) && (
         <>
           <Title order={3} size="h4">
-            {t("dutyActive")}
+            {t(historical ? "dutyRecordedNotices" : "dutyActive")}
           </Title>
           {brief.notices?.map((n) => (
             <Stack key={n.id} gap="xs">
@@ -213,10 +222,9 @@ function Brief({
   );
 }
 
-function Receipt({ document }: { document: DutyDocument }) {
-  const { t, i18n } = useTranslation();
+function RecordedTime({ local, zone }: { local: string; zone: string }) {
+  const { i18n } = useTranslation();
   // Preserve the recorded civil time even if time zone rules later change.
-  const local = document.localTime;
   const offset = local.endsWith("Z") ? "+00:00" : local.slice(-6);
   const civil = new Date(local.slice(0, 19) + "Z");
   const stamp = new Intl.DateTimeFormat(i18n.language, {
@@ -225,15 +233,32 @@ function Receipt({ document }: { document: DutyDocument }) {
     timeZone: "UTC",
   }).format(civil);
   return (
+    <>
+      <time dateTime={local}>{stamp}</time>
+      <Text size="sm" component="span" display="block">
+        <span style={{ whiteSpace: "nowrap" }}>UTC{offset}</span> · {zone}
+      </Text>
+    </>
+  );
+}
+function Receipt({ document }: { document: DutyDocument }) {
+  const { t } = useTranslation();
+  return (
     <Paper p="sm" withBorder>
       <Text fw={700}>
         {t(labels[document.statement.decision]!)} ·{" "}
-        <time dateTime={local}>{stamp}</time>
+        <RecordedTime local={document.localTime} zone={document.brief.zone} />
       </Text>
-      <Text size="sm">
-        <span style={{ whiteSpace: "nowrap" }}>UTC{offset}</span> ·{" "}
-        {document.brief.zone}
-      </Text>
+      <Area brief={document.brief} />
+      {document.origin && (
+        <Text>
+          {t("dutyOriginal")} · {t(labels[document.origin.decision]!)} ·{" "}
+          <RecordedTime
+            local={document.origin.localTime}
+            zone={document.brief.zone}
+          />
+        </Text>
+      )}
       <Text>{document.statement.note}</Text>
       {document.statement.reason && (
         <Text>
@@ -248,9 +273,14 @@ function Receipt({ document }: { document: DutyDocument }) {
       <details>
         <summary>{t("dutyReceipt")}</summary>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-          {local}
+          {document.localTime}
         </Text>
-        <Brief brief={document.brief} />
+        {!["notice", "withdrawn"].includes(document.statement.decision) && (
+          <>
+            <Text fw={700}>{t("dutyOriginalBrief")}</Text>
+            <Brief brief={document.brief} historical />
+          </>
+        )}
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
           {document.id}
         </Text>
@@ -277,14 +307,81 @@ function DutyForm({
   const { t, i18n } = useTranslation();
   const [pages, setPages] = useState<string[]>([]);
   const before = pages.at(-1) ?? null;
+  const generation = useRef(0);
+  const [requiredGeneration, requireGeneration] = useState(0);
   const view = useQuery({
     queryKey: ["guard", scope, "duty", book, rights, before],
     gcTime: 0,
     retry: false,
     refetchInterval: 15000,
     networkMode: "always",
-    queryFn: () => request<DutyView>("duty-view", { book, before }),
+    queryFn: async () => {
+      // The server sample lies inside the round trip. Stop using the view
+      // at the earliest possible expiry, independently of the wall clock.
+      const epoch = generation.current;
+      const start = performance.now();
+      const data = await request<DutyView>("duty-view", { book, before });
+      const until = (data.brief.notices ?? []).reduce(
+        (end, n) => (n.until ? Math.min(end, Date.parse(n.until)) : end),
+        Infinity,
+      );
+      return {
+        ...data,
+        epoch,
+        deadline: start + (until - Date.parse(data.asOf)),
+      };
+    },
   });
+  const { data: snapshot, refetch } = view;
+  useEffect(() => {
+    function invalidate() {
+      requireGeneration(++generation.current);
+    }
+    function resume() {
+      invalidate();
+      if (!document.hidden) void refetch();
+    }
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pagehide", invalidate);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pagehide", invalidate);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [refetch]);
+  useEffect(() => {
+    if (!snapshot || document.hidden || view.isError) return;
+    if (snapshot.epoch !== requiredGeneration) {
+      // An initial request already in flight at resume can be deduplicated.
+      if (!view.isFetching) void refetch();
+      return;
+    }
+    if (!Number.isFinite(snapshot.deadline)) return;
+    let timer: number;
+    function expire(deadline: number) {
+      const remaining = deadline - performance.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(
+          () => expire(deadline),
+          Math.min(remaining, 2147483647),
+        );
+        return;
+      }
+      requireGeneration(++generation.current);
+      if (!document.hidden) void refetch();
+    }
+    expire(snapshot.deadline);
+    return () => window.clearTimeout(timer);
+  }, [snapshot, requiredGeneration, refetch, view.isError, view.isFetching]);
+  function current() {
+    return (
+      !document.hidden &&
+      snapshot?.epoch === generation.current &&
+      performance.now() < snapshot.deadline
+    );
+  }
+  const [original, setOriginal] = useState<DutyDocument | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [minutes, setMinutes] = useState("");
@@ -305,12 +402,13 @@ function DutyForm({
     decide("");
     setNote("");
     setTarget(null);
+    setOriginal(null);
     setReason("");
     setMinutes("");
     setError(null);
   }
   async function confirm(statement: DutyInput) {
-    if (sending.current) return;
+    if (sending.current || !current()) return;
     sending.current = true;
     setBusy(true);
     try {
@@ -334,13 +432,13 @@ function DutyForm({
     return <GuardFeedback error={view.error ?? error} />;
   if (!view.data) return <Text role="status">{t("loading")}</Text>;
   const { brief, asOf, history, revision } = view.data;
-  const stale = review && review.revision !== revision;
+  const updating = !current();
+  const stale = review && !original && review.revision !== revision;
   const notice = decision === "notice" || decision === "withdrawn";
   const amend = ["corrected", "supplemented", "cancelled"].includes(decision);
   const hasText = decision !== "withdrawn" && decision !== "cancelled";
   const reference =
-    brief.notices?.find((n) => n.id === target)?.text ??
-    history.find((h) => h.id === target)?.localTime;
+    !updating && brief.notices?.find((n) => n.id === target)?.text;
   const editing = notice || amend;
   function change(action: string, id: string | null, text = "") {
     clear();
@@ -349,7 +447,8 @@ function DutyForm({
     setTarget(id);
     setNote(text);
   }
-  const canNotice = !review && !decision && !note && Boolean(rights & 4);
+  const canNotice =
+    !updating && !review && !decision && !note && Boolean(rights & 4);
   const exportAllowed = Boolean(proofControl && (rights & 96) === 96);
   function actions(d: DutyDocument) {
     return (
@@ -364,7 +463,14 @@ function DutyForm({
           !decision &&
           Boolean(rights & 16) &&
           ["accepted", "refused"].includes(d.statement.decision) && (
-            <Button variant="light" onClick={() => change("corrected", d.id)}>
+            <Button
+              variant="light"
+              onClick={() => {
+                change("corrected", d.id);
+                setOriginal(d);
+                confirmationScope.current?.focus();
+              }}
+            >
               {t("dutyChange")}
             </Button>
           )}
@@ -401,8 +507,17 @@ function DutyForm({
           {actions(receipt)}
         </Alert>
       )}
-      <div ref={confirmationScope}>
-        <Brief brief={brief} change={canNotice ? change : undefined} />
+      <div ref={confirmationScope} tabIndex={-1}>
+        {original ? (
+          <Stack gap="xs">
+            <Title order={3}>{t("dutyOriginal")}</Title>
+            <Receipt document={original} />
+          </Stack>
+        ) : updating ? (
+          <Alert role="status">{t("dutyUpdating")}</Alert>
+        ) : (
+          <Brief brief={brief} change={canNotice ? change : undefined} />
+        )}
       </div>
       {canNotice && (
         <Group>
@@ -411,16 +526,18 @@ function DutyForm({
           </Button>
         </Group>
       )}
-      <Text size="sm">
-        {t("dutyAsOf", {
-          time:
-            new Date(asOf).toLocaleString(i18n.language, {
-              timeZone: brief.zone,
-            }) +
-            " " +
-            brief.zone,
-        })}
-      </Text>
+      {!original && !updating && (
+        <Text size="sm">
+          {t("dutyAsOf", {
+            time:
+              new Date(asOf).toLocaleString(i18n.language, {
+                timeZone: brief.zone,
+              }) +
+              " " +
+              brief.zone,
+          })}
+        </Text>
+      )}
       {(Boolean(rights & 2) || editing) && (
         <>
           {(stale || guardStatusOrZero(error) === 409) && (
@@ -460,7 +577,7 @@ function DutyForm({
                 <Group>
                   <Button
                     loading={busy}
-                    disabled={!!stale && !error}
+                    disabled={updating || (!!stale && !error)}
                     onClick={() => void confirm(review)}
                   >
                     {t("dutyConfirm")}
@@ -540,8 +657,11 @@ function DutyForm({
               )}
               <Button
                 disabled={
+                  updating ||
                   !decision ||
-                  Boolean(target && (!reference || !reason.trim())) ||
+                  Boolean(
+                    target && (!(original || reference) || !reason.trim()),
+                  ) ||
                   (editing && hasText && !note.trim()) ||
                   Boolean(
                     minutes &&
@@ -551,12 +671,13 @@ function DutyForm({
                   )
                 }
                 onClick={() => {
+                  if (!current()) return;
                   setReceipt(null);
                   setError(null);
                   setReview({
                     requestId: requestId(),
-                    book,
-                    revision,
+                    book: original ? original.statement.book : book,
+                    revision: original ? original.statement.revision : revision,
                     decision,
                     note: note || null,
                     confirmed: true,

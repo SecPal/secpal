@@ -28,9 +28,9 @@ Reading also requires active site access, site read, ordinary logbook read and o
 
 ## Notices and amendments
 
-Use **Create notice** to share a short operational message with authorized users in this duty area. Enter an optional duration in minutes. It starts at server acceptance. Refreshing the briefing removes expired notices. The server checks validity again at confirmation. Correcting a notice replaces it and requires a reason. Withdrawal and expiry never close a matter or restore an older notice. Keep confidential reports in their dedicated workflow.
+Use **Create notice** to share a short operational message with authorized users in this duty area. Enter an optional duration in minutes. It starts at server acceptance. The client uses the interval between the server sample and expiry with the monotonic time since the request started. At the earliest possible expiry and on resume, the current briefing is suspended until refreshed. The server checks validity again at confirmation. A changed briefing requires another review and retains the worker’s text. Historical receipts continue to show notices as recorded. Correcting a notice replaces it and requires a reason. Withdrawal and expiry never close a matter or restore an older notice. Keep confidential reports in their dedicated workflow.
 
-Use **Amend receipt** on a personal declaration to add a correction, supplement or cancellation. The reason and the original stay available in the history. A cancellation does not reverse a separate stock movement.
+Use **Amend receipt** on a personal declaration to add a correction, supplement or cancellation. Review the original area, decision, time and observations. An amendment refers to the original receipt ID, logbook (or entire site) and original briefing revision. This also applies after archival or creation of the first logbook. Both times are displayed in the original business zone. The reason and the original stay available in the history. A cancellation does not reverse a separate stock movement.
 
 ## Evidence
 
