@@ -28,6 +28,7 @@ def apply_dispositions(package, findings):
     for finding in findings:
         fingerprint = reviewed["advisories"].get(finding["id"])
         if (finding["input"] == "effective-guard-validator" and finding["type"] == "ubuntu"
+                and finding["package"] == "linux-libc-dev" and finding["installed"] == package["version"]
                 and finding["purl"] == reviewed["purl"] and not finding["known_exploited"]
                 and fingerprint is not None and finding.get("advisory_sha256") == fingerprint):
             finding["verified_non_applicable"] = "kernel_code_absent_from_userspace_headers"
