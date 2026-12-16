@@ -679,6 +679,10 @@ function MobileSession({
             !guardDenied(status.error) && (
               <DutyEntry
                 key={`duty/${viewId}`}
+                stockDevice={{
+                  nfc: stockNfc({ sessionId, membershipId, siteId, viewId }),
+                  onReceiptStop,
+                }}
                 scope={sessionId + "/" + membershipId + "/" + siteId}
                 request={guardRequest}
                 available={serverAvailable && !endpoint.noDefaultNetwork}

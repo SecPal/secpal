@@ -29,6 +29,12 @@ if (args is ["exercise-seal-reconciliation"])
     return 0;
 }
 
+if (args is ["exercise-duty-stock"])
+{
+    await StockFixture.ExerciseAsync(Path.Combine(directory, "duty-stock.json"), dutyOnly: true);
+    return 0;
+}
+
 if (args is ["exercise-stock"])
 {
     await StockFixture.ExerciseAsync(Path.Combine(directory, "stock.json"));
@@ -41,9 +47,9 @@ if (args is ["exercise-equipment"])
     return 0;
 }
 
-if (args is ["exercise-duty-recovery", var receipt])
+if (args is ["exercise-duty-recovery" or "exercise-duty-pending", var receipt])
 {
-    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt));
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending");
     return 0;
 }
 

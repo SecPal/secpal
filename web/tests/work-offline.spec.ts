@@ -2777,6 +2777,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           pending: [],
           duty: {
             photos: true,
+            stockRevision: user === 1 ? "inventory-revision" : undefined,
             share: user === 1,
             validForMillis: 60000,
             prepared: Date.parse("2026-12-01T04:05:06Z"),
@@ -2791,7 +2792,42 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
             areas: [
               {
                 book: "gate",
-                brief: source,
+                brief: {
+                  ...source,
+                  stock:
+                    user === 1
+                      ? {
+                          policy: "policy",
+                          checks: ["quantity"],
+                          places: [
+                            { id: "A", name: "Cabinet A", control: "shared" },
+                            { id: "B", name: "Cabinet B", control: "shared" },
+                          ],
+                          units: [
+                            {
+                              item: "paper",
+                              name: "Paper",
+                              unit: "kg",
+                              kind: "material",
+                              status: "material",
+                              place: "A",
+                              balance: "18",
+                              pending: true,
+                              uncertain: true,
+                            },
+                            {
+                              item: "paper",
+                              name: "Paper",
+                              unit: "kg",
+                              kind: "material",
+                              status: "material",
+                              place: "B",
+                              balance: "9",
+                            },
+                          ],
+                        }
+                      : undefined,
+                },
                 revision: "gate-revision",
                 provisional:
                   user === 2
@@ -2818,6 +2854,14 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const observations = page.getByLabel("My observations and discrepancies");
   await expect(observations).toHaveValue("Personal observations");
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
+  await expect(page.getByText("Uncertain expected stock")).toBeVisible();
+  await expect(page.getByText(/Movement sequence unresolved/)).toBeVisible();
+  await expect(page.getByText("Paper · 9 kg")).toBeVisible();
+  await page
+    .getByLabel("Inspect stock", { exact: true })
+    .selectOption("paper/A");
+  const amount = page.getByLabel("Counted amount · kg");
+  await amount.fill("17.5");
   const hinge = page.getByLabel("Result for Hinge");
   await expect(hinge).toHaveValue("pending");
   await hinge.selectOption("exception");
@@ -2878,6 +2922,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       note: "Personal observations",
       decision: "refused",
       revision: "gate-revision",
+      readings: [{ item: "paper", place: "A", quantity: "17.5" }],
       checks: [
         {
           point: "hinge",
@@ -2889,6 +2934,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       ],
     },
     active: ["current"],
+    stockRevision: "inventory-revision",
     shared: false,
     observations: [],
     attachments: [
@@ -2921,7 +2967,9 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await button("Sign in offline").click();
   await button("Take over duty").click();
   await expect(
-    page.getByText(/Personal observations|Private draft A|Stored privately/),
+    page.getByText(
+      /Personal observations|Private draft A|Stored privately|Cabinet A|Movement sequence unresolved/,
+    ),
   ).toHaveCount(0);
   const area = page.getByLabel("Duty area");
   await area.selectOption("full");

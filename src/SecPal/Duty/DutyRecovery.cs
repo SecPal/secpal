@@ -83,6 +83,7 @@ internal sealed partial class TenantWork
             && signed.Timing.Matches(DutyEpoch(authority.IssuedAt), DutyEpoch(authority.ExpiresAt),
                 signed.ProofEarliest, signed.ProofLatest, signed.CaptureEarliest, signed.CaptureLatest)
             && input.Statement.Revision == OfflineDutyArea.Digest(input.Statement.Book, input.Brief)
+            && (input.Stock == null ? input.Changes == null && input.Movements == null : input.Stock.Accepts(input.Changes, input.Movements))
             && input.Active.SequenceEqual(input.Brief.Notices!.Where(n => n.Until == null ||
                 new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > signed.CaptureLatest).Select(n => n.Id)));
         var originals = signed.Originals ?? [];
@@ -95,7 +96,7 @@ internal sealed partial class TenantWork
             var capture = CaptureReceipt(origin, stored.Commitment, input);
             // Older confirmations contain the archive commitment alone.
             if (document.Capture?.Attestation == null) capture = capture with { Attestation = null };
-            var brief = input.Brief with { Notices = input.Brief.Notices!.Where(n => input.Active.Contains(n.Id)).ToArray() };
+            var brief = input.EffectiveBrief();
             var photos = document.Photos ?? [];
             RequireDuty((document.Tenant, document.Site, document.Membership, document.Id, document.Endpoint)
                 == (org, site, member, id, endpoint) && origin.WithholdingReason == null && origin.AcceptedAt == document.Received
@@ -148,7 +149,8 @@ internal sealed partial class TenantWork
                     && document.Received == GuardInput.Instant(rows.GetDateTime(7)) && rows.GetInt64(8) == ordinal
                     && prior.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(10)) && hash.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(11)));
                 if (statement.Decision is "accepted" or "refused")
-                    RequireDuty(DutyCheck.Valid(document.Brief, statement.Checks, document.Photos?.Length ?? 0));
+                    RequireDuty(DutyCheck.Valid(document.Brief, statement.Checks, document.Photos?.Length ?? 0)
+                        && DutyReading.Valid(document.Brief.Stock, statement.Readings));
                 if (document.Capture != null) RequireDuty(captures.Add((site, document.Membership, document.Id)));
                 foreach (var original in document.Photos ?? [])
                     RequireDuty(expected.TryAdd((site, document.Membership, document.Id, original.Id), original));

@@ -241,6 +241,46 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun dutyStockPreservesEveryOtherPlaceAndBindsTheOriginalMovement() {
+        val catalog = JSONObject("""{"places":[{"id":"A"},{"id":"B"}],"units":[
+            {"item":"paper","kind":"material","place":"A","balance":"20","last":"first","basis":"last"},
+            {"item":"paper","kind":"material","place":"B","balance":"9","last":"last","basis":"last"}]}""")
+        val item = JSONObject("""{"id":"paper","pending":true,"current":{"levels":[
+            {"place":"A","balance":"18","last":"change"},{"place":"B","balance":"9","last":"last"}]}}""")
+        val stock = JSONObject().put("items", JSONArray().put(item))
+        val move = JSONObject("""{"id":"change","item":"paper","kind":"consume","recipient":"Private",
+            "previous":"last","stock":{"material":"paper","place":"A","previous":"last","amount":"2"}}""")
+        val refs = dutySources(listOf(move), "payload".toByteArray())
+        val projection = DutyStockSnapshot(catalog, stock, refs)
+        val rows = projection.effective.rows("units")
+        assertEquals(2, rows.size)
+        assertEquals("18", rows.first().getString("balance"))
+        assertTrue(rows.first().getBoolean("uncertain"))
+        assertEquals(catalog.rows("units").last().toString(), rows.last().toString())
+        assertEquals("20", catalog.rows("units").first().getString("balance"))
+        val signed = JSONObject()
+        projection.attach(signed)
+        assertFalse(signed.toString().contains("Private"))
+        assertEquals("A", signed.rows("changes").single().field("place"))
+        assertEquals("last", signed.rows("movements").single().field("stockPrevious"))
+        assertEquals("2", signed.rows("movements").single().field("amount"))
+        item.put("stockUncertain", true)
+        val mixed = DutyStockSnapshot(catalog, stock, refs)
+        assertTrue(mixed.effective.rows("units").all { it.getBoolean("unresolved") })
+        item.remove("stockUncertain")
+        val other = DutyStockSnapshot(catalog, stock, dutySources(listOf(move), "other".toByteArray()))
+        assertFalse(other.revision == projection.revision)
+        val hidden = DutyStockSnapshot(catalog, stock, emptyList())
+        assertEquals("20", hidden.effective.rows("units").first().getString("balance"))
+        assertTrue(hidden.effective.rows("units").all { it.getBoolean("uncertain") })
+        val reading = JSONObject("""{"item":"paper","place":"A","quantity":"18.001"}""")
+        val statement = JSONObject().put("readings", JSONArray().put(reading))
+        assertEquals("18.001", projection.readings(statement)!!.getJSONObject(0).field("quantity"))
+        reading.put("quantity", "-1")
+        assertTrue(runCatching { projection.readings(statement) }.isFailure)
+    }
+
+    @Test
     fun localObservationRequiresExplicitSharingAndTheSameGrant() {
         val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"org","site":"site",
             "policy":"policy","id":"grant"}""")

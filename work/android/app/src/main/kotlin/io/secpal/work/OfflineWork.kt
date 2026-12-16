@@ -226,7 +226,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -446,20 +446,28 @@ internal class OfflineWork(
         val managementMillis = if (canManage(current)) {
             grant.deadline(current.credential.getJSONObject("matters").getLong("expiresAt")).remainingMillis(now())
         } else 0L
+        val stockUntil = current.credential.optLong("dutyStockUntil")
+        val sources = mutableListOf<JSONObject>()
+        val inventory = stock(current, references = if (stockUntil > 0) sources else null)
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
-            .put("equipment", stock(current))
+            .put("equipment", inventory)
             .put("duty", dutyWindow(current)?.let { window ->
                 val sample = now()
                 window.at(sample)?.let { capture ->
                     val shareUntil = current.credential.optLong("shareUntil")
                     val share = shareUntil > capture.latestEpochMillis
-                    val remaining = window.remainingMillis(sample)
+                    val inspecting = stockUntil > capture.latestEpochMillis
+                    val remaining = if (inspecting) minOf(window.remainingMillis(sample),
+                        grant.deadline(stockUntil).remainingMillis(sample)) else window.remainingMillis(sample)
                     dutyProjection(grant.response, capture.latestEpochMillis,
                         if (share) minOf(remaining, grant.deadline(shareUntil).remainingMillis(sample)) else remaining,
                         dutyPending, current.dutyDraft)
                         .put("share", share).put("photos", grant.response.optBoolean("attachments"))
                         .also { projection ->
                             if (current.credential.optBoolean("dutyUnavailable")) projection.put("areas", JSONArray())
+                            if (inspecting) {
+                                DutyStockSnapshot(grant.response.getJSONObject("dutyStock"), checkNotNull(inventory), sources).show(projection, grant.response)
+                            } else projection.optJSONObject("draft")?.remove("survey")
                             for (area in projection.rows("areas")) {
                                 if (area.isNull("revision")) continue
                                 val rows = observations[area.field("book")] ?: continue
@@ -580,7 +588,7 @@ internal class OfflineWork(
         return MAX_PAYLOAD_BYTES - empty.toString().toByteArray(Charsets.UTF_8).size + "{}".length
     }
 
-    private fun stock(current: PersonalSession, newIds: Set<String> = emptySet()): JSONObject? {
+    private fun stock(current: PersonalSession, newIds: Set<String> = emptySet(), references: MutableList<JSONObject>? = null): JSONObject? {
         val grant = current.attempt.grant
         val rights = current.credential.optJSONObject("equipment") ?: return null
         val catalog = grant.response.optJSONObject("equipment") ?: return null
@@ -609,7 +617,16 @@ internal class OfflineWork(
                     item.getString(it) != grant.response.getString(it)
                 }) continue
             val visible = store.canShowPending(request) && item.getString("policy") == grant.response.getString("policy")
-            pending.addAll(pendingMovements(item, lines, visible, current.credential.getString("membership")))
+            val projected = pendingMovements(item, lines, visible, current.credential.getString("membership"))
+            if (references != null && visible && item.isNull("unresolved")) {
+                val payload = bytes(item.getJSONObject("submission"), "payload")
+                try {
+                    references.addAll(dutySources(lines, payload))
+                } finally {
+                    payload.fill(0)
+                }
+            }
+            pending.addAll(projected)
         }
         projectEquipment(view, pending)
         return view
@@ -670,7 +687,9 @@ internal class OfflineWork(
             check(grant.optBoolean("attachments"))
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
         }
-        current.dutyDraft = JSONObject().put("note", draft.getString("note")).put("attachments", files.uploads).put("decision", draft.getString("decision"))
+        val survey = draft.optJSONObject("survey")?.takeIf { it.length() > 0 }
+        if (survey != null) check(current.credential.optLong("dutyStockUntil") > checkNotNull(current.window.at(now())).latestEpochMillis)
+        current.dutyDraft = JSONObject().put("survey", survey).put("note", draft.getString("note")).put("attachments", files.uploads).put("decision", draft.getString("decision"))
             .put("book", draft.field("book")).put("checks", draft.optJSONObject("checks"))
     }
 
@@ -682,6 +701,18 @@ internal class OfflineWork(
         check(capture.ageMillis >= current.proofTime.ageMillis)
         val (id, duty) = dutyDeclaration(grant, request, capture.latestEpochMillis)
         val statement = duty.getJSONObject("statement")
+        val stockUntil = current.credential.optLong("dutyStockUntil")
+        val inspecting = stockUntil > capture.latestEpochMillis
+        if (inspecting) {
+            val sources = mutableListOf<JSONObject>()
+            val view = checkNotNull(stock(current, references = sources))
+            val snapshot = DutyStockSnapshot(grant.getJSONObject("dutyStock"), view, sources)
+            check(request.field("stockRevision") == snapshot.revision)
+            val area = grant.rows("duty").single { it.field("book") == statement.field("book") }
+            check(area.toString().toByteArray().size + snapshot.size <= 32000)
+            snapshot.attach(duty)
+            snapshot.readings(request.getJSONObject("statement"))?.let { statement.put("readings", it) }
+        } else check(request.isNull("stockRevision") && request.getJSONObject("statement").isNull("readings"))
         val shared = request.optBoolean("shared")
         if (shared) {
             check(current.credential.optLong("shareUntil") > capture.latestEpochMillis)
@@ -712,6 +743,7 @@ internal class OfflineWork(
         if (photos) submission.put("attachments", files.uploads)
         val item = JSONObject().put("membership", current.credential.getString("membership"))
             .put("duty", duty.getJSONObject("statement")).put("submission", submission)
+            .put("stockRevision", request.field("stockRevision"))
             .put("photos", files.originals).put("sharedGrant", if (shared) grant.getString("id") else null)
             .put("observations", JSONArray(expected)).put("active", duty.getJSONArray("active"))
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
@@ -720,10 +752,12 @@ internal class OfflineWork(
         try {
             persist {
                 active(current.id)
-                check(window.at(now()) != null)
+                val latest = checkNotNull(window.at(now())).latestEpochMillis
+                check(!inspecting || latest < stockUntil)
                 if (id in store.pendingRequests()) {
                     val prior = readPending(id)
                     check(prior.field("membership") == item.field("membership") &&
+                        prior.field("stockRevision") == item.field("stockRevision") &&
                         prior.field("sharedGrant") == item.field("sharedGrant") && prior.ids("observations") == expected &&
                         prior.ids("active") == item.ids("active") &&
                         prior.getJSONObject("duty").toString() == item.getJSONObject("duty").toString() &&

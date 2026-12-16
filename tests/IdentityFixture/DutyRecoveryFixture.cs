@@ -15,7 +15,7 @@ internal static class DutyRecoveryFixture
 {
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -50,10 +50,29 @@ internal static class DutyRecoveryFixture
         var fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
-        var brief = basis.Brief with { Notices = [], Sources = [] };
+        var brief = basis.Brief with { Notices = [], Sources = [], Stock = null };
         var book = basis.Statement.Book;
         var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
-        var duty = new OfflineDutyInput(statement, brief, []);
+        var duty = new OfflineDutyInput(statement, brief, [], Stock: basis.Brief.Stock);
+        if (pending)
+        {
+            var inventory = duty.Stock!;
+            var source = inventory.Units.Single(u => u.Kind == "material" && u.Balance == "17");
+            var missing = Guid.NewGuid();
+            var hash = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            var consume = new DutyMovement(missing, source.Item, "consume", source.Basis, source.Item,
+                source.Basis, source.Place, null, false, null, hash, "2");
+            duty = duty with
+            {
+                Changes = [source with { Balance = "15", Pending = true, Uncertain = true, Last = missing }],
+                Movements = [consume],
+                Statement = statement with { Readings = [new(source.Item, source.Place, Quantity: "14")] }
+            };
+            var authority = new OfflineDutyAuthority("fixture", start + 8000, [statement.Revision],
+                Stock: new("stock", start + 8000, inventory.Digest()));
+            if (!duty.Valid(authority, id, start + 6006) || duty.Valid(authority, id, start + 8000))
+                throw new InvalidOperationException("Duty stock admission failed");
+        }
         var encoded = (await Console.In.ReadToEndAsync()).Trim();
         var bytes = Convert.FromBase64String(encoded);
         GuardAttachmentInput[]? uploads = null;

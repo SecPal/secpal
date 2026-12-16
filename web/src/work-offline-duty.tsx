@@ -30,9 +30,17 @@ import {
   remapPhotos,
   type CheckDraft,
 } from "./duty-checks";
+import {
+  DutyInventoryPanel,
+  currentReadings,
+  readyReadings,
+  type StockReader,
+  type Survey,
+} from "./duty-inventory";
 import { Brief, type DutyDraft } from "./duty";
 
 export type LocalDeclaration = {
+  stockRevision?: string;
   statement: DutyInput;
   active: string[];
   observations: string[];
@@ -40,6 +48,7 @@ export type LocalDeclaration = {
   attachments?: DutyDraft["attachments"];
 };
 export type DutySnapshot = {
+  stockRevision?: string;
   photos?: boolean;
   share?: boolean;
   prepared: number;
@@ -55,17 +64,25 @@ export type DutySnapshot = {
 };
 
 export function OfflineDuty({
+  reader,
+  action,
   data,
   until,
   refresh,
   save,
 }: {
   data: DutySnapshot;
+  reader?: StockReader;
+  action?: (item: string) => React.ReactNode;
   until: number;
   refresh: () => Promise<unknown>;
   save: (value: LocalDeclaration) => Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
+  const [survey, setSurvey] = useState<Survey>(data.draft?.survey ?? {});
+  useEffect(() => {
+    if (!data.stockRevision) setSurvey({});
+  }, [data.stockRevision]);
   const [checks, setChecks] = useState<CheckDraft>(data.draft?.checks ?? {});
   const [files, setFiles] = useState<GuardDraftFile[]>(
     () =>
@@ -117,12 +134,14 @@ export function OfflineDuty({
       ? data.areas[0]
       : data.areas.find((a) => a.book === selection);
   const answers = currentChecks(area?.brief, checks);
+  const readings = currentReadings(area?.brief.stock, survey);
   const active = area?.brief.notices?.map((n) => n.id) ?? [];
   const observations = area?.provisional?.map((o) => o.request) ?? [];
   const canShare = !!data.share && !!note.trim() && note.length <= 500;
   const stale =
     review &&
-    (review.statement.revision !== area?.revision ||
+    (review.stockRevision !== data.stockRevision ||
+      review.statement.revision !== area?.revision ||
       review.active.join() !== active.join() ||
       review.observations.join() !== observations.join() ||
       (review.shared && !canShare));
@@ -133,6 +152,7 @@ export function OfflineDuty({
     setShared(false);
     setNote("");
     setChecks({});
+    setSurvey({});
     setFiles([]);
     setReview(undefined);
     setFailed(false);
@@ -194,6 +214,7 @@ export function OfflineDuty({
                   decision ||
                   note ||
                   files.length ||
+                  Object.keys(survey).length ||
                   Object.keys(checks).length
                 )
               }
@@ -238,6 +259,12 @@ export function OfflineDuty({
                       answers={review.statement.checks}
                     />
                   )}
+                  {!stale && (
+                    <DutyInventoryPanel
+                      stock={area.brief.stock}
+                      readings={review.statement.readings}
+                    />
+                  )}
                   <Text>{review.statement.note}</Text>
                   {review.shared && <Alert>{t("dutyShare")}</Alert>}
                   {files.map(({ file }, i) => (
@@ -279,6 +306,13 @@ export function OfflineDuty({
                     draft={checks}
                     change={setChecks}
                     files={files}
+                  />
+                  <DutyInventoryPanel
+                    stock={area.brief.stock}
+                    readings={readings}
+                    reader={reader}
+                    action={action}
+                    edit={{ draft: survey, change: setSurvey }}
                   />
                   <Textarea
                     label={t("dutyNote")}
@@ -322,7 +356,11 @@ export function OfflineDuty({
                     </Stack>
                   </Radio.Group>
                   <Button
-                    disabled={!decision || !readyChecks(area.brief, answers)}
+                    disabled={
+                      !decision ||
+                      !readyChecks(area.brief, answers) ||
+                      !readyReadings(area.brief.stock, readings)
+                    }
                     onClick={() => {
                       if (!area.revision || performance.now() >= until) return;
                       setSaved(undefined);
@@ -335,7 +373,9 @@ export function OfflineDuty({
                           decision,
                           confirmed: true,
                           ...(answers.length ? { checks: answers } : {}),
+                          ...(readings.length ? { readings } : {}),
                         },
+                        stockRevision: data.stockRevision,
                         active,
                         observations,
                         shared: shared && canShare,

@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package io.secpal.work
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.HexFormat
+
+private fun digest(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+// Bind only visible lines. The digest covers the sealed payload of the
+// complete batch without copying recipient, notes, signature or user details.
+internal fun dutySources(lines: List<JSONObject>, payload: ByteArray): List<JSONObject> {
+    val hash = digest(payload)
+    return lines.map { line ->
+        val stock = line.optJSONObject("stock")
+        val seal = line.optJSONObject("seal")
+        JSONObject().put("id", line.getString("id")).put("item", line.getString("item"))
+            .put("kind", line.getString("kind")).put("previous", line.field("previous"))
+            .put("material", stock?.field("material")).put("stockPrevious", stock?.field("previous"))
+            .put("amount", stock?.field("amount")).put("from", stock?.field("place")).put("destination", stock?.field("destination"))
+            .put("seal", seal != null).put("sealPrevious", seal?.field("previous")).put("digest", hash)
+    }
+}
+
+internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, references: List<JSONObject>) {
+    private val changes = mutableListOf<JSONObject>()
+    private val sources = mutableListOf<JSONObject>()
+    val effective: JSONObject
+    val revision: String
+    val size: Int
+
+    init {
+        val catalog = base.rows("units").groupBy { it.getString("item") }
+        val items = view.rows("items").associateBy { it.getString("id") }
+        val units = JSONArray()
+        for ((id, rows) in catalog) {
+            val item = items.getValue(id)
+            val state = item.getJSONObject("current")
+            val first = rows.first()
+            val kind = first.getString("kind")
+            val parent = first.field("parent") ?: id
+            val lines = references.filter { if (kind == "material") it.field("material") == id else it.field("item") == parent }
+            val pending = item.optBoolean("pending")
+            if (!pending) {
+                for (row in rows) if (row.field("status") != "retired") units.put(row)
+                continue
+            }
+            sources.addAll(lines)
+            fun include(row: JSONObject) {
+                if (lines.isEmpty() || item.optBoolean("stockUncertain") || item.optBoolean("sealUncertain") ||
+                    state.field("status") == "uncertain") row.put("unresolved", true)
+                changes.add(row.put("pending", true).put("uncertain", true))
+                units.put(row)
+            }
+            if (kind == "material") {
+                val levels = if (state.isNull("levels")) emptyList() else state.rows("levels")
+                val byPlace = levels.associateBy { it.getString("place") }
+                val prepared = rows.associateBy { it.getString("place") }
+                val affectedPlaces = lines.flatMap { listOfNotNull(it.field("from"), it.field("destination")) }.toSet()
+                for (place in prepared.keys + (byPlace.keys + affectedPlaces).sorted()) {
+                    val original = prepared[place]
+                    val level = byPlace[place]
+                    if (place in affectedPlaces) {
+                        include(JSONObject((original ?: first).toString()).put("place", place)
+                            .put("balance", level?.getString("balance") ?: original?.field("balance") ?: "0").put("last", level?.field("last"))
+                            .put("case", level?.field("case")))
+                    } else if (original != null) {
+                        if (lines.isEmpty() || item.optBoolean("stockUncertain")) include(JSONObject(original.toString()))
+                        else units.put(original)
+                    }
+                }
+            } else {
+                val changed = JSONObject(first.toString())
+                if (lines.isNotEmpty()) {
+                    val seal = item.optJSONObject("seal")
+                    val status = when {
+                        kind == "place" -> "place"
+                        state.getString("status") == "issued" && state.optBoolean("personal") -> "personal"
+                        else -> state.getString("status")
+                    }
+                    val place = when (status) {
+                        "place" -> id
+                        "stored" -> state.field("place")
+                        else -> null
+                    }
+                    changed.put("status", status).put("place", place).put("last", state.field("last"))
+                        .put("condition", state.getString("condition")).put("usable", state.getBoolean("usable"))
+                        .put("case", state.field("case")).put("incomplete", state.optBoolean("incomplete"))
+                        .put("seal", seal?.field("number")).put("integrity", seal?.field("status"))
+                        .put("sealCase", seal?.field("case")).put("sealVersion", seal?.field("last"))
+                }
+                include(changed)
+            }
+        }
+        effective = JSONObject(base.toString()).put("units", units)
+        val evidence = JSONObject().put("stock", base)
+        attach(evidence)
+        revision = digest(evidence.toString().toByteArray())
+        size = evidence.toString().toByteArray().size
+    }
+
+    fun attach(duty: JSONObject) {
+        duty.put("stock", base)
+        if (changes.isNotEmpty()) duty.put("changes", JSONArray(changes))
+        if (sources.isNotEmpty()) duty.put("movements", JSONArray(sources.distinctBy { it.field("id") }.sortedBy { it.getString("id") }))
+    }
+
+    fun show(projection: JSONObject, grant: JSONObject) {
+        projection.put("stockRevision", revision)
+        for (area in projection.rows("areas")) {
+            if (area.isNull("revision")) continue
+            val prepared = grant.rows("duty").single { it.field("book") == area.field("book") }
+            if (prepared.toString().toByteArray().size + size > 32000) {
+                area.remove("revision")
+                val old = area.getJSONObject("brief")
+                area.put("brief", JSONObject().put("book", old.field("book")))
+            } else area.getJSONObject("brief").put("stock", effective)
+        }
+    }
+
+    fun readings(statement: JSONObject): JSONArray? {
+        if (statement.isNull("readings")) return null
+        val available = effective.rows("units").associateBy { it.field("item") to it.field("place") }.toMutableMap()
+        val places = effective.rows("places").map { it.getString("id") }
+        val result = JSONArray()
+        for (r in statement.rows("readings")) {
+            val item = r.getString("item")
+            val place = r.field("place")
+            val unit = requireNotNull(available.remove(item to place))
+            val material = unit.field("kind") == "material"
+            val identity = r.field("identity")
+            require(identity in listOf(null, "seen", "missing", "different"))
+            if (identity != null) require(!material && unit.field("kind") != "place")
+            require((identity == "different") == !r.isNull("other"))
+            r.field("found")?.let { require(identity in listOf("seen", "different") && it in places) }
+            require(r.field("access") in listOf(null, "yes", "limited", "no"))
+            require(r.field("condition") in listOf(null, "good", "damaged", "defective"))
+            require(r.field("function") in listOf(null, "working", "failed"))
+            require(r.field("usability") in listOf(null, "yes", "no"))
+            require(r.field("integrity") in listOf(null, "missing", "broken", "intact"))
+            if (r.field("integrity") == "missing") require(r.isNull("number"))
+            for (field in listOf("other", "number", "note")) r.field(field)?.let {
+                require(it.length <= (if (field == "note") 500 else 120) && '\u0000' !in it && (field == "note" || it.isNotBlank()))
+            }
+            r.field("quantity")?.let {
+                require(material && Regex("[0-9]{1,21}([.][0-9]{1,6})?").matches(it))
+                if (unit.optBoolean("indivisible")) require(it.toBigDecimal().stripTrailingZeros().scale() <= 0)
+            }
+            val reading = JSONObject().put("item", item).put("place", place)
+            for (field in listOf("identity", "other", "found", "access", "condition", "function", "usability",
+                    "integrity", "number", "quantity", "note")) reading.put(field, r.field(field))
+            result.put(reading)
+        }
+        return result
+    }
+}

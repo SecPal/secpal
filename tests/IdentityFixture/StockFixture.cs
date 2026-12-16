@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -15,7 +16,7 @@ internal static class StockFixture
 
     // Reuse the post-verification boundary. The browser has already committed
     // A=17, B=1. Each ordering starts with those same protected projections.
-    internal static async Task ExerciseAsync(string path)
+    internal static async Task ExerciseAsync(string path, bool dutyOnly = false)
     {
         var (tenant, site, member, original, material, a, b) =
             JsonSerializer.Deserialize<Scenario>(await File.ReadAllTextAsync(path), GuardInput.Json)!;
@@ -66,6 +67,54 @@ internal static class StockFixture
         foreach (var bad in new[] { "0", "-1", "1e4", "0.1234567", "NaN", "" })
             Check(Equipment.PlanStock(view, current, Move("consume", bad), view.Now, view.Now) == null);
         await tx.SaveAsync("original");
+        if (dutyOnly)
+        {
+            var inventory = DutyInventory.Project(view)!;
+            var atA = inventory.Units.Single(u => u.Item == material && u.Place == a);
+            var atB = inventory.Units.Single(u => u.Item == material && u.Place == b);
+            var first = Move("consume", "2");
+            var second = Move("consume", "3");
+            second = second with { Previous = first.Id, Stock = second.Stock! with { Previous = first.Id } };
+            (OfflineGuardProvenance Proof, DutyMovement Link) Evidence(Movement move)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new { tenant, site, endpoint = work.WorkEndpoint, movement = move }, GuardInput.Json);
+                var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                return (capture with { EndpointPayload = Convert.ToBase64String(bytes), EndpointPayloadDigest = hash },
+                    new(move.Id, move.Item, move.Kind, move.Previous, material, move.Stock!.Previous, a, null, false, null, hash, move.Stock.Amount));
+            }
+            var early = Evidence(first);
+            var delayed = Evidence(second);
+            DutyUnit[] changes = [atA with { Pending = true, Uncertain = true, Balance = "12", Last = second.Id }];
+            DutyMovement[] movements = [delayed.Link, early.Link];
+            Check(inventory.Accepts(changes, movements));
+            var observed = inventory.WithPending(changes, movements);
+            Check(observed.Linked() && observed.Units.Contains(atB));
+            var brief = new DutyBrief("Test", "Warehouse", null, "Europe/Berlin", [], [], Stock: observed);
+            var id = Guid.NewGuid();
+            var receipt = new DutyDocument("secpal-duty-v1", tenant, site, member, Guid.NewGuid(), work.WorkEndpoint, id,
+                At(view.Now), At(view.Now), brief, new(id, null, "fixture", "accepted", null, true),
+                Capture: new(At(view.Now - 500), At(view.Now - 400), At(view.Now - 1000), "fixture"));
+            async Task<bool> Linked(DutyDocument document) => (await work.LinkedDutyStock(site, keys, [document])).SequenceEqual([id]);
+            Check(!await Linked(receipt));
+            await Book(second, delayed.Proof);
+            Check(!await Linked(receipt));
+            await Book(first, early.Proof);
+            Check(await Linked(receipt));
+            Check(Level(a).Balance == "12" && Level(b).Balance == "1");
+            Check(!await Linked(receipt with { Endpoint = Guid.NewGuid() }));
+            Check(!await Linked(receipt with
+            {
+                Brief = brief with { Stock = observed with { Movements = [delayed.Link, early.Link with { Digest = new string('b', 64) }] } }
+            }));
+            await tx.RollbackAsync("original");
+            current = baseline;
+            await Book(first, early.Proof);
+            await Book(second, delayed.Proof with { WithholdingReason = "authority-changed" }, "withheld");
+            Check(!await Linked(receipt) && Level(b).Balance == "1");
+            await tx.RollbackAsync();
+            Console.WriteLine("Verified separate stock locations and delayed movement dependencies.");
+            return;
+        }
         await Book(Move("consume", "7"));
         var ten = current;
         await tx.SaveAsync("ten");

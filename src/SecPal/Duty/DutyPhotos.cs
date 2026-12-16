@@ -51,7 +51,8 @@ internal sealed partial class TenantWork
             Ciphertext = r.GetFieldValue<byte[]>(3)
         }, tenant, site, membershipId, input.Declaration, input.Photo);
         if (rows is not [var file] || file.Original.Id != input.Photo || file.Original.Type != "image/jpeg"
-            || file.Document.Photos?.Contains(file.Original) != true) return GuardUnavailable();
+            || file.Document.Photos?.Contains(file.Original) != true
+            || file.Document.Brief.Stock != null && !await DutyStockAccess(site)) return GuardUnavailable();
         try
         {
             var bytes = protection.Decrypt(tenant, site, input.Declaration, input.Declaration, file.Original, file.Key, file.Ciphertext);

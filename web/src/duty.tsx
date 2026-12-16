@@ -45,6 +45,15 @@ import {
   remapPhotos,
   type CheckDraft,
 } from "./duty-checks";
+import {
+  DutyInventoryPanel,
+  currentReadings,
+  readyReadings,
+  type Survey,
+} from "./duty-inventory";
+import { EquipmentPanel, type View } from "./equipment";
+import type { EquipmentNfc } from "./equipment-scan";
+import type { ReceiptStop } from "./equipment-receipt";
 import { GuardFeedback } from "./guard-admin";
 const labels: Record<string, string> = {
   accepted: "dutyAccepted",
@@ -61,6 +70,7 @@ export type DutyDraft = {
   decision: string;
   note: string;
   checks?: CheckDraft;
+  survey?: Survey;
   attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
 };
 type ResumeDuty = (draft: DutyDraft) => Promise<void>;
@@ -69,6 +79,7 @@ export function DutyEntry({
   request,
   available,
   mobile = false,
+  stockDevice,
   resume,
   proofControl,
 }: {
@@ -76,6 +87,7 @@ export function DutyEntry({
   request: GuardRequest;
   available: boolean;
   mobile?: boolean;
+  stockDevice?: { nfc: EquipmentNfc; onReceiptStop: ReceiptStop };
   resume?: ResumeDuty;
   proofControl?: ReactNode;
 }) {
@@ -112,6 +124,7 @@ export function DutyEntry({
       <DutyPanel
         mobile={mobile}
         ready={ready}
+        stockDevice={stockDevice}
         resume={resume}
         key={setup.data.membershipId}
         scope={scope}
@@ -127,6 +140,7 @@ function DutyPanel({
   setup,
   ready,
   mobile,
+  stockDevice,
   resume,
   proofControl,
   scope,
@@ -135,6 +149,7 @@ function DutyPanel({
   setup: GuardSetup;
   ready: boolean;
   mobile: boolean;
+  stockDevice?: { nfc: EquipmentNfc; onReceiptStop: ReceiptStop };
   resume?: ResumeDuty;
   proofControl?: ReactNode;
   scope: string;
@@ -166,6 +181,7 @@ function DutyPanel({
         <DutyForm
           mobile={mobile}
           ready={ready}
+          stockDevice={stockDevice}
           resume={resume}
           key={book}
           book={book || null}
@@ -276,7 +292,13 @@ function RecordedTime({ local, zone }: { local: string; zone: string }) {
     </>
   );
 }
-function Receipt({ document }: { document: DutyDocument }) {
+function Receipt({
+  document,
+  linked,
+}: {
+  document: DutyDocument;
+  linked?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const interval = (iso: string) =>
     new Date(iso).toLocaleString(i18n.language, {
@@ -336,6 +358,13 @@ function Receipt({ document }: { document: DutyDocument }) {
           answers={document.statement.checks}
         />
       )}
+      {!document.origin && (
+        <DutyInventoryPanel
+          linked={linked}
+          stock={document.brief.stock}
+          readings={document.statement.readings}
+        />
+      )}
       <Text>{document.statement.note}</Text>
       {document.statement.reason && (
         <Text>
@@ -370,6 +399,7 @@ function DutyForm({
   scope,
   ready,
   mobile,
+  stockDevice,
   resume,
   book,
   request,
@@ -385,6 +415,7 @@ function DutyForm({
   verified: boolean;
   ready: boolean;
   mobile: boolean;
+  stockDevice?: { nfc: EquipmentNfc; onReceiptStop: ReceiptStop };
   resume?: ResumeDuty;
 }) {
   const { t, i18n } = useTranslation();
@@ -392,6 +423,7 @@ function DutyForm({
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
   const [requiredGeneration, requireGeneration] = useState(0);
+  const [survey, setSurvey] = useState<Survey>({});
   const [checks, setChecks] = useState<CheckDraft>({});
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
   const upload = useGuardAttachmentAuthority(ready);
@@ -423,6 +455,13 @@ function DutyForm({
     },
   });
   const { data: snapshot, refetch } = view;
+  const stock = useQuery({
+    queryKey: ["equipment", scope],
+    gcTime: 0,
+    retry: false,
+    enabled: ready && !!snapshot?.brief.stock,
+    queryFn: () => request<View>("equipment"),
+  });
   useEffect(() => {
     function invalidate() {
       requireGeneration(++generation.current);
@@ -499,6 +538,7 @@ function DutyForm({
   function clear() {
     resetPicker((value) => value + 1);
     setChecks({});
+    setSurvey({});
     setFiles([]);
     setReview(null);
     decide("");
@@ -566,7 +606,14 @@ function DutyForm({
               const attachments = files.length
                 ? await encodeGuardDraft(files, transfer!)
                 : undefined;
-              await resume({ book, decision, note, attachments, checks });
+              await resume({
+                book,
+                decision,
+                note,
+                attachments,
+                checks,
+                survey,
+              });
             } catch {
               setSwitchError(true);
             } finally {
@@ -584,7 +631,9 @@ function DutyForm({
   if (!view.data) return <Text role="status">{t("loading")}</Text>;
   const { brief, asOf, history, revision } = view.data;
   const answers = currentChecks(brief, checks);
-  const started = Object.keys(checks).length > 0;
+  const readings = currentReadings(brief.stock, survey);
+  const started =
+    Object.keys(checks).length > 0 || Object.keys(survey).length > 0;
   const updating = !current();
   const stale = review && !original && review.revision !== revision;
   const notice = decision === "notice" || decision === "withdrawn";
@@ -743,6 +792,12 @@ function DutyForm({
                 {!editing && !stale && review.checks && (
                   <DutyChecks brief={brief} answers={review.checks} />
                 )}
+                {!editing && !stale && (
+                  <DutyInventoryPanel
+                    stock={brief.stock}
+                    readings={review.readings}
+                  />
+                )}
                 <Text>{review.note}</Text>
                 {files.map(({ file, source }, i) =>
                   source === "captured" ? (
@@ -823,6 +878,33 @@ function DutyForm({
                   files={files}
                 />
               )}
+              {!editing && !updating && (
+                <DutyInventoryPanel
+                  stock={brief.stock}
+                  readings={readings}
+                  edit={{ draft: survey, change: setSurvey }}
+                  reader={
+                    stock.isSuccess
+                      ? {
+                          view: stock.data,
+                          nfc: stockDevice?.nfc,
+                          reload: async () =>
+                            (await stock.refetch({ throwOnError: true })).data,
+                        }
+                      : undefined
+                  }
+                  action={(item) => (
+                    <EquipmentPanel
+                      key={item}
+                      initialItem={item}
+                      scope={scope}
+                      request={request}
+                      onMovement={refetch}
+                      {...stockDevice}
+                    />
+                  )}
+                />
+              )}
               {hasText && (
                 <Textarea
                   autosize
@@ -881,7 +963,9 @@ function DutyForm({
                 disabled={
                   updating ||
                   !decision ||
-                  (!editing && !readyChecks(brief, answers)) ||
+                  (!editing &&
+                    (!readyChecks(brief, answers) ||
+                      !readyReadings(brief.stock, readings))) ||
                   Boolean(
                     target && (!(original || reference) || !reason.trim()),
                   ) ||
@@ -908,6 +992,7 @@ function DutyForm({
                     reason: reason || null,
                     minutes: minutes || null,
                     ...(!editing && answers.length ? { checks: answers } : {}),
+                    ...(!editing && readings.length ? { readings } : {}),
                   });
                 }}
               >
@@ -950,7 +1035,10 @@ function DutyForm({
         .filter((d) => d.id !== receipt?.id)
         .map((d) => (
           <Stack key={d.id} gap="xs">
-            <Receipt document={d} />
+            <Receipt
+              document={d}
+              linked={view.data?.linkedStock?.includes(d.id)}
+            />
             {actions(d)}
           </Stack>
         ))}

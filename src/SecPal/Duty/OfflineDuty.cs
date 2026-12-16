@@ -9,7 +9,10 @@ using SecPal.GuardLog;
 
 namespace SecPal.Tenants;
 
-internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas, long? ShareUntil = null);
+internal sealed record OfflineDutyStock(string Revision, long ExpiresAt, string Digest);
+internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas, long? ShareUntil = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    OfflineDutyStock? Stock = null);
 
 internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revision)
 {
@@ -18,15 +21,22 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
         var area = new OfflineDutyArea(book, brief, Digest(book, brief));
         // Never present a shortened area as the full prepared briefing.
         return JsonSerializer.SerializeToUtf8Bytes(area, GuardInput.Json).Length <= 32000
-            ? area : new OfflineDutyArea(book, brief with { Sources = [], Notices = [], Plan = null }, null);
+            ? area : new OfflineDutyArea(book, brief with { Sources = [], Notices = [], Plan = null, Stock = null }, null);
     }
 
     internal static string Digest(Guid? book, DutyBrief brief) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { book, brief }, GuardInput.Json)));
 }
 
-internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null)
+internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null,
+    DutyInventory? Stock = null, DutyUnit[]? Changes = null, DutyMovement[]? Movements = null)
 {
+    internal DutyBrief EffectiveBrief() => Brief with
+    {
+        Stock = Stock?.WithPending(Changes, Movements),
+        Notices = Brief.Notices!.Where(n => Active.Contains(n.Id)).ToArray()
+    };
+
     internal bool Valid(OfflineDutyAuthority authority, Guid id, long latest) =>
         Statement is { Confirmed: true, Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null }
         && id.Version == 4 && Statement.RequestId == id && GuardInput.Text(Statement.Note, 2000, false)
@@ -34,7 +44,9 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
         && (Provisional == null || Provisional.Length <= 32
             && Provisional.All(o => o != null && o.Request.Version == 4 && o.Request != id && GuardInput.Text(o.Text, 500, true))
             && Provisional.Select(o => o.Request).Distinct().Count() == Provisional.Length)
-        && Brief is { Notices: not null } && Active != null && authority.Areas.Contains(Statement.Revision)
+        && (Stock == null ? Changes == null && Movements == null && !(authority.Stock?.ExpiresAt > latest)
+            : authority.Stock is { } grant && grant.ExpiresAt > latest && grant.Digest == Stock.Digest() && Stock.Accepts(Changes, Movements))
+        && Brief is { Notices: not null, Stock: null } && Active != null && authority.Areas.Contains(Statement.Revision)
         && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
         && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
             .Select(n => n.Id));
@@ -100,7 +112,8 @@ internal sealed partial class TenantWork
         if (files == null || files.Length != (originals?.Length ?? 0)
             || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
             return prior.Digest == null ? Results.BadRequest() : Changed();
-        if (!DutyCheck.Valid(declaration.Brief, input.Checks, files.Length)) return Results.BadRequest();
+        if (!DutyCheck.Valid(declaration.Brief, input.Checks, files.Length)
+            || !DutyReading.Valid(declaration.Stock?.WithPending(declaration.Changes, declaration.Movements), input.Readings)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var accepted = provenance.WithholdingReason == null;
@@ -109,10 +122,7 @@ internal sealed partial class TenantWork
         var commitment = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evidence)));
         if (accepted)
         {
-            var brief = declaration.Brief with
-            {
-                Notices = declaration.Brief.Notices!.Where(n => declaration.Active.Contains(n.Id)).ToArray()
-            };
+            var brief = declaration.EffectiveBrief();
             var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
             var capture = CaptureReceipt(provenance, commitment, declaration);
             var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint, id,

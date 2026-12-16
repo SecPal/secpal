@@ -36,7 +36,7 @@ internal sealed partial class TenantWork
                 Convert.ToHexStringLower(r.GetFieldValue<byte[]>(5)), target ? Convert.ToHexStringLower(nonce) : null,
                 target ? document : null);
         }, tenant, site);
-        if (disclosed == null) return GuardUnavailable();
+        if (disclosed == null || disclosed.Brief.Stock != null && !await DutyStockAccess(site)) return GuardUnavailable();
         var photos = new List<byte[]>();
         foreach (var original in disclosed.Photos ?? [])
         {

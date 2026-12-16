@@ -6433,6 +6433,359 @@ test("personal duty declarations are independent and repeatable in WORK", async 
   }
 });
 
+test("duty inventory records physical observations independently of stock movements", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+    true,
+  );
+  a.page.setDefaultTimeout(9000);
+  b.page.setDefaultTimeout(9000);
+  const workA = await selectOperationsTenant(a.page, "Elbe Security GmbH");
+  const workB = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberA = workA.split("/").at(-1)!;
+  const memberB = workB.split("/").at(-1)!;
+  const sites = (await readOperations(a.page, workA + "/sites"))
+    .sites as ApiModels.SiteSummary[];
+
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberA}'`,
+  );
+  const root = (work: string, id: string) => `${work}/sites/${id}/guard-log`;
+  const button = (name: string) =>
+    a.page.getByRole("button", { name, exact: true });
+  const role = randomUUID();
+  const inventoryRole = randomUUID();
+  await proveOperationsHardware(a.page);
+  try {
+    // Independent stock location, so the first declaration remains bookless
+    // and no stock is required at the other duty area.
+    const warehouse = sites.find(
+      (s) => s.name === "Independent access review",
+    )!.id;
+    const stockRoot = root(workA, warehouse);
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
+        VALUES ('${tenant}','${role}','Duty readers ${role}',(99::bigint << 53) + 16777216 + 262144);
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
+        VALUES ('${tenant}','${inventoryRole}','Duty stock ${inventoryRole}',9005000231485440+128);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,role.id,t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),
+        CASE WHEN role.id='${role}' THEN '${warehouse}'::uuid END
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id JOIN secpal.tenant_role role ON role.tenant_id=t.id
+      WHERE (role.id='${role}' AND m.id IN ('${memberA}','${memberB}'))
+        OR (role.id='${inventoryRole}' AND m.id='${memberA}')`);
+    const configureStock = (input: unknown) =>
+      tenantPost(a.page.request, stockRoot + "/equipment-admin", input, 204);
+    const stock = async () =>
+      (await readOperations(
+        a.page,
+        stockRoot + "/equipment",
+      )) as ApiModels.EquipmentView;
+    await configureStock({
+      action: "standard",
+      policy: { days: 30, purpose: "Duty inventory fixture", receipt: "none" },
+    });
+    for (const name of ["Cabinet A", "Cabinet B"])
+      await configureStock({
+        action: "place",
+        place: { name, id: randomUUID(), control: "shared" },
+      });
+    const [left, right] = (await stock()).places.map((p) => p.id) as [
+      string,
+      string,
+    ];
+    const employee = (
+      await readOperations(a.page, workA + "/personnel?search=SITE-STAFF")
+    ).employees[0];
+    await configureStock({
+      action: "party",
+      party: {
+        id: randomUUID(),
+        kind: "employee",
+        name: "Fixture",
+        employee: employee.id,
+      },
+    });
+    const person = (await stock()).parties.find(
+      (p) => p.kind === "employee",
+    )!.id;
+    async function moveUnit(id: string, kind: string, fields: object) {
+      const current = await stock();
+      const item = current.items.find((i) => i.id === id)!;
+      await tenantPost(
+        a.page.request,
+        stockRoot + "/equipment",
+        {
+          id: randomUUID(),
+          item: id,
+          policy: current.revision,
+          revision: item.revision,
+          previous: item.current.last,
+          confirmed: true,
+          kind,
+          ...fields,
+        },
+        200,
+      );
+    }
+    const ids: string[] = [];
+    for (const name of ["K01", "K02", "K03", "K04", "K05", "K06", "F07"]) {
+      await configureStock({
+        action: "item",
+        item: { kind: name === "F07" ? "radio" : "key", name, home: left },
+      });
+      const item = (await stock()).items.find((i) => i.details.name === name)!;
+      ids.push(item.id);
+      if (name === "F07") continue;
+      await configureStock({
+        action: "rule",
+        id: item.id,
+        revision: item.revision,
+        rule: { mode: "any", allowed: [] },
+      });
+      await moveUnit(item.id, "verify", {
+        place: left,
+        condition: "good",
+        usable: true,
+      });
+    }
+    await moveUnit(ids[0]!, "issue", { person, personal: true });
+    await moveUnit(ids[1]!, "issue", { visitor: "Synthetic courier" });
+    await moveUnit(ids[2]!, "transfer", {
+      source: left,
+      place: right,
+      condition: "good",
+      usable: true,
+    });
+    await moveUnit(left, "seal", { seal: { action: "apply", number: "0017" } });
+    await configureStock({
+      action: "item",
+      item: { kind: "material", name: "Batteries", home: left, unit: "pcs" },
+    });
+    const material = (await stock()).items.find(
+      (i) => i.details.kind === "material",
+    )!.id;
+    for (const [place, amount] of [
+      [left, "17"],
+      [right, "1"],
+    ] as const) {
+      const previous = (await stock()).items.find((i) => i.id === material)!
+        .current.last;
+      await moveUnit(material, "supply", {
+        stock: { material, place, amount, previous },
+      });
+    }
+    writeFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "duty-stock.json"),
+      JSON.stringify({
+        tenant,
+        site: warehouse,
+        member: memberA,
+        view: await stock(),
+        material,
+        a: left,
+        b: right,
+      }),
+    );
+    const links = run("dotnet", [fixture, "exercise-duty-stock"]);
+    expect(links.status, links.stderr).toBe(0);
+    const movementCount = () =>
+      sql(
+        `SELECT count(*) FROM secpal.equipment_event WHERE site_id='${warehouse}'`,
+      );
+    const beforeInspection = movementCount();
+    const scoped = async (
+      page: Page,
+      work: string,
+    ): Promise<ApiModels.DutyView> =>
+      (
+        await tenantPost(
+          page.request,
+          root(work, warehouse) + "/duty-view",
+          { book: null },
+          200,
+        )
+      ).json();
+    expect((await scoped(b.page, workB)).brief.stock).toBeUndefined();
+    const expected = (await scoped(a.page, workA)).brief.stock!;
+    expect(JSON.stringify(expected)).not.toContain("Synthetic courier");
+    expect(JSON.stringify(expected)).not.toContain(employee.familyName);
+    expect(
+      expected.units
+        .filter((u) => u.status === "stored" && u.place === left)
+        .map((u) => u.name),
+    ).toEqual(["K04", "K05", "K06"]);
+    expect(
+      expected.units
+        .filter((u) => u.status === "stored" && u.place === right)
+        .map((u) => u.name),
+    ).toEqual(["K03"]);
+    expect(
+      expected.units.filter((u) => u.status === "personal").map((u) => u.name),
+    ).toEqual(["K01"]);
+    expect(
+      expected.units.filter((u) => u.status === "issued").map((u) => u.name),
+    ).toEqual(["K02"]);
+    await a.page.goto("/work/" + memberA);
+    await a.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await a.page.getByLabel("Site", { exact: true }).selectOption(warehouse);
+    await expect(
+      a.page.getByText("Cabinet A · Shared · Expected 3"),
+    ).toBeVisible();
+    const choose = (item: string, place: string) =>
+      a.page
+        .getByLabel("Inspect stock", { exact: true })
+        .selectOption(item + "/" + place);
+    const selectReading = (name: string, value: string) =>
+      a.page.getByLabel(name, { exact: true }).selectOption(value);
+    for (const id of ids.slice(3, 6)) {
+      await choose(id, left);
+      await selectReading(
+        "Individual identity",
+        id === ids[5] ? "different" : "seen",
+      );
+      await selectReading("Actual location", left);
+    }
+    await a.page.getByLabel("Observed identity").fill("K17");
+    await choose(left, left);
+    await selectReading("Seal integrity", "broken");
+    await a.page.getByLabel("Observed seal number").fill("17");
+    await expect(a.page.getByText(/0017 ≠ 17/)).toBeVisible();
+    await choose(ids[6]!, "");
+    await selectReading("Function", "working");
+    await a.page.getByRole("radio", { name: /I take operational/ }).check();
+    await button("Review declaration").click();
+    await expect(a.page.getByText("K17", { exact: true })).toBeVisible();
+    const accepted = a.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === stockRoot + "/duty",
+    );
+    await button("Confirm declaration").click();
+    const response = await accepted;
+    expect(response.status(), await response.text()).toBe(200);
+    const inspection: ApiModels.DutyDocument = await response.json();
+    expect(inspection.brief.stock).toEqual(expected);
+    expect(inspection.statement.readings).toHaveLength(5);
+    expect(
+      inspection.statement.readings!.find((r) => r.item === ids[6]),
+    ).toMatchObject({ function: "working", identity: null });
+    expect(movementCount()).toBe(beforeInspection);
+    for (const id of ids.slice(0, 2))
+      await moveUnit(id, "return", {
+        place: left,
+        condition: "good",
+        usable: true,
+      });
+    for (const id of ids.slice(0, 6))
+      await moveUnit(id, "retire", { source: id === ids[2] ? right : left });
+    const later = await scoped(a.page, workA);
+    expect(later.brief.stock?.units.some((u) => u.kind === "key")).toBe(false);
+    expect(later.history[0]).toEqual(inspection);
+    const original = run("dotnet", [
+      fixture,
+      "exercise-duty-pending",
+      inspection.id,
+    ]);
+    expect(original.status, original.stderr).toBe(0);
+    const pending = original.stdout.trim();
+    const historical = await scoped(a.page, workA);
+    expect(historical.linkedStock).toEqual([]);
+    const recorded = historical.history[0]!;
+    expect(recorded.id).toBe(pending);
+    const rows = recorded.brief.stock!.units.filter((u) => u.item === material);
+    expect(rows.find((u) => u.place === left)).toMatchObject({
+      opening: "17",
+      balance: "15",
+      pending: true,
+      uncertain: true,
+    });
+    expect(rows.find((u) => u.place === right)).toEqual(
+      expected.units.find((u) => u.item === material && u.place === right),
+    );
+    expect(recorded.statement.readings![0]?.quantity).toBe("14");
+    const proof: ApiModels.DutyProof = await (
+      await tenantPost(
+        a.page.request,
+        stockRoot + "/duty-proof",
+        { id: pending },
+        200,
+      )
+    ).json();
+    const file = join(process.env.SECPAL_TEST_FIXTURE!, "pending-proof.json");
+    const checkpoint = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${pending}'`,
+    );
+    const disclosed = proof.events.find((e) => e.document)!;
+    expect(JSON.parse(disclosed.document!)).toEqual(recorded);
+    const verify = () => {
+      writeFileSync(file, JSON.stringify(proof));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        checkpoint,
+      ]);
+    };
+    expect(verify().status).toBe(0);
+    disclosed.document = disclosed.document!.replace(
+      '"uncertain":true',
+      '"uncertain":false',
+    );
+    expect(verify().status).not.toBe(0);
+    await a.page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect(
+      a.page.getByText("Uncertain expected stock", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      a.page.getByText(/Movement sequence unresolved/),
+    ).toBeVisible();
+    await expect(
+      a.page.getByText("Batteries · 15 pcs", { exact: true }),
+    ).toBeVisible();
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${inventoryRole}'`,
+    );
+    const limited = await scoped(a.page, workA);
+    expect(limited.history).toEqual([]);
+    expect(limited.brief.stock).toBeUndefined();
+    await tenantPost(
+      a.page.request,
+      stockRoot + "/duty-proof",
+      { id: inspection.id },
+      404,
+    );
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${inventoryRole}');
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    for (const [file, { device, context }] of [
+      ["tenant-operations-A-keys", a],
+      ["tenant-operations-B-keys", b],
+    ] as const) {
+      const { credentials } = await device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: device.authenticatorId },
+      );
+      saveCredential(file, credentials);
+      await context.close();
+    }
+  }
+});
+
 test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
   browser,
 }, info) => {

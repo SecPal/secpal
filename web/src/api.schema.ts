@@ -261,6 +261,88 @@ export type DutyPlan = {
   points: DutyPoint[];
 };
 
+export type Place = {
+  id: string;
+  name: string;
+  control: string;
+};
+
+export type DutyUnit = {
+  item: string;
+  revision: string;
+  name: string;
+  kind: string;
+  /** @nullable */
+  inventory: string | null;
+  /** @nullable */
+  mark: string | null;
+  status: string;
+  /** @nullable */
+  place: string | null;
+  /** @nullable */
+  parent: string | null;
+  /** @nullable */
+  last: string | null;
+  condition: string;
+  usable: boolean;
+  incomplete: boolean;
+  /** @nullable */
+  case: string | null;
+  /** @nullable */
+  balance: string | null;
+  /** @nullable */
+  unit: string | null;
+  indivisible: boolean;
+  /** @nullable */
+  seal: string | null;
+  /** @nullable */
+  integrity: string | null;
+  /** @nullable */
+  sealVersion: string | null;
+  /** @nullable */
+  sealCase: string | null;
+  uncertain: boolean;
+  pending?: boolean;
+  /** @nullable */
+  basis?: string | null;
+  /** @nullable */
+  sealBasis?: string | null;
+  unresolved?: boolean;
+  /** @nullable */
+  opening?: string | null;
+};
+
+export type DutyMovement = {
+  id: string;
+  item: string;
+  kind: string;
+  /** @nullable */
+  previous: string | null;
+  /** @nullable */
+  material: string | null;
+  /** @nullable */
+  stockPrevious: string | null;
+  /** @nullable */
+  from: string | null;
+  /** @nullable */
+  destination: string | null;
+  seal: boolean;
+  /** @nullable */
+  sealPrevious: string | null;
+  digest: string;
+  /** @nullable */
+  amount: string | null;
+};
+
+export type DutyInventory = {
+  policy: string;
+  checks: string[];
+  places: Place[];
+  units: DutyUnit[];
+  /** @nullable */
+  movements?: DutyMovement[] | null;
+};
+
 export type DutyBrief = {
   company: string;
   site: string;
@@ -271,6 +353,7 @@ export type DutyBrief = {
   /** @nullable */
   notices?: DutyNotice[] | null;
   plan?: null | DutyPlan;
+  stock?: null | DutyInventory;
 };
 
 export type DutyObservation = {
@@ -309,6 +392,34 @@ export type DutyContext = {
   before?: string | null;
 };
 
+export type DutyReading = {
+  item: string;
+  /** @nullable */
+  place: string | null;
+  /** @nullable */
+  identity?: string | null;
+  /** @nullable */
+  other?: string | null;
+  /** @nullable */
+  found?: string | null;
+  /** @nullable */
+  access?: string | null;
+  /** @nullable */
+  condition?: string | null;
+  /** @nullable */
+  function?: string | null;
+  /** @nullable */
+  usability?: string | null;
+  /** @nullable */
+  integrity?: string | null;
+  /** @nullable */
+  number?: string | null;
+  /** @nullable */
+  quantity?: string | null;
+  /** @nullable */
+  note?: string | null;
+};
+
 export type DutyInput = {
   requestId: string;
   /** @nullable */
@@ -326,6 +437,8 @@ export type DutyInput = {
   minutes?: string | null;
   /** @nullable */
   checks?: DutyCheck[] | null;
+  /** @nullable */
+  readings?: DutyReading[] | null;
 };
 
 export type DutyOrigin = {
@@ -430,6 +543,7 @@ export type DutyView = {
   /** @nullable */
   next: string | null;
   plans: null | DutyPlans;
+  linkedStock: string[];
 };
 
 export type PersonnelScope = {
@@ -625,12 +739,6 @@ export type EmploymentInput = {
   /** @nullable */
   endsBefore: string | null;
   terms: EmploymentTermsInput;
-};
-
-export type Place = {
-  id: string;
-  name: string;
-  control: string;
 };
 
 export type Party = {

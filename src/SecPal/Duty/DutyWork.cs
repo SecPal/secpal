@@ -17,14 +17,16 @@ internal sealed record DutySource(Guid Entry, Guid Version, string Title, string
 internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
 internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
     DutyNotice[]? Notices = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCheck[]? Checks = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCheck[]? Checks = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyReading[]? Readings = null);
 internal sealed record DutyObservation(Guid Request, string Text);
 internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
@@ -50,9 +52,9 @@ internal static partial class TenantEndpoints
             .RequireRateLimiting("guard-attachments").Produces<GuardAttachmentContent>();
         write.MapPost("/duty-with-attachments", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
-            Guid membershipId, Guid site, DutyPhotoRequest input) =>
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPhotoRequest input) =>
             run(http, store, membershipId, w => input is { Statement: not null, Attachments.Length: > 0 }
-                ? w.DutyAsync(site, input.Statement.Book, input.Statement, uploads: input.Attachments, protection: protection, storage: storage)
+                ? w.DutyAsync(site, keys, input.Statement.Book, input.Statement, uploads: input.Attachments, protection: protection, storage: storage)
                 : Task.FromResult<IResult>(Results.BadRequest())))
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
             .Produces<DutyDocument>();
@@ -61,11 +63,11 @@ internal static partial class TenantEndpoints
             Guid membershipId, Guid site, DutyProofTarget input) =>
             run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection, keys))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
-            Guid membershipId, Guid site, DutyContext input) =>
-            run(http, store, membershipId, w => w.DutyAsync(site, input.Book, null, input.Before))).Produces<DutyView>();
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyContext input) =>
+            run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, null, input.Before))).Produces<DutyView>();
         write.MapPost("/duty", (HttpContext http, [FromServices] TenantStore store,
-            Guid membershipId, Guid site, DutyInput input) =>
-            run(http, store, membershipId, w => w.DutyAsync(site, input.Book, input))).Produces<DutyDocument>();
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyInput input) =>
+            run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, input))).Produces<DutyDocument>();
     }
 }
 
@@ -110,7 +112,7 @@ internal sealed partial class TenantWork
         return scope with { Sources = sources, Notices = notices };
     }
 
-    internal async Task<IResult> DutyAsync(Guid site, Guid? book, DutyInput? input, Guid? before = null,
+    internal async Task<IResult> DutyAsync(Guid site, IDataProtectionProvider keys, Guid? book, DutyInput? input, Guid? before = null,
         GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
     {
         var required = ReadSites | ReadGuardLog | ReadDuty;
@@ -122,14 +124,16 @@ internal sealed partial class TenantWork
         await EquipmentSql("SELECT set_config('secpal.duty_site',$1,true)", site.ToString());
         var files = DutyPhotos(uploads);
         if (files == null || files.Length > 0 && (notice || amendment)) return Results.BadRequest();
+        var stockAccess = await DutyStockAccess(site);
         var request = GuardRequestDocument(input, files);
         if (input != null)
         {
             var replay = (await EquipmentRows("""
                 SELECT nonce,fingerprint,document FROM secpal.duty_event
                 WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3 AND request_id=$4
+                    AND ($5 OR document::jsonb->'brief'->'stock' IS NULL)
                 """, r => new { Nonce = r.GetFieldValue<byte[]>(0), Digest = r.GetFieldValue<byte[]>(1), Body = r.GetString(2) },
-                tenant, site, membershipId, input.RequestId)).SingleOrDefault();
+                tenant, site, membershipId, input.RequestId, stockAccess)).SingleOrDefault();
             if (replay != null)
                 return CryptographicOperations.FixedTimeEquals(replay.Digest, GuardIntegrity.RequestFingerprint(request, replay.Nonce))
                     ? Results.Ok(Decode<DutyDocument>(replay.Body)) : Changed();
@@ -156,7 +160,7 @@ internal sealed partial class TenantWork
                         SELECT FROM secpal.duty_event c WHERE (c.tenant_id,c.site_id,c.target)=(d.tenant_id,d.site_id,d.id)
                             AND c.kind='cancelled')
                 """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, input.Target!.Value)).SingleOrDefault();
-            if (original == null) return GuardUnavailable();
+            if (original == null || !stockAccess && original.Brief.Stock != null) return GuardUnavailable();
             // The amendment concerns the immutable declaration, including a
             // site-wide or archived scope. No current book is substituted.
             if (input.Book != original.Statement.Book || input.Revision != original.Statement.Revision)
@@ -169,26 +173,31 @@ internal sealed partial class TenantWork
             var current = await DutyBriefAsync(site, book);
             if (current == null) return GuardUnavailable();
             var plans = await DutyPlansAsync(site, book);
-            brief = current with { Plan = plans.Active };
+            var stock = stockAccess ? DutyInventory.Project(await EquipmentSnapshot(site, (long)ReadEquipment, keys)) : null;
+            brief = current with { Plan = plans.Active, Stock = stock };
             var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
             if (input == null)
             {
                 var history = await EquipmentRows("""
                     SELECT document FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
-                        AND membership_id=$3 AND ($4::uuid IS NULL OR position < (
+                        AND membership_id=$3
+                        AND ($5 OR document::jsonb->'brief'->'stock' IS NULL)
+                        AND ($4::uuid IS NULL OR position < (
                             SELECT position FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3 AND id=$4))
                     ORDER BY position DESC LIMIT 51
-                    """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before));
+                    """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before), stockAccess);
                 return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
                     history.Length > 50 ? history[49].Id : null,
-                    await CanChangeSiteAsync(site, ManageDuty) ? plans : null));
+                    await CanChangeSiteAsync(site, ManageDuty) ? plans : null,
+                    stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : []));
             }
             if (input.Revision != revision) return Changed();
             if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
         }
         // Never copy the shared briefing into a notice.
-        if (notice) brief = brief with { Sources = [], Notices = [], Plan = null };
-        if (notice || amendment ? input.Checks != null : !DutyCheck.Valid(brief, input.Checks, files.Length))
+        if (notice) brief = brief with { Sources = [], Notices = [], Plan = null, Stock = null };
+        if (notice || amendment ? input.Checks != null || input.Readings != null
+            : !DutyCheck.Valid(brief, input.Checks, files.Length) || !DutyReading.Valid(brief.Stock, input.Readings))
             return Results.BadRequest();
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));

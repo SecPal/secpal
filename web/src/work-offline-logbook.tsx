@@ -574,6 +574,46 @@ export function OfflineLogbook({
           {snapshot.data.duty && (
             <div hidden={!!(personal || confidential || edit)}>
               <OfflineDuty
+                reader={
+                  snapshot.data.equipment
+                    ? {
+                        view: snapshot.data.equipment,
+                        nfc,
+                        reload: async () =>
+                          (await snapshot.refetch({ throwOnError: true })).data
+                            ?.equipment,
+                      }
+                    : undefined
+                }
+                action={
+                  snapshot.data.equipment
+                    ? (item) => (
+                        <Stock
+                          initialItem={item}
+                          key={item}
+                          view={snapshot.data!.equipment!}
+                          nfc={nfc}
+                          reload={async () =>
+                            (await snapshot.refetch({ throwOnError: true }))
+                              .data?.equipment
+                          }
+                          refresh={async () => {
+                            await snapshot.refetch();
+                          }}
+                          save={async (movement) => {
+                            await record({
+                              movement,
+                              bookId: "",
+                              templateVersion: "",
+                              title: "",
+                              notes: "",
+                            });
+                            await snapshot.refetch();
+                          }}
+                        />
+                      )
+                    : undefined
+                }
                 data={snapshot.data.duty}
                 until={snapshot.data.dutyUntil}
                 refresh={snapshot.refetch}

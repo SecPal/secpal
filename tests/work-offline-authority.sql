@@ -133,6 +133,9 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,true))
         THEN RAISE EXCEPTION 'Declaration disclosed observations without notice rights'; END IF;
     UPDATE secpal.tenant_role SET permissions=permissions | (4::bigint << 53) WHERE tenant_id=org;
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,false,true))
+        THEN RAISE EXCEPTION 'Duty declaration granted inventory'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | (1::bigint << 41) WHERE tenant_id=org;
     INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points)
     SELECT org,site_id,id,gen_random_uuid(),1,current_setting('secpal.test_member')::uuid,now(),false,'[]'::jsonb
     FROM secpal.guard_book WHERE tenant_id=org
@@ -154,6 +157,7 @@ BEGIN
         OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,true) p WHERE p.permissions=7 AND p.membership_id=member)<>1
         OR EXISTS (SELECT FROM secpal.work_offline_duty_people('https://other.invalid',cert))
         OR (SELECT count(*) FROM secpal.offline_duty_brief())<>1
+        OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,false,true) p WHERE p.permissions=3 AND p.membership_id=member)<>1
         OR (SELECT count(*) FROM secpal.duty_plan)<>2
         OR EXISTS (SELECT FROM secpal.duty_plan WHERE site_id<>location)
         OR has_table_privilege('secpal.duty_plan','UPDATE,DELETE')

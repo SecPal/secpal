@@ -1330,6 +1330,8 @@ type Focus = {
 };
 
 export function EquipmentPanel({
+  initialItem,
+  onMovement,
   onReceiptStop,
   scope,
   nfc,
@@ -1338,6 +1340,8 @@ export function EquipmentPanel({
   focus,
 }: {
   scope: string;
+  initialItem?: string;
+  onMovement?: () => Promise<unknown>;
   onReceiptStop?: ReceiptStop;
   nfc?: EquipmentNfc;
   request: GuardRequest;
@@ -1358,11 +1362,13 @@ export function EquipmentPanel({
   async function refresh() {
     await q.refetch();
     await focus?.refresh();
+    await onMovement?.();
   }
   return (
     <ReceiptChannel.Provider value={{ request, onStop: onReceiptStop }}>
       <Stock
         view={q.data}
+        initialItem={initialItem}
         focus={focus}
         nfc={nfc}
         reload={async () => (await q.refetch({ throwOnError: true })).data}
@@ -1407,6 +1413,7 @@ export function EquipmentPanel({
 }
 
 export function Stock({
+  initialItem,
   nfc,
   reload,
   view,
@@ -1421,13 +1428,14 @@ export function Stock({
   nfc?: EquipmentNfc;
   reload: () => Promise<View | undefined>;
   admin?: ReactNode;
+  initialItem?: string;
   focus?: Focus;
   request?: GuardRequest;
   refresh: () => Promise<void>;
 }) {
   const l = useLanguage();
   const [filter, search] = useState("");
-  const [selected, select] = useState(focus?.item ?? "");
+  const [selected, select] = useState(focus?.item ?? initialItem ?? "");
   const [result, setResult] = useState<{
     issue: boolean;
     items: { id: string; state: string }[];
