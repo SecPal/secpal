@@ -192,7 +192,10 @@ internal sealed record DutyReading(Guid Item, Guid? Place, string? Identity = nu
                 || r.Integrity is not (null or "intact" or "broken" or "missing")
                 || r.Integrity == "missing" && r.Number != null
                 || !GuardInput.Text(r.Number, 120, r.Number != null) || !GuardInput.Text(r.Note, 500)
-                || r.Quantity != null && (unit.Kind != "material" || !Equipment.CountedAmount(r.Quantity, unit.Indivisible)))
+                || r.Quantity != null && (unit.Kind == "material" ? !Equipment.CountedAmount(r.Quantity, unit.Indivisible)
+                    : unit.Parent != null || unit.Status != "stored" || !inventory.Checks.Contains("quantity")
+                        || r.Quantity.Length is < 1 or > 7 || !r.Quantity.All(char.IsAsciiDigit)
+                        || int.Parse(r.Quantity, System.Globalization.CultureInfo.InvariantCulture) > 1000000))
                 return false;
         }
         return true;

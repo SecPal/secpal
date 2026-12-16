@@ -146,8 +146,14 @@ internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, referen
                 require(it.length <= (if (field == "note") 500 else 120) && '\u0000' !in it && (field == "note" || it.isNotBlank()))
             }
             r.field("quantity")?.let {
-                require(material && Regex("[0-9]{1,21}([.][0-9]{1,6})?").matches(it))
-                if (unit.optBoolean("indivisible")) require(it.toBigDecimal().stripTrailingZeros().scale() <= 0)
+                if (material) {
+                    require(Regex("[0-9]{1,21}([.][0-9]{1,6})?").matches(it))
+                    if (unit.optBoolean("indivisible")) require(it.toBigDecimal().stripTrailingZeros().scale() <= 0)
+                } else {
+                    require(unit.isNull("parent") && unit.field("status") == "stored" &&
+                        "quantity" in effective.ids("checks").orEmpty())
+                    require(Regex("[0-9]{1,7}").matches(it) && it.toInt() <= 1000000)
+                }
             }
             val reading = JSONObject().put("item", item).put("place", place)
             for (field in listOf("identity", "other", "found", "access", "condition", "function", "usability",

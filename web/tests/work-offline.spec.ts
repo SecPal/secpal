@@ -2798,12 +2798,51 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
                     user === 1
                       ? {
                           policy: "policy",
-                          checks: ["quantity"],
+                          checks: [
+                            "quantity",
+                            "identity",
+                            "integrity",
+                            "number",
+                          ],
                           places: [
                             { id: "A", name: "Cabinet A", control: "shared" },
                             { id: "B", name: "Cabinet B", control: "shared" },
                           ],
                           units: [
+                            {
+                              item: "set",
+                              kind: "keyset",
+                              status: "stored",
+                              name: "Gate set",
+                              place: "A",
+                              seal: "0017",
+                            },
+                            {
+                              item: "key",
+                              kind: "key",
+                              status: "contained",
+                              name: "Inner key",
+                              parent: "set",
+                            },
+                            {
+                              item: "second",
+                              kind: "key",
+                              status: "contained",
+                              name: "Inner spare",
+                              parent: "set",
+                            },
+                            {
+                              item: "radio",
+                              kind: "radio",
+                              status: "personal",
+                              name: "F07",
+                            },
+                            {
+                              item: "issued",
+                              kind: "key",
+                              status: "issued",
+                              name: "Outside key",
+                            },
                             {
                               item: "paper",
                               name: "Paper",
@@ -2857,6 +2896,24 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await expect(page.getByText("Uncertain expected stock")).toBeVisible();
   await expect(page.getByText(/Movement sequence unresolved/)).toBeVisible();
   await expect(page.getByText("Paper · 9 kg")).toBeVisible();
+  const scope = page.getByRole("region", {
+    name: "Required checks in storage",
+  });
+  await expect(scope).toContainText(
+    "Individual identity · Open 1 / 1 · Gate set",
+  );
+  await expect(scope).toContainText("Quantity · Open 3 / 3");
+  await expect(scope).toContainText("Seal integrity · Open 1 / 1 · Gate set");
+  await expect(scope).toContainText("Seal number · Open 1 / 1 · Gate set");
+  await expect(scope).not.toContainText(
+    /Inner key|Inner spare|F07|Outside key/,
+  );
+  await page.getByLabel("Inspect stock", { exact: true }).selectOption("set/A");
+  await expect(page.getByText("Expected quantity · 2")).toBeVisible();
+  await page.getByLabel("Counted amount · pieces").fill("2");
+  await expect(scope).toContainText("Quantity · Open 2 / 3");
+  await expect(scope).toContainText("Individual identity · Open 1 / 1");
+  await page.getByLabel("Counted amount · pieces").clear();
   await page
     .getByLabel("Inspect stock", { exact: true })
     .selectOption("paper/A");

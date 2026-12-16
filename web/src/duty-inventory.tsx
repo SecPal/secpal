@@ -55,6 +55,11 @@ function amount(text: string) {
   );
 }
 function invalidCount(u: DutyUnit, r: DutyReading) {
+  if (u.kind !== "material")
+    return (
+      !!r.quantity &&
+      (!/^\d{1,7}$/.test(r.quantity) || Number(r.quantity) > 1000000)
+    );
   return (
     !!r.quantity &&
     (!/^\d{1,21}(\.\d{1,6})?$/.test(r.quantity) ||
@@ -142,6 +147,10 @@ export function DutyInventoryPanel({
   const locate = (u: DutyUnit) =>
     u.parent ? units.find((p) => p.item === u.parent)?.name : name(u.place);
   const byKey = new Map((readings ?? []).map((r) => [rowKey(r), r]));
+  const expectedCount = (u: DutyUnit) =>
+    u.kind === "material"
+      ? u.balance
+      : String(units.filter((member) => member.parent === u.item).length || 1);
   const discrepancies = (u: DutyUnit, r?: DutyReading) =>
     r &&
     (r.identity === "different" ||
@@ -156,9 +165,8 @@ export function DutyInventoryPanel({
       r.integrity === "missing" ||
       (r.number && r.number !== u.seal) ||
       (r.quantity &&
-        u.balance &&
         !invalidCount(u, r) &&
-        amount(r.quantity) !== amount(u.balance)));
+        amount(r.quantity) !== amount(expectedCount(u)!)));
   const open = units.filter(
     (u) =>
       u.uncertain ||
@@ -170,15 +178,51 @@ export function DutyInventoryPanel({
       u.condition === "damaged" ||
       discrepancies(u, byKey.get(rowKey(u))),
   );
-  const missingIdentities = units.filter(
-    (u) =>
-      u.kind !== "place" &&
-      u.kind !== "material" &&
-      u.status !== "retired" &&
-      !byKey.get(rowKey(u))?.identity,
+  // The custody unit is the set. A member can have a separate seal but
+  // is never a second unit in the same quantity or identity requirement.
+  const scope = checks
+    .map((check) => {
+      const targets = units.filter((u) => {
+        if (check === "integrity" || check === "number") {
+          const owner = u.parent ? units.find((p) => p.item === u.parent) : u;
+          return (
+            !!u.seal && (owner?.kind === "place" || owner?.status === "stored")
+          );
+        }
+        if (u.kind === "material") return check === "quantity";
+        return (
+          !u.parent &&
+          u.kind !== "place" &&
+          u.status === "stored" &&
+          ["identity", "quantity", "condition"].includes(check)
+        );
+      });
+      const missing = targets.filter((u) => {
+        const reading = byKey.get(rowKey(u));
+        if (!reading) return true;
+        if (check === "quantity")
+          return !reading.quantity || invalidCount(u, reading);
+        if (check === "number")
+          return !reading.number && reading.integrity !== "missing";
+        return !reading[check as keyof DutyReading];
+      });
+      return { check, targets, missing };
+    })
+    .filter((group) => group.targets.length);
+  const external = units.filter(
+    (u) => !u.parent && ["issued", "personal"].includes(u.status),
   );
-  const missingCounts = units.filter(
-    (u) => u.kind === "material" && !byKey.get(rowKey(u))?.quantity,
+  const pendingLabel = l(
+    "Pflichtumfang am Verwahrungsort",
+    "Required checks in storage",
+  );
+  const expectedLabel = l(
+    "Dokumentierter Sollbestand",
+    "Recorded stock expectation",
+  );
+  const observationLabel = l(
+    "Eigene Bestandsbeobachtungen",
+    "My stock observations",
   );
   const changed =
     edit &&
@@ -199,10 +243,16 @@ export function DutyInventoryPanel({
     const unit = !material && u.kind !== "place";
     function update(patch: Partial<DutyReading>) {
       if (!edit) return;
-      edit.change({
-        ...edit.draft,
-        [key]: { basis: u, reading: { ...r, ...patch } },
-      });
+      const reading = { ...r, ...patch };
+      const next = { ...edit.draft };
+      if (
+        Object.entries(reading).some(
+          ([field, value]) => field !== "item" && field !== "place" && !!value,
+        )
+      )
+        next[key] = { basis: u, reading };
+      else delete next[key];
+      edit.change(next);
     }
     function field(
       field:
@@ -242,7 +292,13 @@ export function DutyInventoryPanel({
       );
     }
     const number = l("Vorgefundene Plombennummer", "Observed seal number");
-    const quantity = l("Gezählte Menge", "Counted amount") + " · " + u.unit;
+    const countable =
+      material ||
+      (!u.parent && u.status === "stored" && checks.includes("quantity"));
+    const quantity =
+      l("Gezählte Menge", "Counted amount") +
+      " · " +
+      (u.unit ?? l("Stück", "pieces"));
     const found = l("Tatsächlicher Fundort", "Actual location");
     return (
       <Paper p="sm" withBorder key={key}>
@@ -294,6 +350,9 @@ export function DutyInventoryPanel({
               {l("Abweichung festgestellt", "Discrepancy observed")}
             </Alert>
           )}
+          <Text fw={600}>
+            {l("Eigene Feststellung", "Personal observation")}
+          </Text>
           {field("access", ["yes", "limited", "no"])}
           {unit && field("identity", ["seen", "missing", "different"])}
           {r.identity === "different" &&
@@ -328,7 +387,12 @@ export function DutyInventoryPanel({
                 {found} · {name(r.found) ?? display("unchecked")}
               </Text>
             ))}
-          {material &&
+          {countable && !material && (
+            <Text>
+              {l("Sollmenge", "Expected quantity")} · {expectedCount(u)}
+            </Text>
+          )}
+          {countable &&
             (edit ? (
               <TextInput
                 label={quantity}
@@ -448,17 +512,28 @@ export function DutyInventoryPanel({
           {open.map(title).join(" · ")}
         </Alert>
       )}
-      {(missingIdentities.length > 0 || missingCounts.length > 0) && (
-        <Text>
-          {l("Ungeprüfte Einzelidentitäten", "Unchecked identities")} ·{" "}
-          {missingIdentities.length}
-          {" · "}
-          {l(
-            "Ungezählte Materialbestände",
-            "Uncounted material balances",
-          )} · {missingCounts.length}
-        </Text>
-      )}
+      <Paper withBorder p="xs" role="region" aria-label={pendingLabel}>
+        <Text fw={700}>{pendingLabel}</Text>
+        {scope.length === 0 && (
+          <Text>
+            {l(
+              "Keine anwendbare Pflichtprüfung",
+              "No applicable required checks",
+            )}
+          </Text>
+        )}
+        {scope.map(({ check, targets, missing }) => (
+          <Text key={check}>
+            {display(check)} · {l("Offen", "Open")} {missing.length} /{" "}
+            {targets.length}
+            {missing.length > 0 &&
+              " · " +
+                missing
+                  .map((u) => [title(u), locate(u)].filter(Boolean).join(" · "))
+                  .join(", ")}
+          </Text>
+        ))}
+      </Paper>
       {changed && changed.length > 0 && (
         <Alert>
           {l("Soll geändert. Erneut prüfen", "Expectation changed. Recheck")} ·{" "}
@@ -467,120 +542,125 @@ export function DutyInventoryPanel({
       )}
       <Text>
         {l(
-          "Prüfen und Zählen buchen nichts. Ein Siegel bestätigt keinen Inhalt. Ungeprüft bleibt alles ohne eigene Feststellung.",
-          "Inspection and counting do not move stock. A seal cannot confirm contents. Unrecorded checks remain open.",
+          "Prüfen und Zählen buchen nichts. Eine intakte Plombe bestätigt keinen Inhalt. Offene Pflichten und Abweichungen werden getrennt ausgewiesen.",
+          "Inspection and counting do not move stock. A seal cannot confirm contents. Outstanding checks and discrepancies are shown separately.",
         )}
       </Text>
-      {checks.length > 0 && (
-        <Text>
-          {l("Bestandsregeln", "Stock checks")} ·{" "}
-          {checks.map(display).join(" · ")}
-        </Text>
-      )}
-      {places.map((p) => {
-        const pending = uncertain.some((u) => u.place === p.id);
-        const items = units.filter(
-          (u) => u.place === p.id && !u.parent && u.status === "stored",
-        );
-        const materials = units.filter(
-          (u) => u.place === p.id && u.kind === "material",
-        );
-        const container = units.find((u) => u.item === p.id);
-        return (
-          <Paper key={p.id} withBorder p="xs">
-            <Text fw={600}>
-              {p.name} · {display(p.control)} ·{" "}
-              {pending
-                ? l("Soll unsicher", "Expected · uncertain")
-                : l("Soll", "Expected")}{" "}
-              {items.length}
-            </Text>
-            {container?.seal && (
-              <Text>
-                {l("Plombe", "Seal")} · {container.seal} ·{" "}
-                {display(container.integrity ?? "unchecked")}
+      <Stack gap="xs" role="region" aria-label={expectedLabel}>
+        <Text fw={700}>{expectedLabel}</Text>
+        {places.map((p) => {
+          const pending = uncertain.some((u) => u.place === p.id);
+          const items = units.filter(
+            (u) => u.place === p.id && !u.parent && u.status === "stored",
+          );
+          const materials = units.filter(
+            (u) => u.place === p.id && u.kind === "material",
+          );
+          const container = units.find((u) => u.item === p.id);
+          return (
+            <Paper key={p.id} withBorder p="xs">
+              <Text fw={600}>
+                {p.name} · {display(p.control)} ·{" "}
+                {pending
+                  ? l("Soll unsicher", "Expected · uncertain")
+                  : l("Soll", "Expected")}{" "}
+                {items.length}
               </Text>
-            )}
-            <Text>{items.map(title).join(" · ")}</Text>
-            {materials.map((m) => (
-              <Text key={m.item}>
-                {m.name} · {m.balance} {m.unit}
-              </Text>
-            ))}
-          </Paper>
-        );
-      })}
-      {["personal", "issued", "uncertain", "unchecked"].map((status) => {
-        const list = units.filter((u) => u.status === status && !u.parent);
-        return list.length ? (
-          <Text key={status}>
-            {display(status)} · {list.map(title).join(", ")}
+              {container?.seal && (
+                <Text>
+                  {l("Plombe", "Seal")} · {container.seal} ·{" "}
+                  {display(container.integrity ?? "unchecked")}
+                </Text>
+              )}
+              <Text>{items.map(title).join(" · ")}</Text>
+              {materials.map((m) => (
+                <Text key={m.item}>
+                  {m.name} · {m.balance} {m.unit}
+                </Text>
+              ))}
+            </Paper>
+          );
+        })}
+        {external.length > 0 && (
+          <Text fw={600}>
+            {l("Außerhalb der Verwahrungsorte", "Outside storage")}
           </Text>
-        ) : null;
-      })}
-      {edit ? (
-        <Stack>
-          {reader && (
-            <EquipmentScan
-              key={scan}
-              picking
-              view={reader.view}
-              nfc={reader.nfc}
-              reload={reader.reload}
-              select={(label) => {
-                const candidate =
-                  label && units.find((u) => u.item === label.item);
-                choose(candidate ? rowKey(candidate) : "");
+        )}
+        {["personal", "issued", "uncertain", "unchecked"].map((status) => {
+          const list = units.filter((u) => u.status === status && !u.parent);
+          return list.length ? (
+            <Text key={status}>
+              {display(status)} · {list.map(title).join(", ")}
+            </Text>
+          ) : null;
+        })}
+      </Stack>
+      <Stack gap="xs" role="region" aria-label={observationLabel}>
+        <Text fw={700}>{observationLabel}</Text>
+        {edit ? (
+          <Stack>
+            {reader && (
+              <EquipmentScan
+                key={scan}
+                picking
+                view={reader.view}
+                nfc={reader.nfc}
+                reload={reader.reload}
+                select={(label) => {
+                  const candidate =
+                    label && units.find((u) => u.item === label.item);
+                  choose(candidate ? rowKey(candidate) : "");
+                }}
+              />
+            )}
+            <NativeSelect
+              label={l("Bestand prüfen", "Inspect stock")}
+              value={selected ? rowKey(selected) : ""}
+              data={[
+                { value: "", label: "–" },
+                ...units.map((u) => ({
+                  value: rowKey(u),
+                  label: [title(u), locate(u), display(u.status)]
+                    .filter(Boolean)
+                    .join(" · "),
+                })),
+              ]}
+              onChange={(event) => {
+                resetScan((v) => v + 1);
+                choose(event.currentTarget.value);
               }}
             />
-          )}
-          <NativeSelect
-            label={l("Bestand prüfen", "Inspect stock")}
-            value={selected ? rowKey(selected) : ""}
-            data={[
-              { value: "", label: "–" },
-              ...units.map((u) => ({
-                value: rowKey(u),
-                label: [title(u), locate(u), display(u.status)]
-                  .filter(Boolean)
-                  .join(" · "),
-              })),
-            ]}
-            onChange={(event) => {
-              resetScan((v) => v + 1);
-              choose(event.currentTarget.value);
-            }}
-          />
-          {selected && row(selected)}
-          {moving && action && (
-            <Paper
-              withBorder
-              p="sm"
-              role="region"
-              aria-label={l(
-                "Gesonderte Bestandsbuchung",
-                "Separate stock movement",
-              )}
-            >
-              <Text fw={700}>
-                {l(
-                  "Bestandsbuchung mit eigenem Beleg",
-                  "Stock movement with its own receipt",
+            {selected && row(selected)}
+            {moving && action && (
+              <Paper
+                withBorder
+                p="sm"
+                role="region"
+                aria-label={l(
+                  "Gesonderte Bestandsbuchung",
+                  "Separate stock movement",
                 )}
-              </Text>
-              <Text>
-                {l(
-                  "Verwerfen der Diensterklärung nimmt eine Buchung nicht zurück.",
-                  "Discarding the duty declaration leaves recorded movements in place.",
-                )}
-              </Text>
-              {action(moving)}
-            </Paper>
-          )}
-        </Stack>
-      ) : (
-        units.filter((u) => byKey.has(rowKey(u))).map(row)
-      )}
+              >
+                <Text fw={700}>
+                  {l(
+                    "Bestandsbuchung mit eigenem Beleg",
+                    "Stock movement with its own receipt",
+                  )}
+                </Text>
+                <Text>
+                  {l(
+                    "Verwerfen der Diensterklärung nimmt eine Buchung nicht zurück.",
+                    "Discarding the duty declaration leaves recorded movements in place.",
+                  )}
+                </Text>
+                {action(moving)}
+              </Paper>
+            )}
+          </Stack>
+        ) : (
+          units.filter((u) => byKey.has(rowKey(u))).map(row)
+        )}
+      </Stack>
     </Stack>
   );
 }

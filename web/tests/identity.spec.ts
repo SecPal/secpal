@@ -6518,6 +6518,9 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
           previous: item.current.last,
           confirmed: true,
           kind,
+          ...(["verify", "issue", "transfer", "return"].includes(kind) && {
+            identity: true,
+          }),
           ...fields,
         },
         200,
@@ -6543,6 +6546,15 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       a.page
         .getByLabel("Inspect stock", { exact: true })
         .selectOption(item + "/" + place);
+    const scope = a.page.getByRole("region", {
+      name: "Required checks in storage",
+    });
+    const baseline = a.page.getByRole("region", {
+      name: "Recorded stock expectation",
+    });
+    const observations = a.page.getByRole("region", {
+      name: "My stock observations",
+    });
     if (assignment) {
       // A personal assignment requires its own identity check and signed
       // receipt. Losing the first response must keep the original request.
@@ -6580,6 +6592,14 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         .click();
       await a.page.getByLabel("Site", { exact: true }).selectOption(warehouse);
       await choose(radio, left);
+      await expect(scope.first()).toContainText(
+        "Individual identity · Open 1 / 1 · F07",
+      );
+      await expect(scope.first()).not.toContainText("Batteries");
+      await expect(baseline.first()).toContainText(
+        "Cabinet A · Shared · Expected 1",
+      );
+      await expect(observations.last()).toContainText("Function · Working");
       await button("Open separate stock movement").click();
       const booking = a.page.getByRole("region", {
         name: "Separate stock movement",
@@ -6648,6 +6668,18 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         (await stock()).items.find((i) => i.id === radio)!.current,
       ).toMatchObject({ personal: true, loan: submitted[0] });
       await button("Back to inspection").click();
+      await expect(scope.first()).toContainText(
+        "No applicable required checks",
+      );
+      await expect(scope.first()).not.toContainText("F07");
+      await expect(baseline.first()).toContainText(
+        "Cabinet A · Shared · Expected 0",
+      );
+      await expect(baseline.first()).toContainText("On personal loan · F07");
+      await expect(observations.last()).toContainText("Function · Working");
+      await expect(scope.last()).toContainText(
+        "Individual identity · Open 1 / 4 · K03",
+      );
       const batteries = view.items.find((i) => i.details.kind === "material")!;
       const other = view.places[1]!.id;
       await choose(batteries.id, other);
@@ -6691,6 +6723,7 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         days: 30,
         purpose: "Duty inventory fixture",
         receipt: "none",
+        checks: ["identity"],
       },
     });
     for (const name of ["Cabinet A", "Cabinet B"])
@@ -6815,6 +6848,10 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
     await expect(
       a.page.getByText("Cabinet A · Shared · Expected 3"),
     ).toBeVisible();
+    await expect(scope).toContainText("Individual identity · Open 4 / 4");
+    await expect(scope).not.toContainText(/K01|K02|F07|Batteries|Quantity/);
+    await expect(baseline).toContainText("On personal loan · K01");
+    await expect(baseline).toContainText("Issued · K02");
     const selectReading = (name: string, value: string) =>
       a.page.getByLabel(name, { exact: true }).selectOption(value);
     for (const id of ids.slice(3, 6)) {
@@ -6835,6 +6872,10 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
     await a.page.getByRole("radio", { name: /I take operational/ }).check();
     await button("Review declaration").click();
     await expect(a.page.getByText("K17", { exact: true })).toBeVisible();
+    await expect(scope).toContainText("Individual identity · Open 1 / 4 · K03");
+    await expect(scope).not.toContainText(/K01|K02|K06|F07|Batteries/);
+    await expect(observations).toContainText("Function · Working");
+    await expect(observations).toContainText("Different item");
     const accepted = a.page.waitForResponse(
       (r) => new URL(r.url()).pathname === stockRoot + "/duty",
     );

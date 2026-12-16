@@ -48,6 +48,17 @@ internal static class EquipmentFixture
         Check(DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "18.0001"), new(item.Id, b.Id, Quantity: "9")]));
         Check(!DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "-1")]));
         Check(!DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "1.0000001")]));
+        var set = changed with { Kind = "keyset", Status = "stored", Unit = null, Balance = null };
+        var key = set with { Kind = "key", Item = Guid.NewGuid(), Parent = set.Item, Status = "contained", Place = null };
+        var required = stock with { Units = [set, key], Checks = ["identity", "quantity"] };
+        DutyReading count = new(set.Item, set.Place, Quantity: "1");
+        Check(DutyReading.Valid(required, [count]));
+        Check(!DutyReading.Valid(required, [count with { Quantity = "1.5" }]));
+        Check(!DutyReading.Valid(required with { Checks = ["identity"] }, [count]));
+        Check(!DutyReading.Valid(required, [new(key.Item, null, Quantity: "1")]));
+        Check(!DutyReading.Valid(required with { Units = [set with { Status = "personal", Place = null }] },
+            [count with { Place = null }]));
+        Check(DutyReading.Valid(required, [new(key.Item, null, Identity: "seen")]));
     }
 
     internal static void Exercise()

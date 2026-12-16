@@ -40,6 +40,8 @@ The Android workflow checks the merged release manifest and runs debug instrumen
 
 ## Disconnected duty declaration candidate
 
+Build code `2026121611` separates required storage checks, expected stock and observations. Verify a set with two members as one identity and count its two registered keys. Compare a personal loan and a regular issue outside the cabinet. Run `OfflineStartupTest.dutyQuantitiesRespectTheConfiguredCustodyUnit` and confirm that changing custody does not change the earlier declaration.
+
 Build code `2026121610` keeps the separate equipment result visible after a change of custody. Check the function of a radio, then issue it on personal assignment from the inspection screen. Verify that missing evidence blocks issue, cancellation makes no movement and a retry after an interrupted response returns one booking. Capture the required signature on the touchscreen. Check that the duty declaration remains independent.
 
 Build code `2026121609` adds duty stock inspection. Follow the same preflight and verify the exact revision and digest. Run `OfflineStartupTest.dutyStockPreservesEveryOtherPlaceAndBindsTheOriginalMovement`. Prepare two locations with one material. Consume at the first while disconnected. Verify the second retains its amount and previous source. Check the provisional label in review and the personal receipt. Reconnect and verify that the movement references reconcile independently of arrival order. Repeat with an unavailable predecessor, a changed scope, and a transfer between locations. Check an individual issue separately from the observation and compare the receipt after signing in again.

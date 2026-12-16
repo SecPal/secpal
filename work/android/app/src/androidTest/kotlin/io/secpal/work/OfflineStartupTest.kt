@@ -281,6 +281,27 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun dutyQuantitiesRespectTheConfiguredCustodyUnit() {
+        val catalog = JSONObject("""{"places":[{"id":"A"}],"checks":["quantity"],"units":[
+            {"item":"set","kind":"keyset","status":"stored","place":"A"},
+            {"item":"key","kind":"key","status":"contained","parent":"set"},
+            {"item":"loan","kind":"radio","status":"personal"}]}""")
+        val view = JSONObject("""{"items":[{"id":"set","current":{}},{"id":"key","current":{}},{"id":"loan","current":{}}]}""")
+        val snapshot = DutyStockSnapshot(catalog, view, emptyList())
+        val count = JSONObject("""{"item":"set","place":"A","quantity":"1"}""")
+        val statement = JSONObject().put("readings", JSONArray().put(count))
+        assertEquals("1", snapshot.readings(statement)!!.getJSONObject(0).field("quantity"))
+        count.put("quantity", "1.5")
+        assertTrue(runCatching { snapshot.readings(statement) }.isFailure)
+        count.put("quantity", "1")
+        count.remove("place")
+        for (item in listOf("key", "loan")) {
+            count.put("item", item)
+            assertTrue(runCatching { snapshot.readings(statement) }.isFailure)
+        }
+    }
+
+    @Test
     fun localObservationRequiresExplicitSharingAndTheSameGrant() {
         val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"org","site":"site",
             "policy":"policy","id":"grant"}""")
