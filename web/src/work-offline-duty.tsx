@@ -250,7 +250,24 @@ export function OfflineDuty({
                 </Alert>
               ) : null}
               <Brief brief={area.brief} />
-              {stale && <Alert role="alert">{t("dutyChanged")}</Alert>}
+              {stale && review && (
+                <Alert role="alert">
+                  <Text>{t("dutyChanged")}</Text>
+                  {review.active.join() !== active.join() && (
+                    <Text>{t("dutyActive")}</Text>
+                  )}
+                  {review.stockRevision !== data.stockRevision && (
+                    <Text>{t("dutyStockChanges")}</Text>
+                  )}
+                  {review.statement.revision !== area.revision && (
+                    <Text>{t("dutyBook")}</Text>
+                  )}
+                  {(review.observations.join() !== observations.join() ||
+                    (review.shared && !canShare)) && (
+                    <Text>{t("dutyObservationsChanged")}</Text>
+                  )}
+                </Alert>
+              )}
               {failed && <Alert role="alert">{t("dutyStorage")}</Alert>}
               {review ? (
                 <Stack>

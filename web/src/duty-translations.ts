@@ -3,6 +3,8 @@
 
 export const dutyTranslations = {
   de: {
+    dutyStockChanges: "Geänderter Sollbestand",
+    dutyObservationsChanged: "Vorläufige Beobachtungen erneut prüfen",
     dutyTaskScope: "Dienstbereich für offene Aufgaben",
     dutyTaskCurrent: "Aktueller Dienstbereich",
     dutyTaskSite: "Frühere objektweite Aufgaben ohne Buch",
@@ -218,6 +220,8 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutyStockChanges: "Changed expected stock",
+    dutyObservationsChanged: "Review provisional observations again",
     dutyTaskScope: "Duty area for outstanding actions",
     dutyTaskCurrent: "Current duty area",
     dutyTaskSite: "Former site-wide actions without a book",

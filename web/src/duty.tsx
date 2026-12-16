@@ -47,6 +47,7 @@ import {
   remapPhotos,
   type CheckDraft,
 } from "./duty-checks";
+import { DutyChanges } from "./duty-change";
 import {
   DutyInventoryPanel,
   currentReadings,
@@ -599,6 +600,10 @@ function DutyForm({
   const [decision, decide] = useState("");
   const [review, setReview] = useState<DutyInput | null>(null);
   const focus = useReviewFocus(!!review);
+  const [basis, setBasis] = useState<{
+    brief: DutyBrief;
+    revision: string;
+  } | null>(null);
   const [savedReceipt, setReceipt] = useState<DutyDocument | null>(null);
   const stockDenied = snapshot?.stockAccess === false;
   const receipt =
@@ -611,6 +616,7 @@ function DutyForm({
     if (!stockDenied) return;
     if (savedReceipt?.brief.stock) setReceipt(null);
     if (original?.brief.stock) clear();
+    setBasis((previous) => (previous?.brief.stock ? null : previous));
     setSurvey({});
   }, [stockDenied, savedReceipt, original]);
   const [busy, setBusy] = useState(false);
@@ -627,6 +633,7 @@ function DutyForm({
     setSurvey({});
     setFiles([]);
     setReview(null);
+    setBasis(null);
     decide("");
     setNote("");
     setTarget(null);
@@ -661,6 +668,7 @@ function DutyForm({
         [400, 422].includes(guardStatus(failure))
       ) {
         setReview(null);
+        requireGeneration(++generation.current);
         void view.refetch();
       }
     } finally {
@@ -1134,9 +1142,12 @@ function DutyForm({
       )}
       {(Boolean(rights & 2) || editing) && (
         <>
-          {(stale || guardStatusOrZero(error) === 409) && (
-            <Alert role="alert">{t("dutyChanged")}</Alert>
-          )}
+          {!updating &&
+            (stale ||
+              (basis && basis.revision !== revision) ||
+              guardStatusOrZero(error) === 409) && (
+              <DutyChanges previous={basis?.brief ?? null} current={brief} />
+            )}
           {error && guardStatus(error) !== 409 && (
             <Alert role="alert">
               {t(
@@ -1361,6 +1372,7 @@ function DutyForm({
                   if (!current()) return;
                   setReceipt(null);
                   setError(null);
+                  setBasis(original ? null : { brief, revision });
                   setReview({
                     requestId: requestId(),
                     book: original ? original.statement.book : book,

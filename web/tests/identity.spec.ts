@@ -6426,6 +6426,9 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     await tenantPost(a.page.request, planPath, change, 409);
     await button("Confirm declaration").click();
     await expect(resultFor("Visitor book")).toHaveValue("pending");
+    await expect(
+      a.page.getByText("Checklist · Visitor book", { exact: true }),
+    ).toBeVisible();
     await expect(resultFor("Keys")).toHaveValue("ok");
     await expect(
       a.page.getByLabel("Observation or reason for Gate"),

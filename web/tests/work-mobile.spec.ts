@@ -493,6 +493,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(button("Confirm declaration")).toBeDisabled();
   expireResponse.resolve();
   await expect(page.getByText(/information has changed/)).toBeVisible();
+  await expect(
+    page.getByText("Current handover notices", { exact: true }),
+  ).toBeVisible();
   await expect(button("Confirm declaration")).toBeDisabled();
   await button("Back to editing").click();
   await expect(
