@@ -25,7 +25,6 @@ import type {
   DutyPosting,
   GuardTemplate,
 } from "./api.schema";
-import type { GuardRequest } from "./guard-client";
 import type { GuardDraftFile } from "./guard-attachments";
 
 const labels: Record<string, string> = {
@@ -379,14 +378,12 @@ export function PlanEditor({
   plans,
   templates,
   book,
-  request,
-  refresh,
+  apply,
 }: {
   plans: DutyPlans;
   templates: GuardTemplate[];
   book: string | null;
-  request: GuardRequest;
-  refresh: () => Promise<unknown>;
+  apply: (plan: DutyPlanInput) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [form, setForm] = useState<DutyPlanInput>();
@@ -458,11 +455,12 @@ export function PlanEditor({
     form.previous !==
       ((form.company ? plans.standard : plans.direct)?.version ?? null);
   return (
-    <Paper p="sm" withBorder>
+    <Paper component="fieldset" disabled={busy} p="sm" m={0} miw={0} withBorder>
       <Stack>
         <Title order={3}>
           {t(form.company ? "checkCompany" : "checkDirect")}
         </Title>
+
         {!form.company && (
           <Checkbox
             label={t("checkInherit")}
@@ -632,16 +630,14 @@ export function PlanEditor({
             onClick={async () => {
               setBusy(true);
               try {
-                await request("duty-plans", {
+                await apply({
                   ...form,
                   points: form.inherit ? [] : points,
                   functionKinds: form.inherit ? [] : kinds,
                 });
-                await refresh();
                 setForm(undefined);
               } catch {
                 setError(true);
-                await refresh();
               } finally {
                 setBusy(false);
               }

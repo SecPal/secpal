@@ -7462,6 +7462,15 @@ test("duty known matters follow the check across independent declarations", asyn
     await a.page.getByLabel("Site", { exact: true }).selectOption(site);
     const act = (name: string) =>
       a.page.getByRole("button", { name, exact: true });
+    const result = a.page.getByLabel("Result for Door hinge");
+    const observation = a.page.getByLabel(
+      "Observation or reason for Door hinge",
+    );
+    await result.selectOption("exception");
+    await observation.fill("Initial observation");
+    await a.page
+      .getByRole("radio", { name: /I refuse to take over duty/ })
+      .check();
     await a.page.getByText("Configure checklist", { exact: true }).click();
     await act("Override for this duty area").click();
     await a.page
@@ -7472,17 +7481,62 @@ test("duty known matters follow the check across independent declarations", asyn
     const applied = a.page.waitForResponse(
       (r) => new URL(r.url()).pathname === root(workA) + "/duty-plans",
     );
-    await act("Apply version").click();
-    expect((await applied).status()).toBe(200);
-    await a.page.getByLabel("Result for Door hinge").selectOption("exception");
-    await a.page
-      .getByLabel("Observation or reason for Door hinge")
-      .fill("New crack in upper hinge");
-    await a.page
-      .getByRole("radio", { name: /I refuse to take over duty/ })
-      .check();
+    let releaseView!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const viewPattern = "**" + root(workA) + "/duty-view";
+    await a.page.route(
+      viewPattern,
+      async (route) => {
+        await delayed;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const note = a.page.getByLabel("My observations and discrepancies");
+    try {
+      await act("Apply version").click();
+      expect((await applied).status()).toBe(200);
+      await expect(
+        a.page.getByText(/Checking the latest information/),
+      ).toBeVisible();
+      await expect(result).toHaveCount(0);
+      await expect(act("Review declaration")).toBeDisabled();
+      await note.fill("Private while reloading");
+    } finally {
+      releaseView();
+    }
+    await expect(
+      a.page.getByText("Override for this duty area · Version 2", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(result).toHaveValue("exception");
+    await expect(observation).toHaveValue("Initial observation");
+    await expect(note).toHaveValue("Private while reloading");
+    await observation.fill("New crack in upper hinge");
+    const heading = a.page.getByRole("heading", {
+      name: "Declaration summary",
+    });
+    for (const width of [320, 1280]) {
+      await a.page.setViewportSize({ width, height: 780 });
+      await act("Review declaration").click();
+      await expect(heading).toBeFocused();
+      await expect(
+        a.page
+          .getByText(/Door does not latch/)
+          .filter({ has: a.page.locator("time") })
+          .first(),
+      ).toContainText("UTC+02:00 · Europe/Berlin");
+      await expect(a.page.getByText(/Recorded on confirmation/)).toBeVisible();
+      await expect(a.page.getByText(/No assigned handler/)).toHaveCount(0);
+      await act("Back to editing").click();
+      await expect(act("Review declaration")).toBeFocused();
+      await expect(observation).toHaveValue("New crack in upper hinge");
+    }
     await act("Review declaration").click();
-    await expect(a.page.getByText(/Recorded on confirmation/)).toBeVisible();
+    await expect(heading).toBeFocused();
     const sent = a.page.waitForResponse(
       (r) => new URL(r.url()).pathname === root(workA) + "/duty",
     );
@@ -7491,6 +7545,7 @@ test("duty known matters follow the check across independent declarations", asyn
     expect(sentResponse.status(), await sentResponse.text()).toBe(200);
     const posted: ApiModels.DutyDocument = await sentResponse.json();
     expect(posted.statement.decision).toBe("refused");
+    expect(posted.statement.note).toBe("Private while reloading");
     expect(posted.journal).toHaveLength(1);
     const link = posted.journal![0]!;
     expect(link).toMatchObject({ declaration: posted.id, point });
@@ -7595,6 +7650,7 @@ test("duty known matters follow the check across independent declarations", asyn
     expect(final.history[0]).toEqual(pending);
     expect(final.posted).toEqual([first]);
     expect(final.journalQueue).toEqual({
+      unstaffed: false,
       entries: false,
       matters: false,
       tasks: [],
@@ -7626,6 +7682,7 @@ test("duty known matters follow the check across independent declarations", asyn
     );
     const unassigned = await get(b.page, workB);
     expect(unassigned.journalQueue).toEqual({
+      unstaffed: true,
       entries: false,
       matters: false,
       tasks: [],
@@ -7647,6 +7704,7 @@ test("duty known matters follow the check across independent declarations", asyn
     );
     const assigned = await get(b.page, workB);
     expect(assigned.journalQueue).toMatchObject({
+      unstaffed: false,
       entries: true,
       matters: true,
       tasks: [

@@ -3,6 +3,9 @@
 
 export const dutyTranslations = {
   de: {
+    dutySummary: "Prüfzusammenfassung",
+    journalUncovered:
+      "Für eine ausstehende Nachbuchung an diesem Objekt fehlt eine berechtigte zuständige Person.",
     journalUnstaffed:
       "Für diese Wachbuchfolge fehlt eine zuständige Person mit den erforderlichen Rechten.",
     journalTasks: "Ausstehende Wachbuchfolgen am Objekt",
@@ -167,6 +170,9 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutySummary: "Declaration summary",
+    journalUncovered:
+      "No assigned handler has the required permissions for a pending logbook action at this site.",
     journalUnstaffed:
       "No assigned handler has the required permissions for this logbook action.",
     journalTasks: "Pending logbook actions at this site",

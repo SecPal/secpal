@@ -2706,7 +2706,13 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
     company: "Synthetic company",
     site: "Approved site",
     zone: "Europe/Berlin",
-    sources: [],
+    sources: ["+02:00", "+01:00"].map((offset, index) => ({
+      entry: "clock-" + index,
+      version: "version-" + index,
+      title: "Gate " + index,
+      open: true,
+      occurred: "2026-10-25T02:25:00" + offset,
+    })),
     notices: [],
   };
   const source = {
@@ -2990,6 +2996,19 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await expect(share).not.toBeChecked();
   await observations.fill("Personal observations");
   await button("Review declaration").click();
+  const summary = page.getByRole("heading", { name: "Declaration summary" });
+  await expect(summary).toBeFocused();
+  for (const offset of ["+02:00", "+01:00"]) {
+    const time = page.locator(
+      'time[datetime="2026-10-25T02:25:00' + offset + '"]',
+    );
+    await expect(time).toContainText("UTC" + offset + " · Europe/Berlin");
+    await expect(time).toContainText("2:25");
+  }
+  await button("Back to editing").click();
+  await expect(button("Review declaration")).toBeFocused();
+  await button("Review declaration").click();
+  await expect(summary).toBeFocused();
   await expect(page.getByText(/Posting remains pending offline/)).toBeVisible();
   await expect(preview).toBeVisible();
   await button("Confirm declaration").click();

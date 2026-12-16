@@ -524,6 +524,7 @@ export type DutyJournalTask = {
 export type DutyJournalQueue = {
   entries: boolean;
   matters: boolean;
+  unstaffed: boolean;
   tasks: DutyJournalTask[];
 };
 

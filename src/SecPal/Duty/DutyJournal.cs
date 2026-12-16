@@ -19,7 +19,7 @@ internal sealed record DutyJournalRule(string Kind, Guid Category, Guid Version,
 
 internal sealed record DutyJournalTask(DutyJournalTarget Target, string Label, string Observation, string? Book,
     DutyJournalRule Rule, string Received, string? Earliest, string? Latest, bool Ready);
-internal sealed record DutyJournalQueue(bool Entries, bool Matters, DutyJournalTask[] Tasks);
+internal sealed record DutyJournalQueue(bool Entries, bool Matters, bool Unstaffed, DutyJournalTask[] Tasks);
 internal sealed record DutyJournalTarget(Guid Declaration, Guid Point);
 internal sealed record DutyPosting(Guid Declaration, Guid Point, Guid Entry, Guid Version, string Posted);
 
@@ -84,20 +84,7 @@ internal sealed partial class TenantWork
             new(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetGuid(3), GuardInput.Instant(r.GetDateTime(4))), r.GetString(6)),
             tenant, site, declarations);
 
-    private async Task<DutyJournalQueue> DutyJournalQueueAsync(Guid site)
-    {
-        var staff = (await EquipmentRows("SELECT entries,matters FROM secpal.duty_journal_coverage($1,false)",
-            r => (Entries: r.GetBoolean(0), Matters: r.GetBoolean(1)), site)).Single();
-        if (!await CanChangeSiteAsync(site, ResolveDuty | CreateGuardEntry))
-            return new(staff.Entries, staff.Matters, []);
-        var matters = await CanChangeSiteAsync(site, ManageGuardMatters);
-        // Keep this projection separate from personal history. Even the
-        // assigned handler receives only the ordinary journal content.
-        var tasks = await EquipmentRows("""
-            SELECT d.id,(a->>'point')::uuid,p->>'label',a->>'observation',d.document::jsonb->'brief'->>'book',
-                (p->'journal')::text,d.received,d.document::jsonb->'capture'->>'earliest',
-                d.document::jsonb->'capture'->>'latest',
-                b.id IS NOT NULL AND secpal.guard_retention_days(d.tenant_id,d.site_id,(p->'journal'->>'category')::uuid) IS NOT NULL
+    private const string PendingJournal = """
             FROM secpal.duty_event d
             CROSS JOIN LATERAL jsonb_array_elements(d.document::jsonb->'statement'->'checks') a
             CROSS JOIN LATERAL jsonb_array_elements(d.document::jsonb->'brief'->'plan'->'points') p
@@ -106,11 +93,36 @@ internal sealed partial class TenantWork
             WHERE (d.tenant_id,d.site_id)=($1,$2) AND d.kind IN ('accepted','refused')
                 AND d.document::jsonb @? '$.statement.checks[*].journal'
                 AND a->>'point'=p->>'id' AND a->>'state'='exception' AND a->>'source' IS NULL
-                AND a->>'journal'=p->'journal'->>'kind' AND ($3 OR a->>'journal'='entry')
+                AND a->>'journal'=p->'journal'->>'kind'
                 AND NOT EXISTS (SELECT FROM secpal.duty_journal j
                     WHERE (j.tenant_id,j.site_id,j.declaration,j.point)=(d.tenant_id,d.site_id,d.id,(a->>'point')::uuid))
                 AND NOT EXISTS (SELECT FROM secpal.duty_event c WHERE
                     (c.tenant_id,c.site_id,c.target)=(d.tenant_id,d.site_id,d.id) AND c.kind='cancelled')
+            """;
+
+    private async Task<DutyJournalQueue> DutyJournalQueueAsync(Guid site)
+    {
+        var staff = (await EquipmentRows("SELECT entries,matters FROM secpal.duty_journal_coverage($1,false)",
+            r => (Entries: r.GetBoolean(0), Matters: r.GetBoolean(1)), site)).Single();
+        // Expose only the presence of an actual uncovered obligation at this
+        // site. A configured rule alone does not require deferred processing.
+        var unstaffed = (!staff.Entries || !staff.Matters) && (await EquipmentRows($"""
+            SELECT EXISTS (SELECT 1
+            {PendingJournal}
+                AND NOT CASE WHEN a->>'journal'='matter' THEN $4 ELSE $3 END)
+            """, r => r.GetBoolean(0), tenant, site, staff.Entries, staff.Matters)).Single();
+        if (!await CanChangeSiteAsync(site, ResolveDuty | CreateGuardEntry))
+            return new(staff.Entries, staff.Matters, unstaffed, []);
+        var matters = await CanChangeSiteAsync(site, ManageGuardMatters);
+        // Keep this projection separate from personal history. Even the
+        // assigned handler receives only the ordinary journal content.
+        var tasks = await EquipmentRows($"""
+            SELECT d.id,(a->>'point')::uuid,p->>'label',a->>'observation',d.document::jsonb->'brief'->>'book',
+                (p->'journal')::text,d.received,d.document::jsonb->'capture'->>'earliest',
+                d.document::jsonb->'capture'->>'latest',
+                b.id IS NOT NULL AND secpal.guard_retention_days(d.tenant_id,d.site_id,(p->'journal'->>'category')::uuid) IS NOT NULL
+            {PendingJournal}
+                AND ($3 OR a->>'journal'='entry')
             ORDER BY d.position,p->>'id'
             """, r => new DutyJournalTask(new(r.GetGuid(0), r.GetGuid(1)), r.GetString(2), r.GetString(3), Text(r, 4),
             Decode<DutyJournalRule>(r.GetString(5)), GuardInput.Instant(r.GetDateTime(6)), Text(r, 7), Text(r, 8), r.GetBoolean(9)),
@@ -120,7 +132,7 @@ internal sealed partial class TenantWork
             var templates = await GuardTemplatesAsync(site);
             tasks = tasks.Select(t => t with { Ready = t.Ready && templates.Any(t.Rule.Matches) }).ToArray();
         }
-        return new(staff.Entries, staff.Matters, tasks);
+        return new(staff.Entries, staff.Matters, unstaffed, tasks);
     }
 
     // A prepared offline declaration records the obligation only. Do not

@@ -21,6 +21,7 @@ import type {
   DutyBrief,
   DutyDocument,
   DutyInput,
+  DutyPlanInput,
   DutyView,
   GuardSetup,
 } from "./api.schema";
@@ -206,6 +207,18 @@ function Area({ brief }: { brief: DutyBrief }) {
   );
 }
 
+export function useReviewFocus(reviewing: boolean) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
+  useEffect(() => {
+    if (reviewing) title.current?.focus();
+    else if (returning.current) trigger.current?.focus();
+    returning.current = false;
+  }, [reviewing]);
+  return { title, trigger, returning };
+}
+
 export function Brief({
   brief,
   historical = false,
@@ -216,6 +229,24 @@ export function Brief({
   change?: (action: string, id: string, text?: string) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const eventTime = (iso: string) => {
+    const instant = new Date(iso);
+    const zone = brief.zone;
+    const offset = new Intl.DateTimeFormat("en", {
+      timeZone: zone,
+      timeZoneName: "longOffset",
+    })
+      .formatToParts(instant)
+      .find((p) => p.type === "timeZoneName")!
+      .value.slice(3);
+    return (
+      <time dateTime={iso}>
+        {instant.toLocaleString(i18n.language, { timeZone: zone })}{" "}
+        <span style={{ whiteSpace: "nowrap" }}>UTC{offset || "+00:00"}</span> ·{" "}
+        {zone}
+      </time>
+    );
+  };
   return (
     <Stack gap="xs">
       <Area brief={brief} />
@@ -230,11 +261,7 @@ export function Brief({
                 {n.text}{" "}
                 {n.until && (
                   <>
-                    · {t("dutyUntil")}{" "}
-                    {new Date(n.until).toLocaleString(i18n.language, {
-                      timeZone: brief.zone,
-                    })}{" "}
-                    ({brief.zone})
+                    · {t("dutyUntil")} {eventTime(n.until)}
                   </>
                 )}
               </Text>
@@ -264,10 +291,7 @@ export function Brief({
       {!brief.sources.length && <Text>{t("dutyEmpty")}</Text>}
       {brief.sources.map((s) => (
         <Text key={s.entry}>
-          {s.title} ·{" "}
-          {new Date(s.occurred).toLocaleString(i18n.language, {
-            timeZone: brief.zone,
-          })}
+          {s.title} · {eventTime(s.occurred)}
         </Text>
       ))}
     </Stack>
@@ -427,6 +451,8 @@ function DutyForm({
   const [pages, setPages] = useState<string[]>([]);
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
+  const savingPlan = useRef(false);
+  const [applyingPlan, setApplyingPlan] = useState(false);
   const [requiredGeneration, requireGeneration] = useState(0);
   const [survey, setSurvey] = useState<Survey>({});
   const [checks, setChecks] = useState<CheckDraft>({});
@@ -485,7 +511,14 @@ function DutyForm({
     };
   }, [refetch]);
   useEffect(() => {
-    if (!ready || !snapshot || document.hidden || view.isError) return;
+    if (
+      !ready ||
+      !snapshot ||
+      document.hidden ||
+      view.isError ||
+      savingPlan.current
+    )
+      return;
     if (snapshot.epoch !== requiredGeneration) {
       // An initial request already in flight at resume can be deduplicated.
       if (!view.isFetching) void refetch();
@@ -511,12 +544,32 @@ function DutyForm({
     ready,
     snapshot,
     requiredGeneration,
+    applyingPlan,
     refetch,
     view.isError,
     view.isFetching,
   ]);
+  async function applyPlan(plan: DutyPlanInput) {
+    if (savingPlan.current || !current()) throw new Error();
+    savingPlan.current = true;
+    setApplyingPlan(true);
+    try {
+      await request("duty-plans", plan);
+    } finally {
+      // Only a read started after this write can authorize another review.
+      // Keep the draft in this form while the old check controls are hidden.
+      requireGeneration(++generation.current);
+      try {
+        await refetch({ cancelRefetch: true, throwOnError: true });
+      } finally {
+        savingPlan.current = false;
+        setApplyingPlan(false);
+      }
+    }
+  }
   function current() {
     return (
+      !savingPlan.current &&
       ready &&
       !document.hidden &&
       snapshot?.epoch === generation.current &&
@@ -530,6 +583,7 @@ function DutyForm({
   const [note, setNote] = useState("");
   const [decision, decide] = useState("");
   const [review, setReview] = useState<DutyInput | null>(null);
+  const focus = useReviewFocus(!!review);
   const [savedReceipt, setReceipt] = useState<DutyDocument | null>(null);
   const stockDenied = snapshot?.stockAccess === false;
   const receipt =
@@ -678,9 +732,6 @@ function DutyForm({
   const queue = view.data.journalQueue;
   const staffed = (kind: string) =>
     kind === "matter" ? queue?.matters : queue?.entries;
-  const noHandler = brief.plan?.points.some(
-    (p) => p.journal && !staffed(p.journal.kind),
-  );
   const [stampLanguage, stampZone] = [i18n.language, brief.zone] as const;
   const localTime = (iso: string) =>
     new Date(iso).toLocaleString(stampLanguage, {
@@ -811,7 +862,7 @@ function DutyForm({
           {actions(receipt)}
         </Alert>
       )}
-      {noHandler && !updating && <Alert>{t("journalUnstaffed")}</Alert>}
+      {queue?.unstaffed && !updating && <Alert>{t("journalUncovered")}</Alert>}
       {!updating && !review && queue?.tasks?.length > 0 && (
         <Stack role="region" aria-label={t("journalTasks")}>
           <Title order={3}>{t("journalTasks")}</Title>
@@ -877,15 +928,17 @@ function DutyForm({
           <Brief brief={brief} change={canNotice ? change : undefined} />
         )}
       </div>
-      {view.data.plans && !editing && !review && !updating && (
-        <PlanEditor
-          plans={view.data.plans}
-          templates={templates ?? []}
-          book={book}
-          request={request}
-          refresh={refetch}
-        />
-      )}
+      {view.data.plans &&
+        !editing &&
+        !review &&
+        (!updating || applyingPlan) && (
+          <PlanEditor
+            plans={view.data.plans}
+            templates={templates ?? []}
+            book={book}
+            apply={applyPlan}
+          />
+        )}
       {canNotice && (
         <Group>
           <Button variant="light" onClick={() => change("notice", null)}>
@@ -896,12 +949,7 @@ function DutyForm({
       {!original && !updating && (
         <Text size="sm">
           {t("dutyAsOf", {
-            time:
-              new Date(asOf).toLocaleString(i18n.language, {
-                timeZone: brief.zone,
-              }) +
-              " " +
-              brief.zone,
+            time: localTime(asOf) + " " + brief.zone,
           })}
         </Text>
       )}
@@ -922,6 +970,9 @@ function DutyForm({
           {review ? (
             <Paper p="md" withBorder>
               <Stack>
+                <Title order={3} ref={focus.title} tabIndex={-1}>
+                  {t("dutySummary")}
+                </Title>
                 {editing && <Text fw={700}>{t(labels[decision]!)}</Text>}
                 {reference && (
                   <Text>
@@ -982,7 +1033,10 @@ function DutyForm({
                   <Button
                     variant="light"
                     disabled={busy || !!error}
-                    onClick={() => setReview(null)}
+                    onClick={() => {
+                      focus.returning.current = true;
+                      setReview(null);
+                    }}
                   >
                     {t("dutyEdit")}
                   </Button>
@@ -1101,6 +1155,7 @@ function DutyForm({
                 </Radio.Group>
               )}
               <Button
+                ref={focus.trigger}
                 disabled={
                   updating ||
                   !decision ||

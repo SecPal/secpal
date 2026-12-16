@@ -37,7 +37,7 @@ import {
   type StockReader,
   type Survey,
 } from "./duty-inventory";
-import { Brief, type DutyDraft } from "./duty";
+import { Brief, useReviewFocus, type DutyDraft } from "./duty";
 
 export type LocalDeclaration = {
   stockRevision?: string;
@@ -103,6 +103,7 @@ export function OfflineDuty({
   const [shared, setShared] = useState(false);
   const [decision, decide] = useState(data.draft?.decision ?? "");
   const [review, setReview] = useState<LocalDeclaration>();
+  const focus = useReviewFocus(!!review);
   const [saved, setSaved] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -253,6 +254,9 @@ export function OfflineDuty({
               {failed && <Alert role="alert">{t("dutyStorage")}</Alert>}
               {review ? (
                 <Stack>
+                  <Title order={4} ref={focus.title} tabIndex={-1}>
+                    {t("dutySummary")}
+                  </Title>
                   {!stale && review.statement.checks && (
                     <DutyChecks
                       offline
@@ -292,6 +296,7 @@ export function OfflineDuty({
                       variant="light"
                       disabled={busy || (failed && !stale)}
                       onClick={() => {
+                        focus.returning.current = true;
                         setFailed(false);
                         setReview(undefined);
                       }}
@@ -360,6 +365,7 @@ export function OfflineDuty({
                     </Stack>
                   </Radio.Group>
                   <Button
+                    ref={focus.trigger}
                     disabled={
                       !decision ||
                       !readyChecks(area.brief, answers) ||
