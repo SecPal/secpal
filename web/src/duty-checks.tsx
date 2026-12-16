@@ -326,6 +326,8 @@ export function PlanEditor({
       inherit: false,
       points:
         plan && !plan.inherit ? plan.points : (plans.standard?.points ?? []),
+      functionKinds:
+        (plan && !plan.inherit ? plan : plans.standard)?.functionKinds ?? [],
     });
   }
   if (!form)
@@ -345,6 +347,7 @@ export function PlanEditor({
       </details>
     );
   const points = form.points;
+  const kinds = form.functionKinds ?? [];
   const update = (index: number, patch: Partial<DutyPoint>) =>
     setForm({
       ...form,
@@ -371,7 +374,37 @@ export function PlanEditor({
         )}
         {!form.inherit && (
           <>
-            {points.length === 0 && <Text>{t("checkEmpty")}</Text>}
+            <fieldset>
+              <legend>{t("checkFunctions")}</legend>
+              <Stack gap="xs">
+                <Text size="sm">{t("checkFunctionHelp")}</Text>
+                {(
+                  [
+                    ["radio", "checkRadio"],
+                    ["equipment", "checkEquipment"],
+                    ["key", "checkKey"],
+                    ["keyset", "checkSet"],
+                  ] as const
+                ).map(([kind, label]) => (
+                  <Checkbox
+                    key={kind}
+                    label={t(label)}
+                    checked={kinds.includes(kind)}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        functionKinds: e.currentTarget.checked
+                          ? [...kinds, kind]
+                          : kinds.filter((k) => k !== kind),
+                      })
+                    }
+                  />
+                ))}
+              </Stack>
+            </fieldset>
+            {points.length === 0 && !kinds.length && (
+              <Text>{t("checkEmpty")}</Text>
+            )}
             {points.map((point, i) => (
               <Paper p="sm" withBorder key={point.id}>
                 <Stack gap="xs">
@@ -466,6 +499,7 @@ export function PlanEditor({
                 await request("duty-plans", {
                   ...form,
                   points: form.inherit ? [] : points,
+                  functionKinds: form.inherit ? [] : kinds,
                 });
                 await refresh();
                 setForm(undefined);

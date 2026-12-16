@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Text.Json.Serialization;
 using SecPal.GuardLog;
 using static SecPal.Tenants.TenantPermission;
 
 namespace SecPal.Tenants;
 
 internal sealed record DutyPoint(Guid Id, string Label, bool Required, bool Collective, bool AllowNa, bool Photo, string? Action);
-internal sealed record DutyPlan(Guid Version, int Ordinal, bool Company, bool Inherit, DateTime Effective, DutyPoint[] Points);
+internal sealed record DutyPlan(Guid Version, int Ordinal, bool Company, bool Inherit, DateTime Effective, DutyPoint[] Points,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? FunctionKinds = null);
 internal sealed record DutyPlans(DutyPlan? Standard, DutyPlan? Direct, bool ManageCompany)
 {
     internal DutyPlan? Active => Direct is { Inherit: false } ? Direct : Standard;
 }
-internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points);
+internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null);
 internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source)
 {
     internal static bool Valid(DutyBrief brief, DutyCheck[]? checks, int files)
@@ -42,12 +44,12 @@ internal sealed partial class TenantWork
     private async Task<DutyPlans> DutyPlansAsync(Guid site, Guid? book)
     {
         var plans = await EquipmentRows("""
-            SELECT DISTINCT ON (site_id) version,ordinal,site_id IS NULL,inherit,effective,points
+            SELECT DISTINCT ON (site_id) version,ordinal,site_id IS NULL,inherit,effective,points,function_kinds
             FROM secpal.duty_plan WHERE tenant_id=$1 AND (site_id IS NULL OR
                 (site_id=$2 AND book_id IS NOT DISTINCT FROM $3::uuid))
             ORDER BY site_id,ordinal DESC
             """, r => new DutyPlan(r.GetGuid(0), r.GetInt32(1), r.GetBoolean(2), r.GetBoolean(3), r.GetDateTime(4),
-            Decode<DutyPoint[]>(r.GetString(5))), tenant, site, PersonnelInput.Db(book));
+            Decode<DutyPoint[]>(r.GetString(5)), r.GetFieldValue<string[]>(6) is { Length: > 0 } kinds ? kinds : null), tenant, site, PersonnelInput.Db(book));
         return new(plans.SingleOrDefault(p => p.Company), plans.SingleOrDefault(p => !p.Company), Has(ManageDuty));
     }
 
@@ -56,7 +58,10 @@ internal sealed partial class TenantWork
         if (!await CanChangeSiteAsync(site, ReadSites | ReadGuardLog | ReadDuty | ManageDuty)
             || input.Company && !Has(ManageDuty)) return GuardUnavailable();
         if (!await GuardAdmittedAsync()) return GuardLocked();
-        if (input.Points is not { Length: <= 32 } || input.Inherit && (input.Company || input.Points.Length != 0)
+        var functions = input.FunctionKinds ?? [];
+        if (functions.Length > 4 || functions.Any(k => k is not ("radio" or "equipment" or "key" or "keyset"))
+            || functions.Distinct().Count() != functions.Length || input.Inherit && functions.Length != 0
+            || input.Points is not { Length: <= 32 } || input.Inherit && (input.Company || input.Points.Length != 0)
             || input.Points.Any(p => p == null || p.Id.Version != 4 || !GuardInput.Text(p.Label, 120, true)
                 || !GuardInput.Text(p.Action, 500) || p.Label.Any(char.IsControl))
             || input.Points.DistinctBy(p => p.Id).Count() != input.Points.Length
@@ -67,12 +72,15 @@ internal sealed partial class TenantWork
         var plans = await DutyPlansAsync(site, input.Book);
         var previous = input.Company ? plans.Standard : plans.Direct;
         if (input.Previous != previous?.Version || input.Standard != plans.Standard?.Version) return Changed();
+        // An older editor cannot silently remove an existing inspection rule.
+        if (input.FunctionKinds == null && (previous?.FunctionKinds != null || plans.Standard?.FunctionKinds != null))
+            return Changed();
         var version = Guid.NewGuid();
         await EquipmentSql("""
-            INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+            INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points,function_kinds)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
             """, tenant, input.Company ? DBNull.Value : site, PersonnelInput.Db(input.Company ? null : input.Book),
-            version, (previous?.Ordinal ?? 0) + 1, membershipId, now, input.Inherit, Encode(input.Points));
+            version, (previous?.Ordinal ?? 0) + 1, membershipId, now, input.Inherit, Encode(input.Points), functions);
         return Results.Ok(new TenantReference(version));
     }
 }

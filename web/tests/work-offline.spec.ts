@@ -2715,6 +2715,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
     plan: {
       ordinal: 1,
       company: false,
+      functionKinds: ["radio"],
       points: [
         {
           label: "Hinge",
@@ -2810,6 +2811,13 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
                           ],
                           units: [
                             {
+                              item: "spare",
+                              kind: "radio",
+                              status: "stored",
+                              name: "Site radio",
+                              place: "B",
+                            },
+                            {
                               item: "set",
                               kind: "keyset",
                               status: "stored",
@@ -2900,9 +2908,9 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
     name: "Required checks in storage",
   });
   await expect(scope).toContainText(
-    "Individual identity · Open 1 / 1 · Gate set",
+    "Individual identity · Open 2 / 2 · Site radio",
   );
-  await expect(scope).toContainText("Quantity · Open 3 / 3");
+  await expect(scope).toContainText("Quantity · Open 4 / 4");
   await expect(scope).toContainText("Seal integrity · Open 1 / 1 · Gate set");
   await expect(scope).toContainText("Seal number · Open 1 / 1 · Gate set");
   await expect(scope).not.toContainText(
@@ -2911,9 +2919,20 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await page.getByLabel("Inspect stock", { exact: true }).selectOption("set/A");
   await expect(page.getByText("Expected quantity · 2")).toBeVisible();
   await page.getByLabel("Counted amount · pieces").fill("2");
-  await expect(scope).toContainText("Quantity · Open 2 / 3");
-  await expect(scope).toContainText("Individual identity · Open 1 / 1");
+  await expect(scope).toContainText("Quantity · Open 3 / 4");
+  await expect(scope).toContainText("Individual identity · Open 2 / 2");
+  await expect(scope).toContainText("Function · Open 1 / 1 · Site radio");
   await page.getByLabel("Counted amount · pieces").clear();
+  await page
+    .getByLabel("Inspect stock", { exact: true })
+    .selectOption("spare/B");
+  await expect(page.getByText("Function check required")).toBeVisible();
+  await page.getByLabel("Function", { exact: true }).selectOption("failed");
+  await expect(scope).toContainText("Function · Open 0 / 1");
+  await expect(scope).toContainText("Individual identity · Open 2 / 2");
+  await expect(
+    page.getByText("Discrepancy observed", { exact: true }),
+  ).toBeVisible();
   await page
     .getByLabel("Inspect stock", { exact: true })
     .selectOption("paper/A");
@@ -2979,7 +2998,10 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       note: "Personal observations",
       decision: "refused",
       revision: "gate-revision",
-      readings: [{ item: "paper", place: "A", quantity: "17.5" }],
+      readings: [
+        { item: "spare", place: "B", function: "failed" },
+        { item: "paper", place: "A", quantity: "17.5" },
+      ],
       checks: [
         {
           point: "hinge",

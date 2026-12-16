@@ -259,6 +259,8 @@ export type DutyPlan = {
   inherit: boolean;
   effective: string;
   points: DutyPoint[];
+  /** @nullable */
+  functionKinds?: string[] | null;
 };
 
 export type Place = {
@@ -502,6 +504,8 @@ export type DutyPlanInput = {
   standard: string | null;
   inherit: boolean;
   points: DutyPoint[];
+  /** @nullable */
+  functionKinds?: string[] | null;
 };
 
 export type DutyPlans = {

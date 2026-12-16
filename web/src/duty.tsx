@@ -362,6 +362,7 @@ function Receipt({
         <DutyInventoryPanel
           linked={linked}
           stock={document.brief.stock}
+          plan={document.brief.plan}
           readings={document.statement.readings}
         />
       )}
@@ -795,6 +796,7 @@ function DutyForm({
                 {!editing && !stale && (
                   <DutyInventoryPanel
                     stock={brief.stock}
+                    plan={brief.plan}
                     readings={review.readings}
                   />
                 )}
@@ -881,6 +883,7 @@ function DutyForm({
               {!editing && !updating && (
                 <DutyInventoryPanel
                   stock={brief.stock}
+                  plan={brief.plan}
                   readings={readings}
                   edit={{ draft: survey, change: setSurvey }}
                   reader={

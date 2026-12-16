@@ -34,8 +34,15 @@ export const dutyTranslations = {
     checkNa: "Nicht anwendbar",
     checkConfigure: "Checkliste einrichten",
     checkInherit: "Wieder den aktuellen Unternehmensstandard verwenden",
+    checkFunctions: "Funktionsprüfung bei Dienstübernahme",
+    checkFunctionHelp:
+      "Je verwahrter Einheit der gewählten Art einzeln prüfen. Ausgabe und Empfang bleiben eigene Vorgänge.",
+    checkRadio: "Funkgeräte",
+    checkEquipment: "Sonstige Betriebsmittel",
+    checkKey: "Einzelschlüssel",
+    checkSet: "Schlüsselsätze",
     checkEmpty:
-      "Eine leere Fassung deaktiviert die Prüfungen in diesem Geltungsbereich.",
+      "Ohne Prüfpunkte und Funktionspflichten bleibt diese Dienstvorlage leer.",
     checkName: "Prüfpunkt {{number}}",
     checkMayGroup: "Sammelbestätigung zulassen",
     checkMayNa: "Nicht anwendbar zulassen",
@@ -163,7 +170,15 @@ export const dutyTranslations = {
     checkNa: "Not applicable",
     checkConfigure: "Configure checklist",
     checkInherit: "Restore the current company default",
-    checkEmpty: "An empty version disables checks in this scope.",
+    checkFunctions: "Function check at duty handover",
+    checkFunctionHelp:
+      "Test each stored unit of the selected type individually. Issue and receipt remain separate actions.",
+    checkRadio: "Radios",
+    checkEquipment: "Other equipment",
+    checkKey: "Individual keys",
+    checkSet: "Key sets",
+    checkEmpty:
+      "Without checklist points or function checks this duty plan is empty.",
     checkName: "Check {{number}}",
     checkMayGroup: "Allow group confirmation",
     checkMayNa: "Allow not applicable",

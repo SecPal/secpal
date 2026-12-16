@@ -67,6 +67,16 @@ internal static class OfflineUploadFixture
         Check(!DutyCheck.Valid(planned, [new(point.Id, "na", false, null, null, null)], 0));
         Check(!DutyCheck.Valid(planned, [new(point.Id, "ok", true, null, null, null)], 0));
         Check(!DutyCheck.Valid(planned, [], 0));
+        var functional = planned with { Plan = planned.Plan! with { Points = [], FunctionKinds = ["radio"] } };
+        var functionArea = OfflineDutyArea.Prepare(null, functional);
+        var functionId = Guid.NewGuid();
+        var rule = new OfflineDutyAuthority("function", 19_000, [functionArea.Revision!]);
+        var functionInput = new OfflineDutyInput(new(functionId, null, functionArea.Revision!, "accepted", null, true),
+            functional, [permanent.Id]);
+        Check(functionInput.Valid(rule, functionId, 16_006));
+        var different = functional with { Plan = functional.Plan! with { FunctionKinds = ["key"] } };
+        Check(!(functionInput with { Brief = different }).Valid(rule, functionId, 16_006));
+        Check(OfflineDutyArea.Digest(null, functional) != OfflineDutyArea.Digest(null, different));
         var area = OfflineDutyArea.Prepare(null, brief);
         var authority = new OfflineDutyAuthority("current", 19_000, [area.Revision!]);
         var declaration = new DutyInput(Guid.NewGuid(), null, area.Revision!, "refused", "Observed", true);

@@ -55,7 +55,7 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
 internal sealed partial class TenantWork
 {
 #if SECPAL_ANDROID_WORK_QUALIFICATION
-    internal async Task<OfflineDutyArea[]> OfflineDutyAreas(Guid site, string name, string zone, bool supportsPlans)
+    internal async Task<OfflineDutyArea[]> OfflineDutyAreas(Guid site, string name, string zone, bool supportsPlans, bool supportsFunctions)
     {
         var areas = await EquipmentRows("""
             SELECT book,label,company,sources,notices FROM secpal.offline_duty_brief()
@@ -70,7 +70,9 @@ internal sealed partial class TenantWork
         foreach (var area in areas)
         {
             var plan = (await DutyPlansAsync(site, area.Book)).Active;
-            result.Add(!supportsPlans && plan is { Points.Length: > 0 }
+            var unsupported = !supportsPlans && plan is { Points.Length: > 0 }
+                || !supportsFunctions && plan?.FunctionKinds is { Length: > 0 };
+            result.Add(unsupported
                 ? new OfflineDutyArea(area.Book, area.Brief with { Sources = [], Notices = [] }, null)
                 : OfflineDutyArea.Prepare(area.Book, area.Brief with { Plan = plan }));
         }

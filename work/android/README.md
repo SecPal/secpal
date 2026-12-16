@@ -40,6 +40,8 @@ The Android workflow checks the merged release manifest and runs debug instrumen
 
 ## Disconnected duty declaration candidate
 
+Build code `2026121612` supports versioned functional checks. Configure a duty area requiring radio function tests. Prepare the grant and verify that identity alone leaves the test open. Record a failure offline and check the discrepancy, the original rule and the separate movement status on reconnection. Repeat after changing the rule and compare the earlier receipt.
+
 Build code `2026121611` separates required storage checks, expected stock and observations. Verify a set with two members as one identity and count its two registered keys. Compare a personal loan and a regular issue outside the cabinet. Run `OfflineStartupTest.dutyQuantitiesRespectTheConfiguredCustodyUnit` and confirm that changing custody does not change the earlier declaration.
 
 Build code `2026121610` keeps the separate equipment result visible after a change of custody. Check the function of a radio, then issue it on personal assignment from the inspection screen. Verify that missing evidence blocks issue, cancellation makes no movement and a retry after an interrupted response returns one booking. Capture the required signature on the touchscreen. Check that the duty declaration remains independent.

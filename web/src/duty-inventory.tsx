@@ -13,7 +13,12 @@ import {
   Title,
 } from "@mantine/core";
 import { useState, type ReactNode } from "react";
-import type { DutyInventory, DutyReading, DutyUnit } from "./api.schema";
+import type {
+  DutyInventory,
+  DutyPlan,
+  DutyReading,
+  DutyUnit,
+} from "./api.schema";
 import { useLanguage } from "./equipment";
 import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
 import type { View } from "./equipment";
@@ -83,6 +88,7 @@ export function readyReadings(
 
 export function DutyInventoryPanel({
   stock,
+  plan,
   readings,
   edit,
   reader,
@@ -90,6 +96,7 @@ export function DutyInventoryPanel({
   linked,
 }: {
   stock?: DutyInventory | null;
+  plan?: DutyPlan | null;
   readings?: DutyReading[] | null;
   edit?: { draft: Survey; change: (draft: Survey) => void };
   reader?: StockReader;
@@ -180,7 +187,8 @@ export function DutyInventoryPanel({
   );
   // The custody unit is the set. A member can have a separate seal but
   // is never a second unit in the same quantity or identity requirement.
-  const scope = checks
+  const functions = plan?.functionKinds ?? [];
+  const scope = [...checks, ...(functions.length ? ["function"] : [])]
     .map((check) => {
       const targets = units.filter((u) => {
         if (check === "integrity" || check === "number") {
@@ -194,7 +202,9 @@ export function DutyInventoryPanel({
           !u.parent &&
           u.kind !== "place" &&
           u.status === "stored" &&
-          ["identity", "quantity", "condition"].includes(check)
+          (check === "function"
+            ? functions.includes(u.kind)
+            : ["identity", "quantity", "condition"].includes(check))
         );
       });
       const missing = targets.filter((u) => {
@@ -349,6 +359,13 @@ export function DutyInventoryPanel({
             <Alert>
               {l("Abweichung festgestellt", "Discrepancy observed")}
             </Alert>
+          )}
+          {scope.some(
+            (g) => g.check === "function" && g.targets.includes(u),
+          ) && (
+            <Text fw={600}>
+              {l("Funktionsprüfung erforderlich", "Function check required")}
+            </Text>
           )}
           <Text fw={600}>
             {l("Eigene Feststellung", "Personal observation")}
@@ -514,6 +531,14 @@ export function DutyInventoryPanel({
       )}
       <Paper withBorder p="xs" role="region" aria-label={pendingLabel}>
         <Text fw={700}>{pendingLabel}</Text>
+        {plan && functions.length > 0 && (
+          <Text size="sm">
+            {plan.company
+              ? l("Unternehmensstandard", "Company default")
+              : l("Bereichsregel", "Duty area rule")}{" "}
+            · {l("Fassung", "Version")} {plan.ordinal}
+          </Text>
+        )}
         {scope.length === 0 && (
           <Text>
             {l(

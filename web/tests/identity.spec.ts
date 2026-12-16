@@ -6488,7 +6488,7 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
         VALUES ('${tenant}','${role}','Duty readers ${role}',(99::bigint << 53) + 16777216 + 262144);
       INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
-        VALUES ('${tenant}','${inventoryRole}','Duty stock ${inventoryRole}',9005000231485440+128);
+        VALUES ('${tenant}','${inventoryRole}','Duty stock ${inventoryRole}',9005000231485440+128+(8::bigint << 53));
       INSERT INTO secpal.tenant_assignment
         (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
       SELECT t.id,m.id,role.id,t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),
@@ -6600,6 +6600,73 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         "Cabinet A · Shared · Expected 1",
       );
       await expect(observations.last()).toContainText("Function · Working");
+      await expect(scope.first()).not.toContainText("Function");
+      const unchanged = await stock();
+      const planPath = stockRoot + "/duty-plans";
+      const applyFunction = async (required: boolean) => {
+        await a.page.getByText("Configure checklist", { exact: true }).click();
+        await button("Override for this duty area").click();
+        await a.page.getByLabel("Radios", { exact: true }).setChecked(required);
+        const saved = a.page.waitForResponse(
+          (r) => new URL(r.url()).pathname === planPath,
+        );
+        await button("Apply version").click();
+        const response = await saved;
+        expect(response.status(), await response.text()).toBe(200);
+        await expect(button("Apply version")).toHaveCount(0);
+      };
+      await applyFunction(true);
+      await choose(radio, left);
+      await expect(scope.first()).toContainText("Function · Open 1 / 1 · F07");
+      await expect(scope.first()).toContainText("Duty area rule · Version 1");
+      await expect(observations.first()).toContainText(
+        "Function check required",
+      );
+      const samePolicy = await stock();
+      expect(samePolicy.permissions).toBe(unchanged.permissions);
+      expect(samePolicy.revision).toBe(unchanged.revision);
+      expect(samePolicy.policy).toEqual(unchanged.policy);
+      await a.page
+        .getByLabel("Individual identity", { exact: true })
+        .selectOption("seen");
+      await expect(scope.first()).toContainText(
+        "Individual identity · Open 0 / 1",
+      );
+      await expect(scope.first()).toContainText("Function · Open 1 / 1 · F07");
+      await a.page.getByRole("radio", { name: /I take operational/ }).check();
+      await button("Review declaration").click();
+      await expect(scope.first()).toContainText("Function · Open 1 / 1 · F07");
+      await button("Back to editing").click();
+      await choose(radio, left);
+      await a.page
+        .getByLabel("Function", { exact: true })
+        .selectOption("working");
+      await expect(scope.first()).toContainText("Function · Open 0 / 1");
+      const beforeFunction = movementCount();
+      await button("Review declaration").click();
+      const dutySaved = a.page.waitForResponse(
+        (r) => new URL(r.url()).pathname === stockRoot + "/duty",
+      );
+      await button("Confirm declaration").click();
+      const declaration = await dutySaved;
+      expect(declaration.status(), await declaration.text()).toBe(200);
+      const functional: ApiModels.DutyDocument = await declaration.json();
+      expect(functional.brief.plan?.functionKinds).toEqual(["radio"]);
+      expect(functional.statement.readings).toMatchObject([
+        { item: radio, identity: "seen", function: "working" },
+      ]);
+      expect(movementCount()).toBe(beforeFunction);
+      await expect(scope.first()).toContainText("Function · Open 0 / 1");
+      await applyFunction(false);
+      expect((await scoped(a.page, workA)).history[0]).toEqual(functional);
+      await a.page.goto("/work/" + memberA);
+      await a.page
+        .getByRole("tab", { name: "Take over duty", exact: true })
+        .click();
+      await a.page.getByLabel("Site", { exact: true }).selectOption(warehouse);
+      await choose(radio, left);
+      await expect(scope.first()).not.toContainText("Function");
+      await expect(scope.nth(1)).toContainText("Function · Open 0 / 1");
       await button("Open separate stock movement").click();
       const booking = a.page.getByRole("region", {
         name: "Separate stock movement",
@@ -6699,7 +6766,9 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       ).toBeVisible();
       await choose(batteries.id, other);
       await expect(count).toHaveValue("1");
-      expect((await scoped(a.page, workA)).history[1]).toEqual(inspection);
+      const history = (await scoped(a.page, workA)).history;
+      expect(history[0]).toEqual(functional);
+      expect(history[2]).toEqual(inspection);
       await moveUnit(radio, "return", {
         place: left,
         condition: "good",

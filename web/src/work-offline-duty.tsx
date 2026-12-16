@@ -262,6 +262,7 @@ export function OfflineDuty({
                   {!stale && (
                     <DutyInventoryPanel
                       stock={area.brief.stock}
+                      plan={area.brief.plan}
                       readings={review.statement.readings}
                     />
                   )}
@@ -309,6 +310,7 @@ export function OfflineDuty({
                   />
                   <DutyInventoryPanel
                     stock={area.brief.stock}
+                    plan={area.brief.plan}
                     readings={readings}
                     reader={reader}
                     action={action}
