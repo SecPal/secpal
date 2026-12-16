@@ -24,6 +24,11 @@ import {
   type GuardDraftFile,
 } from "./guard-attachments";
 import { guardLabel, type Answers } from "./guard-client";
+import {
+  OfflineDuty,
+  type DutySnapshot,
+  type LocalDeclaration,
+} from "./work-offline-duty";
 import { Stock, type View } from "./equipment";
 import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
@@ -58,6 +63,7 @@ type Matter = MatterEvent & {
   events: MatterEvent[];
 };
 export type OfflineSnapshot = {
+  duty?: DutySnapshot;
   equipment?: View;
   matters?: Matter[];
   manageMattersForMillis?: number;
@@ -122,6 +128,7 @@ export type OfflineSnapshot = {
   };
 };
 export type OfflineRecord = {
+  duty?: LocalDeclaration;
   movement?: ApiModels.Movement;
   bookId: string;
   templateVersion: string;
@@ -344,6 +351,7 @@ export function OfflineLogbook({
           : started + current.changesForMillis;
       return {
         ...current,
+        dutyUntil: started + (current.duty?.validForMillis ?? 0),
         stockUntil,
         nextStockRead,
         changesUntil,
@@ -563,6 +571,24 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
+          {snapshot.data.duty && (
+            <div hidden={!!(personal || confidential || edit)}>
+              <OfflineDuty
+                data={snapshot.data.duty}
+                until={snapshot.data.dutyUntil}
+                refresh={snapshot.refetch}
+                save={(duty) =>
+                  record({
+                    duty,
+                    bookId: "",
+                    templateVersion: "",
+                    title: "",
+                    notes: "",
+                  })
+                }
+              />
+            </div>
+          )}
           {snapshot.data.equipment && !personal && !confidential && !edit && (
             <Stock
               view={snapshot.data.equipment}

@@ -2669,3 +2669,129 @@ test("equipment material-only stock keeps exact amounts and retries the same lat
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(de ? 360 : 320);
 });
+
+test("offline duty uses the authorized area, preserves an interrupted draft and isolates personal submissions", async ({
+  page,
+  context,
+}) => {
+  let user = 0;
+  let session: string | undefined;
+  const attempts: unknown[] = [];
+  const base = {
+    company: "Synthetic company",
+    site: "Approved site",
+    zone: "Europe/Berlin",
+    sources: [],
+    notices: [],
+  };
+  const source = {
+    ...base,
+    book: "Gate",
+    notices: [
+      {
+        id: "current",
+        text: "Use east gate",
+        published: "2026-12-01T04:05:06Z",
+      },
+    ],
+  };
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { sessionId: string; record?: { duty?: unknown } },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: session ? { sessionId: session } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        session = "local-" + ++user;
+        return { sessionId: session };
+      }
+      if (method === "prepareOffline" || method === "addListener") return {};
+      if (!session || session !== input.sessionId)
+        throw new Error("Old session");
+      if (method === "signOutOffline") {
+        session = undefined;
+        return {};
+      }
+      if (method === "recordOfflineGuardEntry") {
+        attempts.push(input.record?.duty);
+        if (attempts.length === 1) throw new Error("Synthetic storage failure");
+        return { state: "pending" };
+      }
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Approved site",
+          timeZone: base.zone,
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          duty: {
+            validForMillis: 60000,
+            prepared: Date.parse("2026-12-01T04:05:06Z"),
+            draft:
+              user === 1 && !attempts.length
+                ? {
+                    book: "gate",
+                    decision: "refused",
+                    note: "Personal observations",
+                  }
+                : undefined,
+            areas: [
+              { book: "gate", brief: source, revision: "gate-revision" },
+              {
+                book: "full",
+                brief: { ...base, book: "Dispatch" },
+                revision: null,
+              },
+            ],
+            pending: [],
+          },
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Sign in offline").click();
+  const observations = page.getByLabel("My observations and discrepancies");
+  await expect(observations).toHaveValue("Personal observations");
+  await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
+  await button("Review declaration").click();
+  await button("Confirm declaration").click();
+  await expect(page.getByText(/No local confirmation/)).toBeVisible();
+  await expect(page.getByText(/Stored privately/)).toHaveCount(0);
+  await button("Confirm declaration").click();
+  await expect(page.getByText(/Stored privately/)).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[0]).toMatchObject({
+    statement: {
+      book: "gate",
+      note: "Personal observations",
+      decision: "refused",
+      revision: "gate-revision",
+    },
+    active: ["current"],
+  });
+  await observations.fill("Private draft A");
+  await button("Sign out").click();
+  await button("Sign in offline").click();
+  await button("Take over duty").click();
+  await expect(
+    page.getByText(/Personal observations|Private draft A|Stored privately/),
+  ).toHaveCount(0);
+  const area = page.getByLabel("Duty area");
+  await area.selectOption("full");
+  await expect(page.getByText(/exceeds the offline data limit/)).toBeVisible();
+  await expect(button("Review declaration")).toHaveCount(0);
+  await area.selectOption("gate");
+  await expect(observations).toHaveValue("");
+  await expect(button("Review declaration")).toBeDisabled();
+});

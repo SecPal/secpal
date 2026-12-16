@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package io.secpal.work
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
+
+// The WebView sees only the effective subset. The complete prepared area
+// stays bound to its protected grant and is part of the signed original.
+internal fun dutyNotices(area: JSONObject, latest: Long): List<JSONObject> =
+    area.getJSONObject("brief").rows("notices").filter { notice ->
+        notice.field("until")?.let { Instant.parse(it).toEpochMilli() > latest } ?: true
+    }
+
+internal fun dutyProjection(
+    grant: JSONObject, latest: Long, remaining: Long, pending: JSONArray, draft: JSONObject?,
+): JSONObject {
+    var refresh = remaining
+    val areas = grant.rows("duty").map { area ->
+        val notices = dutyNotices(area, latest)
+        for (notice in notices) notice.field("until")?.let {
+            refresh = minOf(refresh, (Instant.parse(it).toEpochMilli() - latest) * 1000 / 1001)
+        }
+        val copy = JSONObject(area.toString())
+        copy.getJSONObject("brief").put("notices", JSONArray(notices))
+        copy
+    }
+    return JSONObject().put("areas", JSONArray(areas)).put("prepared", grant.getLong("issuedAt"))
+        .put("pending", pending).put("validForMillis", refresh).put("draft", draft)
+}
+
+internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Long): Pair<UUID, JSONObject> {
+    val statement = request.getJSONObject("statement")
+    val id = UUID.fromString(statement.getString("requestId"))
+    require(id.version() == 4 && id.toString() == statement.getString("requestId"))
+    require(statement.getBoolean("confirmed") && statement.getString("decision") in setOf("accepted", "refused"))
+    val note = statement.field("note").orEmpty()
+    require(note.length <= 2000 && '\u0000' !in note)
+    val area = grant.rows("duty").single { it.field("book") == statement.field("book") }
+    require(area.getString("revision") == statement.getString("revision") && !area.isNull("revision"))
+    val active = dutyNotices(area, latest).map { it.getString("id") }
+    check(request.ids("active") == active)
+    val exact = JSONObject().put("requestId", id.toString()).put("decision", statement.getString("decision"))
+        .put("confirmed", true).put("book", area.field("book")).put("revision", area.getString("revision"))
+        .put("note", statement.field("note"))
+    return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
+}

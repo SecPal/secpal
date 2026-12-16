@@ -116,6 +116,55 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT duty;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
+        OR EXISTS (SELECT FROM secpal.offline_duty_brief())
+        THEN RAISE EXCEPTION 'Ordinary logbook access granted duty'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | (1::bigint << 53) WHERE tenant_id=org;
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
+        THEN RAISE EXCEPTION 'Read-only duty role can declare offline'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | (2::bigint << 53) WHERE tenant_id=org;
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+    member uuid := current_setting('secpal.test_member')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    request uuid := gen_random_uuid();
+    digest bytea := sha256('verified synthetic original'::bytea);
+BEGIN
+    IF (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert) p WHERE p.permissions=3 AND p.membership_id=member)<>1
+        OR EXISTS (SELECT FROM secpal.work_offline_duty_people('https://other.invalid',cert))
+        OR (SELECT count(*) FROM secpal.offline_duty_brief())<>1
+        OR NOT EXISTS (SELECT FROM secpal.offline_duty_brief() WHERE label='Authorized site book' AND sources='[]' AND notices='[]')
+        OR EXISTS (SELECT FROM secpal.offline_duty_receipt(request))
+        THEN RAISE EXCEPTION 'Wrong offline duty scope'; END IF;
+    PERFORM set_config('secpal.offline_member',member::text,true),
+        set_config('secpal.offline_custody_site',location::text,true),
+        set_config('secpal.offline_custodian_author',member::text,true),
+        set_config('secpal.offline_custody_recovery','',true);
+    IF EXISTS (SELECT FROM secpal.offline_duty_brief())
+        OR NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE r.ordinal=0 AND r.digest IS NULL)
+        THEN RAISE EXCEPTION 'Wrong offline duty custody'; END IF;
+    INSERT INTO secpal.duty_capture VALUES(org,location,member,current_setting('secpal.test_endpoint')::uuid,
+        request,statement_timestamp(),digest,'{}',NULL);
+    IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE NOT r.accepted AND r.digest=sha256('verified synthetic original'::bytea))
+        OR has_table_privilege('secpal.duty_capture','SELECT,UPDATE,DELETE')
+        THEN RAISE EXCEPTION 'Unprotected or missing duty original'; END IF;
+END;
+$$;
+ROLLBACK TO duty;
+
 -- Exercise stock with the same qualified endpoint, synthetic personnel and site.
 SAVEPOINT equipment;
 SET LOCAL ROLE secpal_migration;
@@ -531,6 +580,72 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION secpal.test_matter_change(uuid,boolean) TO secpal_runtime;
+
+-- A planned membership suspension after the assignment ended permits
+-- historical submission alone. A revoked membership does not.
+SAVEPOINT elapsed_duty;
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    member uuid := current_setting('secpal.test_member')::uuid;
+    expiry timestamptz := statement_timestamp() + interval '50 milliseconds';
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    revision text;
+BEGIN
+    UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 | 2147483648 | (3::bigint << 53)
+        WHERE tenant_id=current_setting('secpal.test_tenant')::uuid;
+    UPDATE secpal.tenant_assignment SET valid_until=expiry WHERE membership_id=member;
+    SELECT authority_revision INTO STRICT revision FROM secpal.work_offline_duty_people(origin,cert) WHERE membership_id=member;
+    PERFORM set_config('secpal.test_duty',jsonb_set(secpal.test_elapsed_capture(member,false,expiry),
+        '{authorityRevision}',to_jsonb(revision))::text,true);
+    PERFORM pg_sleep_until(expiry);
+END;
+$$;
+UPDATE secpal.tenant_membership SET state='suspended' WHERE id=current_setting('secpal.test_member')::uuid;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    original jsonb := current_setting('secpal.test_duty')::jsonb;
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    member uuid := current_setting('secpal.test_member')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    id uuid := (original->>'request')::uuid;
+    proof bytea := sha256('verified synthetic statement'::bytea);
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
+        OR EXISTS (SELECT FROM secpal.offline_duty_brief()) THEN RAISE EXCEPTION 'Renewed suspended user'; END IF;
+    PERFORM set_config('secpal.offline_member',member::text,true),
+        set_config('secpal.offline_custody_site',site::text,true),
+        set_config('secpal.offline_custodian_author',member::text,true),
+        set_config('secpal.offline_custody_recovery','',true),
+        set_config('secpal.duty_capture',original::text,true);
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert) p WHERE p.membership_id=member)
+        OR EXISTS (SELECT FROM secpal.work_offline_context()) THEN RAISE EXCEPTION 'Wrong historical duty authority'; END IF;
+    INSERT INTO secpal.duty_event(tenant_id,site_id,id,membership_id,request_id,received,kind,
+        position,nonce,fingerprint,predecessor,checkpoint,document)
+        VALUES(org,site,id,member,id,statement_timestamp(),'accepted',1,proof,proof,proof,proof,'{}')
+        ON CONFLICT DO NOTHING;
+    INSERT INTO secpal.duty_capture VALUES(org,site,member,current_setting('secpal.test_endpoint')::uuid,
+        id,statement_timestamp(),proof,'{}',id);
+    FOR attempt IN 1..2 LOOP
+        IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(id) r WHERE r.accepted AND r.digest=proof AND r.ordinal=1)
+            OR EXISTS (SELECT FROM secpal.duty_event) THEN RAISE EXCEPTION 'Unstable or overbroad receipt'; END IF;
+    END LOOP;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
+UPDATE secpal.tenant_membership SET state='revoked' WHERE id=current_setting('secpal.test_member')::uuid;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(current_setting('secpal.offline_origin'),
+        decode(current_setting('secpal.offline_certificate'),'hex'))) THEN RAISE EXCEPTION 'Revoked duty authority'; END IF;
+END;
+$$;
+ROLLBACK TO elapsed_duty;
 
 -- The original assignment ends normally between issuance and ingestion.
 -- Neither the grant nor an old session is a current transport credential.

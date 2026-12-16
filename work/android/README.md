@@ -38,6 +38,14 @@ work/android/build-verifier "$PWD/artifacts/android-attestation"
 
 The Android workflow checks the merged release manifest and runs debug instrumentation. It covers AppAuth and explicit hardware profiles. The qualification server workflow also runs the logging and certificate-bound OAuth regressions on Chromium and PostgreSQL. Reuse the identified signed APK for server-only updates.
 
+## Disconnected duty declaration candidate
+
+Build code `2026121606` adds personal offline duty declarations to the online candidate below. Apply the same preflight and exact build policy. Inspect existing pending originals before any update. The previous registration and its encrypted files must remain available. No update, replacement or environment change is implied by a successful build.
+
+On an isolated approved endpoint, prepare a grant with ordinary logbook read, site read, duty read and declaration rights. Disconnect, authenticate personally and open **Take over duty**. Test a site without a book, multiple books and an area too large for offline use. Interrupt an unsent online draft, continue with the same person offline and repeat with another person. Confirm that a lost online reply can only be retried under the existing online request. Verify the signed original after restart and the unchanged retry after loss of the server receipt. Check the historical capture interval and the server timestamp separately.
+
+Run `OfflineStartupTest.dutyUsesTheActiveSubsetAndNeverRenewsExpiredNotices` and the handset-only `OfflineStartupTest.dutyOriginalStaysPrivateAcrossRestartAndLostReceipt`. These checks use synthetic data. They do not establish physical acceptance, photo support or unattended background delivery.
+
 ## Online duty handover candidate
 
 Build code `2026121605` identifies the online duty handover candidate after stock build `2026121604`. Earlier development archives with the stock build number are unsuitable for this update. Match the exact reviewed CI source revision, archive digest and unsigned APK checksum. Verify the signed package, version and signer independently before any authorized in-place update. Check outstanding originals under the old binding and confirm a recovery path first. Follow the replacement procedure below only in the approved synthetic environment.

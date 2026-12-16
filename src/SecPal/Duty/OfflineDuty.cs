@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
+using SecPal.GuardLog;
+
+namespace SecPal.Tenants;
+
+internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas);
+
+internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revision)
+{
+    internal static OfflineDutyArea Prepare(Guid? book, DutyBrief brief)
+    {
+        var area = new OfflineDutyArea(book, brief, Digest(book, brief));
+        // Never present a shortened area as the full prepared briefing.
+        return JsonSerializer.SerializeToUtf8Bytes(area, GuardInput.Json).Length <= 32000
+            ? area : new OfflineDutyArea(book, brief with { Sources = [], Notices = [] }, null);
+    }
+
+    internal static string Digest(Guid? book, DutyBrief brief) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { book, brief }, GuardInput.Json)));
+}
+
+internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active)
+{
+    internal bool Valid(OfflineDutyAuthority authority, Guid id, long latest) =>
+        Statement is { Confirmed: true, Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null }
+        && id.Version == 4 && Statement.RequestId == id && GuardInput.Text(Statement.Note, 2000, false)
+        && Brief is { Notices: not null } && Active != null && authority.Areas.Contains(Statement.Revision)
+        && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
+        && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
+            .Select(n => n.Id));
+}
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+internal sealed partial class TenantWork
+{
+    internal async Task<OfflineDutyArea[]> OfflineDutyAreas(string name, string zone)
+    {
+        var areas = await EquipmentRows("""
+            SELECT book,label,company,sources,notices FROM secpal.offline_duty_brief()
+            """, r =>
+        {
+            Guid? book = r.IsDBNull(0) ? null : r.GetGuid(0);
+            var brief = new DutyBrief(r.GetString(2), name, Text(r, 1), zone,
+                Decode<DutySource[]>(r.GetString(3)), Decode<DutyNotice[]>(r.GetString(4)));
+            return OfflineDutyArea.Prepare(book, brief);
+        });
+        return areas;
+    }
+
+    internal async Task<IResult> StoreOfflineDuty(Guid site, OfflineDutyInput declaration, IDataProtectionProvider keys,
+        OfflineGuardProvenance provenance)
+    {
+        var input = declaration.Statement;
+        var id = input.RequestId;
+        var receipts = await EquipmentRows("SELECT * FROM secpal.offline_duty_receipt($1)", row => new
+        {
+            Position = row.GetInt64(0),
+            Hash = row.IsDBNull(1) ? null : row.GetFieldValue<byte[]>(1),
+            Digest = row.IsDBNull(2) ? null : row.GetFieldValue<byte[]>(2),
+            Accepted = row.GetBoolean(3)
+        }, id);
+        if (receipts is not [var prior]) return GuardUnavailable();
+        var digest = Convert.FromHexString(provenance.EndpointPayloadDigest);
+        static IResult Receipt(Guid id, bool accepted) => Results.Ok(new GuardReceipt(id, id, accepted ? "accepted" : "withheld"));
+        if (prior.Digest != null)
+            return CryptographicOperations.FixedTimeEquals(prior.Digest, digest) ? Receipt(id, prior.Accepted) : Changed();
+
+        var accepted = provenance.WithholdingReason == null;
+        if (accepted) provenance = provenance with { AcceptedAt = GuardInput.Instant(now) };
+        var evidence = Encode(provenance);
+        var commitment = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evidence)));
+        if (accepted)
+        {
+            var brief = declaration.Brief with
+            {
+                Notices = declaration.Brief.Notices!.Where(n => declaration.Active.Contains(n.Id)).ToArray()
+            };
+            var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
+            var capture = new DutyCapture(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment);
+            var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint, id,
+                GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Capture: capture);
+            if (!await AppendDuty(document, JsonSerializer.SerializeToElement(input, GuardInput.Json), (prior.Position, prior.Hash)))
+                return Changed();
+        }
+        var archive = keys.CreateProtector("SecPal.Duty.Offline.v1", tenant.ToString(), site.ToString(), id.ToString()).Protect(evidence);
+        await EquipmentSql("""
+            INSERT INTO secpal.duty_capture(tenant_id,site_id,membership_id,endpoint_id,request_id,received,payload_digest,evidence,declaration)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            """, tenant, site, membershipId, WorkEndpoint!.Value, id, now, digest, Encode(new { commitment, archive }),
+            accepted ? id : DBNull.Value);
+        return Receipt(id, accepted);
+    }
+}
+#endif

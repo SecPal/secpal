@@ -350,7 +350,12 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun signInOffline(call: PluginCall) {
         activity.runOnUiThread {
-            if (destroyed || enrolling || flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
+            val draft = call.getObject("dutyDraft")
+            val view = if (draft != null) runCatching { guardView(call) }.getOrNull() else null
+            val continuation = draft != null && view != null && context.hasNoDefaultNetwork() && !stopped &&
+                !pickerOpen && !offlineDocumentOpen && pendingExport == null && receipt == null
+            if (destroyed || enrolling || flow != null || (!continuation && (session.access != null || draft != null)) ||
+                offlineSigningIn || offlineSession != null) {
                 call.reject("End the current WORK session first", "offline_session")
                 return@runOnUiThread
             }
@@ -368,11 +373,19 @@ class WorkPlugin : Plugin() {
                         offlineReader = null
                         executor.execute {
                             try {
-                                check(generation == offlineGeneration.get() && session.access == null && assertion != null)
+                                check(generation == offlineGeneration.get() && assertion != null)
+                                check(if (view == null) session.access == null else session.allows(view))
                                 val status = offline().finish(attempt, assertion)
                                 val id = status.getString("sessionId")
                                 synchronized(offlineTransition) {
                                     check(generation == offlineGeneration.get())
+                                    if (view != null) {
+                                        check(!stopped && context.hasNoDefaultNetwork())
+                                        session.handoff(view) {
+                                            offline().resumeDuty(id, checkNotNull(view.authorization.access.membership), view.site, checkNotNull(draft))
+                                            session.clear()
+                                        }
+                                    }
                                     offlineSession = id
                                     offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
                                 }

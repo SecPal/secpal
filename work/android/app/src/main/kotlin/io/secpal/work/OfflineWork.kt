@@ -183,6 +183,7 @@ internal class OfflineWork(
         val assertion: OfflineFidoAssertion,
         val window: OfflineGrantWindow,
         val proofTime: OfflineCaptureWindow,
+        var dutyDraft: JSONObject? = null,
     )
 
     fun prepare(onStatus: (JSONObject) -> Unit): JSONObject {
@@ -225,7 +226,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -356,6 +357,7 @@ internal class OfflineWork(
             privateEntries.put(view.put("actions", JSONArray(allowed)))
         }
         val pending = JSONArray()
+        val dutyPending = JSONArray()
         var confidentialPending = false
         var confidentialHeld = false
         var uncertain = false
@@ -378,6 +380,15 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
+            if (item.has("duty")) {
+                if (item.field("membership") == memberId &&
+                    listOf("installation", "tenant", "policy", "endpoint").all { item.field(it) == grant.response.field(it) }) {
+                    dutyPending.put(JSONObject().put("requestId", request.toString())
+                        .put("decision", item.getJSONObject("duty").getString("decision"))
+                        .put("state", item.optString("state", "pending")))
+                }
+                continue
+            }
             PendingBase.from(item, grant.response, memberId)?.let(bases::add)
             val member = item.getString("membership")
             val storedState = item.optString("state", if (item.optBoolean("held")) "held" else "pending")
@@ -431,6 +442,13 @@ internal class OfflineWork(
         } else 0L
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("equipment", stock(current))
+            .put("duty", dutyWindow(current)?.let { window ->
+                val sample = now()
+                window.at(sample)?.let { capture ->
+                    dutyProjection(grant.response, capture.latestEpochMillis, window.remainingMillis(sample), dutyPending, current.dutyDraft)
+                        .also { current.dutyDraft = null }
+                }
+            })
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
             .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
@@ -613,8 +631,58 @@ internal class OfflineWork(
         return JSONObject().put("requestId", id.toString()).put("state", "pending")
     }
 
+    private fun dutyWindow(current: PersonalSession): OfflineGrantWindow? {
+        val until = current.credential.optLong("dutyUntil", 0L)
+        if (until <= 0L || !current.credential.getBoolean("canRead")) return null
+        return current.attempt.grant.deadline(until)
+    }
+
+    fun resumeDuty(id: String, membership: UUID, site: UUID, draft: JSONObject) {
+        val current = active(id)
+        val grant = current.attempt.grant.response
+        check(current.credential.getString("membership") == membership.toString() && grant.getString("site") == site.toString())
+        check(dutyWindow(current)?.at(now()) != null)
+        check(grant.rows("duty").single { it.field("book") == draft.field("book") }.field("revision") != null)
+        require(draft.getString("note").length <= 2000 && draft.getString("decision") in setOf("", "accepted", "refused"))
+        current.dutyDraft = JSONObject().put("note", draft.getString("note")).put("decision", draft.getString("decision"))
+            .put("book", draft.field("book"))
+    }
+
+    private fun recordDuty(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
+        val grant = current.attempt.grant.response
+        val window = checkNotNull(dutyWindow(current))
+        val capture = checkNotNull(window.at(now()))
+        check(capture.ageMillis >= current.proofTime.ageMillis)
+        val (id, duty) = dutyDeclaration(grant, request, capture.latestEpochMillis)
+        val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
+        val record = JSONObject().put("requestId", id.toString()).put("capturedAt", instant)
+            .put("occurredAt", instant).put("confidential", false)
+        val submission = seal(envelope(current, capture, record).put("duty", duty), current.credential)
+        val item = JSONObject().put("membership", current.credential.getString("membership"))
+            .put("duty", duty.getJSONObject("statement")).put("submission", submission)
+        for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
+            item.put(field, grant.getString(field))
+        val stored = item.toString().toByteArray(Charsets.UTF_8)
+        try {
+            persist {
+                active(current.id)
+                check(window.at(now()) != null)
+                if (id in store.pendingRequests()) {
+                    val prior = readPending(id)
+                    check(prior.field("membership") == item.field("membership") &&
+                        prior.getJSONObject("duty").toString() == item.getJSONObject("duty").toString())
+                } else store.append(id, stored, shared = false)
+                current.dutyDraft = null
+            }
+        } finally {
+            stored.fill(0)
+        }
+        return JSONObject().put("requestId", id.toString()).put("state", "pending")
+    }
+
     fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val current = active(id)
+        request.optJSONObject("duty")?.let { return recordDuty(current, it, persist) }
         request.optJSONObject("movement")?.let { return recordMovement(current, it, persist) }
         val credential = current.credential
         val grant = current.attempt.grant
@@ -875,6 +943,8 @@ internal class OfflineWork(
                 UUID.fromString(receipt.getString("entryId"))
                 UUID.fromString(receipt.getString("version"))
                 val state = receipt.optString("state", "accepted")
+                if (item.has("duty") && (receipt.field("entryId") != request.toString() ||
+                        receipt.field("version") != request.toString() || state !in setOf("accepted", "withheld"))) break
                 val movement = item.optJSONObject("movement")
                 if (movement != null) {
                     if (receipt.field("entryId") != request.toString() || receipt.field("version") != request.toString()) break

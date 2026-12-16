@@ -42,6 +42,14 @@ scripts/verify-guard-evidence duty secpal-duty-evidence.json "$trusted_checkpoin
 
 The verifier reconstructs the chain in order and checks the disclosed bytes against the trusted digest. A checkpoint read solely from the same package cannot establish completeness. Automatic independent custody and external anchoring of duty checkpoints remain outstanding.
 
+## Android offline declarations
+
+Migration 047 adds scoped offline admission and custody of signed originals. Only a personal credential with the required site, logbook and duty permissions can open the prepared briefing. Its deadline is bounded by the device grant, employment and relevant assignments. These rights are evaluated separately from equipment permissions. On the shared endpoint, sign in offline and open **Take over duty**. Check the preparation time and the visible notices. An area exceeding the 32,000-byte briefing budget retains its authorized label and reports that online access is required. If the combined snapshot does not fit, offline duty is marked unavailable without disclosing any other area.
+
+A disconnected online draft can be continued after a new personal offline verification for the same membership, site and area. Only the observations and decision transfer. Review the offline data again. An uncertain online submission keeps its original request for online retry and cannot be converted into a new offline declaration. A short outage alone does not save a draft on disk.
+
+The native client derives notice validity from the latest possible capture instant and rejects changes to the subset between review and save. Local confirmation follows an encrypted outbox write. The next user receives no personal notes or pending declaration status. The connected preparation cycle submits sealed originals even when signed out. The server verifies the grant, original author and capture window and binds the accepted record to the protected original in one transaction. Repeating the same original returns its receipt. A membership suspension recorded after normal expiry still permits historical submission when the original assignment remains unrevoked. Revocation, ambiguous times and changed authority require clarification. This path never renews authority. The personal receipt distinguishes the offline interval, snapshot time and server acceptance.
+
 ## Qualification boundary
 
-Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Protected offline capture, retention and recovery, and physical device qualification remain required before operational use.
+Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Offline declaration photos, sharing selected provisional observations, independent background delivery, clarification controls, retention, recovery and physical device qualification remain outstanding. The existing grant refresh and outbox synchronization require a running app.

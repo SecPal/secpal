@@ -3,6 +3,23 @@
 
 export const dutyTranslations = {
   de: {
+    dutySwitch: "Persönlich offline anmelden und Entwurf weiterbearbeiten",
+    dutySwitchFailed:
+      "Der Entwurf konnte nicht übernommen werden. Persönliche Offline-Berechtigung, Objekt und Bereich müssen übereinstimmen.",
+    dutyUncertain:
+      "Der Versand ist ungeklärt. Nach Wiederverbindung denselben Vorgang prüfen. Nicht erneut offline erklären.",
+    dutyServerTime: "Serverannahme",
+    dutyCapture: "Offline erfasst im Zeitintervall",
+    dutyPrepared: "Offline-Datenstand",
+    dutyLimit:
+      "Für diesen Bereich sind die Daten zu umfangreich. Dienstübernahme online durchführen.",
+    dutyOffline:
+      "Nur der vorbereitete Stand ist verfügbar. Neuere Änderungen und ausstehende Vorgänge können fehlen.",
+    dutyLocal:
+      "Persönlich auf diesem Gerät gespeichert. Serverbestätigung steht aus.",
+    dutyHeld: "Die Übertragung benötigt Klärung.",
+    dutyStorage:
+      "Keine lokale Bestätigung. Speicherung prüfen und denselben Vorgang wiederholen.",
     dutySiteWide: "Gesamtes Objekt",
     dutyOriginal: "Ursprüngliche Erklärung",
     dutyOriginalBrief: "Lage bei der ursprünglichen Erklärung",
@@ -60,6 +77,22 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutySwitch: "Sign in offline to continue this draft",
+    dutySwitchFailed:
+      "Cannot resume this draft. Offline authorization, person, site and duty area must match.",
+    dutyUncertain:
+      "Delivery is uncertain. Check the same request after reconnecting. Do not declare again offline.",
+    dutyServerTime: "Accepted by the server",
+    dutyCapture: "Offline capture interval",
+    dutyPrepared: "Offline data as of",
+    dutyLimit:
+      "This area exceeds the offline data limit. Use online duty handover.",
+    dutyOffline:
+      "Only the prepared snapshot is available. Recent changes and pending actions may be missing.",
+    dutyLocal: "Stored privately on this device. Awaiting server confirmation.",
+    dutyHeld: "Delivery needs clarification.",
+    dutyStorage:
+      "No local confirmation. Check storage and retry the same request.",
     dutySiteWide: "Entire site",
     dutyOriginal: "Original declaration",
     dutyOriginalBrief: "Situation at the original declaration",

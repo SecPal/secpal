@@ -206,7 +206,30 @@ class OfflineStartupTest {
     @Test
     fun consumablesSurviveRestartHandoverAndLostReceipt() = sharedStock(true)
 
-    private fun sharedStock(consumables: Boolean) {
+    @Test
+    fun dutyUsesTheActiveSubsetAndNeverRenewsExpiredNotices() {
+        val area = JSONObject("""{"book":"gate","revision":"prepared","brief":{"notices":[
+            {"id":"first","until":"2026-12-01T04:05:08Z"},{"id":"second","until":null}]}}""")
+        val response = JSONObject().put("duty", JSONArray().put(area)).put("issuedAt", 10000L)
+        val expiry = java.time.Instant.parse("2026-12-01T04:05:08Z").toEpochMilli()
+        val id = UUID.randomUUID()
+        val request = JSONObject("""{"statement":{"book":"gate","decision":"accepted","confirmed":true,
+            "requestId":"$id","revision":"prepared"},"active":["first","second"]}""")
+        assertEquals(id, dutyDeclaration(response, request, expiry - 1).first)
+        assertTrue(runCatching { dutyDeclaration(response, request, expiry) }.isFailure)
+        val fresh = dutyProjection(response, expiry, 5000L, JSONArray(), null)
+        assertEquals("second", fresh.rows("areas").single().getJSONObject("brief").rows("notices").single().getString("id"))
+        assertEquals(2, area.getJSONObject("brief").rows("notices").size)
+        request.put("active", JSONArray().put("second"))
+        assertEquals(listOf("second"), dutyDeclaration(response, request, expiry).second.ids("active"))
+        area.remove("revision")
+        assertTrue(runCatching { dutyDeclaration(response, request, expiry) }.isFailure)
+    }
+
+    @Test
+    fun dutyOriginalStaysPrivateAcrossRestartAndLostReceipt() = sharedStock(false, duty = true)
+
+    private fun sharedStock(consumables: Boolean, duty: Boolean = false) {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->
             val store = OfflineWorkStore(context, endpoint)
@@ -249,6 +272,15 @@ class OfflineStartupTest {
                 .put("tenant", "org").put("endpoint", endpoint.toString()).put("policy", "outer")
                 .put("timeChallenge", "synthetic").put("id", grant).put("rpId", WorkTransport.HOST)
                 .put("issuedAt", 10000L).put("expiresAt", 70000L)
+            val site = UUID.randomUUID()
+            val author = UUID.randomUUID()
+            if (duty) {
+                users.getJSONObject(0).put("membership", author.toString()).put("dutyUntil", 70000L).put("canRead", true)
+                users.getJSONObject(1).put("canRead", true)
+                response.put("site", site.toString()).put("logbook", JSONObject().put("entries", JSONArray()))
+                    .put("duty", JSONArray().put(JSONObject().put("revision", "prepared")
+                        .put("brief", JSONObject().put("notices", JSONArray()))))
+            }
             val past = clocks.elapsedMillis - 5000
             store.replaceAuthority(JSONObject().put("boot", clocks.bootCount).put("started", past).put("received", past)
                 .put("grant", response).toString().toByteArray())
@@ -279,6 +311,39 @@ class OfflineStartupTest {
             try {
                 val first = disconnected()
                 val a = authenticate(first, 0)
+                if (duty) {
+                    val draft = JSONObject().put("decision", "refused").put("note", "Private observation")
+                    assertTrue(runCatching { first.resumeDuty(a, UUID.randomUUID(), site, draft) }.isFailure)
+                    assertTrue(runCatching { first.resumeDuty(a, author, UUID.randomUUID(), draft) }.isFailure)
+                    first.resumeDuty(a, author, site, draft)
+                    assertEquals("Private observation", first.snapshot(a).getJSONObject("duty").getJSONObject("draft").getString("note"))
+                    val statement = draft.put("requestId", request.toString()).put("revision", "prepared").put("confirmed", true)
+                    val input = JSONObject().put("duty", JSONObject().put("statement", statement).put("active", JSONArray()))
+                    first.record(a, input) { it() }
+                    val sealed = pending(request).getJSONObject("submission")
+                    first.record(a, input) { it() }
+                    assertEquals(sealed.toString(), pending(request).getJSONObject("submission").toString())
+                    assertFalse(store.canShowPending(request))
+                    assertEquals(1, first.snapshot(a).getJSONObject("duty").rows("pending").size)
+                    first.clear()
+                    val second = disconnected()
+                    val next = second.snapshot(authenticate(second, 1))
+                    assertFalse(next.has("duty") || next.toString().contains("Private observation"))
+                    second.clear()
+                    var calls = 0
+                    fun reconcile() = OfflineWork(context, endpoint, key, { false }) { _, method, data ->
+                        if (method == "GET") throw IOException("Refresh interrupted")
+                        assertEquals(sealed.getString("payload"), checkNotNull(data).getString("payload"))
+                        assertEquals(sealed.getString("signature"), data.getString("signature"))
+                        if (++calls == 1) throw IOException("Lost confirmation")
+                        JSONObject().put("state", "accepted").put("entryId", request.toString()).put("version", request.toString())
+                    }.prepare { }
+                    reconcile()
+                    assertEquals(listOf(request), store.pendingRequests())
+                    reconcile()
+                    assertTrue(store.pendingRequests().isEmpty())
+                    return@fixture
+                }
                 if (consumables) {
                     fun move(id: UUID, kind: String, stock: JSONObject) = JSONObject().put("movement",
                         JSONObject().put("id", id.toString()).put("kind", kind).put("item", "cells")

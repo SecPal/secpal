@@ -8,6 +8,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using SecPal.GuardLog;
 using SecPal.Work;
+using SecPal.Tenants;
 
 internal static class OfflineUploadFixture
 {
@@ -50,6 +51,22 @@ internal static class OfflineUploadFixture
         {
             if (!condition) throw new InvalidOperationException("Offline upload admission invariant failed");
         }
+
+        var expires = DateTimeOffset.FromUnixTimeMilliseconds(16_006).UtcDateTime;
+        var expiring = new DutyNotice(Guid.NewGuid(), "First gate", expires.AddMinutes(-1), expires);
+        var permanent = expiring with { Id = Guid.NewGuid(), Text = "Second gate", Until = null };
+        var brief = new DutyBrief("Company", "Site", null, "Europe/Berlin", [], [permanent, expiring]);
+        var area = OfflineDutyArea.Prepare(null, brief);
+        var authority = new OfflineDutyAuthority("current", 19_000, [area.Revision!]);
+        var declaration = new DutyInput(Guid.NewGuid(), null, area.Revision!, "refused", "Observed", true);
+        var originalDuty = new OfflineDutyInput(declaration, brief, [permanent.Id]);
+        Check(originalDuty.Valid(authority, declaration.RequestId, 16_006));
+        Check(!originalDuty.Valid(authority, declaration.RequestId, 16_005));
+        Check(!(originalDuty with { Brief = brief with { Site = "Changed" } }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Active = [permanent.Id, expiring.Id] }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Statement = declaration with { Book = Guid.NewGuid() } }).Valid(authority, declaration.RequestId, 16_006));
+        var oversized = OfflineDutyArea.Prepare(null, brief with { Notices = Enumerable.Repeat(permanent, 500).ToArray() });
+        Check(oversized.Revision == null && oversized.Brief.Site == brief.Site && oversized.Brief.Notices is []);
 
         // The same millisecond vector is exercised by Android and the proof reader.
         var timing = new OfflineTiming(100, 2000, 5000);

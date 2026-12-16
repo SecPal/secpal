@@ -22,10 +22,12 @@ internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null);
+internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence);
 internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyOrigin? Origin = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyOrigin? Origin = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCapture? Capture = null);
 
 internal static partial class TenantEndpoints
 {
@@ -160,11 +162,18 @@ internal sealed partial class TenantWork
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
             Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin);
-        var body = Encode(document);
-        var nonce = RandomNumberGenerator.GetBytes(32);
         var head = (await EquipmentRows("""
             SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 ORDER BY position DESC LIMIT 1
             """, r => (Position: r.GetInt64(0), Hash: r.GetFieldValue<byte[]>(1)), tenant, site)).SingleOrDefault();
+        return await AppendDuty(document, request, head) ? Results.Ok(document) : Changed();
+    }
+
+    private async Task<bool> AppendDuty(DutyDocument document, JsonElement request, (long Position, byte[]? Hash) head)
+    {
+        var site = document.Site;
+        var input = document.Statement;
+        var body = Encode(document);
+        var nonce = RandomNumberGenerator.GetBytes(32);
         var previous = head.Hash ?? GuardIntegrity.Genesis;
         var position = head.Position + 1;
         var checkpoint = GuardIntegrity.Checkpoint(site, position, EquipmentDigest(nonce, body), previous);
@@ -172,9 +181,9 @@ internal sealed partial class TenantWork
             INSERT INTO secpal.duty_event(tenant_id,site_id,book_id,id,membership_id,request_id,received,kind,
                 position,nonce,fingerprint,predecessor,checkpoint,document,target)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-            ON CONFLICT (tenant_id,membership_id,request_id) DO NOTHING
-            """, tenant, site, PersonnelInput.Db(book), document.Id, membershipId, input.RequestId, now, input.Decision,
+            ON CONFLICT DO NOTHING
+            """, tenant, site, PersonnelInput.Db(input.Book), document.Id, membershipId, input.RequestId, now, input.Decision,
             position, nonce, GuardIntegrity.RequestFingerprint(request, nonce), previous, checkpoint, body, PersonnelInput.Db(input.Target));
-        return added == 1 ? Results.Ok(document) : Changed();
+        return added == 1;
     }
 }

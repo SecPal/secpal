@@ -31,7 +31,7 @@ import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
-import { DutyEntry } from "./duty";
+import { DutyEntry, type DutyDraft } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
@@ -136,7 +136,9 @@ const native = registerPlugin<{
   signIn(): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
-  signInOffline(): Promise<OfflineStatus>;
+  signInOffline(
+    input?: GuardScope & { dutyDraft: DutyDraft },
+  ): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
   importOfflineGuardOriginal(
@@ -384,7 +386,7 @@ function MobileWork() {
                 <Button
                   variant="light"
                   disabled={action.isPending}
-                  onClick={() => action.mutate(native.signInOffline)}
+                  onClick={() => action.mutate(() => native.signInOffline())}
                 >
                   {t("offlineSignIn")}
                 </Button>
@@ -679,7 +681,23 @@ function MobileSession({
                 key={`duty/${viewId}`}
                 scope={sessionId + "/" + membershipId + "/" + siteId}
                 request={guardRequest}
-                available={serverAvailable}
+                available={serverAvailable && !endpoint.noDefaultNetwork}
+                resume={
+                  endpoint.noDefaultNetwork && endpoint.offline?.ready
+                    ? async (dutyDraft) => {
+                        await native.signInOffline({
+                          sessionId,
+                          membershipId,
+                          siteId,
+                          viewId,
+                          dutyDraft,
+                        });
+                        await query.invalidateQueries({
+                          queryKey: ["endpoint"],
+                        });
+                      }
+                    : undefined
+                }
                 mobile
               />
             )}

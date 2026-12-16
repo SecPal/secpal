@@ -251,6 +251,13 @@ export type DutyBrief = {
   notices?: DutyNotice[] | null;
 };
 
+export type DutyCapture = {
+  earliest: string;
+  latest: string;
+  prepared: string;
+  evidence: string;
+};
+
 export type DutyContext = {
   /** @nullable */
   book: string | null;
@@ -294,6 +301,7 @@ export type DutyDocument = {
   brief: DutyBrief;
   statement: DutyInput;
   origin?: null | DutyOrigin;
+  capture?: null | DutyCapture;
 };
 
 export type DutyProofRow = {

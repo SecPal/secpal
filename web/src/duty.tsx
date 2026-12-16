@@ -41,17 +41,21 @@ const labels: Record<string, string> = {
   cancelled: "dutyCancelRecord",
 };
 
+export type DutyDraft = { book: string | null; decision: string; note: string };
+type ResumeDuty = (draft: DutyDraft) => Promise<void>;
 export function DutyEntry({
   scope,
   request,
   available,
   mobile = false,
+  resume,
   proofControl,
 }: {
   scope: string;
   request: GuardRequest;
   available: boolean;
   mobile?: boolean;
+  resume?: ResumeDuty;
   proofControl?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -84,26 +88,30 @@ export function DutyEntry({
     <Stack>
       <Title order={2}>{t("dutyStart")}</Title>
       {!ready && <Alert role="status">{t("guardRevalidate")}</Alert>}
-      <div hidden={!ready}>
-        <DutyPanel
-          key={setup.data.membershipId}
-          scope={scope}
-          request={request}
-          setup={setup.data}
-          proofControl={proofControl}
-        />
-      </div>
+      <DutyPanel
+        ready={ready}
+        resume={resume}
+        key={setup.data.membershipId}
+        scope={scope}
+        request={request}
+        setup={setup.data}
+        proofControl={proofControl}
+      />
     </Stack>
   );
 }
 
 function DutyPanel({
   setup,
+  ready,
+  resume,
   proofControl,
   scope,
   request,
 }: {
   setup: GuardSetup;
+  ready: boolean;
+  resume?: ResumeDuty;
   proofControl?: ReactNode;
   scope: string;
   request: GuardRequest;
@@ -116,7 +124,7 @@ function DutyPanel({
     (books.length === 1 ? books[0]!.id : "");
   return (
     <Stack>
-      {books.length > 1 && (
+      {ready && books.length > 1 && (
         <NativeSelect
           label={t("dutyBook")}
           value={book}
@@ -132,6 +140,8 @@ function DutyPanel({
       )}
       {(book || !books.length) && (
         <DutyForm
+          ready={ready}
+          resume={resume}
           key={book}
           book={book || null}
           scope={scope}
@@ -154,7 +164,7 @@ function Area({ brief }: { brief: DutyBrief }) {
   );
 }
 
-function Brief({
+export function Brief({
   brief,
   historical = false,
   change,
@@ -242,13 +252,41 @@ function RecordedTime({ local, zone }: { local: string; zone: string }) {
   );
 }
 function Receipt({ document }: { document: DutyDocument }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const interval = (iso: string) =>
+    new Date(iso).toLocaleString(i18n.language, {
+      timeZone: document.brief.zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      fractionalSecondDigits: 3,
+      timeZoneName: "longOffset",
+    });
   return (
     <Paper p="sm" withBorder>
       <Text fw={700}>
         {t(labels[document.statement.decision]!)} ·{" "}
+        {document.capture && t("dutyServerTime") + " · "}
         <RecordedTime local={document.localTime} zone={document.brief.zone} />
       </Text>
+      {document.capture && (
+        <Stack gap={0}>
+          <Text fw={700}>{t("dutyCapture")}</Text>
+          <time dateTime={document.capture.earliest}>
+            {interval(document.capture.earliest)}
+          </time>
+          <time dateTime={document.capture.latest}>
+            {interval(document.capture.latest)}
+          </time>
+          <Text>{document.brief.zone}</Text>
+          <Text>
+            {t("dutyPrepared")} · {interval(document.capture.prepared)}
+          </Text>
+        </Stack>
+      )}
       <Area brief={document.brief} />
       {document.origin && (
         <Text>
@@ -291,6 +329,8 @@ function Receipt({ document }: { document: DutyDocument }) {
 
 function DutyForm({
   scope,
+  ready,
+  resume,
   book,
   request,
   rights,
@@ -303,13 +343,18 @@ function DutyForm({
   rights: number;
   proofControl?: ReactNode;
   verified: boolean;
+  ready: boolean;
+  resume?: ResumeDuty;
 }) {
   const { t, i18n } = useTranslation();
   const [pages, setPages] = useState<string[]>([]);
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
   const [requiredGeneration, requireGeneration] = useState(0);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState(false);
   const view = useQuery({
+    enabled: ready,
     queryKey: ["guard", scope, "duty", book, rights, before],
     gcTime: 0,
     retry: false,
@@ -351,7 +396,7 @@ function DutyForm({
     };
   }, [refetch]);
   useEffect(() => {
-    if (!snapshot || document.hidden || view.isError) return;
+    if (!ready || !snapshot || document.hidden || view.isError) return;
     if (snapshot.epoch !== requiredGeneration) {
       // An initial request already in flight at resume can be deduplicated.
       if (!view.isFetching) void refetch();
@@ -373,9 +418,17 @@ function DutyForm({
     }
     expire(snapshot.deadline);
     return () => window.clearTimeout(timer);
-  }, [snapshot, requiredGeneration, refetch, view.isError, view.isFetching]);
+  }, [
+    ready,
+    snapshot,
+    requiredGeneration,
+    refetch,
+    view.isError,
+    view.isFetching,
+  ]);
   function current() {
     return (
+      ready &&
       !document.hidden &&
       snapshot?.epoch === generation.current &&
       performance.now() < snapshot.deadline
@@ -427,6 +480,39 @@ function DutyForm({
       sending.current = false;
       setBusy(false);
     }
+  }
+  if (!ready) {
+    if (
+      guardDenied(view.error) ||
+      guardDenied(error) ||
+      !resume ||
+      !(rights & 2)
+    )
+      return null;
+    if (busy || (review && error))
+      return <Alert role="status">{t("dutyUncertain")}</Alert>;
+    if (target || decision === "notice") return null;
+    return (
+      <Stack>
+        {switchError && <Alert role="alert">{t("dutySwitchFailed")}</Alert>}
+        <Button
+          loading={switching}
+          onClick={async () => {
+            setSwitching(true);
+            setSwitchError(false);
+            try {
+              await resume({ book, decision, note });
+            } catch {
+              setSwitchError(true);
+            } finally {
+              setSwitching(false);
+            }
+          }}
+        >
+          {t("dutySwitch")}
+        </Button>
+      </Stack>
+    );
   }
   if (view.isError || guardDenied(error))
     return <GuardFeedback error={view.error ?? error} />;
