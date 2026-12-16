@@ -21,7 +21,14 @@ import {
   type InspectionProof,
 } from "./equipment-seals";
 import { Contents, itemName } from "./equipment-keysets";
-import type { EquipmentChange, EquipmentItem, Movement } from "./api.schema";
+import { StockLine, actions, unitName } from "./equipment-stock";
+import type {
+  StockRecord,
+  StockInput,
+  EquipmentChange,
+  EquipmentItem,
+  Movement,
+} from "./api.schema";
 
 type Props = {
   view: View;
@@ -43,7 +50,12 @@ export function EquipmentAdmin({
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [kind, change] = useState("person");
+  const [disposable, setDisposable] = useState(false);
   const [itemKind, setItemKind] = useState("key");
+  function changeItemKind(value: string) {
+    setItemKind(value);
+    setDisposable(false);
+  }
   const [inheritChecks, setInheritChecks] = useState(false);
   const checks = Object.entries(checkNames(l));
   const actions = [
@@ -113,7 +125,7 @@ export function EquipmentAdmin({
             setInheritChecks(
               e.currentTarget.value === "local" && view.local?.checks == null,
             );
-            setItemKind("key");
+            changeItemKind("key");
             select("");
             setError(false);
           }}
@@ -147,8 +159,16 @@ export function EquipmentAdmin({
                   input.item = {
                     kind: v("kind"),
                     name: v("name"),
-                    owner: v("owner"),
-                    managedBy: v("managedBy"),
+                    owner: opt("owner"),
+                    unit:
+                      itemKind === "material"
+                        ? v("disposable")
+                          ? "seal"
+                          : v("unit")
+                        : undefined,
+                    disposableSeal:
+                      itemKind === "material" && !!v("disposable"),
+                    managedBy: opt("managedBy"),
                     home: v("home"),
                     serial: opt("serial"),
                     inventory: opt("inventory"),
@@ -247,14 +267,47 @@ export function EquipmentAdmin({
                   <NativeSelect
                     name="kind"
                     value={itemKind}
-                    onChange={(e) => setItemKind(e.currentTarget.value)}
+                    onChange={(e) => changeItemKind(e.currentTarget.value)}
                     label={l("Art", "Type")}
                     data={[
                       { value: "key", label: l("Schlüssel", "Key") },
                       { value: "keyset", label: l("Schlüsselsatz", "Key set") },
                       { value: "radio", label: l("Funkgerät", "Radio") },
+                      {
+                        value: "equipment",
+                        label: l("Weiteres Betriebsmittel", "Other equipment"),
+                      },
+                      {
+                        value: "material",
+                        label: l("Verbrauchsmaterial", "Consumable"),
+                      },
                     ]}
                   />
+                  {itemKind === "material" && (
+                    <>
+                      <Checkbox
+                        name="disposable"
+                        checked={disposable}
+                        onChange={(e) => setDisposable(e.currentTarget.checked)}
+                        label={l(
+                          "Einwegplomben einzeln zählen",
+                          "Count disposable seals individually",
+                        )}
+                      />
+                      {!disposable && (
+                        <TextInput
+                          name="unit"
+                          label={l("Einheit", "Unit")}
+                          placeholder={l(
+                            "z. B. Stück, Paar, Liter",
+                            "e.g. each, pair, litre",
+                          )}
+                          maxLength={40}
+                          required
+                        />
+                      )}
+                    </>
+                  )}
                   {itemKind === "keyset" && (
                     <Text size="sm">
                       {l(
@@ -269,14 +322,9 @@ export function EquipmentAdmin({
                     data={options(view.places)}
                     required
                   />
-                  <TextInput
-                    name="owner"
-                    required
-                    label={l("Eigentümer", "Owner")}
-                  />
+                  <TextInput name="owner" label={l("Eigentümer", "Owner")} />
                   <TextInput
                     name="managedBy"
-                    required
                     label={l("Verantwortliche Verwaltung", "Managed by")}
                   />
                   <TextInput
@@ -407,7 +455,10 @@ export function EquipmentAdmin({
                     label={l("Gegenstand", "Item")}
                     data={options(
                       view.items
-                        .filter((i) => i.details.kind !== "place")
+                        .filter(
+                          (i) =>
+                            !["place", "material"].includes(i.details.kind),
+                        )
                         .map((i) => ({
                           id: i.id,
                           name:
@@ -606,8 +657,15 @@ type Entry = {
   state: string;
   reason?: string;
   journal?: string;
+  stock?: StockRecord | null;
 };
 type ReceiptView = InspectionProof & {
+  kind?: string;
+  source?: string;
+  place?: string;
+  condition?: string;
+  usable?: boolean;
+  proposal?: StockInput;
   personal?: boolean;
   batch?: string | null;
   scope?: { id: string; item: string }[] | null;
@@ -624,10 +682,94 @@ type ReceiptView = InspectionProof & {
   ink?: string | null;
 };
 
+function movementName(l: ReturnType<typeof useLanguage>, kind: string) {
+  const names: Record<string, string> = {
+    transfer: l("Umlagerung", "Location transfer"),
+    inspect: l("Folgeprüfung", "Follow-up inspection"),
+    verify: l("Anfangsprüfung", "Initial inspection"),
+    receive: l("Zugang", "Stock receipt"),
+    retire: l("Abgang", "Removal from stock"),
+    seal: l("Plombenvorgang", "Seal activity"),
+    issue: l("Ausgabe", "Issue"),
+    return: l("Rücknahme", "Return"),
+    found: l("Fund", "Finding"),
+    discrepancy: l("Unzulässige Ausgabe", "Irregular issue"),
+    observe: l("Unklarer Verbleib", "Uncertain whereabouts"),
+    resolve: l("Klärung", "Resolution"),
+    decline: l("Abgelehnt", "Declined"),
+    correct: l("Berichtigung", "Correction"),
+  };
+  return names[kind] ?? actions(l).find(([id]) => id === kind)?.[1] ?? kind;
+}
+
 function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
   const l = useLanguage();
+  const place = (id: string) =>
+    view.places.find((p) => p.id === id)?.name ?? id;
+  const proposal = proof.proposal;
+  const unit = view.items.find((i) => i.id === proposal?.material)?.details
+    .unit;
+  const conditions: Record<string, string> = {
+    good: l("Intakt", "Good"),
+    damaged: l("Beschädigt", "Damaged"),
+    defective: l("Defekt", "Defective"),
+    unchecked: l("Ungeprüft", "Unchecked"),
+  };
   return (
     <Stack gap="xs">
+      {proof.kind && <Text fw={600}>{movementName(l, proof.kind)}</Text>}
+      {proposal && (
+        <Alert
+          color="orange"
+          title={l("Vorschlag · nicht gebucht", "Proposal · not booked")}
+        >
+          <Text>
+            {itemName(view, proposal.material)} · {proposal.amount}{" "}
+            {unit && unitName(unit, l)}
+          </Text>
+          <Text>
+            {place(proposal.place)}
+            {proposal.destination && " → " + place(proposal.destination)}
+          </Text>
+          {proposal.expected != null && (
+            <Text>
+              {l("Soll", "Expected")} · {proposal.expected}
+            </Text>
+          )}
+          {proposal.basis && (
+            <Text>
+              {l("Bezugsbeleg", "Basis record")} · {proposal.basis}
+            </Text>
+          )}
+          {proposal.previous && (
+            <Text>
+              {l("Vorgänger", "Previous record")} · {proposal.previous}
+            </Text>
+          )}
+          {proposal.case && (
+            <Text>
+              {l("Abweichung", "Discrepancy")} · {proposal.case}
+            </Text>
+          )}
+        </Alert>
+      )}
+      {(proof.source || proof.place) && (
+        <Text>
+          {proof.source && place(proof.source)}
+          {proof.source && proof.place && proof.place !== proof.source && " → "}
+          {proof.place && proof.place !== proof.source && place(proof.place)}
+        </Text>
+      )}
+      {proof.condition && (
+        <Text>
+          {conditions[proof.condition] ?? proof.condition}
+          {proof.usable != null &&
+            " · " +
+              (proof.usable
+                ? l("nutzbar", "usable")
+                : l("gesperrt", "blocked"))}
+        </Text>
+      )}
       {proof.personal && (
         <Text fw={600}>
           {l("Persönliche Überlassung", "Personal assignment")}
@@ -720,6 +862,7 @@ export function History({
   const l = useLanguage();
   const [assignments, setAssignments] = useState<SealAssignment[]>();
   const [rows, list] = useState<Entry[]>([]),
+    [more, setMore] = useState(false),
     [id, select] = useState(loan ?? ""),
     [proof, show] = useState<ReceiptView | null>(null),
     [error, fail] = useState(false);
@@ -743,10 +886,15 @@ export function History({
         );
         return;
       }
-      if (action === "history") {
-        list(
-          await request<Entry[]>("equipment-admin", { action, id: item.id }),
-        );
+      if (action === "history" || action === "older") {
+        const previous = action === "older" ? rows : [];
+        const page = await request<Entry[]>("equipment-admin", {
+          action: "history",
+          id: item.id,
+          offset: previous.length,
+        });
+        list([...previous, ...page]);
+        setMore(page.length === 100);
         select("");
         return;
       }
@@ -853,7 +1001,7 @@ export function History({
               name: [
                 r.item !== item.id ? itemName(view, r.item) : "",
                 r.received,
-                r.kind,
+                movementName(l, r.kind),
                 r.state,
                 r.reason,
               ]
@@ -863,8 +1011,14 @@ export function History({
           )}
         />
       )}
+      {more && (
+        <Button disabled={busy} variant="subtle" onClick={() => run("older")}>
+          {l("Ältere Belege", "Older records")}
+        </Button>
+      )}
       {entry && (
         <>
+          {entry.stock && <StockLine record={entry.stock} view={view} />}
           <Text size="sm">
             {l("Beleg", "Record")} · {entry.id}
           </Text>
@@ -891,8 +1045,10 @@ export function History({
           )}
           {!ownItem && (
             <Text>
-              {l("Bewegung des Schlüsselsatzes", "Key set movement")} ·{" "}
-              {itemName(view, entry.item)}
+              {entry.kind === "seal"
+                ? l("Verplombt", "Sealed item")
+                : l("Bewegung des Schlüsselsatzes", "Key set movement")}{" "}
+              · {itemName(view, entry.item)}
             </Text>
           )}
           {can(50) && (

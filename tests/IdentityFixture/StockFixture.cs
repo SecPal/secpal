@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+using SecPal.GuardLog;
+using SecPal.Identity;
+using SecPal.Tenants;
+using System.Text.Json;
+
+internal static class StockFixture
+{
+    private sealed record Scenario(Guid Tenant, Guid Site, Guid Member, EquipmentView View, Guid Material, Guid A, Guid B);
+
+    // Reuse the post-verification boundary. The browser has already committed
+    // A=17, B=1. Each ordering starts with those same protected projections.
+    internal static async Task ExerciseAsync(string path)
+    {
+        var (tenant, site, member, original, material, a, b) =
+            JsonSerializer.Deserialize<Scenario>(await File.ReadAllTextAsync(path), GuardInput.Json)!;
+        var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())!;
+        var keys = IdentityKeyBinding.OpenKeyRing(settings);
+        var file = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
+        await using var db = new NpgsqlConnection((await File.ReadAllTextAsync(file)).Trim());
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        await TenantStore.LockAsync(db, "tenant", tenant.ToByteArray(bigEndian: true), default);
+        var work = new TenantWork(db, tenant, member, Guid.NewGuid(), DateTime.UtcNow, default, false, [], default)
+        {
+            WorkEndpoint = Guid.NewGuid()
+        };
+        var baseline = original.Items.Single(i => i.Id == material);
+        var current = baseline;
+        var view = original with { Policy = original.Policy! with { Journal = false } };
+        static void Check(bool ok)
+        {
+            if (!ok) throw new InvalidOperationException("Stock reconciliation failed");
+        }
+        StockLevel Level(Guid place) => current.Current.Levels!.Single(x => x.Place == place);
+        static string At(long ms) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime);
+        var capture = new OfflineGuardProvenance(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "fixture",
+            "fixture", At(view.Now - 500), At(view.Now - 400), At(view.Now - 300), "fixture", "", "", "", "")
+        {
+            Authority = new(Guid.NewGuid(), Guid.NewGuid(), "fixture", At(view.Now - 1000), At(view.Now - 100))
+        };
+        Movement Move(string kind, string amount, Guid? source = null, Guid? destination = null)
+        {
+            var place = source ?? a;
+            var basis = kind is "count" or "adjust";
+            var previous = current.Current.Last;
+            return new(Guid.NewGuid(), material, current.Revision, view.Revision, previous, kind, true,
+                Reason: kind == "adjust" ? "Recount" : null,
+                Stock: new(material, place, amount, destination, basis ? Level(place).Balance : null,
+                    basis ? Level(place).Last : null, previous, kind == "adjust" ? Level(place).Case : null));
+        }
+        async Task Book(Movement m, OfflineGuardProvenance? offline = null, string state = "accepted")
+        {
+            var result = await work.BookEquipment(site, view with { Items = [current] }, keys, m, offline);
+            Check(result is IValueHttpResult { Value: GuardReceipt receipt } && receipt.State == state);
+            await using var read = db.Command("""
+                SELECT projection::text FROM secpal.equipment_item WHERE tenant_id=$1 AND site_id=$2 AND id=$3
+                """, tenant, site, material);
+            current = current with { Current = JsonSerializer.Deserialize<Custody>((string)(await read.ExecuteScalarAsync())!, GuardInput.Json)! };
+        }
+        foreach (var bad in new[] { "0", "-1", "1e4", "0.1234567", "NaN", "" })
+            Check(Equipment.PlanStock(view, current, Move("consume", bad), view.Now, view.Now) == null);
+        await tx.SaveAsync("original");
+        await Book(Move("consume", "7"));
+        var ten = current;
+        await tx.SaveAsync("ten");
+        foreach (var onlineFirst in new[] { true, false })
+        {
+            var first = Move("consume", "3");
+            var second = Move("consume", "4");
+            if (onlineFirst) await Book(first);
+            await Book(second, capture);
+            if (!onlineFirst) await Book(first);
+            await Book(second, capture);
+            Check(Level(a).Balance == "3" && Level(a).Case == null);
+            foreach (var reason in new[] { "authority-changed", "capture-time" })
+                await Book(Move("consume", "5"), capture with { WithholdingReason = reason }, "withheld");
+            Check(Level(a).Balance == "3");
+            await tx.RollbackAsync("ten");
+            current = ten;
+        }
+        foreach (var incoming in new[] { true, false })
+        {
+            var delayed = incoming ? Move("relocate", "2", b, a) : Move("consume", "2");
+            var count = Move("count", "8");
+            await Book(count);
+            Check(Level(a).Case == count.Id && Level(a).Balance == "10");
+            var adjustment = Move("adjust", "-2");
+            await Book(adjustment);
+            Check(Level(a).Balance == "8" && Level(a).Case == null);
+            await Book(delayed, capture);
+            Check(Level(a).Balance == (incoming ? "10" : "6") && Level(a).Stale && Level(a).Case == delayed.Id);
+            await tx.RollbackAsync("ten");
+            current = ten;
+            await Book(delayed, capture);
+            await Book(count, capture);
+            Check(Level(a).Stale && Level(a).Case == count.Id);
+            await Book(adjustment, capture, "withheld");
+            Check(Level(a).Balance == (incoming ? "12" : "8") && Level(a).Case == count.Id);
+            await tx.RollbackAsync("ten");
+            current = ten;
+        }
+        var interrupted = Move("relocate", "2", a, b);
+        await Book(interrupted);
+        await tx.RollbackAsync("ten");
+        current = ten;
+        await Book(interrupted);
+        Check(Level(a).Balance == "8" && Level(b).Balance == "3");
+        await tx.RollbackAsync("original");
+        current = baseline;
+        var adjustmentProposal = Move("adjust", "-3");
+        var proposal = adjustmentProposal with { Stock = adjustmentProposal.Stock! with { Basis = Guid.NewGuid() } };
+        await Book(proposal, capture, "withheld");
+        Check(Level(a).Balance == "17" && Level(b).Balance == "1");
+        // The authorized browser must still reach the earlier reason and
+        // discrepancy after more than one page of subsequent observations.
+        for (var n = 0; n < 101; ++n) await Book(Move("count", "17"));
+        await tx.CommitAsync();
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(path)!, "stock-proposal"), proposal.Id.ToString());
+        Console.WriteLine("Stock deltas, lost reply, both orders, withdrawal, time, count overlap and rollback passed.");
+    }
+}

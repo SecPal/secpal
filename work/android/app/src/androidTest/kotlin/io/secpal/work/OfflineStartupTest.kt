@@ -201,7 +201,12 @@ class OfflineStartupTest {
     }
 
     @Test
-    fun signedGroupSurvivesHandoverLostReceiptAndMixedReconciliation() {
+    fun signedGroupSurvivesHandoverLostReceiptAndMixedReconciliation() = sharedStock(false)
+
+    @Test
+    fun consumablesSurviveRestartHandoverAndLostReceipt() = sharedStock(true)
+
+    private fun sharedStock(consumables: Boolean) {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->
             val store = OfflineWorkStore(context, endpoint)
@@ -229,6 +234,15 @@ class OfflineStartupTest {
                 catalog.getJSONArray("items").put(JSONObject("""{"id":"$id","revision":"rev",
                     "details":{"kind":"$id","name":"$id"},"rules":{"mode":"any","allowed":[]},
                     "current":{"status":"stored","place":"A","condition":"good","usable":true}}"""))
+            }
+            if (consumables) {
+                catalog.put("stockEnabled", true).put("history", JSONArray())
+                catalog.getJSONArray("places").put(JSONObject().put("id", "B"))
+                catalog.getJSONArray("items").put(JSONObject("""{"id":"cells","revision":"rev",
+                    "details":{"kind":"material","name":"Batteries","unit":"pieces"},
+                    "current":{"status":"unchecked","levels":[{"place":"A","balance":"24"}]}}"""))
+                users.getJSONObject(1).getJSONObject("equipment").put("permissions", (1L shl 41) or (1L shl 42))
+                users.getJSONObject(0).getJSONObject("equipment").put("permissions", (1L shl 41) or (1L shl 42) or (1L shl 49))
             }
             val response = JSONObject().put("equipment", catalog).put("credentials", users).put("logbook", JSONObject())
                 .put("installation", "test").put("site", "site").put("timeZone", "UTC").put("siteName", "Test")
@@ -265,6 +279,62 @@ class OfflineStartupTest {
             try {
                 val first = disconnected()
                 val a = authenticate(first, 0)
+                if (consumables) {
+                    fun move(id: UUID, kind: String, stock: JSONObject) = JSONObject().put("movement",
+                        JSONObject().put("id", id.toString()).put("kind", kind).put("item", "cells")
+                            .put("confirmed", true).put("policy", "policy").put("revision", "rev")
+                            .put("previous", stock.opt("previous")).put("stock", stock))
+                    val transfer = move(group, "relocate", JSONObject("""{"material":"cells","place":"A","amount":"9","destination":"B"}"""))
+                    first.record(a, transfer) { it() }
+                    val original = store.readPending(group)
+                    first.clear()
+                    val second = disconnected()
+                    val b = authenticate(second, 1)
+                    fun balances(): Map<String, String> {
+                        val view = second.snapshot(b).getJSONObject("equipment")
+                        assertFalse(view.has("history") || view.toString().contains("ticket-0"))
+                        return view.rows("items").last().getJSONObject("current").rows("levels")
+                            .associate { it.getString("place") to it.getString("balance") }
+                    }
+                    assertEquals(mapOf("A" to "15", "B" to "9"), balances())
+                    second.record(b, move(returned, "consume", JSONObject("""{"material":"cells","place":"B","amount":"4","previous":"$group"}"""))) { it() }
+                    assertEquals(mapOf("A" to "15", "B" to "5"), balances())
+                    assertEquals(listOf(group.toString()), pending(returned).ids("movementAfter"))
+                    second.clear()
+                    val sent = mutableListOf<UUID>()
+                    val accepted = mutableSetOf<UUID>()
+                    fun reconnect() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
+                        if (method == "GET") {
+                            val uri = android.net.Uri.parse(path)
+                            assertEquals("true", uri.getQueryParameter("stock"))
+                            JSONObject(response.toString()).put("timeChallenge", uri.getQueryParameter("timeChallenge"))
+                                .put("credentials", JSONArray())
+                        } else {
+                            val submission = checkNotNull(data)
+                            val id = if (submission.field("ticket") == "ticket-0") group else returned
+                            val payload = Base64.getDecoder().decode(submission.getString("payload"))
+                            val captured = JSONObject(payload.toString(Charsets.UTF_8))
+                            assertEquals(id.toString(), captured.getJSONObject("movement").field("id"))
+                            assertTrue(java.security.Signature.getInstance("SHA256withECDSA").run {
+                                initVerify(key.certificate.publicKey)
+                                update(payload)
+                                verify(Base64.getDecoder().decode(submission.getString("signature")))
+                            })
+                            sent.add(id)
+                            if (accepted.add(id) && id == group) throw IOException("Lost stock receipt")
+                            JSONObject().put("entryId", id.toString()).put("version", id.toString()).put("state", "accepted")
+                        }
+                    }.prepare { assertFalse(it.getBoolean("ready")) }
+                    reconnect()
+                    assertEquals(listOf(group), sent)
+                    assertArrayEquals(original, store.readPending(group))
+                    assertFalse(store.canShowPending(group))
+                    reconnect()
+                    assertEquals(listOf(group, group, returned), sent)
+                    assertEquals(setOf(group, returned), accepted)
+                    assertTrue(store.pendingRequests().isEmpty())
+                    return@fixture
+                }
                 val budget = first.snapshot(a).getJSONObject("equipment").getInt("movementBytes")
                 first.record(a, JSONObject().put("movement", movement)) { it() }
                 val sealed = pending(group).getJSONObject("submission")

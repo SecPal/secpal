@@ -2554,3 +2554,118 @@ test("equipment batch shares one receipt, preserves each check and returns only 
   await page.getByLabel("Item or key set").selectOption("lamp");
   await expect(button("Receive")).toBeVisible();
 });
+
+test("equipment material-only stock keeps exact amounts and retries the same late transfer", async ({
+  page,
+}, info) => {
+  const de = info.project.name === "mobile";
+  await page.setViewportSize({ width: de ? 360 : 320, height: 780 });
+  await page.addInitScript(
+    (lang) => localStorage.setItem("secpal-language", lang),
+    de ? "de" : "en",
+  );
+  const calls: Movement[] = [];
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { movement: Movement } }) => {
+      if (method === "localStatus")
+        return { id: "qualified", offline: { sessionId: "materials" } };
+      if (method === "recordOfflineGuardEntry") {
+        calls.push(input.record!.movement);
+        if (calls.length === 1) throw new Error("Synthetic lost reply");
+        return { state: "pending" };
+      }
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Gate",
+        timeZone: "UTC",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "UTC",
+          stockEnabled: true,
+          revision: "site-rev",
+          policy: { receipt: "none", checks: [] },
+          parties: [],
+          places: [
+            { id: "A", name: "East" },
+            { id: "B", name: "West" },
+          ],
+          items: [
+            {
+              id: "cable",
+              revision: "v1",
+              details: {
+                kind: "material",
+                name: "Cable",
+                home: "A",
+                unit: "m",
+              },
+              rules: { mode: "closed", allowed: [] },
+              current: {
+                status: "unchecked",
+                levels: [{ place: "A", balance: "9007199254740993.000001" }],
+              },
+            },
+            {
+              id: "A",
+              revision: "v1",
+              details: { kind: "place", name: "East" },
+              rules: { mode: "closed", allowed: [] },
+              current: { status: "unchecked" },
+            },
+          ],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  await page
+    .getByLabel(de ? "Verbrauchsmaterial" : "Consumable", { exact: true })
+    .selectOption("cable");
+  await expect(
+    page.getByRole("button", {
+      name: /Sammelausgabe|Sammelrücknahme|multiple items/,
+    }),
+  ).toHaveCount(0);
+  await expect(page.getByText(/9007199254740993.000001 m/)).toHaveCount(2);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button(de ? "Umlagern" : "Move stock").click();
+  await page.getByLabel(de ? "Zielort" : "Destination").selectOption("B");
+  await page.getByLabel(/(Menge|Quantity) · m/).fill("0,000001");
+  await page.getByLabel(de ? "Nacherfassung" : "Late documentation").check();
+  await page.getByLabel(/UTC/).fill("2026-12-15T12:15+01:00");
+  await page.getByLabel(de ? "Grund" : "Reason").fill("Offline");
+  await button(de ? "Vorgang bestätigen" : "Confirm movement").click();
+  await button(de ? "Erneut senden" : "Retry").click();
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual(calls[1]);
+  expect(calls[0]).toMatchObject({
+    kind: "relocate",
+    late: true,
+    occurred: Date.parse("2026-12-15T11:15Z"),
+    stock: {
+      material: "cable",
+      place: "A",
+      destination: "B",
+      amount: "0.000001",
+    },
+  });
+  await expect(
+    page.getByText(de ? "Lokal gespeichert" : "Saved locally", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(de ? "Serverbestätigt" : "Server confirmed", {
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(de ? 360 : 320);
+});

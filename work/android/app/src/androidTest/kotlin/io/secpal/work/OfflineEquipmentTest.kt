@@ -151,6 +151,83 @@ class OfflineEquipmentTest {
         .put("members", ids("key")).put("place", "A").put("inspection", inspection)
 
     @Test
+    fun transfersAndInspectionsKeepTheWholeSetTogether() {
+        val view = keySet("key").sealable().put("stockEnabled", true)
+        view.getJSONArray("places").put(JSONObject().put("id", "B"))
+        val move = intake("transfer", "prior", "complete").put("kind", "transfer")
+            .put("source", "A").put("place", "B")
+        view.current().put("last", "prior").put("earliest", 10).put("latest", 20)
+        for (invalid in listOf(
+            JSONObject(move.toString()).put("source", "B"), JSONObject(move.toString()).put("place", "C"),
+            JSONObject(move.toString()).put("members", ids()), JSONObject(move.toString()).put("place", "A")
+        )) assertThrows(IllegalArgumentException::class.java) { checkMovement(view, invalid, interval) }
+        projectEquipment(view, listOf(checkMovement(view, move, interval)))
+        assertEquals("B", view.current().getString("place"))
+        assertEquals("contained", view.member().getJSONObject("current").getString("status"))
+        val check = intake("inspect", "transfer", "complete").put("kind", "inspect")
+            .put("place", "B").put("source", "B").put("condition", "damaged").put("usable", true)
+        projectEquipment(view, listOf(checkMovement(view, check, issuedAt)))
+        assertEquals("damaged", view.current().getString("condition"))
+        assertEquals(true, view.current().getBoolean("usable"))
+        assertEquals(true, view.current().isNull("case"))
+    }
+
+    @Test
+    fun stockUsesDecimalStringsAndMarksLateIncomingMoves() {
+        val view = stock().sealable().put("stockEnabled", true).put("history", JSONArray())
+        view.getJSONArray("places").put(JSONObject().put("id", "B"))
+        view.key().getJSONObject("details").put("kind", "material").put("unit", "m")
+        view.key().put("current", JSONObject("""{"status":"unchecked","last":"count","levels":[
+            {"place":"A","balance":"9007199254740993.000001"},
+            {"place":"B","balance":"8","last":"count","review":"count","reviewedThrough":80}]}"""))
+        val move = JSONObject("""{"kind":"relocate","id":"move","item":"key","previous":"count",
+            "policy":"site","revision":"version","confirmed":true,"occurred":71,"late":true,"reason":"Late",
+            "stock":{"material":"key","previous":"count","amount":"0.000001","place":"A","destination":"B"}}""")
+        assertThrows(IllegalArgumentException::class.java) {
+            val missing = JSONObject(move.toString())
+            missing.getJSONObject("stock").remove("destination")
+            checkMovement(view, missing, interval)
+        }
+        for (bad in listOf("0", "-1", "1.0000001", "1e2", "1,5", ""))
+            assertThrows(IllegalArgumentException::class.java) {
+                val invalid = JSONObject(move.toString())
+                invalid.getJSONObject("stock").put("amount", bad)
+                checkMovement(view, invalid, interval)
+            }
+        val projection = checkMovement(view, move, interval)
+        projectEquipment(view, listOf(projection))
+        assertEquals(false, view.has("history"))
+        val levels = view.current().rows("levels").associateBy { it.getString("place") }
+        assertEquals("9007199254740993", levels.getValue("A").getString("balance"))
+        assertEquals("8.000001", levels.getValue("B").getString("balance"))
+        assertEquals("move", levels.getValue("B").getString("case"))
+        assertEquals(true, levels.getValue("B").getBoolean("stale"))
+        projectEquipment(view, listOf(projection))
+        assertEquals(true, view.key().getBoolean("stockUncertain"))
+        assertEquals("8.000001", view.current().rows("levels").single { it.field("place") == "B" }.getString("balance"))
+    }
+
+    @Test
+    fun linkedSealDebitsOnlyOneWholePieceAtApplication() {
+        val view = stock().sealable().put("stockEnabled", true)
+        val material = JSONObject("""{"id":"seals","revision":"material","details":{"kind":"material",
+            "unit":"seal","disposableSeal":true},"current":{"status":"unchecked","levels":[{"place":"A","balance":"5"}]}}""")
+        view.getJSONArray("items").put(material)
+        val input = JSONObject("""{"material":"seals","amount":"1","place":"A"}""")
+        for (bad in listOf("0.5", "2")) assertThrows(IllegalArgumentException::class.java) {
+            checkMovement(view, applyTag().put("stock", JSONObject(input.toString()).put("amount", bad)), interval)
+        }
+        val apply = checkMovement(view, applyTag().put("stock", input), interval)
+        projectEquipment(view, listOf(apply))
+        assertEquals("4", material.getJSONObject("current").rows("levels").single().getString("balance"))
+        val check = sealMove("verify", "check", view.seal())
+        check.getJSONObject("seal").put("status", "intact")
+        assertThrows(IllegalArgumentException::class.java) {
+            checkMovement(view, check.put("stock", input.put("previous", "original")), issuedAt)
+        }
+    }
+
+    @Test
     fun scanAndManualSelectionRespectTheExactUnit() {
         val view = keySet("key")
         val label = JSONObject("""{"id":"one","item":"key","starts":100,"kind":"qr","digest":"abc"}""")

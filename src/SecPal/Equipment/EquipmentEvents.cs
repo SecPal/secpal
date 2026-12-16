@@ -85,17 +85,30 @@ internal sealed partial class TenantWork
         if (offline == null && plan.Error != null)
             return plan.Error == "seal-conflict" ? Changed() : Results.UnprocessableEntity();
         hold ??= plan.Error;
+        StockPlan? stock = null;
+        if (m.Stock != null || Equipment.QuantityAction(m.Kind))
+        {
+            if (hold == null) stock = Equipment.PlanStock(view, item, m, first, last);
+            if (stock == null)
+            {
+                if (offline == null) return Results.UnprocessableEntity();
+                hold ??= "stock-conflict";
+            }
+        }
         if (m.Kind == "seal")
         {
             composition = null;
             historical = plan.Historical;
             decision = new(item.Current, hold);
         }
+        else if (m.Stock != null || Equipment.QuantityAction(m.Kind))
+            decision = new(stock?.Next ?? item.Current, hold);
         else if (offline == null) decision = Equipment.Decide(view, item, m, first, last);
         else (decision, composition, historical) = await ReconcileSet(site, keys, view, item, m, issued, first, last, hold);
         if (decision == null) return Results.UnprocessableEntity();
         if (decision.Hold == null && plan.Next is { } updated)
             await SaveSeal(site, keys, item, updated, first, days["movement"]);
+        if (stock != null && m.Kind == "seal") await SaveCustody(site, keys, stock.Material, stock.Next);
         var sealId = decision.Hold == null ? plan.Reference : null;
         var scope = m.Members;
         var annotation = m.Kind is "correct" or "decline";
@@ -152,6 +165,8 @@ internal sealed partial class TenantWork
                 m.Revision,
                 m.Policy,
                 m.Place,
+                m.Source,
+                stock = stock?.Record,
                 m.Condition,
                 m.Usable,
                 m.Due,
@@ -175,10 +190,11 @@ internal sealed partial class TenantWork
                 composition,
                 historical,
                 binding,
-                next = historical || annotation || m.Kind == "seal" ? null : decision.Next
+                next = historical || annotation || m.Kind == "seal" || item.Details.Kind == "material" ? null : decision.Next
             }),
             ["proof"] = Encode(new
             {
+                proposal = decision.Hold == null ? null : m.Stock,
                 m.Confirmed,
                 m.Reason,
                 m.Purpose,
@@ -236,6 +252,9 @@ internal sealed partial class TenantWork
             m.Target,
             state,
             decision.Hold,
+            material = stock?.Material.Id,
+            sourcePlace = stock?.Record.Input.Place ?? (decision.Hold == null ? m.Source : null),
+            targetPlace = stock?.Record.Input.Destination ?? (decision.Hold == null ? m.Place : null),
             labelId = binding?.Id,
             sealId,
             composition,
@@ -281,22 +300,26 @@ internal sealed partial class TenantWork
                 a.State.Kind
             }));
         }
-        if (input.Action == "history")
+        if (input.Action == "history" && input.Offset >= 0)
             return Results.Ok(await EquipmentRows("""
                 SELECT id,received,CASE WHEN state='withheld' AND EXISTS (SELECT FROM secpal.equipment_event d
                     WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=e.id::text AND d.document->>'kind'='decline' AND d.state='accepted')
                     THEN 'declined' ELSE state END,document->>'kind',document->>'hold',coalesce(journal,(SELECT j.journal FROM secpal.equipment_event j
                         WHERE (j.tenant_id,j.site_id,j.batch_id)=($1,$2,e.batch_id) AND j.journal IS NOT NULL)),item_id,
-                    coalesce((document->>'historical')::boolean,false),batch_id FROM secpal.equipment_event e
-                WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR EXISTS (
+                    coalesce((document->>'historical')::boolean,false),batch_id,
+                    (SELECT p.ciphertext FROM secpal.equipment_part p WHERE e.material_id IS NOT NULL AND
+                      (p.tenant_id,p.site_id,p.event_id,p.kind)=($1,$2,e.id,'movement'))
+                    FROM secpal.equipment_event e
+                WHERE tenant_id=$1 AND site_id=$2 AND (item_id=$3 OR material_id=$3 OR EXISTS (
                     SELECT FROM secpal.equipment_component k WHERE (k.tenant_id,k.site_id,k.key_id)=($1,$2,$3)
                     AND k.item_id=e.item_id AND k.composition_id=e.composition_id))
                 ORDER BY (state='withheld' AND NOT EXISTS (SELECT FROM secpal.equipment_event d
                     WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.document->>'target'=e.id::text
-                        AND d.document->>'kind'='decline' AND d.state='accepted')) DESC,received DESC,id LIMIT 100
+                        AND d.document->>'kind'='decline' AND d.state='accepted')) DESC,received DESC,id LIMIT 100 OFFSET $4
                 """, r => new
             {
                 id = r.GetGuid(0),
+                stock = r.IsDBNull(9) ? null : DecodeStock(site, keys, r.GetGuid(0), r.GetFieldValue<byte[]>(9)),
                 item = r.GetGuid(6),
                 historical = r.GetBoolean(7),
                 batch = r.IsDBNull(8) ? (Guid?)null : r.GetGuid(8),
@@ -305,7 +328,7 @@ internal sealed partial class TenantWork
                 kind = r.GetString(3),
                 reason = r.IsDBNull(4) ? null : r.GetString(4),
                 journal = r.IsDBNull(5) ? null : r.GetGuid(5).ToString()
-            }, tenant, site, id));
+            }, tenant, site, id, input.Offset));
         if (!Allows(view.Permissions, EquipmentEvidence) || input.Action == "export" && !Allows(view.Permissions, EquipmentExport)
             || !GuardCriticalHardwareVerified) return GuardUnavailable();
         var row = await EquipmentEvidenceAsync(site, id, keys);
@@ -328,12 +351,21 @@ internal sealed partial class TenantWork
         {
             batch,
             scope = batch == null ? (JsonElement?)null : (shared ?? row).Document.GetProperty("scope"),
+            kind = Field("movement", "kind"),
+            proposal = Field("proof", "proposal"),
+            condition = Field("movement", "next") is { ValueKind: JsonValueKind.Object } next
+                ? next.GetProperty("condition") : Field("movement", "condition"),
+            usable = Field("movement", "next") is { ValueKind: JsonValueKind.Object } result
+                ? result.GetProperty("usable") : Field("movement", "usable"),
             personal = Field("movement", "personal"),
             recipient = Field("person", "recipient"),
             operatorId = Field("person", "membershipId"),
             purpose = Field("proof", "purpose"),
             reason = Field("proof", "reason"),
             missing = Field("movement", "missing"),
+            stock = Field("movement", "stock"),
+            source = Field("movement", "source"),
+            place = Field("movement", "place"),
             seal = Field("movement", "seal"),
             sealCase = Field("movement", "sealCase"),
             sealHistorical = Field("movement", "sealHistorical"),

@@ -182,6 +182,17 @@ internal sealed partial class TenantWork
                 if (Convert.ToHexStringLower(EquipmentDigest(nonce, Encoding.UTF8.GetString(original)))
                     != document.GetProperty("seals").GetProperty(kind).GetString())
                     throw new CryptographicException("Equipment disclosure mismatch");
+                if (kind == "movement" && document.TryGetProperty("material", out var material) && material.ValueKind == JsonValueKind.String)
+                {
+                    using var data = JsonDocument.Parse(original);
+                    var record = data.RootElement.GetProperty("stock").Deserialize<StockRecord>(GuardInput.Json)!;
+                    var details = inventory[site].Single(i => i.Id == material.GetGuid()).Details;
+                    if (record.Id != id || record.Input.Material != material.GetGuid() || details.Kind != "material"
+                        || details.Unit != record.Unit || record.Input.Place != document.GetProperty("sourcePlace").GetGuid()
+                        || record.Input.Destination != document.GetProperty("targetPlace").Deserialize<Guid?>()
+                        || record.Kind == "seal" && (!details.DisposableSeal || sealId == null || record.Input.Amount != "1"))
+                        throw new CryptographicException("Invalid stock binding");
+                }
                 if (kind == "movement" && sealId != null)
                 {
                     using var data = JsonDocument.Parse(original);

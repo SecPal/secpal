@@ -48,7 +48,7 @@ internal fun checkInspections(
     val current = item.optJSONObject("seal")
     require(current?.field("last") != move.getString("id"))
     val reason = !move.field("reason").isNullOrBlank()
-    if (!standalone && kind !in setOf("issue", "return", "verify", "found")) {
+    if (!standalone && kind !in setOf("issue", "return", "verify", "found", "inspect", "transfer", "receive")) {
         require(move.isNull("seal") && checks.all(move::isNull))
         return
     }

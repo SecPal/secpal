@@ -43,6 +43,7 @@ private fun order(state: JSONObject, move: JSONObject): Order {
 internal fun hiddenMovement(move: JSONObject, disposition: String): JSONObject {
     val result = JSONObject().put("item", move.getString("item")).put("unconfirmed", true)
         .put("members", move.opt("members"))
+    move.optJSONObject("stock")?.let { result.put("stockBlocked", it.getString("material")) }
     if (move.optString("kind") == "seal") result.put("kind", "seal")
     if (!move.isNull("seal")) result.put("sealUncertain", true)
     if (disposition == "withheld" || disposition == "clarification") {
@@ -130,8 +131,10 @@ internal fun projectEquipment(view: JSONObject, groups: List<JSONObject>) {
     val pending = groups.flatMap { it.movementLines() }
     if (!view.allows(42)) view.put("parties", JSONArray())
     val items = view.rows("items")
+    if (!view.allows(49)) view.remove("history")
+    projectStock(view, items, pending)
     projectSeals(view, items, pending)
-    val movesByItem = pendingByItem(items, pending.filter { it.optString("kind") != "seal" })
+    val movesByItem = pendingByItem(items, pending.filter { it.optString("kind") != "seal" && it.optString("kind") !in stockActions && it.isNull("stockBlocked") })
     for (item in items) {
         if (!view.allows(42)) item.put("rules", JSONObject().put("mode", "closed").put("allowed", JSONArray()))
         val moves = movesByItem[item.getString("id")]?.toMutableList() ?: continue
@@ -189,7 +192,11 @@ internal fun projectEquipment(view: JSONObject, groups: List<JSONObject>) {
                     item.put("recipient", next.opt("recipient"))
                     if (!next.isNull("usedApproval")) state.put("usedApproval", next.getString("usedApproval"))
                 }
-                "verify", "found", "return" -> {
+                "retire" -> {
+                    state.put("status", "retired").put("usable", false)
+                    state.remove("place")
+                }
+                "verify", "found", "return", "inspect", "transfer", "receive" -> {
                     state.put("status", "stored").put("place", next.getString("place"))
                     state.remove("loan")
                     state.remove("personal")
@@ -201,7 +208,8 @@ internal fun projectEquipment(view: JSONObject, groups: List<JSONObject>) {
                 }
                 else -> state.uncertain()
             }
-            if (!next.isNull("condition")) state.put("condition", next.getString("condition"))
+            if (!next.isNull("checkedCondition")) state.put("condition", next.getString("checkedCondition"))
+            else if (!next.isNull("condition")) state.put("condition", next.getString("condition"))
             if (!next.isNull("usable")) state.put("usable", next.getBoolean("usable"))
             if (state.optString("condition") !in setOf("good", "damaged")) state.put("usable", false)
         }
@@ -225,7 +233,7 @@ private fun memberRules(items: List<JSONObject>, item: JSONObject, move: JSONObj
     val members = item.ids("members")
     require((item.getJSONObject("details").optString("kind") == "keyset") == (members != null))
     require(move.ids("members") == members)
-    if (members == null || move.getString("kind") !in setOf("verify", "found", "return")) {
+    if (members == null || move.getString("kind") !in setOf("verify", "found", "return", "inspect", "transfer", "receive")) {
         require(move.isNull("inspection") && move.isNull("absent"))
     } else {
         when (move.field("inspection")) {
@@ -322,8 +330,10 @@ private fun checkLine(
 ): JSONObject {
     val action = move.getString("kind")
     val bit = when (action) {
-        "issue" -> 42
-        "return" -> 43
+        "issue", "consume", "relocate", "transfer" -> 42
+        "return", "supply", "receive" -> 43
+        "adjust", "settle", "retire" -> 48
+        "count", "inspect" -> 44
         "verify", "found", "observe", "discrepancy" -> 44
         "seal" -> when (move.optJSONObject("seal")?.field("action")) {
             "apply", "open", "reseal" -> 42
@@ -371,15 +381,29 @@ private fun checkLine(
         require(move.getString("reason").isNotBlank())
     val projection = JSONObject().put("earliest", at.earliestEpochMillis).put("latest", at.latestEpochMillis)
     for (field in listOf("id", "item", "previous", "kind", "condition", "usable", "place", "due", "late", "occurred",
-        "revision", "members", "inspection", "absent"))
+        "revision", "members", "inspection", "absent", "checkedCondition"))
         if (!move.isNull(field)) projection.put(field, move.get(field))
+    if (action in setOf("transfer", "inspect", "receive", "retire")) require(view.optBoolean("stockEnabled"))
+    if (action in setOf("transfer", "inspect", "retire")) {
+        require(state.field("status") == "stored" && state.isNull("loan"))
+        require(move.field("source") == state.field("place") && !move.isNull("source"))
+        require(view.rows("places").any { it.field("id") == move.field("source") })
+        require(action == "inspect" || !state.optBoolean("incomplete"))
+        require((action == "inspect") == (move.field("place") == move.field("source")))
+        if (action == "retire") require(listOf("condition", "usable", "place").all(move::isNull))
+    } else require(move.isNull("source"))
+    if (action in setOf("transfer", "retire")) require(move.field("inspection") != "incomplete")
+    if (action in stockActions || !move.isNull("stock")) checkStock(view, move, projection)
+    if (action in stockActions) return projection
+    require(item.getJSONObject("details").field("kind") != "material")
     checkInspections(view, item, move, projection, at)
     if (action == "seal") return projection
     if (action !in setOf("issue", "discrepancy")) {
         require(listOf("person", "company", "visitor", "ink", "declaration", "purpose", "due", "missing").all(move::isNull))
         require(!move.optBoolean("affiliation") && !move.optBoolean("emergency"))
-        if (action != "observe") require(view.rows("places").any { it.getString("id") == move.field("place") })
+        if (action !in setOf("observe", "retire")) require(view.rows("places").any { it.getString("id") == move.field("place") })
         if (action == "return") require(!state.isNull("loan"))
+        if (action == "receive") require(state.field("status") in setOf("unchecked", "retired"))
         if (action == "verify") require(state.getString("status") == "unchecked")
         return projection
     }

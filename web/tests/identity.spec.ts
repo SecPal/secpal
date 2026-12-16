@@ -8633,6 +8633,549 @@ test("equipment batches preserve individual loans, personal scope and one signed
   }
 });
 
+test("consumables preserve exact stock, counts, transfers and seal debits", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses synthetic scoped equipment",
+  );
+  test.setTimeout(120000);
+  const { page, device, context } = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const work = await selectOperationsTenant(page, "Elbe Security GmbH");
+  const member = work.split("/").at(-1)!;
+  const { tenant, site } = JSON.parse(
+    readFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "set-reconciliation.json"),
+      "utf8",
+    ),
+  );
+  const root = work + "/sites/" + site + "/guard-log/equipment";
+  const get = () =>
+    readOperations(page, root) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange, status = 204) =>
+    tenantPost(page.request, root + "-admin", body, status);
+  const post = async (m: ApiModels.Movement, status = 200) => {
+    const r = await tenantPost(page.request, root, m, status);
+    if (status === 200)
+      expect(await r.json()).toMatchObject({
+        state: "accepted",
+        entryId: m.id,
+      });
+  };
+  await proveOperationsHardware(page);
+  const initial = await get();
+  const a = initial.places[0]!.id;
+  await admin({
+    action: "place",
+    place: { id: randomUUID(), name: "West store", control: "shared" },
+  });
+  const b = (await get()).places.find((p) => p.name === "West store")!.id;
+  await admin({
+    action: "local",
+    policy: { ...initial.local!, journal: false, checks: [] },
+  });
+  for (const item of [
+    { name: "Batteries", unit: "cells" },
+    { name: "Cable", unit: "m" },
+    { name: "Disposable", unit: "seal", disposableSeal: true },
+  ]) {
+    await admin({
+      action: "item",
+      item: { ...item, kind: "material", home: a },
+    });
+  }
+  await admin(
+    {
+      action: "item",
+      item: {
+        name: "Invalid",
+        kind: "material",
+        unit: "box",
+        disposableSeal: true,
+        home: a,
+      },
+    },
+    404,
+  );
+  await admin({
+    action: "item",
+    item: { name: "Torch", kind: "equipment", home: a },
+  });
+  const lookup = async (name: string) =>
+    (await get()).items.find((i) => i.details.name === name)!;
+  const view = await get();
+  const move = (
+    item: ApiModels.EquipmentItem,
+    kind: string,
+  ): ApiModels.Movement => ({
+    id: randomUUID(),
+    item: item.id,
+    kind,
+    confirmed: true,
+    previous: item.current.last ?? null,
+    revision: item.revision,
+    policy: view.revision,
+  });
+  const stock = async (
+    kind: string,
+    amount: string,
+    place = a,
+    destination?: string,
+    name = "Batteries",
+  ): Promise<ApiModels.Movement> => {
+    const item = await lookup(name);
+    const level = item.current.levels?.find((s) => s.place === place);
+    return {
+      ...move(item, kind),
+      stock: {
+        amount,
+        place,
+        destination,
+        material: item.id,
+        previous: item.current.last,
+        ...(["count", "adjust"].includes(kind) && {
+          basis: level?.last,
+          expected: level?.balance ?? "0",
+        }),
+        ...(kind === "adjust" && { case: level?.case }),
+      },
+    };
+  };
+  const balances = async () =>
+    Object.fromEntries(
+      (await lookup("Batteries")).current.levels!.map((l) => [
+        l.place,
+        l.balance,
+      ]),
+    );
+  await post(await stock("supply", "24"));
+  const transfer = await stock("relocate", "9", a, b);
+  await post(transfer);
+  await post(transfer);
+  await post({ ...transfer, stock: { ...transfer.stock!, amount: "8" } }, 409);
+  await post(await stock("consume", "4", b));
+  const count = await stock("count", "3", b);
+  await post(count);
+  expect(await balances()).toEqual({ [a]: "15", [b]: "5" });
+  const correction = {
+    ...(await stock("adjust", "-2", b)),
+    reason: "Confirmed shortage",
+  };
+  expect(correction.stock?.case).toBe(count.id);
+  await post({ ...correction, reason: null }, 422);
+  await post(correction);
+  await post(correction);
+  await post(await stock("relocate", "2", b, a));
+  expect(await balances()).toEqual({ [a]: "17", [b]: "1" });
+  await post(await stock("relocate", "1", a, randomUUID()), 422);
+  await post(await stock("relocate", "1", a, a), 422);
+  await post({ ...(await stock("consume", "1")), person: randomUUID() }, 422);
+  await post({ ...(await stock("supply", "1")), stock: null }, 422);
+  expect(await balances()).toEqual({ [a]: "17", [b]: "1" });
+  const evidence = async (id: string) =>
+    await (await admin({ action: "proof", id }, 200)).json();
+  expect(await evidence(correction.id)).toMatchObject({
+    reason: "Confirmed shortage",
+    operatorId: member,
+    stock: { input: { case: count.id }, balance: "3" },
+  });
+  await admin({
+    action: "hold",
+    id: correction.id,
+    reason: "Stock review",
+    until: Number(view.now) + 3600000,
+  });
+  sql(`UPDATE secpal.equipment_part SET expires=now()-interval '1 day' WHERE event_id='${correction.id}';
+ SET ROLE secpal_guard_retention; SELECT secpal.expire_equipment('${tenant}','${site}')`);
+  expect((await evidence(correction.id)).stock.balance).toBe("3");
+
+  const torch = await lookup("Torch");
+  await post({
+    ...move(torch, "receive"),
+    place: a,
+    condition: "good",
+    usable: true,
+  });
+  await post({
+    ...move(await lookup("Torch"), "inspect"),
+    source: a,
+    place: a,
+    condition: "damaged",
+    usable: true,
+  });
+  expect((await lookup("Torch")).current).toMatchObject({
+    condition: "damaged",
+    usable: true,
+    case: null,
+  });
+  const torchTransfer = {
+    ...move(await lookup("Torch"), "transfer"),
+    source: a,
+    place: b,
+  };
+  await post(torchTransfer);
+  expect((await lookup("Torch")).current).toMatchObject({
+    place: b,
+    status: "stored",
+    loan: null,
+  });
+  await post({ ...move(await lookup("Torch"), "retire"), source: b });
+  expect((await lookup("Torch")).current.status).toBe("retired");
+  const target = (await get()).items.find((i) => i.id === b)!;
+  await post({
+    ...move(target, "seal"),
+    seal: { action: "apply", number: "010" },
+  });
+  await post(await stock("supply", "5", a, undefined, "Disposable"));
+  const rolls = await lookup("Disposable");
+  const replace = {
+    ...move(await lookup("West store"), "seal"),
+    seal: {
+      action: "reseal",
+      assignment: (await lookup("West store")).seal!.id,
+      previous: (await lookup("West store")).seal!.last,
+      expected: "010",
+      number: "011",
+    },
+    stock: {
+      amount: "1",
+      material: rolls.id,
+      place: a,
+      previous: rolls.current.last,
+    },
+  };
+  await post({ ...replace, confirmed: false }, 422);
+  await post(
+    {
+      ...replace,
+      stock: { ...replace.stock, material: (await lookup("Batteries")).id },
+    },
+    422,
+  );
+  await post(replace);
+  await post(replace);
+  await post(replace);
+  await post({ ...replace, id: randomUUID() }, 409);
+  const applied = await lookup("West store");
+  const check = {
+    ...move(applied, "seal"),
+    seal: {
+      action: "check",
+      assignment: applied.seal!.id,
+      previous: applied.seal!.last,
+      expected: "011",
+      status: "intact",
+    },
+  };
+  await post({ ...check, stock: replace.stock }, 422);
+  await post(check);
+  await post({
+    ...move(applied, "seal"),
+    reason: "Access",
+    seal: {
+      action: "open",
+      assignment: applied.seal!.id,
+      previous: check.id,
+      expected: "011",
+    },
+  });
+  expect((await lookup("Disposable")).current.levels![0]!.balance).toBe("4");
+  await post(await stock("consume", "0.5", a, undefined, "Disposable"), 422);
+  await post(await stock("consume", "0.000001", a, undefined, "Cable"));
+  expect((await lookup("Cable")).current.levels![0]!.case).toBeTruthy();
+  await admin({ action: "local", policy: initial.local! });
+  writeFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "stock.json"),
+    JSON.stringify({
+      tenant,
+      site,
+      member,
+      view: await get(),
+      material: (await lookup("Batteries")).id,
+      a,
+      b,
+      correction: correction.id,
+      torchTransfer: torchTransfer.id,
+    }),
+  );
+  const { credentials } = await device.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: device.authenticatorId },
+  );
+  saveCredential("tenant-operations-A-keys", credentials);
+  await context.close();
+});
+
+test("consumable evidence retains proposals and movement details", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the synthetic stock ledger",
+  );
+  test.setTimeout(90000);
+  const { page, device, context } = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const work = await selectOperationsTenant(page, "Elbe Security GmbH");
+  const { site, member, view, a, b, material, correction, torchTransfer } =
+    JSON.parse(
+      readFileSync(
+        join(process.env.SECPAL_TEST_FIXTURE!, "stock.json"),
+        "utf8",
+      ),
+    );
+  const proposal = readFileSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "stock-proposal"),
+    "utf8",
+  );
+  const lookup = (name: string) =>
+    (view as ApiModels.EquipmentView).items.find(
+      (i) => i.details.name === name,
+    )!;
+  await proveOperationsHardware(page);
+  const root = work + "/sites/" + site + "/guard-log/equipment";
+  // This export can originate on 044. Rebuild the exact original from
+  // its retained parts and exercise the server's original fingerprint.
+  const legacy = JSON.parse(
+    readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, "keyset.json"), "utf8"),
+  );
+  const part = (kind: string) =>
+    JSON.parse(
+      legacy.parts.find((p: { kind: string }) => p.kind === kind).value,
+    );
+  const { id, item, kind, previous, policy, revision, members, due } =
+    part("movement");
+  const { ink, declaration } = part("signature");
+  const old = {
+    id,
+    item,
+    kind,
+    previous,
+    policy,
+    revision,
+    members,
+    due,
+    ink,
+    declaration,
+    confirmed: true,
+    person: part("person").person,
+    purpose: part("proof").purpose,
+  };
+  const replay = await tenantPost(page.request, root, old, 200);
+  expect(await replay.json()).toMatchObject({ state: "accepted", entryId: id });
+  await tenantPost(page.request, root, { ...old, purpose: "Other" }, 409);
+
+  const get = () =>
+    readOperations(page, root) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange) =>
+    tenantPost(page.request, root + "-admin", body, 204);
+  const book = (movement: ApiModels.Movement, status = 200) =>
+    tenantPost(page.request, root, movement, status);
+  const yard = async (name: string) =>
+    (await get()).items.find((i) => i.details.name === name)!;
+  const move = (
+    i: ApiModels.EquipmentItem,
+    kind: string,
+  ): ApiModels.Movement => ({
+    id: randomUUID(),
+    item: i.id,
+    revision: i.revision,
+    kind,
+    previous: i.current.last ?? null,
+    policy: view.revision,
+    confirmed: true,
+    members: i.members,
+  });
+  for (const [kind, name] of [
+    ["keyset", "Yard set"],
+    ["key", "Yard key"],
+  ] as const) {
+    await admin({ action: "item", item: { kind, name, home: a } });
+    await book({
+      ...move(await yard(name), "receive"),
+      place: a,
+      condition: "good",
+      usable: true,
+      ...(kind === "keyset" && { inspection: "complete" }),
+    });
+  }
+  const set = await yard("Yard set"),
+    key = await yard("Yard key");
+  await admin({
+    action: "compose",
+    id: set.id,
+    revision: set.revision,
+    members: [key.id],
+    placeId: a,
+    confirmed: true,
+  });
+  const crossing = {
+    ...move(await yard("Yard set"), "transfer"),
+    source: a,
+    place: b,
+    inspection: "complete",
+  };
+  await book({ ...crossing, members: [] }, 422);
+  await book(
+    { ...move(await yard("Yard key"), "transfer"), source: a, place: b },
+    422,
+  );
+  await book(crossing);
+  await book(crossing);
+  expect((await yard("Yard key")).current.status).toBe("contained");
+  expect((await yard("Yard set")).current.place).toBe(b);
+  await book({ ...move(await yard("Yard set"), "retire"), source: b });
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto("/work/" + member);
+  await page.getByRole("tab", { name: "Keys and equipment" }).click();
+  await page.getByLabel("Site", { exact: true }).selectOption(site);
+  await test.step("One disposable seal choice applies only to its material", async () => {
+    const admin = page
+      .locator("details")
+      .filter({ has: page.getByText("Administration", { exact: true }) });
+    await admin.locator("summary").click();
+    const setup = admin.getByLabel("Setup", { exact: true });
+    const type = admin.getByLabel("Type", { exact: true });
+    const seal = admin.getByLabel("Count disposable seals individually");
+    const unit = admin.getByLabel(/^Unit/);
+    await setup.selectOption("item");
+    await type.selectOption("material");
+    await seal.check();
+    await expect(unit).toHaveCount(0);
+    await admin.getByLabel("Usual storage").selectOption(a);
+    await admin.getByLabel(/^Name/).fill("Gate seals");
+    await admin.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(setup).toHaveValue("");
+    expect((await yard("Gate seals")).details).toMatchObject({
+      disposableSeal: true,
+      unit: "seal",
+    });
+
+    await setup.selectOption("item");
+    await type.selectOption("material");
+    await expect(seal).not.toBeChecked();
+    await expect(unit).toHaveValue("");
+    await seal.check();
+    await type.selectOption("equipment");
+    await type.selectOption("material");
+    await expect(seal).not.toBeChecked();
+    await expect(unit).toHaveValue("");
+    await unit.fill("litres");
+    await admin.getByLabel("Usual storage").selectOption(a);
+    await admin.getByLabel(/^Name/).fill("Cleaner");
+    await admin.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(setup).toHaveValue("");
+    expect((await yard("Cleaner")).details).toMatchObject({
+      disposableSeal: false,
+      unit: "litres",
+    });
+    await admin.locator("summary").click();
+  });
+  await page
+    .getByLabel("Material, item or location")
+    .selectOption(lookup("Cable").id);
+  await page.getByRole("button", { name: "Opening stock or receipt" }).click();
+  await page.getByLabel(/Quantity · m/).fill("9007199254740993,000002");
+  await page.getByRole("button", { name: "Confirm movement" }).click();
+  await expect(
+    page.getByText("Total · 9007199254740993.000001 m"),
+  ).toBeVisible();
+  await expect(page.getByText("Server confirmed", { exact: true })).toHaveCount(
+    1,
+  );
+  await page.getByRole("button", { name: "Move stock" }).click();
+  await page.getByLabel("Destination").selectOption(b);
+  await page.getByLabel(/Quantity · m/).fill("0,000001");
+  await page.getByRole("button", { name: "Confirm movement" }).click();
+  await expect(
+    page.getByText("West store · 0.000001 m", { exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+
+  await page.getByRole("button", { name: "Record physical count" }).click();
+  await page.getByLabel(/Quantity · m/).fill("2");
+  await page.getByLabel("Late documentation").check();
+  const actual = new Date(Number(view.now) - 3600000)
+    .toISOString()
+    .replace(/\.\d+Z$/, "Z");
+  await page.getByLabel(/Actual time with UTC offset/).fill(actual);
+  await page
+    .getByLabel("Reason", { exact: false })
+    .first()
+    .fill("Observed earlier");
+  const endpoint = "**" + root;
+  const confirm = page.getByRole("button", { name: "Confirm movement" });
+  await page.route(endpoint, (route) => route.fulfill({ status: 422 }), {
+    times: 1,
+  });
+  await confirm.click();
+  await expect(page.getByText(/^Rejected. Check stock/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toHaveCount(0);
+  await confirm.click();
+  await expect(page.getByText(/^Counted 2 ·/)).toBeVisible();
+  const last = (await get()).history![0]!;
+  expect(last.at).toBe(Date.parse(actual));
+  expect(last.stale).toBe(true);
+  const select = page.getByLabel("Material, item or location");
+  const proof = async (id: string) => {
+    await page
+      .getByRole("button", { name: "Show history", exact: true })
+      .click();
+    if (id === correction)
+      await page.getByRole("button", { name: "Older records" }).click();
+    await page.getByLabel("Record", { exact: true }).selectOption(id);
+    await page.getByRole("button", { name: "View proof", exact: true }).click();
+    await expect(page.getByText(/^Observation time ·/)).toBeVisible();
+  };
+  await select.selectOption(material);
+  await proof(correction);
+  await expect(page.getByText("Reason · Confirmed shortage")).toBeVisible();
+  await proof(proposal);
+  await expect(page.getByText("Proposal · not booked")).toBeVisible();
+  await expect(page.getByText(/Batteries .* · -3 cells/)).toBeVisible();
+  await expect(page.getByText("Expected · 17")).toBeVisible();
+  await expect(page.getByText(/^Basis record ·/)).toBeVisible();
+  await expect(page.getByText("Reason · Recount")).toBeVisible();
+  await select.selectOption(lookup("Torch").id);
+  await proof(torchTransfer);
+  await expect(
+    page.getByText("Location transfer", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      (view as ApiModels.EquipmentView).places.find((p) => p.id === a)!.name +
+        " → West store",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Damaged · usable", { exact: true }),
+  ).toBeVisible();
+  await select.selectOption(set.id);
+  await proof(crossing.id);
+  await expect(
+    page.getByText("Location transfer", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Good · usable", { exact: true })).toBeVisible();
+  await expect(page.getByText(/ → West store$/)).toBeVisible();
+  const { credentials } = await device.connection.send(
+    "WebAuthn.getCredentials",
+    { authenticatorId: device.authenticatorId },
+  );
+  saveCredential("tenant-operations-A-keys", credentials);
+  await context.close();
+});
+
 test("physical seals preserve scoped custody and historical assignments", async ({
   browser,
 }, info) => {

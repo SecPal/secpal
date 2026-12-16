@@ -225,7 +225,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -597,7 +597,7 @@ internal class OfflineWork(
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
             item.put(field, grant.response.getString(field))
         val seals = objects(view, "items").associate { it.getString("id") to it.optJSONObject("seal")?.field("last") }
-        val after = lines.flatMap { listOfNotNull(it.field("previous"), seals[it.getString("item")]) }.distinct()
+        val after = lines.flatMap { listOfNotNull(it.field("previous"), it.optJSONObject("stock")?.field("previous"), seals[it.getString("item")]) }.distinct()
         require(after.none { it in ids })
         if (after.isNotEmpty()) item.put("movementAfter", JSONArray(after))
         val stored = item.toString().toByteArray(Charsets.UTF_8)
