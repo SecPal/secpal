@@ -153,7 +153,7 @@ class QualificationTests(unittest.TestCase):
                 "draft": False,
                 "user": DEPENDABOT,
                 "head": {"repo": {"id": REPO_ID}, "sha": live_head},
-                "base": {"repo": {"id": REPO_ID}, "ref": "main"},
+                "base": {"repo": {"id": REPO_ID}, "ref": "main", "sha": BASE},
                 "commits": 1,
                 "changed_files": len(paths),
             },
@@ -364,10 +364,22 @@ class GradleEvidenceTests(unittest.TestCase):
                 (path / "app-coverage.json").write_text(json.dumps({"graphs": {"app-build": {
                     "dependency_edges": {"root": [[f"{name}:{version}", f"{annotations}:{annotation_version}"]]},
                 }}}))
-            digest = hashlib.sha256((candidate / "app-build.gradle.lockfile").read_bytes()).hexdigest()
-            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": {"app-build": {"inventory": {"sha256": digest}}}}}}
+
+            def recorded(file):
+                return {"file": file, "sha256": hashlib.sha256((candidate / file).read_bytes()).hexdigest()}
+
+            graphs = {graph: dict(inventory=recorded(f"{graph}.gradle.lockfile"), manifest=recorded("app-coverage.json"))
+                      for graph in ("app", "app-build")}
+            assessment = {"findings": [], "targets": {"gradle": {"gradle_graphs": graphs}}}
             with patch.dict(POLICY["check_gradle_evidence"].__globals__, {"maven_license": lambda *_: None}):
                 POLICY["check_gradle_evidence"](base, head, candidate, assessment)
+                for graph in graphs:
+                    for key in ("inventory", "manifest"):
+                        for field in ("file", "sha256"):
+                            with self.subTest(graph=graph, key=key, field=field), patch.dict(
+                                    graphs[graph][key], {field: "0" * 64}):
+                                with self.assertRaisesRegex(POLICY["ManualReview"], "differs from the assessed"):
+                                    POLICY["check_gradle_evidence"](base, head, candidate, assessment)
                 assessment["findings"].append({"input": "gradle", "package": annotations, "installed": "2.52.0"})
                 with self.assertRaisesRegex(POLICY["ManualReview"], "Trivy reported"):
                     POLICY["check_gradle_evidence"](base, head, candidate, assessment)
@@ -379,20 +391,30 @@ class GradleEvidenceTests(unittest.TestCase):
         on_main = {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}
         pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}}, "base": on_main}
         workflow = "vulnerabilities.yml"
-        run = {"id": 71, "run_attempt": 2, "head_sha": HEAD, "actor": DEPENDABOT, "event": "pull_request",
+        run = {"workflow_id": 446668169, "created_at": "2026-12-16T10:00:00Z", "run_started_at": "2026-12-16T10:15:00Z",
+               "id": 71, "run_attempt": 2, "head_sha": HEAD, "actor": DEPENDABOT, "event": "pull_request",
                "path": f".github/workflows/{workflow}", "head_repository": {"id": REPO_ID},
                "repository": {"id": REPO_ID}, "pull_requests": [pr], "status": "completed", "conclusion": "success"}
         marker = "Android buildscript classpath qualified"
-        job = {"name": "assess", "conclusion": "success", "steps": [{"name": marker, "conclusion": "success"}]}
-        endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=10"
-        responses = {endpoint: {"workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs": {"jobs": [job]}}
+        job = {"started_at": run["run_started_at"], "status": "completed", "run_id": 71, "run_attempt": 2, "head_sha": HEAD, "name": "assess", "conclusion": "success", "steps": [{"name": marker, "status": "completed", "conclusion": "success"}]}
+        endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=100"
+        responses = {endpoint: {"total_count": 1, "workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs?per_page=100": {"total_count": 1, "jobs": [job]}}
         check = POLICY["exact_workflow_jobs"]
         with patch.dict(check.__globals__, {"api": lambda _gh, path: responses[path]}):
             self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
             self.assertEqual(check(workflow, PR, NEXT_BASE, HEAD, {"assess": {marker}}), "waiting for current CI")
             job["steps"][0]["conclusion"] = "skipped"
             self.assertIn("individual qualification", check(workflow, PR, BASE, HEAD, {"assess": {marker}}))
-            responses[endpoint]["workflow_runs"].insert(0, run | {"id": 72, "conclusion": "failure"})
+            job["steps"][0]["conclusion"] = "success"
+            page = responses["actions/runs/71/attempts/2/jobs?per_page=100"]
+            for count in (None, True, 0, 2):
+                page["total_count"] = count
+                self.assertNotEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
+            page["total_count"] = 1
+            responses[endpoint]["total_count"] = 2
+            self.assertNotEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "qualified")
+            responses[endpoint]["workflow_runs"].insert(0, run | {"id": 72, "conclusion": "failure",
+                "created_at": "2026-12-16T10:16:00Z", "run_started_at": "2026-12-16T10:16:00Z"})
             self.assertEqual(check(workflow, PR, BASE, HEAD, {"assess": {marker}}), "CI failure")
 
 
@@ -406,8 +428,14 @@ class MergeTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeStateStatus": "CLEAN",
         }
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.run = {
+            "workflow_id": 442355314, "created_at": "2026-12-16T10:00:00Z", "run_started_at": "2026-12-16T10:00:00Z",
             "display_title": f"Dependabot PR {PR} at {HEAD} on {BASE}",
+            "event": "pull_request", "status": "completed", "head_sha": HEAD,
+            "repository": {"id": REPO_ID}, "path": ".github/workflows/dependabot-qualification.yml",
+            "pull_requests": [{"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
+                               "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}],
             "id": 18,
             "run_attempt": 1,
             "conclusion": "success",
@@ -422,19 +450,20 @@ class MergeTests(unittest.TestCase):
             "status": "ahead",
             "total_commits": 1,
             "commits": [{
-                "sha": HEAD,
+                "sha": HEAD, "parents": [{"sha": BASE}],
                 "author": DEPENDABOT,
                 "commit": {"verification": {"verified": True}},
             }],
             "files": [{"status": "modified", "filename": "web/pnpm-lock.yaml"}],
         }
-        self.step = {"name": MARKER, "conclusion": "success"}
+        self.step = {"status": "completed", "name": MARKER, "conclusion": "success"}
+        self.set_workflow_evidence()
         self.expected_merge = [
             POLICY["APP_GH"], "pr", "merge", str(PR), "--repo", POLICY["REPO"],
             "--merge", "--match-head-commit", HEAD,
         ]
         self.enterContext(patch.dict(POLICY["merge"].__globals__, {
-            "api": self.api, "main_has_merge_queue": lambda: self.has_queue,
+            "STATE": self.state, "api": self.api, "main_has_merge_queue": lambda: self.has_queue,
         }))
         self.enterContext(patch.object(subprocess, "check_output", return_value=json.dumps([self.pull])))
         self.command = self.enterContext(patch.object(subprocess, "run"))
@@ -444,18 +473,21 @@ class MergeTests(unittest.TestCase):
         POLICY["merge"]()
 
     def api(self, _gh, path):
+        path = path.removesuffix("?per_page=100")
         if path == "branches/main":
             return {"commit": {"sha": self.base_revisions.pop(0)}}
         if path.startswith("actions/workflows/"):
             workflow = path.split("/")[2]
             runs = self.runs if workflow == POLICY["WORKFLOW"] else self.workflow_runs[workflow]
-            return {"workflow_runs": runs}
-        if path == f"compare/{BASE}...{HEAD}":
+            return {"total_count": len(runs), "workflow_runs": runs}
+        if path.startswith("compare/"):
             return self.comparison
         if path in self.workflow_jobs:
-            return {"jobs": self.workflow_jobs[path]}
+            return {"total_count": len(self.workflow_jobs[path]), "jobs": self.workflow_jobs[path]}
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
-        return {"jobs": [{"conclusion": "success", "steps": [self.step]}]}
+        return {"total_count": 1, "jobs": [{"started_at": self.run["run_started_at"], "status": "completed", "name": "Qualify dependency update", "run_id": 18, "run_attempt": 1, "head_sha": HEAD,
+                          "conclusion": "success", "steps": [self.step, {"status": "completed", "name": "Qualify the exact signed change",
+                                                                      "conclusion": "success"}]}]}
 
     def test_current_qualification_submits_only_the_expected_head(self):
         self.invoke_merge()
@@ -507,6 +539,63 @@ class MergeTests(unittest.TestCase):
             self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
+        self.base_revisions = [BASE, BASE]
+        self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_only_submission_consumes_a_pair_even_after_timeout(self):
+        self.pull["mergeStateStatus"] = "BLOCKED"
+        self.invoke_merge()
+        self.assertEqual(list(self.state.iterdir()), [])
+        self.pull["mergeStateStatus"] = "CLEAN"
+        self.base_revisions = [BASE, BASE, BASE]
+        (self.state / f"merge-{NEXT_BASE}-{HEAD}").touch()
+        (self.state / f"merge-{BASE}-{NEXT_BASE}").touch()
+        self.command.side_effect = subprocess.TimeoutExpired(self.expected_merge, 90)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.invoke_merge()
+        self.invoke_merge()
+        self.command.assert_called_once_with(self.expected_merge, check=True)
+
+    def test_workflow_identity_retry_and_duplicate_steps_stop_submission(self):
+        for fault in ("workflow", "retry", "skipped", "success", "failure"):
+            with self.subTest(fault=fault):
+                self.set_workflow_evidence()
+                self.base_revisions = [BASE, BASE]
+                runs = self.workflow_runs["product.yml"]
+                if fault == "workflow":
+                    runs[0]["workflow_id"] = 446668169
+                elif fault == "retry":
+                    runs.append(runs[0] | {"id": 69, "created_at": "2026-12-16T09:00:00Z",
+                                           "run_started_at": "2026-12-16T10:01:00Z", "conclusion": "failure"})
+                else:
+                    steps = self.workflow_jobs["actions/runs/70/attempts/2/jobs"][0]["steps"]
+                    steps.append(steps[0] | {"conclusion": fault})
+                self.invoke_merge()
+                self.command.assert_not_called()
+
+    def test_unrelated_parent_mixed_diff_and_stale_product_checks_cannot_merge(self):
+        for fault in ("parent", "mixed", "product", "old-attempt", "duplicate", "replacement", "signature"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                jobs = self.workflow_jobs["actions/runs/70/attempts/2/jobs"]
+                if fault == "parent":
+                    self.comparison["commits"][0]["parents"] = [{"sha": NEXT_BASE}]
+                elif fault == "mixed":
+                    self.comparison["files"].append({"filename": POLICY["PATHS"]["nuget"][1], "status": "modified"})
+                elif fault == "product":
+                    jobs[0]["steps"][1]["conclusion"] = "skipped"
+                elif fault == "old-attempt":
+                    jobs[0]["run_attempt"] = 1
+                elif fault == "duplicate":
+                    jobs.append(jobs[0])
+                elif fault == "replacement":
+                    self.runs.insert(0, self.run | {"status": "in_progress", "display_title": "different base"})
+                else:
+                    self.comparison["commits"][0]["commit"]["verification"]["verified"] = False
+                self.invoke_merge()
+                self.command.assert_not_called()
+
     def test_existing_service_cannot_enqueue_a_future_merge(self):
         self.has_queue = True
         with self.assertRaisesRegex(RuntimeError, "merge queue"):
@@ -516,30 +605,71 @@ class MergeTests(unittest.TestCase):
     def test_gradle_current_and_complete_checks_are_required(self):
         self.step["name"] = "Android buildscript candidate identified"
         self.comparison["files"] = [{"status": "modified", "filename": POLICY["GRADLE_MANIFEST"]}]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "waiting for current CI"}):
-            self.invoke_merge()
+        import yaml
+
+        workflow = yaml.safe_load((SCRIPT.parent.parent / ".github/workflows/vulnerabilities.yml").read_text())
+        declared = [step.get("name") for step in workflow["jobs"]["assess"]["steps"]]
+        names = ("Resolve Android and verifier dependencies without building", "Scan resolved Gradle graphs",
+                 "Verify the Android and verifier dependency snapshots", "Record complete assessment",
+                 "Compare the Android buildscript classpath with the exact base", "Android buildscript classpath qualified")
+        for name in names:
+            self.assertEqual(declared.count(name), 1)
+        job, = self.workflow_jobs["actions/runs/72/attempts/2/jobs"]
+        steps = [dict(name=name, status="completed", conclusion="success") for name in names]
+        job["steps"] = [steps[-1]]
+        self.invoke_merge()
         self.command.assert_not_called()
+        for index, name in enumerate(names):
+            with self.subTest(skipped=name):
+                self.base_revisions = [BASE, BASE]
+                job["steps"] = steps.copy()
+                job["steps"][index] = steps[index] | {"conclusion": "skipped"}
+                self.invoke_merge()
+                self.command.assert_not_called()
+        job["steps"] = steps
         self.base_revisions = [BASE, BASE]
-        with patch.dict(POLICY["merge"].__globals__, {"exact_workflow_jobs": lambda *_, **_options: "qualified"}):
-            self.invoke_merge()
+        self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
 
     def set_nuget_workflow_evidence(self):
         self.comparison["files"] = [{"status": "modified", "filename": file} for file in POLICY["PATHS"]["nuget"]]
+        self.set_workflow_evidence()
+
+    def set_workflow_evidence(self):
         pr = {"number": PR, "head": {"sha": HEAD, "repo": {"id": REPO_ID}},
               "base": {"sha": BASE, "ref": "main", "repo": {"id": REPO_ID}}}
         for workflow, run_id, job, steps in (
+            ("product.yml", 70, "Product verification", ["Test with PostgreSQL and Chromium", "Build and inspect reference image"]),
             ("android-work.yml", 71, "work-server", ["Build qualification server and web assets"]),
             ("vulnerabilities.yml", 72, "assess", ["Scan pnpm, NuGet and hashed Python source dependency graphs",
                                                     "Record complete assessment"]),
         ):
             self.workflow_runs[workflow] = [self.run | {
-                "id": run_id, "run_attempt": 2, "head_sha": HEAD, "event": "pull_request", "status": "completed",
+                "workflow_id": POLICY["WORKFLOW_IDS"][workflow], "id": run_id, "run_attempt": 2, "head_sha": HEAD, "event": "pull_request", "status": "completed",
                 "repository": {"id": REPO_ID}, "path": f".github/workflows/{workflow}", "pull_requests": [pr],
             }]
             self.workflow_jobs[f"actions/runs/{run_id}/attempts/2/jobs"] = [
-                {"name": job, "conclusion": "success", "steps": [{"name": step, "conclusion": "success"} for step in steps]},
+                {"status": "completed", "started_at": self.run["run_started_at"], "name": job,
+                 "run_id": run_id, "run_attempt": 2, "head_sha": HEAD, "conclusion": "success",
+                 "steps": [{"status": "completed", "name": step, "conclusion": "success"} for step in steps]},
             ]
+        if self.comparison["files"][0]["filename"] == "web/pnpm-lock.yaml":
+            jobs = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+            for name, step in (("work-android", "Build instrumentation and verify the merged release App Link"),
+                               ("work-attestation-verifier", "Build upstream-backed verifier")):
+                jobs.append(jobs[0] | dict(name=name, steps=[dict(name=step, status="completed", conclusion="success")]))
+
+    def test_npm_partial_work_retry_cannot_reuse_previous_attempt_jobs(self):
+        jobs = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+        for job in jobs:
+            if job["name"] != "work-android":
+                job["started_at"] = "2026-12-16T09:55:00Z"
+        self.invoke_merge()
+        self.command.assert_not_called()
+        self.base_revisions = [BASE, BASE]
+        jobs[:] = [job for job in jobs if job["name"] == "work-android"]
+        self.invoke_merge()
+        self.command.assert_not_called()
 
     def test_nuget_requires_current_work_server_and_assessment(self):
         for case, reason in (
@@ -585,7 +715,7 @@ class MergeTests(unittest.TestCase):
         self.set_nuget_workflow_evidence()
         self.workflow_runs["android-work.yml"][0]["conclusion"] = "failure"
         self.workflow_jobs["actions/runs/71/attempts/2/jobs"].append({
-            "name": "work-attestation-verifier", "conclusion": "failure", "steps": [],
+            "status": "completed", "name": "work-attestation-verifier", "run_id": 71, "run_attempt": 2, "head_sha": HEAD, "conclusion": "failure", "steps": [],
         })
         self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)
