@@ -11,10 +11,11 @@ import {
   Stack,
   Text,
   Textarea,
+  TextInput,
   Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, useRef } from "react";
+import { type ReactNode, useEffect, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   DutyBrief,
@@ -30,17 +31,28 @@ import {
   type GuardRequest,
 } from "./guard-client";
 import { GuardFeedback } from "./guard-admin";
+const labels: Record<string, string> = {
+  accepted: "dutyAccepted",
+  refused: "dutyRefused",
+  notice: "dutyNotice",
+  withdrawn: "dutyWithdrawn",
+  corrected: "dutyCorrect",
+  supplemented: "dutySupplement",
+  cancelled: "dutyCancelRecord",
+};
 
 export function DutyEntry({
   scope,
   request,
   available,
   mobile = false,
+  proofControl,
 }: {
   scope: string;
   request: GuardRequest;
   available: boolean;
   mobile?: boolean;
+  proofControl?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(!mobile);
@@ -78,6 +90,7 @@ export function DutyEntry({
           scope={scope}
           request={request}
           setup={setup.data}
+          proofControl={proofControl}
         />
       </div>
     </Stack>
@@ -86,10 +99,12 @@ export function DutyEntry({
 
 function DutyPanel({
   setup,
+  proofControl,
   scope,
   request,
 }: {
   setup: GuardSetup;
+  proofControl?: ReactNode;
   scope: string;
   request: GuardRequest;
 }) {
@@ -122,26 +137,76 @@ function DutyPanel({
           scope={scope}
           request={request}
           rights={Number(setup.dutyPermissions)}
+          proofControl={proofControl}
+          verified={setup.criticalHardwareVerified}
         />
       )}
     </Stack>
   );
 }
 
-function Brief({ brief }: { brief: DutyBrief }) {
-  const { t } = useTranslation();
+function Brief({
+  brief,
+  change,
+}: {
+  brief: DutyBrief;
+  change?: (action: string, id: string, text?: string) => void;
+}) {
+  const { t, i18n } = useTranslation();
   return (
     <Stack gap="xs">
       <Text fw={700}>
         {[brief.company, brief.site, brief.book].filter(Boolean).join(" · ")}
       </Text>
+      {Boolean(brief.notices?.length) && (
+        <>
+          <Title order={3} size="h4">
+            {t("dutyActive")}
+          </Title>
+          {brief.notices?.map((n) => (
+            <Stack key={n.id} gap="xs">
+              <Text>
+                {n.text}{" "}
+                {n.until && (
+                  <>
+                    · {t("dutyUntil")}{" "}
+                    {new Date(n.until).toLocaleString(i18n.language, {
+                      timeZone: brief.zone,
+                    })}{" "}
+                    ({brief.zone})
+                  </>
+                )}
+              </Text>
+              {change && (
+                <Group>
+                  <Button
+                    variant="subtle"
+                    onClick={() => change("notice", n.id, n.text)}
+                  >
+                    {t("dutyReplace")}
+                  </Button>
+                  <Button
+                    variant="subtle"
+                    onClick={() => change("withdrawn", n.id)}
+                  >
+                    {t("dutyWithdraw")}
+                  </Button>
+                </Group>
+              )}
+            </Stack>
+          ))}
+        </>
+      )}
       <Title order={3} size="h4">
         {t("dutyMatters")}
       </Title>
       {!brief.sources.length && <Text>{t("dutyEmpty")}</Text>}
       {brief.sources.map((s) => (
         <Text key={s.entry}>
-          {s.title} · {s.occurred}
+          {s.title} ·{" "}
+          {new Date(s.occurred).toLocaleString(i18n.language, {
+            timeZone: brief.zone,
+          })}
         </Text>
       ))}
     </Stack>
@@ -162,18 +227,24 @@ function Receipt({ document }: { document: DutyDocument }) {
   return (
     <Paper p="sm" withBorder>
       <Text fw={700}>
-        {t(
-          document.statement.decision === "accepted"
-            ? "dutyAccepted"
-            : "dutyRefused",
-        )}{" "}
-        · <time dateTime={local}>{stamp}</time>
+        {t(labels[document.statement.decision]!)} ·{" "}
+        <time dateTime={local}>{stamp}</time>
       </Text>
       <Text size="sm">
         <span style={{ whiteSpace: "nowrap" }}>UTC{offset}</span> ·{" "}
         {document.brief.zone}
       </Text>
       <Text>{document.statement.note}</Text>
+      {document.statement.reason && (
+        <Text>
+          {t("dutyReason")} · {document.statement.reason}
+        </Text>
+      )}
+      {document.statement.target && (
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {t("dutyTarget")} · {document.statement.target}
+        </Text>
+      )}
       <details>
         <summary>{t("dutyReceipt")}</summary>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
@@ -193,11 +264,15 @@ function DutyForm({
   book,
   request,
   rights,
+  proofControl,
+  verified,
 }: {
   scope: string;
   book: string | null;
   request: GuardRequest;
   rights: number;
+  proofControl?: ReactNode;
+  verified: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [pages, setPages] = useState<string[]>([]);
@@ -210,6 +285,9 @@ function DutyForm({
     networkMode: "always",
     queryFn: () => request<DutyView>("duty-view", { book, before }),
   });
+  const [target, setTarget] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [minutes, setMinutes] = useState("");
   const [note, setNote] = useState("");
   const [decision, decide] = useState("");
   const [review, setReview] = useState<DutyInput | null>(null);
@@ -217,6 +295,7 @@ function DutyForm({
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const confirmationScope = useRef<HTMLDivElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (receipt) confirmation.current?.focus();
@@ -225,6 +304,9 @@ function DutyForm({
     setReview(null);
     decide("");
     setNote("");
+    setTarget(null);
+    setReason("");
+    setMinutes("");
     setError(null);
   }
   async function confirm(statement: DutyInput) {
@@ -253,6 +335,58 @@ function DutyForm({
   if (!view.data) return <Text role="status">{t("loading")}</Text>;
   const { brief, asOf, history, revision } = view.data;
   const stale = review && review.revision !== revision;
+  const notice = decision === "notice" || decision === "withdrawn";
+  const amend = ["corrected", "supplemented", "cancelled"].includes(decision);
+  const hasText = decision !== "withdrawn" && decision !== "cancelled";
+  const reference =
+    brief.notices?.find((n) => n.id === target)?.text ??
+    history.find((h) => h.id === target)?.localTime;
+  const editing = notice || amend;
+  function change(action: string, id: string | null, text = "") {
+    clear();
+    setReceipt(null);
+    decide(action);
+    setTarget(id);
+    setNote(text);
+  }
+  const canNotice = !review && !decision && !note && Boolean(rights & 4);
+  const exportAllowed = Boolean(proofControl && (rights & 96) === 96);
+  function actions(d: DutyDocument) {
+    return (
+      <Group>
+        {exportAllowed && verified && (
+          <Button variant="light" onClick={() => void download(d.id)}>
+            {t("dutyProof")}
+          </Button>
+        )}
+        {!review &&
+          !note &&
+          !decision &&
+          Boolean(rights & 16) &&
+          ["accepted", "refused"].includes(d.statement.decision) && (
+            <Button variant="light" onClick={() => change("corrected", d.id)}>
+              {t("dutyChange")}
+            </Button>
+          )}
+      </Group>
+    );
+  }
+  async function download(id: string) {
+    const session = confirmationScope.current;
+    try {
+      const data = await request("duty-proof", { id });
+      if (!session?.isConnected) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(
+        new Blob([JSON.stringify(data)], { type: "application/json" }),
+      );
+      link.download = "secpal-duty-evidence.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (e) {
+      setError(e as Error);
+    }
+  }
   return (
     <Stack>
       {receipt && (
@@ -264,9 +398,19 @@ function DutyForm({
           title={t("dutySaved")}
         >
           <Receipt document={receipt} />
+          {actions(receipt)}
         </Alert>
       )}
-      <Brief brief={brief} />
+      <div ref={confirmationScope}>
+        <Brief brief={brief} change={canNotice ? change : undefined} />
+      </div>
+      {canNotice && (
+        <Group>
+          <Button variant="light" onClick={() => change("notice", null)}>
+            {t("dutyNew")}
+          </Button>
+        </Group>
+      )}
       <Text size="sm">
         {t("dutyAsOf", {
           time:
@@ -277,7 +421,7 @@ function DutyForm({
             brief.zone,
         })}
       </Text>
-      {Boolean(rights & 2) && (
+      {(Boolean(rights & 2) || editing) && (
         <>
           {(stale || guardStatusOrZero(error) === 409) && (
             <Alert role="alert">{t("dutyChanged")}</Alert>
@@ -288,15 +432,31 @@ function DutyForm({
           {review ? (
             <Paper p="md" withBorder>
               <Stack>
+                {editing && <Text fw={700}>{t(labels[decision]!)}</Text>}
+                {reference && (
+                  <Text>
+                    {t("dutyTarget")} · {reference}
+                  </Text>
+                )}
                 <Text>{review.note}</Text>
-                <Text fw={700}>
-                  {t(
-                    review.decision === "accepted"
-                      ? "dutyAccept"
-                      : "dutyRefuse",
-                  )}
-                </Text>
-                <Text>{t("dutyScope")}</Text>
+                <Text>{review.reason}</Text>
+                {review.minutes && (
+                  <Text>
+                    {t("dutyMinutes")} · {review.minutes}
+                  </Text>
+                )}
+                {!editing && (
+                  <>
+                    <Text fw={700}>
+                      {t(
+                        review.decision === "accepted"
+                          ? "dutyAccept"
+                          : "dutyRefuse",
+                      )}
+                    </Text>
+                    <Text>{t("dutyScope")}</Text>
+                  </>
+                )}
                 <Group>
                   <Button
                     loading={busy}
@@ -317,27 +477,79 @@ function DutyForm({
             </Paper>
           ) : (
             <>
-              <Textarea
-                autosize
-                minRows={2}
-                maxLength={2000}
-                label={t("dutyNote")}
-                value={note}
-                onChange={(e) => setNote(e.currentTarget.value)}
-              />
-              <Radio.Group
-                value={decision}
-                onChange={decide}
-                label={t("dutyStart")}
-                required
-              >
-                <Stack mt="xs">
-                  <Radio value="accepted" label={t("dutyAccept")} />
-                  <Radio value="refused" label={t("dutyRefuse")} />
-                </Stack>
-              </Radio.Group>
+              {reference && (
+                <Text>
+                  {t("dutyTarget")} · {reference}
+                </Text>
+              )}
+              {amend && (
+                <NativeSelect
+                  label={t("dutyChange")}
+                  value={decision}
+                  onChange={(e) => {
+                    decide(e.currentTarget.value);
+                    setNote("");
+                  }}
+                  data={["corrected", "supplemented", "cancelled"].map(
+                    (value) => ({ value, label: t(labels[value]!) }),
+                  )}
+                />
+              )}
+              {hasText && (
+                <Textarea
+                  autosize
+                  minRows={2}
+                  maxLength={notice ? 500 : 2000}
+                  required={editing}
+                  label={t(notice ? "dutyNoticeText" : "dutyNote")}
+                  value={note}
+                  onChange={(e) => setNote(e.currentTarget.value)}
+                />
+              )}
+              {decision === "notice" && (
+                <TextInput
+                  type="number"
+                  label={t("dutyMinutes")}
+                  value={minutes}
+                  min={1}
+                  max={525600}
+                  onChange={(e) => setMinutes(e.currentTarget.value)}
+                />
+              )}
+              {target && (
+                <Textarea
+                  required
+                  label={t("dutyReason")}
+                  value={reason}
+                  maxLength={500}
+                  onChange={(e) => setReason(e.currentTarget.value)}
+                />
+              )}
+              {!editing && (
+                <Radio.Group
+                  value={decision}
+                  onChange={decide}
+                  label={t("dutyStart")}
+                  required
+                >
+                  <Stack mt="xs">
+                    <Radio value="accepted" label={t("dutyAccept")} />
+                    <Radio value="refused" label={t("dutyRefuse")} />
+                  </Stack>
+                </Radio.Group>
+              )}
               <Button
-                disabled={!decision}
+                disabled={
+                  !decision ||
+                  Boolean(target && (!reference || !reason.trim())) ||
+                  (editing && hasText && !note.trim()) ||
+                  Boolean(
+                    minutes &&
+                    (!/^\d+$/.test(minutes) ||
+                      Number(minutes) < 1 ||
+                      Number(minutes) > 525600),
+                  )
+                }
                 onClick={() => {
                   setReceipt(null);
                   setError(null);
@@ -348,6 +560,9 @@ function DutyForm({
                     decision,
                     note: note || null,
                     confirmed: true,
+                    target,
+                    reason: reason || null,
+                    minutes: minutes || null,
                   });
                 }}
               >
@@ -365,6 +580,12 @@ function DutyForm({
         </>
       )}
       <Title order={3}>{t("dutyHistory")}</Title>
+      {exportAllowed && !verified && (
+        <details>
+          <summary>{t("dutyProof")}</summary>
+          {proofControl}
+        </details>
+      )}
       <Group>
         {before && (
           <Button variant="light" onClick={() => setPages(pages.slice(0, -1))}>
@@ -383,7 +604,10 @@ function DutyForm({
       {history
         .filter((d) => d.id !== receipt?.id)
         .map((d) => (
-          <Receipt key={d.id} document={d} />
+          <Stack key={d.id} gap="xs">
+            <Receipt document={d} />
+            {actions(d)}
+          </Stack>
         ))}
     </Stack>
   );

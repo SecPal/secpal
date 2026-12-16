@@ -232,6 +232,14 @@ export type DutySource = {
   open: boolean;
 };
 
+export type DutyNotice = {
+  id: string;
+  text: string;
+  published: string;
+  /** @nullable */
+  until: string | null;
+};
+
 export type DutyBrief = {
   company: string;
   site: string;
@@ -239,6 +247,8 @@ export type DutyBrief = {
   book: string | null;
   zone: string;
   sources: DutySource[];
+  /** @nullable */
+  notices?: DutyNotice[] | null;
 };
 
 export type DutyContext = {
@@ -257,6 +267,12 @@ export type DutyInput = {
   /** @nullable */
   note: string | null;
   confirmed: boolean;
+  /** @nullable */
+  target?: string | null;
+  /** @nullable */
+  reason?: string | null;
+  /** @nullable */
+  minutes?: string | null;
 };
 
 export type DutyDocument = {
@@ -272,6 +288,28 @@ export type DutyDocument = {
   localTime: string;
   brief: DutyBrief;
   statement: DutyInput;
+};
+
+export type DutyProofRow = {
+  position: string;
+  predecessor: string;
+  leaf: string;
+  checkpoint: string;
+  /** @nullable */
+  nonce: string | null;
+  /** @nullable */
+  document: string | null;
+};
+
+export type DutyProof = {
+  format: string;
+  tenant: string;
+  site: string;
+  events: DutyProofRow[];
+};
+
+export type DutyProofTarget = {
+  id: string;
 };
 
 export type DutyView = {

@@ -13,10 +13,15 @@ namespace SecPal.Tenants;
 
 internal sealed record DutyContext(Guid? Book, Guid? Before = null);
 internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open);
-internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources);
+internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
+internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
+    DutyNotice[]? Notices = null);
 internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed);
+internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement);
 
@@ -24,6 +29,9 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-proof", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid site, DutyProofTarget input) =>
+            run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id))).Produces<DutyProof>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
             Guid membershipId, Guid site, DutyContext input) =>
             run(http, store, membershipId, w => w.DutyAsync(site, input.Book, null, input.Before))).Produces<DutyView>();
@@ -56,15 +64,30 @@ internal sealed partial class TenantWork
                     (e.tenant_id,e.site_id,e.book_id,e.matter_id) AND root.matter_state='open'
                     AND root.recipient_membership IS NULL AND NOT root.cancelled))
             ORDER BY e.occurred_at DESC,e.id
-            """, r => new DutySource(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetString(3),r.GetBoolean(4)),
+            """, r => new DutySource(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetBoolean(4)),
             tenant, site, PersonnelInput.Db(book));
-        return scope with { Sources = sources };
+        // An expired replacement never brings the original notice back.
+        var notices = await EquipmentRows("""
+            SELECT n.id,n.document::jsonb->'statement'->>'note',n.received,expiry.until_at
+            FROM secpal.duty_event n CROSS JOIN LATERAL (
+                SELECT n.received + (n.document::jsonb->'statement'->>'minutes')::int * interval '1 minute' AS until_at
+            ) expiry
+            WHERE n.tenant_id=$1 AND n.site_id=$2 AND n.book_id IS NOT DISTINCT FROM $3::uuid AND n.kind='notice'
+                AND (expiry.until_at IS NULL OR expiry.until_at>$4) AND NOT EXISTS (
+                    SELECT FROM secpal.duty_event v WHERE (v.tenant_id,v.site_id,v.target)=(n.tenant_id,n.site_id,n.id)
+                        AND v.kind IN ('notice','withdrawn'))
+            ORDER BY n.position DESC
+            """, r => new DutyNotice(r.GetGuid(0), r.GetString(1), r.GetDateTime(2), r.IsDBNull(3) ? null : r.GetDateTime(3)),
+            tenant, site, PersonnelInput.Db(book), now);
+        return scope with { Sources = sources, Notices = notices };
     }
 
     internal async Task<IResult> DutyAsync(Guid site, Guid? book, DutyInput? input, Guid? before = null)
     {
         var required = ReadSites | ReadGuardLog | ReadDuty;
-        if (input != null) required |= DeclareDuty;
+        var notice = input?.Decision is "notice" or "withdrawn";
+        var amendment = input?.Decision is "corrected" or "supplemented" or "cancelled";
+        if (input != null) required |= notice ? WriteDutyNotice : amendment ? AmendDuty : DeclareDuty;
         if (!await CanChangeSiteAsync(site, required)) return GuardUnavailable();
         if (!await GuardAdmittedAsync()) return GuardLocked();
         await EquipmentSql("SELECT set_config('secpal.duty_site',$1,true)", site.ToString());
@@ -80,12 +103,20 @@ internal sealed partial class TenantWork
                 return CryptographicOperations.FixedTimeEquals(replay.Digest, GuardIntegrity.RequestFingerprint(request, replay.Nonce))
                     ? Results.Ok(Decode<DutyDocument>(replay.Body)) : Changed();
             if (!GuardInput.FreshRequest(input.RequestId, now) || !input.Confirmed
-                || input.Decision is not ("accepted" or "refused") || !GuardInput.Text(input.Note, 2000))
+                || !notice && !amendment && input.Decision is not ("accepted" or "refused")
+                || !GuardInput.Text(input.Note, notice ? 500 : 2000, input.Decision is "notice" or "corrected" or "supplemented")
+                || input.Decision is "withdrawn" or "cancelled" && input.Note != null
+                || input.Minutes != null && (input.Decision != "notice" || !int.TryParse(input.Minutes,
+                    System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var minutes)
+                    || minutes is < 1 or > 525600)
+                || input.Target.HasValue && !notice && !amendment
+                || !input.Target.HasValue && (amendment || input.Decision == "withdrawn")
+                || (input.Target.HasValue ? !GuardInput.Text(input.Reason, 500, true) : input.Reason != null))
                 return Results.BadRequest();
         }
         var brief = await DutyBriefAsync(site, book);
         if (brief == null) return GuardUnavailable();
-        var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant,site,book,membershipId,brief }))));
+        var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
         if (input == null)
         {
             var history = await EquipmentRows("""
@@ -98,6 +129,22 @@ internal sealed partial class TenantWork
                 history.Length > 50 ? history[49].Id : null));
         }
         if (input.Revision != revision) return Changed();
+        if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
+        if (amendment)
+        {
+            var original = (await EquipmentRows("""
+                SELECT d.document FROM secpal.duty_event d
+                WHERE d.tenant_id=$1 AND d.site_id=$2 AND d.membership_id=$3 AND d.id=$4
+                    AND d.kind IN ('accepted','refused') AND NOT EXISTS (
+                        SELECT FROM secpal.duty_event c WHERE (c.tenant_id,c.site_id,c.target)=(d.tenant_id,d.site_id,d.id)
+                            AND c.kind='cancelled')
+                """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, input.Target!.Value)).SingleOrDefault();
+            if (original == null) return GuardUnavailable();
+            book = original.Statement.Book;
+            brief = original.Brief;
+        }
+        // Never copy the shared briefing into a notice.
+        if (notice) brief = brief with { Sources = [], Notices = [] };
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
             Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input);
@@ -111,11 +158,11 @@ internal sealed partial class TenantWork
         var checkpoint = GuardIntegrity.Checkpoint(site, position, EquipmentDigest(nonce, body), previous);
         var added = await EquipmentSql("""
             INSERT INTO secpal.duty_event(tenant_id,site_id,book_id,id,membership_id,request_id,received,kind,
-                position,nonce,fingerprint,predecessor,checkpoint,document)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                position,nonce,fingerprint,predecessor,checkpoint,document,target)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             ON CONFLICT (tenant_id,membership_id,request_id) DO NOTHING
             """, tenant, site, PersonnelInput.Db(book), document.Id, membershipId, input.RequestId, now, input.Decision,
-            position, nonce, GuardIntegrity.RequestFingerprint(request, nonce), previous, checkpoint, body);
+            position, nonce, GuardIntegrity.RequestFingerprint(request, nonce), previous, checkpoint, body, PersonnelInput.Db(input.Target));
         return added == 1 ? Results.Ok(document) : Changed();
     }
 }

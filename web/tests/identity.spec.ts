@@ -12,7 +12,7 @@ import {
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { TLSSocket } from "node:tls";
 import {
   chromium,
@@ -5804,7 +5804,7 @@ test("personal duty declarations are independent and repeatable in WORK", async 
   sql(`SET ROLE secpal_migration;
     INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
     INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
-      VALUES ('${tenant}','${role}','Synthetic duty workers ${role}',(3::bigint << 53) + 16777216 + 262144);
+      VALUES ('${tenant}','${role}','Synthetic duty workers ${role}',(119::bigint << 53) + 16777216 + 262144);
     INSERT INTO secpal.tenant_assignment
       (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
     SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
@@ -5917,6 +5917,113 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       200,
     );
     expect((await mine.json()).history).toEqual([second]);
+    const view = async (page: Page, work: string) =>
+      (await (
+        await tenantPost(page.request, root(work) + "/duty-view", context, 200)
+      ).json()) as ApiModels.DutyView;
+    const record = async (
+      fields: Partial<ApiModels.DutyInput>,
+      status = 200,
+    ) => {
+      const data = {
+        ...first.statement,
+        requestId: requestId(),
+        revision: (await view(a.page, workA)).revision,
+        ...fields,
+      };
+      const response = await tenantPost(
+        a.page.request,
+        root(workA) + "/duty",
+        data,
+        status,
+      );
+      if (status === 200)
+        return (await response.json()) as ApiModels.DutyDocument;
+    };
+    await a.page.getByRole("button", { name: "Create notice" }).click();
+    await a.page
+      .getByLabel("Shared notice for this duty area")
+      .fill("Use gate two");
+    await a.page.getByLabel("Minutes valid after confirmation").fill("15");
+    await a.page.getByRole("button", { name: "Review declaration" }).click();
+    await a.page.getByRole("button", { name: "Confirm declaration" }).click();
+    await expect(
+      a.page.getByRole("button", { name: "Correct notice" }),
+    ).toBeVisible();
+    const published = (await view(a.page, workA)).history[0];
+    const active = (await view(b.page, workB)).brief.notices!;
+    expect(active.map((n) => n.text)).toEqual(["Use gate two"]);
+    expect(
+      Date.parse(active[0]!.until!) - Date.parse(active[0]!.published),
+    ).toBe(900000);
+    await record({ revision: first.statement.revision }, 409);
+    const replacement = await record({
+      decision: "notice",
+      target: published!.id,
+      note: "Use gate three",
+      reason: "Gate changed",
+    });
+    expect(
+      (await view(b.page, workB)).brief.notices?.map((n) => n.text),
+    ).toEqual(["Use gate three"]);
+    await record({
+      decision: "withdrawn",
+      target: replacement!.id,
+      reason: "Gate open",
+    });
+    expect((await view(b.page, workB)).brief.notices).toEqual([]);
+    await record(
+      {
+        decision: "corrected",
+        target: second.id,
+        reason: "Wrong author",
+        note: "Correction",
+      },
+      404,
+    );
+    await record({
+      decision: "corrected",
+      target: first.id,
+      reason: "Updated count",
+      note: "Two keys",
+    });
+    const history = (await view(a.page, workA)).history;
+    expect(history[0]?.statement.target).toBe(first.id);
+    expect(history.at(-1)).toEqual(first);
+    const proofPath = root(workA) + "/duty-proof";
+    await tenantPost(a.page.request, proofPath, { id: first.id }, 403);
+    await proveOperationsHardware(a.page);
+    const proof = await (
+      await tenantPost(a.page.request, proofPath, { id: first.id }, 200)
+    ).json();
+    const reference = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE site_id='${site}' ORDER BY position DESC LIMIT 1`,
+    );
+    const file = join(process.env.SECPAL_TEST_FIXTURE!, "duty.json");
+    const verify = (value: unknown) => {
+      writeFileSync(file, JSON.stringify(value));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        reference,
+      ]);
+    };
+    const valid = verify(proof);
+    expect(valid.status, valid.stderr).toBe(0);
+    expect(
+      proof.events.filter((row: { document?: string }) => row.document),
+    ).toHaveLength(1);
+    expect(
+      verify({ ...proof, events: proof.events.slice(0, -1) }).status,
+    ).not.toBe(0);
+    expect(
+      verify({ ...proof, events: [...proof.events].reverse() }).status,
+    ).not.toBe(0);
+    proof.events[0].document = proof.events[0].document.replace(
+      "accepted",
+      "refused",
+    );
+    expect(verify(proof).status).not.toBe(0);
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);

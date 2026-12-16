@@ -26,6 +26,22 @@ Migration 046 leaves existing role values intact. The tenant role API represents
 
 Reading also requires active site access, site read, ordinary logbook read and operational admission. Declaring requires read and declaration rights. The server selects ordinary sources from the chosen logbook only. The transaction records a personal immutable original and an ordered site checkpoint. The full request identity is scoped to the tenant and membership. A changed request cannot reuse a receipt.
 
+## Notices and amendments
+
+Use **Create notice** to share a short operational message with authorized users in this duty area. Enter an optional duration in minutes. It starts at server acceptance. Refreshing the briefing removes expired notices. The server checks validity again at confirmation. Correcting a notice replaces it and requires a reason. Withdrawal and expiry never close a matter or restore an older notice. Keep confidential reports in their dedicated workflow.
+
+Use **Amend receipt** on a personal declaration to add a correction, supplement or cancellation. The reason and the original stay available in the history. A cancellation does not reverse a separate stock movement.
+
+## Evidence
+
+In the qualified browser workflow, exporting requires both evidence and export rights, current scope and fresh personal hardware verification. **Export evidence** supplies the selected original and salted commitments for the other positions of the site chain. Keep the export protected. To check a package, supply the independently retained site checkpoint from the same revision.
+
+```sh
+scripts/verify-guard-evidence duty secpal-duty-evidence.json "$trusted_checkpoint"
+```
+
+The verifier reconstructs the chain in order and checks the disclosed bytes against the trusted digest. A checkpoint read solely from the same package cannot establish completeness. Automatic independent custody and external anchoring of duty checkpoints remain outstanding.
+
 ## Qualification boundary
 
-Use synthetic data only. The initial online path exercises reading and declaring. The remaining reserved permissions alone enable no operations. The browser has no offline storage. The initial checkpoint is local to the database. Independent verification, retention, protected offline capture and physical device qualification remain required before operational use.
+Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Protected offline capture, retention and recovery, and physical device qualification remain required before operational use.

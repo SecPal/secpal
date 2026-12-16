@@ -686,6 +686,7 @@ function TenantGuardLog({
         available &&
         !sites.isError && (
           <DutyEntry
+            proofControl={control}
             key={site}
             scope={path + "/" + site}
             request={request}
