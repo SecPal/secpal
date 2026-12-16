@@ -41,6 +41,12 @@ if (args is ["exercise-equipment"])
     return 0;
 }
 
+if (args is ["exercise-duty-recovery", var receipt])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt));
+    return 0;
+}
+
 if (args is ["exercise-offline-uploads"])
 {
     await OfflineUploadFixture.ExerciseAsync();

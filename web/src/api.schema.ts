@@ -264,6 +264,8 @@ export type DutyCapture = {
   shared?: boolean;
   /** @nullable */
   provisional?: DutyObservation[] | null;
+  /** @nullable */
+  attestation?: string | null;
 };
 
 export type DutyContext = {
@@ -358,6 +360,8 @@ export type DutyProof = {
   site: string;
   events: DutyProofRow[];
   photos: string[];
+  /** @nullable */
+  offline: string | null;
 };
 
 export type DutyProofTarget = {

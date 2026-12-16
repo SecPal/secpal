@@ -354,9 +354,36 @@ def checkpoint(entry, count, root, previous):
     return sha(b"SecPal guard checkpoint v1\0" + uuid.UUID(entry).bytes + uint(count, 8) + root + previous)
 
 
+def check_duty_disclosure(package, doc):
+    raw = package.get("offline")
+    commitment = (doc.get("capture") or {}).get("attestation")
+    if package["format"] != "secpal-duty-proof-v3":
+        if raw is not None or commitment is not None:
+            raise ValueError("Unexpected offline disclosure")
+        return
+    if not isinstance(raw, str) or sha(raw.encode()).hex().upper() != commitment:
+        raise ValueError("Missing or altered offline disclosure")
+    proof = json.loads(raw, object_pairs_hook=unique_pairs)
+    original = digest(proof["endpointPayloadDigest"])
+    key = base64.b64decode(proof["endpointPublicKey"], validate=True)
+    signature = base64.b64decode(proof["endpointSignature"], validate=True)
+    # Verify the device signature on the archived payload digest. Personal
+    # authentication data stays in the encrypted installation archive.
+    with tempfile.TemporaryDirectory() as work:
+        public = Path(work) / "endpoint.der"
+        signed = Path(work) / "signature.der"
+        public.write_bytes(key)
+        signed.write_bytes(signature)
+        result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
+                                 "-keyform", "DER", "-sigfile", str(signed), "-pkeyopt", "digest:sha256"],
+                                input=original, capture_output=True, timeout=10)
+        if result.returncode:
+            raise ValueError("Invalid offline device signature")
+
+
 def check_duty(package, reference):
     """Check a site chain against an independently held latest checkpoint."""
-    if package["format"] not in ("secpal-duty-proof-v1", "secpal-duty-proof-v2") or not package["events"]:
+    if package["format"] not in ("secpal-duty-proof-v1", "secpal-duty-proof-v2", "secpal-duty-proof-v3") or not package["events"]:
         raise ValueError("An ordered duty history is required")
     tenant, site = package["tenant"], package["site"]
     previous = GENESIS
@@ -373,10 +400,12 @@ def check_duty(package, reference):
             if doc["id"] in seen or doc["statement"]["confirmed"] is not True:
                 raise ValueError("Invalid duty declaration")
             seen.add(doc["id"])
+            check_duty_disclosure(package, doc)
             photos = doc.get("photos", [])
             originals = package.get("photos", [])
             if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
-                    or bool(photos) != (package["format"] == "secpal-duty-proof-v2")):
+                    or (package["format"] != "secpal-duty-proof-v3"
+                        and bool(photos) != (package["format"] == "secpal-duty-proof-v2"))):
                 raise ValueError("Missing or unexpected duty photo")
             for manifest, encoded in zip(photos, originals, strict=True):
                 content = base64.b64decode(encoded, validate=True)

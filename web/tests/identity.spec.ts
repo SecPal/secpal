@@ -6190,6 +6190,52 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       .click();
     await a.page.getByLabel("Site", { exact: true }).selectOption(site);
     await amendOriginal(historical, "Side entrance");
+
+    // Insert a synthetic device-signed capture through the post-verification
+    // booking boundary. This fixture has no personal assertion or device grant.
+    const original = run("dotnet", [
+      fixture,
+      "exercise-duty-recovery",
+      first.id,
+    ]);
+    expect(original.status, original.stderr).toBe(0);
+    const offlineId = original.stdout.trim();
+    const exported = await (
+      await tenantPost(a.page.request, proofPath, { id: offlineId }, 200)
+    ).json();
+    const trusted = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${offlineId}'`,
+    );
+    const checkOriginal = (data: unknown) => {
+      writeFileSync(file, JSON.stringify(data));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        trusted,
+      ]);
+    };
+    expect(exported.format).toBe("secpal-duty-proof-v3");
+    expect(checkOriginal(exported).status).toBe(0);
+    expect(JSON.stringify(exported)).not.toMatch(
+      /credentialFingerprint|assertionSignature|personalPublicKey|clientDataJson/,
+    );
+    expect(checkOriginal({ ...exported, offline: null }).status).not.toBe(0);
+    expect(
+      checkOriginal({ ...exported, offline: exported.offline + " " }).status,
+    ).not.toBe(0);
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-proof",
+      { id: offlineId },
+      403,
+    );
+    await proveOperationsHardware(b.page);
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-proof",
+      { id: offlineId },
+      404,
+    );
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
@@ -6480,6 +6526,29 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     expect(verify(proof).status).toBe(0);
     expect(verify({ ...proof, photos: [] }).status).not.toBe(0);
     expect(verify({ ...proof, photos: ["YQ=="] }).status).not.toBe(0);
+    const capture = run(
+      "dotnet",
+      [fixture, "exercise-duty-recovery", saved.id],
+      picture,
+    );
+    expect(capture.status, capture.stderr).toBe(0);
+    const offlineId = capture.stdout.trim();
+    const offline = await post<ApiModels.DutyProof>(
+      a.page,
+      aWork,
+      "duty-proof",
+      { id: offlineId },
+    );
+    expect(offline.photos).toEqual([picture]);
+    expect(offline.format).toBe("secpal-duty-proof-v3");
+    const trusted = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${offlineId}'`,
+    );
+    writeFileSync(file, JSON.stringify(offline));
+    expect(
+      run(resolve("../scripts/verify-guard-evidence"), ["duty", file, trusted])
+        .status,
+    ).toBe(0);
     expect(
       sql(
         `SELECT count(*) FROM secpal.duty_photo WHERE declaration='${saved.id}'`,

@@ -167,7 +167,7 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.duty_photo) OR has_table_privilege('secpal.duty_photo','UPDATE,DELETE')
         THEN RAISE EXCEPTION 'Held observation photo disclosed or mutable'; END IF;
     IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE NOT r.accepted AND r.digest=sha256('verified synthetic original'::bytea))
-        OR has_table_privilege('secpal.duty_capture','SELECT,UPDATE,DELETE')
+        OR EXISTS (SELECT FROM secpal.duty_capture) OR has_table_privilege('secpal.duty_capture','UPDATE,DELETE')
         THEN RAISE EXCEPTION 'Unprotected or missing duty original'; END IF;
 END;
 $$;

@@ -40,9 +40,9 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
             .Select(n => n.Id));
 }
 
-#if SECPAL_ANDROID_WORK_QUALIFICATION
 internal sealed partial class TenantWork
 {
+#if SECPAL_ANDROID_WORK_QUALIFICATION
     internal async Task<OfflineDutyArea[]> OfflineDutyAreas(string name, string zone)
     {
         var areas = await EquipmentRows("""
@@ -71,6 +71,20 @@ internal sealed partial class TenantWork
             Accepted = row.GetBoolean(3)
         }, id);
         if (receipts is not [var prior]) return GuardUnavailable();
+        return await StoreVerifiedDuty(site, declaration, keys, protection, storage, uploads, originals, provenance,
+            (prior.Position, prior.Hash, prior.Digest, prior.Accepted));
+    }
+#endif
+
+    // Post-verification booking boundary. The caller owns the locked tenant
+    // transaction and supplies the receipt for the authenticated original.
+    internal async Task<IResult> StoreVerifiedDuty(Guid site, OfflineDutyInput declaration, IDataProtectionProvider keys,
+        GuardAttachmentProtection protection, GuardAttachmentStorage storage, GuardAttachmentInput[]? uploads,
+        OfflineGuardOriginal[]? originals, OfflineGuardProvenance provenance,
+        (long Position, byte[]? Hash, byte[]? Digest, bool Accepted) prior)
+    {
+        var input = declaration.Statement;
+        var id = input.RequestId;
         var digest = Convert.FromHexString(provenance.EndpointPayloadDigest);
         static IResult Receipt(Guid id, bool accepted) => Results.Ok(new GuardReceipt(id, id, accepted ? "accepted" : "withheld"));
         if (prior.Digest != null && !CryptographicOperations.FixedTimeEquals(prior.Digest, digest)) return Changed();
@@ -91,7 +105,7 @@ internal sealed partial class TenantWork
                 Notices = declaration.Brief.Notices!.Where(n => declaration.Active.Contains(n.Id)).ToArray()
             };
             var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
-            var capture = new DutyCapture(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment, declaration.Shared, declaration.Provisional);
+            var capture = CaptureReceipt(provenance, commitment, declaration);
             var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint, id,
                 GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Capture: capture,
                 Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());
@@ -108,4 +122,3 @@ internal sealed partial class TenantWork
         return Receipt(id, accepted);
     }
 }
-#endif

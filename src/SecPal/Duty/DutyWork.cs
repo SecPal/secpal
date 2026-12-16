@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.DataProtection;
 using SecPal.GuardLog;
 using static SecPal.Tenants.TenantPermission;
 
@@ -25,7 +26,8 @@ internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, st
 internal sealed record DutyObservation(Guid Request, string Text);
 internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Attestation = null);
 internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
@@ -50,8 +52,9 @@ internal static partial class TenantEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
             .Produces<DutyDocument>();
         write.MapPost("/duty-proof", (HttpContext http, [FromServices] TenantStore store,
-            [FromServices] GuardAttachmentProtection protection, Guid membershipId, Guid site, DutyProofTarget input) =>
-            run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
+            [FromServices] GuardAttachmentProtection protection, [FromServices] IDataProtectionProvider keys,
+            Guid membershipId, Guid site, DutyProofTarget input) =>
+            run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection, keys))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
             Guid membershipId, Guid site, DutyContext input) =>
             run(http, store, membershipId, w => w.DutyAsync(site, input.Book, null, input.Before))).Produces<DutyView>();

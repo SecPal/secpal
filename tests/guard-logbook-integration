@@ -19,6 +19,9 @@ guard_reject() {
 guard_check_after_work() {
   local held purge second reference custody live proof fixture proposal released_proposal
   guard_organization=$(<"$scratch/guard-tenant")
+  SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
+    --verify-duty "$guard_organization" > "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 2 offline originals and 2 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   local movement movement_digest
   movement=$(<"$scratch/movement-id")
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
@@ -170,6 +173,26 @@ SQL
   pg -Atq < deploy/guard-logbook-projection.sql | grep -Fx 0
 }
 
+guard_check_duty_restore() {
+  local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-duty "$guard_organization")
+  local flip
+  "${verify[@]}" | cmp "$scratch/duty-reference" -
+  # Corrupt only the isolated restored copy and reverse each mutation before
+  # proceeding. Both the encrypted original and its public binding must match.
+  for flip in \
+    "UPDATE secpal.duty_photo SET ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0) # 1)" \
+    "UPDATE secpal.duty_capture SET evidence=translate(evidence,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
+    "UPDATE secpal.duty_capture SET payload_digest=set_byte(payload_digest,0,get_byte(payload_digest,0) # 1)" \
+    "UPDATE secpal.duty_event SET checkpoint=set_byte(checkpoint,0,get_byte(checkpoint,0) # 1)"; do
+    pg --dbname=secpal_recovery -c "$flip WHERE tenant_id='$guard_organization'"
+    guard_reject "${verify[@]}"
+    pg --dbname=secpal_recovery -c "$flip WHERE tenant_id='$guard_organization'"
+    "${verify[@]}" | cmp "$scratch/duty-reference" -
+  done
+  SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/tls.pfx" guard_reject "${verify[@]}"
+  "${verify[@]}" | cmp "$scratch/duty-reference" -
+}
+
 guard_check_attachment_restore() (
   set -e
   local original_id path
@@ -180,6 +203,7 @@ guard_check_attachment_restore() (
   export SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/guard-restore-reader"
   export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/restored-guard-objects"
   export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/restored-guard-keys"
+  guard_check_duty_restore
   local equipment=(dotnet "$synthetic_dir/SecPal.dll" --verify-equipment "$guard_organization")
   local receipt
   receipt=$(jq -er '.document.id' "$scratch/passkey-receipt.json")

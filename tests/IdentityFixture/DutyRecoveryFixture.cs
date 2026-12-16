@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+using SecPal.GuardLog;
+using SecPal.Identity;
+using SecPal.Tenants;
+using SecPal.Work;
+
+internal static class DutyRecoveryFixture
+{
+    // Only the synthetic integration database. Exercise persistence immediately
+    // after authority verification, without claiming physical FIDO qualification.
+    internal static async Task ExerciseAsync(Guid receipt)
+    {
+        var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
+        var file = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
+        await using var db = new NpgsqlConnection((await File.ReadAllTextAsync(file)).Trim());
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        await using var lookup = db.Command("SELECT document FROM secpal.duty_event WHERE id=$1", receipt);
+        var basis = JsonSerializer.Deserialize<DutyDocument>((string)(await lookup.ExecuteScalarAsync())!, GuardInput.Json)!;
+        var tenant = basis.Tenant;
+        var site = basis.Site;
+        var membership = basis.Membership;
+        await TenantStore.LockAsync(db, "tenant", tenant.ToByteArray(bigEndian: true), default);
+        await using var head = db.Command("""
+            SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 ORDER BY position DESC LIMIT 1
+            """, tenant, site);
+        await using var row = await head.ExecuteReaderAsync();
+        if (!await row.ReadAsync()) throw new InvalidOperationException();
+        var position = row.GetInt64(0);
+        var checkpoint = row.GetFieldValue<byte[]>(1);
+        await row.CloseAsync();
+        var now = DateTime.UtcNow;
+        var endpoint = Guid.NewGuid();
+        var work = new TenantWork(db, tenant, membership, basis.Account, now, default, false, [], default)
+        {
+            WorkEndpoint = endpoint
+        };
+        var id = Guid.NewGuid();
+        var grant = Guid.NewGuid();
+        var policy = Guid.NewGuid();
+        var installation = Guid.NewGuid();
+        var fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
+        string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
+        var brief = basis.Brief with { Notices = [], Sources = [] };
+        var book = basis.Statement.Book;
+        var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
+        var duty = new OfflineDutyInput(statement, brief, []);
+        var encoded = (await Console.In.ReadToEndAsync()).Trim();
+        var bytes = Convert.FromBase64String(encoded);
+        GuardAttachmentInput[]? uploads = null;
+        OfflineGuardOriginal[]? originals = null;
+        if (bytes.Length != 0)
+        {
+            uploads = [new("captured", bytes, Stamp(5000))];
+            originals = [new("image/jpeg", bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Convert.ToHexStringLower(SHA256.HashData(bytes)), "captured", Stamp(5000))];
+        }
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            grant, installation, endpoint, tenant, site, policy, membership, credentialFingerprint = fingerprint,
+            proofEarliest = start + 897, proofLatest = start + 3003, captureEarliest = start + 3894, captureLatest = start + 6006,
+            timing = new OfflineTiming(100, 2000, 5000), record = new { requestId = id }, duty, originals
+        }, GuardInput.Json);
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var digest = SHA256.HashData(payload);
+        var provenance = new OfflineGuardProvenance(installation, grant, policy, "synthetic-restore", fingerprint,
+            Stamp(3894), Stamp(6006), Stamp(3003), Convert.ToHexStringLower(digest), Convert.ToBase64String(payload),
+            Convert.ToBase64String(signer.SignHash(digest, DSASignatureFormat.Rfc3279DerSequence)),
+            Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo()), "")
+        {
+            Authority = new OfflineGuardAuthority(Guid.NewGuid(), Guid.NewGuid(), "synthetic", Stamp(0), Stamp(8000))
+        };
+        var protection = new GuardAttachmentProtection(keys);
+        var storage = new GuardAttachmentStorage(config);
+        var result = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
+            (position, checkpoint, null, false));
+        if (result is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException();
+        var repeated = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
+            (position + 1, null, digest, true));
+        if (repeated is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException();
+        if (uploads != null)
+        {
+            var changed = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, null, originals, provenance,
+                (position + 1, null, digest, true));
+            if (changed is not IStatusCodeHttpResult { StatusCode: 409 }) throw new InvalidOperationException();
+        }
+        await tx.CommitAsync();
+        Console.WriteLine(id);
+    }
+}

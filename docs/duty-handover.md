@@ -58,6 +58,18 @@ Migration 049 computes an independent window for optional local sharing with the
 
 On confirmation, WORK schedules a network job on the same serialized transport queue used by the app. It resolves the active endpoint and submits only sealed duty originals without fetching a grant or obtaining a personal session. Lost replies keep the original queued. Android controls job timing. Foreground reconciliation is still available if scheduling fails. Android persists the network job across reboot. Each previous registration uses its original certificate and protected storage on the separate recovery queue. Only the custody endpoint accepts those submissions. No user authority survives reboot.
 
+## Verify an isolated restore
+
+Use the backup reader, the matching database and historical installation key material on the isolated recovery environment. With the application identity settings and `SECPAL_GUARD_BACKUP_CONNECTION_FILE` set as for the guard attachment check, run the following command at a consistent backup point and again against the restore.
+
+```sh
+dotnet SecPal.dll --verify-duty "$tenant"
+```
+
+Retain the first result separately and compare the complete output. It includes a fingerprint over the ordered site checkpoints, offline archives and original photo digests. The read-only check validates the chains, decrypts accepted and withheld captures, verifies endpoint signatures and elapsed intervals, compares the submitted brief with the historical declaration and decrypts photos against their manifests. A successful local check alone cannot establish that the database contains the latest checkpoint. A changed archive, absent file, missing key generation or different reference requires investigation before use.
+
+Migration 050 permits the personal export to verify its own accepted capture. Version 3 exports the confirmed document, original photos, device signature on the archived payload digest and selected timing and authority details. The device public key and signature are bound to the independent site checkpoint through the disclosure hash. The verifier uses OpenSSL for this signature. Personal authenticator data and the unfiltered prepared area stay in protected storage. The exported digest alone cannot reconstruct the private original or verify the personal authentication ceremony. Earlier confirmations keep their original disclosure format.
+
 ## Qualification boundary
 
-Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. The existing grant refresh and recovery of earlier registrations require a running app. Clarification controls, retention, restore verification and independent anchoring remain outstanding.
+Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Clarification controls, retention, full operational recovery qualification and independent anchoring remain outstanding.
