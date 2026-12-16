@@ -75,13 +75,29 @@ For a disconnected inspection, prepare a fresh grant with both scopes. A pending
 
 ## Evidence
 
-In the qualified browser workflow, exporting requires both evidence and export rights, current scope and fresh personal hardware verification. **Export evidence** supplies the selected original and salted commitments for the other positions of the site chain. Keep the export protected. To check a package, supply the independently retained site checkpoint from the same revision.
+In the qualified browser workflow, exporting requires both evidence and export rights, current scope and fresh personal hardware verification. **Export evidence** supplies the selected personal original, its opening nonce and any authorized attachments or device disclosure. Version 4 exposes no position, neighboring commitment or site count. A worker can obtain the same package again after another worker's declaration.
+
+Migration 056 includes the salted receipt digests and ordered site checkpoints in the existing protected logbook snapshot. The duty section omits personal texts, attachments and opening nonces. The independent custodian uses the existing initialization, advancement and restore checks. A new snapshot must extend each trusted site chain and preserve each independently retained receipt. Individually released digests identify one receipt only. Keep the custody directory, snapshot and key separate from the primary and from personal exports.
+
+On the authorized custody system, check the selected organization, site and receipt against the approved request. Release just the digest for that receipt through the approved independent channel. The verifier uses the digest to check the original document, attachment bytes and any signed offline disclosure.
 
 ```sh
-scripts/verify-guard-evidence duty secpal-duty-evidence.json "$trusted_checkpoint"
+scripts/verify-guard-evidence duty-reference "$custody" "$site" "$receipt"
+scripts/verify-guard-evidence duty secpal-duty-evidence.json "$trusted_digest"
 ```
 
-The verifier reconstructs the chain in order and checks the disclosed bytes against the trusted digest. A checkpoint read solely from the same package cannot establish completeness. Automatic independent custody and external anchoring of duty checkpoints remain outstanding.
+Versions 1 through 3 remain verifiable with the matching historical site checkpoint. Never derive the trusted value from the package. A personal proof establishes integrity of that receipt. The protected snapshot comparison establishes completeness against the independent reference.
+
+### Optional external proof
+
+Only where separately authorized for synthetic browser evidence, the custodian may add `--include-duty` to an existing approved `anchor-synthetic` run. The same calendar binding, independently salted commitments, persisted openings, retry behavior and Bitcoin verification apply. The flag is required for subsequent duty retries too. Offline captures, native WORK documents and whole duty site chains remain outside this external path. No calendar is configured by the migration. An unavailable or pending timestamp leaves the local receipt verifiable.
+
+After a proof is available, the custodian can require an opening for this receipt using `duty-reference` with `--extension "$opening"`. The opening is released directly to the authorized verifier. Keep the primary logbook publisher separate. For independent confirmation, run the following command using local Bitcoin Core.
+
+```sh
+scripts/verify-guard-evidence duty secpal-duty-evidence.json "$trusted_digest" \
+  --extension "$opening" --bitcoin-datadir "$bitcoin_data"
+```
 
 ## Android offline declarations
 
@@ -109,7 +125,7 @@ dotnet SecPal.dll --verify-duty "$tenant"
 
 Retain the first result separately and compare the complete output. It includes a fingerprint over the ordered site checkpoints, offline archives and original photo digests. The read-only check validates the chains, decrypts accepted and withheld captures, verifies endpoint signatures and elapsed intervals, compares the submitted brief with the historical declaration and decrypts photos against their manifests. A successful local check alone cannot establish that the database contains the latest checkpoint. A changed archive, absent file, missing key generation or different reference requires investigation before use.
 
-Migration 050 permits the personal export to verify its own accepted capture. Version 3 exports the confirmed document, original photos, device signature on the archived payload digest and selected timing and authority details. The device public key and signature are bound to the independent site checkpoint through the disclosure hash. The verifier uses OpenSSL for this signature. Personal authenticator data and the unfiltered prepared area stay in protected storage. The exported digest alone cannot reconstruct the private original or verify the personal authentication ceremony. Earlier confirmations keep their original disclosure format.
+Migration 050 permits the personal export to verify its own accepted capture. Version 3 exports the confirmed document, original photos, device signature on the archived payload digest and selected timing and authority details. The device public key and signature are bound to the independent site checkpoint through the disclosure hash. The verifier uses OpenSSL for this signature. Personal authenticator data and the unfiltered prepared area stay in protected storage. The exported digest alone cannot reconstruct the private original or verify the personal authentication ceremony. A version 4 export retains the attestation bound at acceptance. Earlier confirmations without a bound attestation cannot acquire one retrospectively.
 
 ## Qualification boundary
 

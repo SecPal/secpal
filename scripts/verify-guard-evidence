@@ -357,7 +357,7 @@ def checkpoint(entry, count, root, previous):
 def check_duty_disclosure(package, doc):
     raw = package.get("offline")
     commitment = (doc.get("capture") or {}).get("attestation")
-    if package["format"] != "secpal-duty-proof-v3":
+    if package["format"] != "secpal-duty-proof-v3" and not (package["format"] == "secpal-duty-proof-v4" and commitment):
         if raw is not None or commitment is not None:
             raise ValueError("Unexpected offline disclosure")
         return
@@ -381,11 +381,42 @@ def check_duty_disclosure(package, doc):
             raise ValueError("Invalid offline device signature")
 
 
+def check_duty_document(package, row, leaf, seen):
+    tenant, site = package["tenant"], package["site"]
+    raw = row["document"]
+    doc = json.loads(raw, object_pairs_hook=unique_pairs)
+    if (doc["tenant"], doc["site"], doc["format"]) != (tenant, site, "secpal-duty-v1"):
+        raise ValueError("Invalid duty context")
+    if doc["id"] in seen or doc["statement"]["confirmed"] is not True:
+        raise ValueError("Invalid duty declaration")
+    seen.add(doc["id"])
+    check_duty_disclosure(package, doc)
+    photos = doc.get("photos", [])
+    originals = package.get("photos", [])
+    if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
+            or (package["format"] not in ("secpal-duty-proof-v3", "secpal-duty-proof-v4")
+                and bool(photos) != (package["format"] == "secpal-duty-proof-v2"))):
+        raise ValueError("Missing or unexpected duty photo")
+    for manifest, encoded in zip(photos, originals, strict=True):
+        content = base64.b64decode(encoded, validate=True)
+        if (manifest["type"] != "image/jpeg" or manifest["length"] != str(len(content))
+                or digest(manifest["sha256"]) != sha(content)):
+            raise ValueError("Duty photo differs from the original")
+    nonce = digest(row["nonce"])
+    if sha(b"SecPal guard request v1\0" + nonce + canonical(raw)) != leaf:
+        raise ValueError("Duty original differs from the committed bytes")
+
+
 def check_duty(package, reference):
-    """Check a site chain against an independently held latest checkpoint."""
+    """Verify a personal opening or an earlier ordered site proof."""
+    if package["format"] == "secpal-duty-proof-v4":
+        if set(package) - {"format", "tenant", "site", "nonce", "document", "photos", "offline"}:
+            raise ValueError("Unexpected personal disclosure")
+        check_duty_document(package, package, digest(reference), set())
+        return
     if package["format"] not in ("secpal-duty-proof-v1", "secpal-duty-proof-v2", "secpal-duty-proof-v3") or not package["events"]:
         raise ValueError("An ordered duty history is required")
-    tenant, site = package["tenant"], package["site"]
+    site = package["site"]
     previous = GENESIS
     seen = set()
     for number, row in enumerate(package["events"], 1):
@@ -393,28 +424,7 @@ def check_duty(package, reference):
             raise ValueError("Incomplete or reordered duty history")
         leaf = digest(row["leaf"])
         if row.get("document") is not None:
-            raw = row["document"]
-            doc = json.loads(raw, object_pairs_hook=unique_pairs)
-            if (doc["tenant"], doc["site"], doc["format"]) != (tenant, site, "secpal-duty-v1"):
-                raise ValueError("Invalid duty context")
-            if doc["id"] in seen or doc["statement"]["confirmed"] is not True:
-                raise ValueError("Invalid duty declaration")
-            seen.add(doc["id"])
-            check_duty_disclosure(package, doc)
-            photos = doc.get("photos", [])
-            originals = package.get("photos", [])
-            if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
-                    or (package["format"] != "secpal-duty-proof-v3"
-                        and bool(photos) != (package["format"] == "secpal-duty-proof-v2"))):
-                raise ValueError("Missing or unexpected duty photo")
-            for manifest, encoded in zip(photos, originals, strict=True):
-                content = base64.b64decode(encoded, validate=True)
-                if (manifest["type"] != "image/jpeg" or manifest["length"] != str(len(content))
-                        or digest(manifest["sha256"]) != sha(content)):
-                    raise ValueError("Duty photo differs from the original")
-            nonce = digest(row["nonce"])
-            if sha(b"SecPal guard request v1\0" + nonce + canonical(raw)) != leaf:
-                raise ValueError("Duty original differs from the committed bytes")
+            check_duty_document(package, row, leaf, seen)
         previous = checkpoint(site, number, leaf, previous)
         if previous != digest(row["checkpoint"]):
             raise ValueError("Duty checkpoint mismatch")
@@ -626,14 +636,56 @@ def authenticate(key, domain, value):
     return hmac.digest(key, domain + json_bytes(value), "sha256").hex()
 
 
+def duty_handle(key, tenant, site, entry=None):
+    return authenticate(key, b"SecPal duty custody v1\0", [tenant, site, entry])
+
+
+def duty_streams(rows, tenant, key):
+    """Retain the ordered site prefix and one separately releasable digest per receipt."""
+    streams = {}
+    for row in rows:
+        site, entry = row["site"], row["id"]
+        if (row["tenant"] != tenant or row["bound"] is not True or str(uuid.UUID(site)) != site
+                or str(uuid.UUID(entry)) != entry or type(row["browser"]) is not bool):
+            raise ValueError("Duty row differs from its declared context")
+        chain = streams.setdefault(duty_handle(key, tenant, site), [])
+        prior = digest(chain[-1]) if chain else GENESIS
+        number = position(row["position"])
+        handle = duty_handle(key, tenant, site, entry)
+        if (number != len(chain) + 1 or prior != digest(row["predecessor"]) or handle in streams
+                or checkpoint(site, number, digest(row["leaf"]), prior) != digest(row["checkpoint"])):
+            raise ValueError("Incomplete or inconsistent duty stream")
+        chain.append(row["checkpoint"])
+        streams[handle] = [row["leaf"]]
+    return streams
+
+
 def identify_streams(rows, state, key):
+    duty = rows.get("duty", []) if isinstance(rows, dict) else []
     rows = rows["evidence"] if isinstance(rows, dict) else rows
     checked = verified_streams(rows, state["tenant"])
     verify_matter_dependencies(rows)
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
         for entry, history in checked.items()
-    }
+    } | duty_streams(duty, state["tenant"], key)
+
+
+def duty_reference(state, key, site, entry, extension):
+    if state["pending"]:
+        raise ValueError("Pending custody reconciliation")
+    handle = duty_handle(key, state["tenant"], site, entry)
+    head = state["heads"].get(handle)
+    if not head:
+        raise ValueError("Receipt unavailable in independent custody")
+    if extension:
+        anchors = state.get("anchors", {})
+        record = anchors.get("records", {}).get(handle, {}).get(head)
+        if not record or not record.get("proof"):
+            raise ValueError("External proof unavailable")
+        with extension.open("xb") as output:
+            output.write(json_bytes({"format": anchors["format"], "nonce": record["nonce"], "proof": record["proof"]}))
+    print(head)
 
 
 def validate_state(state, key):
@@ -1017,7 +1069,15 @@ def anchor_batch(directory, state, key, args):
         raise ValueError("Calendar differs from the original custody binding")
     now = int(time.time())
     bitcoin = ots.Bitcoin(args.bitcoin_datadir) if args.bitcoin_datadir else None
-    ots.run_batch(anchors, state["heads"], calendar, bitcoin, lambda: save(directory, state), now)
+    # Keep duty receipts outside the calendar path unless separately enabled.
+    # No site chain or offline source is eligible for external submission.
+    allowed = {authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], row["entry"]])
+               for row in snapshot["evidence"]}
+    if args.include_duty:
+        allowed.update(duty_handle(key, state["tenant"], row["site"], row["id"])
+                       for row in snapshot.get("duty", []) if row["browser"])
+    heads = {handle: state["heads"][handle] for handle in allowed}
+    ots.run_batch(anchors, heads, calendar, bitcoin, lambda: save(directory, state), now, eligible=allowed)
     if args.publisher_service:
         publish_anchors(directory, state, snapshot, args.publisher_service)
     report_anchors(state, now)
@@ -1049,10 +1109,14 @@ def publish_anchors(directory, state, snapshot, publisher):
     from guard_opentimestamps import WORK_PER_RUN
 
     by_digest = {row["digest"]: row for row in snapshot["evidence"]}
+    personal = {row["leaf"] for row in snapshot.get("duty", [])}
     commands = []
     updates = []
     for records in state["anchors"]["records"].values():
         for head, record in records.items():
+            if head in personal:
+                # The custodian releases the individual opening directly.
+                continue
             value = record["proof"]
             identity = [state["authority"]["authority"], sha(value.encode("ascii")).hex() if value else None]
             if record.get("published") == identity:
@@ -1088,7 +1152,14 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     duty = modes.add_parser("duty")
     duty.add_argument("package", type=Path)
-    duty.add_argument("trusted_digest", help="Independently retained latest duty checkpoint for the site")
+    duty.add_argument("trusted_digest", help="Independent receipt digest or legacy site checkpoint")
+    duty.add_argument("--extension", type=Path)
+    duty.add_argument("--bitcoin-datadir", type=Path)
+    receipt = modes.add_parser("duty-reference")
+    receipt.add_argument("custody", type=Path)
+    receipt.add_argument("site", type=uuid.UUID)
+    receipt.add_argument("entry", type=uuid.UUID)
+    receipt.add_argument("--extension", type=Path, help="Require a calendar proof and save its opening separately")
     equipment = modes.add_parser("equipment")
     equipment.add_argument("package", type=Path)
     equipment.add_argument("trusted_digest", help="Independently retained movement checkpoint in hex")
@@ -1103,6 +1174,7 @@ def main():
     anchor.add_argument("--calendar", required=True)
     anchor.add_argument("--bitcoin-datadir", help="Optionally check consensus using independent Bitcoin Core")
     anchor.add_argument("--publisher-service")
+    anchor.add_argument("--include-duty", action="store_true", help="Also submit blinded synthetic browser duty commitments")
     anchor_status = modes.add_parser("anchor-status")
     anchor_status.add_argument("custody", type=Path)
     for name in ("initialize", "advance", "snapshot"):
@@ -1128,8 +1200,16 @@ def main():
     os.umask(0o077)
     try:
         if args.mode == "duty":
-            check_duty(read(args.package), args.trusted_digest)
-            print("Duty declaration and ordered site checkpoints verified.")
+            package = read(args.package)
+            check_duty(package, args.trusted_digest)
+            if args.extension or args.bitcoin_datadir:
+                if not args.extension or not args.bitcoin_datadir or package["format"] != "secpal-duty-proof-v4":
+                    raise ValueError("External verification requires a personal export, opening and local Bitcoin Core")
+                from guard_opentimestamps import Bitcoin, verify_extension
+
+                verify_extension(read(args.extension), args.trusted_digest, Bitcoin(args.bitcoin_datadir))
+                print("Independent external proof verified against Bitcoin Core.")
+            print("Duty evidence matches the independent reference.")
             return
         if args.mode == "equipment":
             missing = check_equipment(read(args.package), args.trusted_digest)
@@ -1173,7 +1253,9 @@ def main():
                 raise ValueError("Invalid custody key")
             state = read(reference)
             validate_state(state, key)
-            if args.mode == "anchor-synthetic":
+            if args.mode == "duty-reference":
+                duty_reference(state, key, str(args.site), str(args.entry), args.extension)
+            elif args.mode == "anchor-synthetic":
                 anchor_batch(args.custody, state, key, args)
             elif args.mode == "anchor-status":
                 report_anchors(state, int(time.time()), detailed=True)

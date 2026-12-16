@@ -565,22 +565,12 @@ export type DutyPlans = {
   manageCompany: boolean;
 };
 
-export type DutyProofRow = {
-  position: string;
-  predecessor: string;
-  leaf: string;
-  checkpoint: string;
-  /** @nullable */
-  nonce: string | null;
-  /** @nullable */
-  document: string | null;
-};
-
 export type DutyProof = {
   format: string;
   tenant: string;
   site: string;
-  events: DutyProofRow[];
+  nonce: string;
+  document: string;
   photos: string[];
   /** @nullable */
   offline: string | null;

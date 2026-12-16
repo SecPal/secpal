@@ -86,6 +86,8 @@ BEGIN
     PERFORM set_config('secpal.tenant', 'invalid', true);
     PERFORM set_config('secpal.session', 'invalid', true);
     IF secpal.guard_tenant() IS NOT NULL OR EXISTS (SELECT FROM secpal.guard_evidence)
+        OR has_function_privilege('secpal_runtime','secpal.guard_custody_snapshot(uuid)','EXECUTE')
+        OR has_function_privilege('secpal_backup','secpal.guard_logbook_snapshot(uuid)','EXECUTE')
         OR EXISTS (SELECT FROM secpal.duty_event)
         OR EXISTS (SELECT FROM secpal.duty_journal)
         OR EXISTS (SELECT FROM secpal.duty_journal_coverage(gen_random_uuid(),false) WHERE entries OR matters)

@@ -9,7 +9,7 @@ import {
   randomUUID,
   X509Certificate,
 } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
@@ -5767,6 +5767,33 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
   }
 });
 
+function directoryForDuty(tenant: string) {
+  const directory = mkdtempSync(
+    join(process.env.SECPAL_TEST_FIXTURE!, "duty-reference-"),
+  );
+  const file = join(directory, "snapshot.json");
+  const snapshot = () =>
+    JSON.parse(sql(`SELECT secpal.guard_custody_snapshot('${tenant}')`));
+  const check = (data: unknown, operation: string) => {
+    writeFileSync(file, JSON.stringify(data));
+    return run(resolve("../scripts/verify-guard-evidence"), [
+      operation,
+      file,
+      directory,
+      ...(operation === "initialize" ? [tenant] : []),
+    ]);
+  };
+  const created = check(snapshot(), "initialize");
+  expect(created.status, created.stderr).toBe(0);
+  return { directory, snapshot, check };
+}
+
+function dutyLeaf(id: string) {
+  return sql(
+    `SELECT encode(secpal.duty_leaf(nonce,document),'hex') FROM secpal.duty_event WHERE id='${id}'`,
+  );
+}
+
 test("personal duty declarations are independent and repeatable in WORK", async ({
   browser,
 }, info) => {
@@ -6004,9 +6031,7 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     const proof = await (
       await tenantPost(a.page.request, proofPath, { id: first.id }, 200)
     ).json();
-    const reference = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE site_id='${site}' ORDER BY position DESC LIMIT 1`,
-    );
+    const reference = dutyLeaf(first.id);
     const file = join(process.env.SECPAL_TEST_FIXTURE!, "duty.json");
     const verify = (value: unknown) => {
       writeFileSync(file, JSON.stringify(value));
@@ -6018,20 +6043,55 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     };
     const valid = verify(proof);
     expect(valid.status, valid.stderr).toBe(0);
+    expect(proof.format).toBe("secpal-duty-proof-v4");
+    expect(JSON.parse(proof.document)).toEqual(first);
+    expect(JSON.stringify(proof)).not.toContain(second.id);
+    for (const key of [
+      "events",
+      "position",
+      "predecessor",
+      "checkpoint",
+      "leaf",
+    ])
+      expect(proof).not.toHaveProperty(key);
+    expect(verify({ ...proof, position: "1" }).status).not.toBe(0);
+    expect(verify({ ...proof, nonce: "00".repeat(32) }).status).not.toBe(0);
     expect(
-      proof.events.filter((row: { document?: string }) => row.document),
-    ).toHaveLength(1);
-    expect(
-      verify({ ...proof, events: proof.events.slice(0, -1) }).status,
+      verify({
+        ...proof,
+        document: proof.document.replace("accepted", "refused"),
+      }).status,
     ).not.toBe(0);
-    expect(
-      verify({ ...proof, events: [...proof.events].reverse() }).status,
-    ).not.toBe(0);
-    proof.events[0].document = proof.events[0].document.replace(
-      "accepted",
-      "refused",
+    expect(verify(proof).status).toBe(0);
+    const independent = directoryForDuty(tenant);
+    const custodyReference = (id: string) =>
+      run(resolve("../scripts/verify-guard-evidence"), [
+        "duty-reference",
+        independent.directory,
+        site,
+        id,
+      ]);
+    expect(custodyReference(first.id).stdout.trim()).toBe(reference);
+    expect(custodyReference(second.id).stdout.trim()).not.toBe(reference);
+    expect(custodyReference(randomUUID()).status).not.toBe(0);
+    const currentSnapshot = independent.snapshot();
+    expect(currentSnapshot.duty.length).toBeGreaterThan(2);
+    expect(JSON.stringify(currentSnapshot.duty)).not.toMatch(
+      /"document"|"nonce"|"note"|"membership"/,
     );
-    expect(verify(proof).status).not.toBe(0);
+    const rows = currentSnapshot.duty;
+    for (const altered of [
+      rows.slice(0, -1),
+      rows.slice(1),
+      rows.toReversed(),
+      [{ ...rows[0], leaf: "f".repeat(64) }, ...rows.slice(1)],
+    ]) {
+      expect(
+        independent.check({ ...currentSnapshot, duty: altered }, "advance")
+          .status,
+      ).not.toBe(0);
+    }
+    expect(independent.check(currentSnapshot, "snapshot").status).toBe(0);
 
     // The original site-wide receipt remains reachable after the first book
     // opens and a full page of newer declarations has accumulated.
@@ -6211,9 +6271,18 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     const exported = await (
       await tenantPost(a.page.request, proofPath, { id: offlineId }, 200)
     ).json();
-    const trusted = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${offlineId}'`,
-    );
+    const trusted = dutyLeaf(offlineId);
+    const newer = independent.snapshot();
+    expect(independent.check(newer, "snapshot").status).not.toBe(0);
+    expect(independent.check(newer, "advance").status).toBe(0);
+    expect(independent.check(currentSnapshot, "advance").status).not.toBe(0);
+    expect(custodyReference(first.id).stdout.trim()).toBe(reference);
+    expect(custodyReference(offlineId).stdout.trim()).toBe(trusted);
+    expect(
+      await (
+        await tenantPost(a.page.request, proofPath, { id: first.id }, 200)
+      ).json(),
+    ).toEqual(proof);
     const checkOriginal = (data: unknown) => {
       writeFileSync(file, JSON.stringify(data));
       return run(resolve("../scripts/verify-guard-evidence"), [
@@ -6222,7 +6291,7 @@ test("personal duty declarations are independent and repeatable in WORK", async 
         trusted,
       ]);
     };
-    expect(exported.format).toBe("secpal-duty-proof-v3");
+    expect(exported.format).toBe("secpal-duty-proof-v4");
     expect(checkOriginal(exported).status).toBe(0);
     expect(JSON.stringify(exported)).not.toMatch(
       /credentialFingerprint|assertionSignature|personalPublicKey|clientDataJson/,
@@ -6397,11 +6466,9 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     const checklistProof: ApiModels.DutyProof = await (
       await tenantPost(a.page.request, proofPath, { id: checked.id }, 200)
     ).json();
-    const archivedPlan = checklistProof.events.find((event) => event.document)!;
+    const archivedPlan = checklistProof;
     expect(JSON.parse(archivedPlan.document!)).toEqual(checked);
-    const planCheckpoint = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${checked.id}'`,
-    );
+    const planCheckpoint = dutyLeaf(checked.id);
     const verifyPlan = (proof: ApiModels.DutyProof) => {
       writeFileSync(file, JSON.stringify(proof));
       return run(resolve("../scripts/verify-guard-evidence"), [
@@ -7002,10 +7069,8 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       )
     ).json();
     const file = join(process.env.SECPAL_TEST_FIXTURE!, "pending-proof.json");
-    const checkpoint = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${pending}'`,
-    );
-    const disclosed = proof.events.find((e) => e.document)!;
+    const checkpoint = dutyLeaf(pending);
+    const disclosed = proof;
     expect(JSON.parse(disclosed.document!)).toEqual(recorded);
     const verify = () => {
       writeFileSync(file, JSON.stringify(proof));
@@ -7928,9 +7993,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     const proof = await post<ApiModels.DutyProof>(a.page, aWork, "duty-proof", {
       id: saved.id,
     });
-    const reference = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${saved.id}'`,
-    );
+    const reference = dutyLeaf(saved.id);
     const file = join(fixtureDirectory, "duty-photo.json");
     const verify = (value: unknown) => {
       writeFileSync(file, JSON.stringify(value));
@@ -7958,10 +8021,8 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       { id: offlineId },
     );
     expect(offline.photos).toEqual([picture]);
-    expect(offline.format).toBe("secpal-duty-proof-v3");
-    const trusted = sql(
-      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${offlineId}'`,
-    );
+    expect(offline.format).toBe("secpal-duty-proof-v4");
+    const trusted = dutyLeaf(offlineId);
     writeFileSync(file, JSON.stringify(offline));
     expect(
       run(resolve("../scripts/verify-guard-evidence"), ["duty", file, trusted])
