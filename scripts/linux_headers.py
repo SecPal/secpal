@@ -51,14 +51,24 @@ def advisory_fingerprint(match, context):
     return digest([context[2], record])
 
 
-def apply_dispositions(package, findings):
+def apply_dispositions(package, findings, *, archive_revision=None):
     if package is None:
         return
     reviewed = json.loads(DISPOSITIONS.read_bytes())
     if package != reviewed["installed_package"]:
         return
+    # Reconstruct the reviewed table for this archive only. Never accept both
+    # fingerprints or revive a withdrawn or superseded review.
+    advisories = reviewed["advisories"]
+    replay = reviewed["archive_replay"].get(archive_revision, {}) if archive_revision is not None else {}
+    if replay and any("legacy_sha256" in finding for finding in findings):
+        raise ValueError("Header replay requires full advisory hashes")
+    for cve, pair in replay.items():
+        if advisories.get(cve) != pair["current"]:
+            raise ValueError(f"Stale header review for {cve}")
+        advisories[cve] = pair["previous"]
     for finding in findings:
-        fingerprint = reviewed["advisories"].get(finding["id"])
+        fingerprint = advisories.get(finding["id"])
         if (finding["input"] == "effective-guard-validator" and finding["type"] == "ubuntu"
                 and finding["package"] == "linux-libc-dev" and finding["installed"] == package["version"]
                 and finding["purl"] == reviewed["purl"] and not finding["known_exploited"]
