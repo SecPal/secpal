@@ -431,7 +431,7 @@ function Assignments({
     BigInt(262144 | 524288 | 8388608) |
     guardMask |
     equipmentMask |
-    (255n << 53n);
+    (511n << 53n);
   const scopedPermissions =
     BigInt(32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768) |
     sitePermissions;

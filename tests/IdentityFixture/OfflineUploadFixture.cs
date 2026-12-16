@@ -75,6 +75,13 @@ internal static class OfflineUploadFixture
         };
         Check(!DutyCheck.Valid(linked, [new(point.Id, "ok", true, null, null, null)], 0));
         Check(DutyCheck.Valid(linked, [answer with { Source = issue }], 1));
+        var posting = point with { Journal = new("matter", Guid.NewGuid(), Guid.NewGuid(), "Inspection") };
+        var obligated = linked with { Plan = linked.Plan! with { Points = [posting] } };
+        Check(!DutyCheck.Valid(obligated, [answer], 1));
+        Check(DutyCheck.Valid(obligated, [answer with { Journal = "matter" }], 1));
+        Check(!DutyCheck.Valid(obligated, [answer with { Journal = "entry" }], 1));
+        Check(DutyCheck.Valid(obligated, [answer with { Source = issue }], 1));
+        Check(!DutyCheck.Valid(obligated, [answer with { Journal = "matter", Source = issue }], 1));
         var functional = planned with { Plan = planned.Plan! with { Points = [], FunctionKinds = ["radio"] } };
         var functionArea = OfflineDutyArea.Prepare(null, functional);
         var functionId = Guid.NewGuid();

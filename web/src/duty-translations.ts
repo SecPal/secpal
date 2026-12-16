@@ -3,7 +3,32 @@
 
 export const dutyTranslations = {
   de: {
+    journalUnstaffed:
+      "Für diese Wachbuchfolge fehlt eine zuständige Person mit den erforderlichen Rechten.",
+    journalTasks: "Ausstehende Wachbuchfolgen am Objekt",
+    journalBlocked:
+      "Das ursprüngliche Ziel ist nicht verfügbar. Buch, Vorlage und Fristregel prüfen.",
     checkList: "Prüfpunkte",
+    journalConfigure: "Wachbuchfolge bei neuer Abweichung an Punkt {{number}}",
+    journalNone: "Keine automatische Buchung",
+    journalMissing:
+      "Vorlage geändert oder nicht verfügbar. Bitte neu auswählen.",
+    journalEntry: "Wachbucheintrag",
+    journalMatter: "Wachbucheintrag mit offenem Sachverhalt",
+    journalExisting: "Bestehender Bezug. Keine neue Buchung.",
+    journalDone: "Bei Abschluss im Wachbuch erfasst.",
+    journalWaiting: "Bei Abschluss noch offen.",
+    journalLater: "Später im Wachbuch erfasst",
+    journalFields:
+      "Im gemeinsamen Wachbuch erscheinen Punkt und Beobachtung. Persönliche Notiz und Fotos bleiben beim Beleg.",
+    journalReady: "Wird bei Bestätigung auch im Fall der Verweigerung erfasst.",
+    journalUnavailable:
+      "Berechtigung oder gültiges Ziel fehlt. Buchung bleibt offen.",
+    journalOffline:
+      "Offline bleibt die Buchung offen. Nach der Synchronisation im Beleg ausführen.",
+    journalPost: "Im Wachbuch erfassen · {{point}}",
+    journalError:
+      "Buchung nicht bestätigt. Berechtigung und Ziel prüfen und erneut versuchen.",
     checkCompany: "Unternehmensstandard",
     checkDirect: "Abweichende Liste für diesen Bereich",
     checkRevision: "Fassung",
@@ -113,6 +138,7 @@ export const dutyTranslations = {
     dutyAmend: "Dienstübernahmen berichtigen",
     dutyEvidence: "Geschützte Dienstnachweise lesen",
     dutyExport: "Dienstnachweise exportieren",
+    dutyResolve: "Offene Wachbuchfolgen der Dienstübernahme bearbeiten",
     dutyRetention: "Aufbewahrung von Dienstnachweisen verwalten",
     dutyStart: "Dienst übernehmen",
     dutyAsOf:
@@ -141,6 +167,31 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    journalUnstaffed:
+      "No assigned handler has the required permissions for this logbook action.",
+    journalTasks: "Pending logbook actions at this site",
+    journalBlocked:
+      "Original destination unavailable. Check the book, template and retention rule.",
+    journalConfigure:
+      "Logbook action for a new discrepancy at point {{number}}",
+    journalNone: "No automatic posting",
+    journalMissing: "Template changed or unavailable. Choose again.",
+    journalEntry: "Logbook entry",
+    journalMatter: "Logbook entry with open matter",
+    journalExisting: "Existing reference. No new posting.",
+    journalDone: "Recorded in the logbook on confirmation.",
+    journalWaiting: "Still pending at confirmation.",
+    journalLater: "Recorded in the logbook later",
+    journalFields:
+      "The shared logbook will show the check name and observation. Personal notes and photos stay with the receipt.",
+    journalReady: "Recorded on confirmation, including when refusing duty.",
+    journalUnavailable:
+      "Permission or valid target missing. Posting remains pending.",
+    journalOffline:
+      "Posting remains pending offline. Open the receipt after sync to record it.",
+    journalPost: "Record in logbook · {{point}}",
+    journalError:
+      "Posting unconfirmed. Check permission and destination and retry.",
     checkList: "Checklist",
     checkCompany: "Company default",
     checkDirect: "Override for this duty area",
@@ -249,6 +300,7 @@ export const dutyTranslations = {
     dutyAmend: "Amend duty handovers",
     dutyEvidence: "Read protected duty evidence",
     dutyExport: "Export duty evidence",
+    dutyResolve: "Process pending logbook actions for duty declarations",
     dutyRetention: "Manage duty retention",
     dutyStart: "Take over duty",
     dutyAsOf:
@@ -286,4 +338,5 @@ export const dutyPermissions = [
   "dutyEvidence",
   "dutyExport",
   "dutyRetention",
+  "dutyResolve",
 ] as const;

@@ -7060,6 +7060,75 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
   }
 }
 
+// Database policies scope ordinary journal rows to the admitted tenant.
+// WORK separately checks the caller's grant and the requested site.
+function assertJournalRows(
+  tenant: string,
+  staff: string,
+  visible: { site: string; id: string }[],
+  attachments: number,
+) {
+  const [session, processId] =
+    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
+    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
+    WHERE selected.membership_id = '${staff}' ORDER BY s.expires_at DESC LIMIT 1`).split(
+      "|",
+    );
+  const checked = sql(`BEGIN; SET LOCAL ROLE secpal_runtime;
+    SET LOCAL secpal.session TO '${session}';
+    SET LOCAL secpal.process TO '${processId}';
+    SET LOCAL secpal.origin TO '${origin}';
+    SET LOCAL secpal.tenant TO '${tenant}';
+    SELECT json_build_array(coalesce(json_agg(json_build_object('site',site_id,'id',id) ORDER BY id),'[]'),
+      (SELECT count(*) FROM secpal.guard_attachment)) FROM secpal.guard_entry;
+    SET LOCAL secpal.tenant TO '${randomUUID()}';
+    SELECT json_build_array((SELECT count(*) FROM secpal.guard_entry),(SELECT count(*) FROM secpal.guard_attachment));
+    ROLLBACK;`);
+  const result = checked
+    .split("\n")
+    .filter((line) => line.startsWith("["))
+    .map((line) => JSON.parse(line));
+  expect(result).toEqual([
+    [visible.toSorted((a, b) => a.id.localeCompare(b.id)), attachments],
+    [0, 0],
+  ]);
+}
+
+type Warehouse = { site: string; book: string; entries: string[] };
+async function assertWarehouseOutsideWork(
+  page: Page,
+  work: string,
+  site: string,
+  warehouse: Warehouse,
+) {
+  expect(warehouse.site).not.toBe(site);
+  const own = work + "/sites/" + site + "/guard-log";
+  const outside = work + "/sites/" + warehouse.site + "/guard-log";
+  expect((await page.request.get(outside + "/setup")).status()).toBe(404);
+  await tenantPost(page.request, outside + "/query", {}, 404);
+  await tenantPost(
+    page.request,
+    outside + "/duty-view",
+    { book: warehouse.book },
+    404,
+  );
+  for (const body of [
+    { bookId: warehouse.book },
+    { search: "Door does not latch" },
+    { matterId: warehouse.entries[0] },
+  ]) {
+    const empty = await (
+      await tenantPost(page.request, own + "/query", body, 200)
+    ).json();
+    expect(empty.entries).toEqual([]);
+    expect(empty.next).toBeNull();
+  }
+  for (const entryId of warehouse.entries) {
+    await tenantPost(page.request, own + "/history", { entryId }, 404);
+    await tenantPost(page.request, outside + "/history", { entryId }, 404);
+  }
+}
+
 test("duty known matters follow the check across independent declarations", async ({
   browser,
 }, info) => {
@@ -7249,6 +7318,342 @@ test("duty known matters follow the check across independent declarations", asyn
       knownFor: [point],
     });
     expect(reopened.history[0]).toEqual(recorded);
+
+    // Check exactly one shared row before creating any additional entries.
+    const staff = await signedInOperationsFixture(
+      browser,
+      "tenant-Tenant A only-key",
+      true,
+    );
+    const staffWork = await selectOperationsTenant(
+      staff.page,
+      "Elbe Security GmbH",
+    );
+    const staffId = staffWork.split("/").at(-1)!;
+    const allowed = sites.find((s) => s.name === "Same-day access review")!.id;
+    const staffRole = randomUUID();
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+        ('${tenant}','${staffRole}','Scoped duty reader ${staffRole}',(1::bigint << 53) + 16777216 + 262144 + 34359738368);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${staffRole}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${allowed}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${staffId}'`);
+    try {
+      assertJournalRows(tenant, staffId, [{ site, id: matter.entryId }], 0);
+      await assertWarehouseOutsideWork(staff.page, staffWork, allowed, {
+        site,
+        book,
+        entries: [matter.entryId],
+      });
+      const own = staffWork + "/sites/" + allowed + "/guard-log";
+      const setup: ApiModels.GuardSetup = await readOperations(
+        staff.page,
+        own + "/setup",
+      );
+      const ownBook = setup.books.find((b) => !b.archived)?.id ?? null;
+      const view: ApiModels.DutyView = await (
+        await tenantPost(
+          staff.page.request,
+          own + "/duty-view",
+          { book: ownBook },
+          200,
+        )
+      ).json();
+      expect(view.brief.sources).toEqual([]);
+      for (const value of [
+        matter.entryId,
+        book,
+        "Door does not latch",
+        "Warehouse",
+      ])
+        expect(JSON.stringify(view)).not.toContain(value);
+      expect(
+        (
+          await (
+            await tenantPost(staff.page.request, own + "/query", {}, 200)
+          ).json()
+        ).entries,
+      ).toEqual([]);
+      await tenantPost(staff.page.request, own + "/duty-view", { book }, 404);
+    } finally {
+      sql(
+        `SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${staffRole}'`,
+      );
+      const { credentials } = await staff.device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: staff.device.authenticatorId },
+      );
+      saveCredential("tenant-Tenant A only-key", credentials);
+      await staff.context.close();
+    }
+
+    // Configure the ordinary logbook target in the actual plan editor.
+    await a.page.goto("/work/" + memberA);
+    await a.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await a.page.getByLabel("Site", { exact: true }).selectOption(site);
+    const act = (name: string) =>
+      a.page.getByRole("button", { name, exact: true });
+    await a.page.getByText("Configure checklist", { exact: true }).click();
+    await act("Override for this duty area").click();
+    await a.page
+      .getByLabel("Logbook action for a new discrepancy at point 1")
+      .selectOption({
+        label: "Logbook entry with open matter · Warehouse observation",
+      });
+    const applied = a.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root(workA) + "/duty-plans",
+    );
+    await act("Apply version").click();
+    expect((await applied).status()).toBe(200);
+    await a.page.getByLabel("Result for Door hinge").selectOption("exception");
+    await a.page
+      .getByLabel("Observation or reason for Door hinge")
+      .fill("New crack in upper hinge");
+    await a.page
+      .getByRole("radio", { name: /I refuse to take over duty/ })
+      .check();
+    await act("Review declaration").click();
+    await expect(a.page.getByText(/Recorded on confirmation/)).toBeVisible();
+    const sent = a.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root(workA) + "/duty",
+    );
+    await act("Confirm declaration").click();
+    const sentResponse = await sent;
+    expect(sentResponse.status(), await sentResponse.text()).toBe(200);
+    const posted: ApiModels.DutyDocument = await sentResponse.json();
+    expect(posted.statement.decision).toBe("refused");
+    expect(posted.journal).toHaveLength(1);
+    const link = posted.journal![0]!;
+    expect(link).toMatchObject({ declaration: posted.id, point });
+    await expect(
+      a.page.getByText("Recorded in the logbook on confirmation.").first(),
+    ).toBeVisible();
+    expect(
+      await (
+        await tenantPost(
+          a.page.request,
+          root(workA) + "/duty",
+          posted.statement,
+          200,
+        )
+      ).json(),
+    ).toEqual(posted);
+    expect(
+      sql(
+        `SELECT document->21->>'notes' FROM secpal.guard_evidence WHERE entry_id='${link.entry}'`,
+      ),
+    ).toBe("New crack in upper hinge");
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_entry WHERE book_id='${book}'`),
+    ).toBe("2");
+    const updated = await get(b.page, workB);
+    expect(
+      updated.brief.sources.find((s) => s.entry === link.entry)?.knownFor,
+    ).toEqual([point]);
+    expect(updated.brief.journalReady).toEqual([]);
+    const command = { declaration: posted.id, point };
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-journal",
+      command,
+      404,
+    );
+    expect(
+      await (
+        await tenantPost(
+          a.page.request,
+          root(workA) + "/duty-journal",
+          command,
+          200,
+        )
+      ).json(),
+    ).toEqual(link);
+    const finding = {
+      ...confirm,
+      requestId: requestId(),
+      revision: updated.revision,
+      checks: [
+        {
+          point,
+          state: "exception",
+          observation: "Further crack on lower hinge",
+          collective: false,
+          journal: "matter",
+        },
+      ],
+    };
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty",
+      { ...finding, checks: [{ ...finding.checks[0], journal: null }] },
+      400,
+    );
+    const pending: ApiModels.DutyDocument = await (
+      await tenantPost(b.page.request, root(workB) + "/duty", finding, 200)
+    ).json();
+    expect(pending.journal).toBeUndefined();
+    const pendingTarget = { declaration: pending.id, point };
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-journal",
+      pendingTarget,
+      404,
+    );
+    await tenantPost(
+      a.page.request,
+      root(workA) + "/duty-journal",
+      pendingTarget,
+      404,
+    );
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_entry WHERE book_id='${book}'`),
+    ).toBe("2");
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | 33554432 | 1073741824 WHERE tenant_id='${tenant}' AND id='${role}'`,
+    );
+    const laterPost = async () =>
+      (
+        await tenantPost(
+          b.page.request,
+          root(workB) + "/duty-journal",
+          pendingTarget,
+          200,
+        )
+      ).json();
+    const [first, again] = await Promise.all([laterPost(), laterPost()]);
+    expect(first).toEqual(again);
+    const final = await get(b.page, workB);
+    expect(final.history[0]).toEqual(pending);
+    expect(final.posted).toEqual([first]);
+    expect(final.journalQueue).toEqual({
+      entries: false,
+      matters: false,
+      tasks: [],
+    });
+    // A's assignment has ended before deferred delivery. The fixture
+    // exercises the booking boundary after historical verification.
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET valid_until=statement_timestamp() WHERE membership_id='${memberA}' AND role_id IN ('${planner}','${role}')`,
+    );
+    const captured = run("dotnet", [
+      fixture,
+      "exercise-duty-recovery",
+      posted.id,
+    ]);
+    expect(captured.status, captured.stderr).toBe(0);
+    const offline = captured.stdout.trim();
+    const deferred = { declaration: offline, point };
+    await tenantPost(
+      a.page.request,
+      root(workA) + "/duty-journal",
+      deferred,
+      404,
+    );
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-journal",
+      deferred,
+      404,
+    );
+    const unassigned = await get(b.page, workB);
+    expect(unassigned.journalQueue).toEqual({
+      entries: false,
+      matters: false,
+      tasks: [],
+    });
+    expect(JSON.stringify(unassigned)).not.toContain(
+      "New damage during offline inspection",
+    );
+    const openTasks = async () => {
+      await b.page.goto("/work/" + memberB);
+      await b.page
+        .getByRole("tab", { name: "Take over duty", exact: true })
+        .click();
+      await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    };
+    await openTasks();
+    await expect(b.page.getByText(/No assigned handler/).first()).toBeVisible();
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (256::bigint << 53) WHERE tenant_id='${tenant}' AND id='${role}'`,
+    );
+    const assigned = await get(b.page, workB);
+    expect(assigned.journalQueue).toMatchObject({
+      entries: true,
+      matters: true,
+      tasks: [
+        {
+          target: deferred,
+          ready: true,
+          label: "Door hinge",
+          observation: "New damage during offline inspection",
+        },
+      ],
+    });
+    expect(JSON.stringify(assigned.journalQueue)).not.toMatch(
+      /Synthetic offline recovery|First worker private note|Side hinge worn|membership|account|signature/i,
+    );
+    await openTasks();
+    const queue = b.page.getByRole("region", {
+      name: "Pending logbook actions at this site",
+    });
+    await expect(
+      queue.getByText("New damage during offline inspection"),
+    ).toBeVisible();
+    const responsePromise = b.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root(workB) + "/duty-journal",
+    );
+    await queue.getByRole("button", { name: /Record in logbook/ }).click();
+    const queuedResponse = await responsePromise;
+    expect(queuedResponse.status(), await queuedResponse.text()).toBe(200);
+    const delivered: ApiModels.DutyPosting = await queuedResponse.json();
+    expect(delivered).toMatchObject(deferred);
+    expect(
+      await (
+        await tenantPost(
+          b.page.request,
+          root(workB) + "/duty-journal",
+          deferred,
+          200,
+        )
+      ).json(),
+    ).toEqual(delivered);
+    await expect(queue).toHaveCount(0);
+    expect(
+      sql(`SELECT count(*) FROM secpal.duty_journal j
+      JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(j.tenant_id,j.site_id,j.declaration)
+      JOIN secpal.guard_entry e ON (e.tenant_id,e.site_id,e.id)=(j.tenant_id,j.site_id,j.entry_id)
+      WHERE d.id='${offline}' AND d.membership_id='${memberA}' AND j.membership_id='${memberB}' AND e.creator_membership='${memberB}'`),
+    ).toBe("1");
+    expect(
+      (await get(b.page, workB)).history.some((d) => d.id === offline),
+    ).toBe(false);
+    writeFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "duty-warehouse.json"),
+      JSON.stringify({
+        site,
+        book,
+        entries: [matter.entryId, link.entry, first.entry, delivered.entry],
+      }),
+    );
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_entry WHERE book_id='${book}'`),
+    ).toBe("4");
+    expect(
+      sql(`SELECT count(*) FROM secpal.duty_journal WHERE site_id='${site}'`),
+    ).toBe("3");
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions - 33554432 - 1073741824 WHERE tenant_id='${tenant}' AND id='${role}'`,
+    );
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-journal",
+      pendingTarget,
+      404,
+    );
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
@@ -7637,6 +8042,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   const receipts = await Promise.all(races.map((item) => item.json()));
   expect(receipts[0]).toEqual(receipts[1]);
   const receipt = receipts[0] as ApiModels.GuardReceipt;
+  writeFileSync(join(fixtureDirectory, "guard-first-id"), receipt.entryId);
   writeFileSync(
     join(process.env.SECPAL_TEST_FIXTURE!, "guard-initial.json"),
     sql(`SELECT secpal.guard_custody_snapshot('${tenant}')`),
@@ -8541,29 +8947,21 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   expect(allVisible).not.toContain(secret.entryId);
   expect(pageTwo.next).toBeNull();
 
-  const [session, processId] =
-    sql(`SELECT encode(s.hash, 'hex') || '|' || replace(s.process_id::text, '-', '')
-    FROM secpal.identity_session s JOIN secpal.tenant_selection selected ON selected.session_hash = s.hash
-    WHERE selected.membership_id = '${staffMember}' ORDER BY s.expires_at DESC LIMIT 1`).split(
-      "|",
-    );
-  const checked = sql(`BEGIN; SET LOCAL ROLE secpal_runtime;
-    SET LOCAL secpal.session TO '${session}';
-    SET LOCAL secpal.process TO '${processId}';
-    SET LOCAL secpal.origin TO '${origin}';
-    SET LOCAL secpal.tenant TO '${tenant}';
-    SELECT count(*) FROM secpal.guard_entry;
-    SELECT count(*) FROM secpal.guard_attachment;
-    SET LOCAL secpal.tenant TO '${randomUUID()}';
-    SELECT count(*) FROM secpal.guard_entry;
-    SELECT count(*) FROM secpal.guard_attachment;
-    ROLLBACK;`);
-  expect(checked.split("\n").filter((line) => /^\d+$/.test(line))).toEqual([
-    "30",
-    "2",
-    "0",
-    "0",
-  ]);
+  const warehouse: Warehouse = JSON.parse(
+    readFileSync(join(fixtureDirectory, "duty-warehouse.json"), "utf8"),
+  );
+  await assertWarehouseOutsideWork(staff.page, staffWork, site, warehouse);
+  expect(allVisible).toHaveLength(30);
+  for (const id of warehouse.entries) expect(allVisible).not.toContain(id);
+  assertJournalRows(
+    tenant,
+    staffMember,
+    [
+      ...allVisible.map((id) => ({ site, id })),
+      ...warehouse.entries.map((id) => ({ site: warehouse.site, id })),
+    ],
+    2,
+  );
 
   await post(
     a.page,

@@ -7,15 +7,17 @@ using static SecPal.Tenants.TenantPermission;
 
 namespace SecPal.Tenants;
 
-internal sealed record DutyPoint(Guid Id, string Label, bool Required, bool Collective, bool AllowNa, bool Photo, string? Action);
+internal sealed record DutyPoint(Guid Id, string Label, bool Required, bool Collective, bool AllowNa, bool Photo, string? Action,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyJournalRule? Journal = null);
 internal sealed record DutyPlan(Guid Version, int Ordinal, bool Company, bool Inherit, DateTime Effective, DutyPoint[] Points,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? FunctionKinds = null);
 internal sealed record DutyPlans(DutyPlan? Standard, DutyPlan? Direct, bool ManageCompany)
 {
     internal DutyPlan? Active => Direct is { Inherit: false } ? Direct : Standard;
 }
-internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null);
-internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source)
+internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null, bool JournalRules = false);
+internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Journal = null)
 {
     internal static bool Valid(DutyBrief brief, DutyCheck[]? checks, int files)
     {
@@ -27,6 +29,7 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
             if (check == null || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
                 || check.Collective && (!point.Collective || check.State != "ok"
                     || brief.Sources.Any(s => s.Open && s.KnownFor?.Contains(point.Id) == true))
+                || check.Journal != (check.State == "exception" && check.Source == null ? point.Journal?.Kind : null)
                 || check.State == "na" && !point.AllowNa
                 || !GuardInput.Text(check.Observation, 500, check.State is "exception" or "skipped")
                 || check.State is "pending" or "ok" && check.Observation != null
@@ -88,6 +91,14 @@ internal sealed partial class TenantWork
         // An older editor cannot silently remove an existing inspection rule.
         if (input.FunctionKinds == null && (previous?.FunctionKinds != null || plans.Standard?.FunctionKinds != null))
             return Changed();
+        if (!input.JournalRules && (previous?.Points.Any(p => p.Journal != null) == true
+            || plans.Standard?.Points.Any(p => p.Journal != null) == true)) return Changed();
+        if (input.Points.Any(p => p.Journal != null))
+        {
+            var templates = await GuardTemplatesAsync(input.Company ? null : site);
+            if (!input.JournalRules || input.Points.Any(p => p.Journal is { } rule
+                && !templates.Any(t => rule.Matches(t)))) return Results.BadRequest();
+        }
         var version = Guid.NewGuid();
         await EquipmentSql("""
             INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points,function_kinds)

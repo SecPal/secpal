@@ -117,6 +117,7 @@ internal sealed partial class TenantWork
         fingerprint.AppendData(org.ToByteArray(bigEndian: true));
         var expected = new Dictionary<(Guid Site, Guid Member, Guid Declaration, Guid Photo), GuardAttachmentOriginal>();
         var held = new Dictionary<(Guid Site, Guid Member, Guid Request), List<OfflineGuardOriginal>>();
+        var postings = new Dictionary<(Guid Site, Guid Declaration, Guid Point), DutyPosting?>();
         var captures = new HashSet<(Guid Site, Guid Member, Guid Request)>();
         long count = 0, originals = 0, photos = 0;
         await using (var events = db.Command("""
@@ -151,6 +152,16 @@ internal sealed partial class TenantWork
                 if (statement.Decision is "accepted" or "refused")
                     RequireDuty(DutyCheck.Valid(document.Brief, statement.Checks, document.Photos?.Length ?? 0)
                         && DutyReading.Valid(document.Brief.Stock, statement.Readings));
+                var automatic = 0;
+                foreach (var check in statement.Checks ?? [])
+                {
+                    if (check.Journal == null) continue;
+                    var link = document.Journal?.SingleOrDefault(p => p.Point == check.Point);
+                    var immediate = document.Capture == null && document.Brief.JournalReady?.Contains(check.Point) == true;
+                    RequireDuty((link != null) == immediate && postings.TryAdd((site, document.Id, check.Point), link));
+                    if (immediate) automatic++;
+                }
+                RequireDuty(automatic == (document.Journal?.Length ?? 0));
                 if (document.Capture != null) RequireDuty(captures.Add((site, document.Membership, document.Id)));
                 foreach (var original in document.Photos ?? [])
                     RequireDuty(expected.TryAdd((site, document.Membership, document.Id, original.Id), original));
@@ -159,6 +170,25 @@ internal sealed partial class TenantWork
                 count++;
             }
         }
+        await using (var posted = db.Command("""
+            SELECT site_id,membership_id,declaration,point,entry_id,version,posted,proof
+            FROM secpal.duty_journal WHERE tenant_id=$1 ORDER BY site_id,declaration,point
+            """, org))
+        await using (var rows = await posted.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var site = rows.GetGuid(0);
+                var handler = rows.GetGuid(1);
+                var link = VerifyPosting(keys, org, site, handler,
+                    new(rows.GetGuid(2), rows.GetGuid(3), rows.GetGuid(4), rows.GetGuid(5), GuardInput.Instant(rows.GetDateTime(6))),
+                    rows.GetString(7));
+                RequireDuty(postings.Remove((site, link.Declaration, link.Point), out var expectedLink)
+                    && (expectedLink == null || link == expectedLink));
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, link }))));
+            }
+        }
+        RequireDuty(postings.Values.All(p => p == null));
         await using (var source = db.Command("""
             SELECT c.site_id,c.membership_id,c.request_id,c.endpoint_id,c.evidence,c.payload_digest,c.declaration,d.document
             FROM secpal.duty_capture c LEFT JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.membership_id,d.id)=

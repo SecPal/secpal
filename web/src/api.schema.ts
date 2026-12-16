@@ -242,6 +242,13 @@ export type DutyNotice = {
   until: string | null;
 };
 
+export type DutyJournalRule = {
+  kind: string;
+  category: string;
+  version: string;
+  label: string;
+};
+
 export type DutyPoint = {
   id: string;
   label: string;
@@ -251,6 +258,7 @@ export type DutyPoint = {
   photo: boolean;
   /** @nullable */
   action: string | null;
+  journal?: null | DutyJournalRule;
 };
 
 export type DutyPlan = {
@@ -358,6 +366,8 @@ export type DutyBrief = {
   notices?: DutyNotice[] | null;
   plan?: null | DutyPlan;
   stock?: null | DutyInventory;
+  /** @nullable */
+  journalReady?: string[] | null;
 };
 
 export type DutyObservation = {
@@ -387,6 +397,8 @@ export type DutyCheck = {
   photo: string | null;
   /** @nullable */
   source: string | null;
+  /** @nullable */
+  journal?: string | null;
 };
 
 export type DutyContext = {
@@ -460,6 +472,14 @@ export type GuardAttachmentOriginal = {
   capturedAt: string | null;
 };
 
+export type DutyPosting = {
+  declaration: string;
+  point: string;
+  entry: string;
+  version: string;
+  posted: string;
+};
+
 export type DutyDocument = {
   format: string;
   tenant: string;
@@ -477,6 +497,34 @@ export type DutyDocument = {
   capture?: null | DutyCapture;
   /** @nullable */
   photos?: GuardAttachmentOriginal[] | null;
+  /** @nullable */
+  journal?: DutyPosting[] | null;
+};
+
+export type DutyJournalTarget = {
+  declaration: string;
+  point: string;
+};
+
+export type DutyJournalTask = {
+  target: DutyJournalTarget;
+  label: string;
+  observation: string;
+  /** @nullable */
+  book: string | null;
+  rule: DutyJournalRule;
+  received: string;
+  /** @nullable */
+  earliest: string | null;
+  /** @nullable */
+  latest: string | null;
+  ready: boolean;
+};
+
+export type DutyJournalQueue = {
+  entries: boolean;
+  matters: boolean;
+  tasks: DutyJournalTask[];
 };
 
 export type GuardAttachmentInput = {
@@ -508,6 +556,7 @@ export type DutyPlanInput = {
   points: DutyPoint[];
   /** @nullable */
   functionKinds?: string[] | null;
+  journalRules?: boolean;
 };
 
 export type DutyPlans = {
@@ -550,6 +599,9 @@ export type DutyView = {
   next: string | null;
   plans: null | DutyPlans;
   linkedStock: string[];
+  posted: DutyPosting[];
+  stockAccess: boolean;
+  journalQueue: DutyJournalQueue;
 };
 
 export type PersonnelScope = {

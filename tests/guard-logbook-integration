@@ -21,7 +21,7 @@ guard_check_after_work() {
   guard_organization=$(<"$scratch/guard-tenant")
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
-  grep -Eq '^Verified [1-9][0-9]* duty events, 3 offline originals and 2 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 4 offline originals and 2 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   local movement movement_digest
   movement=$(<"$scratch/movement-id")
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
@@ -88,7 +88,12 @@ guard_check_after_work() {
   mkdir -m 700 "$custody" "$scratch/guard-untrusted"
   "$guard" initialize "$scratch/guard-initial.json" "$custody" "$guard_organization"
   local first_head
-  first_head=$(jq -er '.heads[]' "$custody/reference.json")
+  # Match the first proof against the independent custody snapshot, which
+  # also contains the separate warehouse streams.
+  first_head=$(jq -er --arg entry "$(<"$scratch/guard-first-id")" '
+    [.evidence[] | select(.entry == $entry)] | select(length == 1 and .[0].position == "1") | .[0].digest
+  ' "$scratch/guard-initial.json")
+  jq -e --arg head "$first_head" '[.heads[] | select(. == $head)] | length == 1' "$custody/reference.json"
   guard_snapshot secpal > "$scratch/guard-pre-retention.json"
   { printf 'BEGIN; SET LOCAL session_replication_role = replica;\n';
     python3 -B "$fixture" age "$scratch/guard-pre-retention.json" "$purge" "$second" "$proposal" "$released_proposal";
@@ -182,6 +187,7 @@ guard_check_duty_restore() {
   for flip in \
     "UPDATE secpal.duty_photo SET ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0) # 1)" \
     "UPDATE secpal.duty_capture SET evidence=translate(evidence,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
+    "UPDATE secpal.duty_journal SET entry_id=version,version=entry_id" \
     "UPDATE secpal.duty_capture SET payload_digest=set_byte(payload_digest,0,get_byte(payload_digest,0) # 1)" \
     "UPDATE secpal.duty_event SET checkpoint=set_byte(checkpoint,0,get_byte(checkpoint,0) # 1)"; do
     pg --dbname=secpal_recovery -c "$flip WHERE tenant_id='$guard_organization'"

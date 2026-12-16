@@ -50,9 +50,14 @@ internal static class DutyRecoveryFixture
         var fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
-        var brief = basis.Brief with { Notices = [], Sources = [], Stock = null };
+        var brief = basis.Brief with { Notices = [], Sources = [], Stock = null, JournalReady = null };
         var book = basis.Statement.Book;
         var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
+        if (brief.Plan?.Points is [var point] && point.Journal is { } journal)
+            statement = statement with
+            {
+                Checks = [new DutyCheck(point.Id, "exception", false, "New damage during offline inspection", null, null, journal.Kind)]
+            };
         var duty = new OfflineDutyInput(statement, brief, [], Stock: basis.Brief.Stock);
         if (pending)
         {

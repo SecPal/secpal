@@ -11,7 +11,7 @@ Review the server timestamp, open matters and their related entries. Add observa
 
 ## Access and storage
 
-Migration 046 leaves existing role values intact. The tenant role API represents the original 53 bits in `permissions` and the next eight bits in `dutyPermissions`. The latter defaults to zero on creation. The service combines both fields before applying the existing delegation, employment and scope rules. A synthetic administrator needs an explicit covering grant before delegating these rights. Use the existing isolated test provisioning procedure. Never install test authority in a reference deployment.
+Migration 046 leaves existing role values intact. The tenant role API represents the original 53 bits in `permissions` and the next nine bits in `dutyPermissions`. The latter defaults to zero on creation. The service combines both fields before applying the existing delegation, employment and scope rules. A synthetic administrator needs an explicit covering grant before delegating these rights. Use the existing isolated test provisioning procedure. Never install test authority in a reference deployment.
 
 | Duty mask | Purpose |
 | --- | --- |
@@ -23,6 +23,7 @@ Migration 046 leaves existing role values intact. The tenant role API represents
 | 32 | Read protected evidence |
 | 64 | Export evidence |
 | 128 | Manage retention |
+| 256 | Handle pending duty logbook actions at the site |
 
 Reading also requires active site access, site read, ordinary logbook read and operational admission. Declaring requires read and declaration rights. The server selects ordinary sources from the chosen logbook only. The transaction records a personal immutable original and an ordered site checkpoint. The full request identity is scoped to the tenant and membership. A changed request cannot reuse a receipt.
 
@@ -49,6 +50,16 @@ Review open checks, missing required photos and operational actions before accep
 Migration 054 links a checklist point to ordinary open matters explicitly selected on an earlier declaration in the same site and book. Only matters already visible in the briefing can appear at that point. The link carries no observations, names, photos or private notes from a previous declaration. A closed matter disappears from the current check. Reopening restores its reference. Historical receipts keep their own knowledge at the time.
 
 Select **Record continuing issue** and describe the current observation. The point requires individual attention and stays out of collective confirmation while its linked matter is open. An observation with a reference creates no second matter. A new discrepancy can be recorded separately. Changing a duty response does not resolve a logbook matter.
+
+## Recording a new discrepancy
+
+Migration 055 adds a logbook action per check. Choose an active ordinary template without fields or mandatory attachments. The rule binds the category and template version. Choose a single entry or an entry that opens a matter. With no rule or with a continuing reference, neither is created. The shared entry includes the check label and observation. Private notes and original photos stay with the declaration.
+
+Review the destination and the text before confirming. Acceptance and refusal both record new findings. When the destination, retention policy and permissions allow it, the declaration, new entry and posting receipt commit together. The original signed declaration and point identify the obligation. A repeated request returns the same receipt. Offline, the obligation remains pending and is transferred with the original. Background transfer cannot book under expired permissions.
+
+Under **Pending logbook actions at this site**, review the ordinary observation and the original destination. Use **Record in logbook**. The assigned handler needs duty read, the new handling permission, site read, logbook read and create, plus matter management when opening a matter. Coverage is evaluated per person and site. A missing handler is displayed without identifying any workers. The handler can perform the task after the original worker leaves. The original declaration and posting record have separate authors and timestamps. The handler receives no personal history, inventory, notes, attachments or acceptance decision through the queue.
+
+A changed or unavailable destination blocks posting. The task stays available for clarification. An offline entry uses the end of the capture interval as its time bound and includes both bounds in the observation. Report urgent matters directly through the established operational route.
 
 ## Expected and observed stock
 

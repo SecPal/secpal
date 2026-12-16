@@ -2720,6 +2720,12 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
         {
           label: "Hinge",
           id: "hinge",
+          journal: {
+            kind: "matter",
+            category: "entry",
+            version: "first",
+            label: "Observation",
+          },
           required: true,
           collective: false,
           photo: true,
@@ -2984,6 +2990,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await expect(share).not.toBeChecked();
   await observations.fill("Personal observations");
   await button("Review declaration").click();
+  await expect(page.getByText(/Posting remains pending offline/)).toBeVisible();
   await expect(preview).toBeVisible();
   await button("Confirm declaration").click();
   await expect(page.getByText(/No local confirmation/)).toBeVisible();
@@ -3007,6 +3014,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           point: "hinge",
           state: "exception",
           observation: "Bolt bent",
+          journal: "matter",
           photo: "1",
         },
         { point: "office", state: "ok", collective: true },

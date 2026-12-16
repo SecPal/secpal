@@ -99,7 +99,7 @@ internal static partial class TenantEndpoints
             .Produces<TenantRole[]>();
         writes.MapPost("/roles", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, DefineTenantRole request) =>
             TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 0 and <= (long)TenantPermission.BaseCatalog
-                && request.DutyPermissions is >= 0 and <= 255 && request.Combined > 0
+                && request.DutyPermissions is >= 0 and <= 511 && request.Combined > 0
                 ? Run(http, store, membershipId, TenantPermission.ManageRoles, true,
                     scope => scope.DefineRoleAsync(name, request.Combined))
                 : Task.FromResult(Results.BadRequest())).Produces(StatusCodes.Status204NoContent);

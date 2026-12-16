@@ -72,7 +72,9 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
         if (source != null) require(state == "exception" && brief.rows("sources").any {
             it.getBoolean("open") && it.getString("entry") == source
         })
-        checks.put(JSONObject().put("point", point.getString("id")).put("state", state)
+        val journal = if (state == "exception" && source == null) point.optJSONObject("journal")?.getString("kind") else null
+        require(answer.field("journal") == journal)
+        checks.put(JSONObject().put("journal", journal).put("point", point.getString("id")).put("state", state)
             .put("collective", collective).put("observation", text).put("source", source).put("photo", photo))
     }
     if (points.isNotEmpty()) exact.put("checks", checks)

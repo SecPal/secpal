@@ -5,6 +5,8 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_class WHERE oid = 'secpal.duty_event'::regclass
             AND relrowsecurity AND relforcerowsecurity)
+        OR has_table_privilege('secpal_runtime', 'secpal.duty_journal', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        OR has_table_privilege('secpal_backup', 'secpal.duty_journal', 'INSERT,UPDATE,DELETE,TRUNCATE')
         OR has_table_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
         OR has_any_column_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE')
         OR has_table_privilege('secpal_backup', 'secpal.duty_event', 'INSERT,UPDATE,DELETE,TRUNCATE')
@@ -85,6 +87,8 @@ BEGIN
     PERFORM set_config('secpal.session', 'invalid', true);
     IF secpal.guard_tenant() IS NOT NULL OR EXISTS (SELECT FROM secpal.guard_evidence)
         OR EXISTS (SELECT FROM secpal.duty_event)
+        OR EXISTS (SELECT FROM secpal.duty_journal)
+        OR EXISTS (SELECT FROM secpal.duty_journal_coverage(gen_random_uuid(),false) WHERE entries OR matters)
         OR EXISTS (SELECT FROM secpal.duty_point_links(gen_random_uuid(),gen_random_uuid(),gen_random_uuid()))
         OR EXISTS (SELECT FROM secpal.offline_duty_links())
         OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_ots_export)

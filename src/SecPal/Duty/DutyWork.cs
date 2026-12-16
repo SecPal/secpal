@@ -19,8 +19,9 @@ internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, Date
 internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
     DutyNotice[]? Notices = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? JournalReady = null);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyPosting[] Posted, bool StockAccess, DutyJournalQueue JournalQueue);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
@@ -38,12 +39,16 @@ internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid 
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyOrigin? Origin = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCapture? Capture = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardAttachmentOriginal[]? Photos = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardAttachmentOriginal[]? Photos = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPosting[]? Journal = null);
 
 internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-journal", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyJournalTarget input) =>
+            run(http, store, membershipId, w => w.PostDutyJournalAsync(site, input, keys))).Produces<DutyPosting>();
         write.MapPost("/duty-plans", (HttpContext http, [FromServices] TenantStore store,
             Guid membershipId, Guid site, DutyPlanInput input) =>
             run(http, store, membershipId, w => w.SaveDutyPlanAsync(site, input))).Produces<TenantReference>();
@@ -175,7 +180,12 @@ internal sealed partial class TenantWork
             if (current == null) return GuardUnavailable();
             var plans = await DutyPlansAsync(site, book);
             var stock = stockAccess ? DutyInventory.Project(await EquipmentSnapshot(site, (long)ReadEquipment, keys)) : null;
-            brief = current with { Plan = plans.Active, Stock = stock };
+            brief = current with
+            {
+                Plan = plans.Active,
+                Stock = stock,
+                JournalReady = await DutyJournalReady(site, book, plans.Active)
+            };
             if (book != null && plans.Active is { Points.Length: > 0 } && current.Sources.Any(s => s.Open))
             {
                 var links = await EquipmentRows("SELECT entry_id,point_id FROM secpal.duty_point_links($1,$2,$3)",
@@ -196,13 +206,14 @@ internal sealed partial class TenantWork
                 return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
                     history.Length > 50 ? history[49].Id : null,
                     await CanChangeSiteAsync(site, ManageDuty) ? plans : null,
-                    stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : []));
+                    stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : [],
+                    await DutyPostings(site, history.Take(50).Select(d => d.Id).ToArray(), keys), stockAccess, await DutyJournalQueueAsync(site)));
             }
             if (input.Revision != revision) return Changed();
             if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
         }
         // Never copy the shared briefing into a notice.
-        if (notice) brief = brief with { Sources = [], Notices = [], Plan = null, Stock = null };
+        if (notice) brief = brief with { Sources = [], Notices = [], Plan = null, Stock = null, JournalReady = null };
         if (notice || amendment ? input.Checks != null || input.Readings != null
             : !DutyCheck.Valid(brief, input.Checks, files.Length) || !DutyReading.Valid(brief.Stock, input.Readings))
             return Results.BadRequest();
@@ -210,10 +221,22 @@ internal sealed partial class TenantWork
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
             Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin, Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());
+        if (!amendment && !notice && brief.JournalReady is { Length: > 0 } ready)
+        {
+            var posted = new List<DutyPosting>();
+            foreach (var check in input.Checks ?? [])
+            {
+                if (check.Journal == null || !ready.Contains(check.Point)) continue;
+                if (await RecordDutyJournal(document, check) is not { } link) return Changed();
+                posted.Add(link);
+            }
+            if (posted.Count > 0) document = document with { Journal = posted.ToArray() };
+        }
         var head = (await EquipmentRows("""
             SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 ORDER BY position DESC LIMIT 1
             """, r => (Position: r.GetInt64(0), Hash: r.GetFieldValue<byte[]>(1)), tenant, site)).SingleOrDefault();
         if (!await AppendDuty(document, request, head)) return Changed();
+        foreach (var link in document.Journal ?? []) await SaveDutyPosting(site, link, keys);
         if (files.Length != 0) await SaveDutyPhotos(site, document.Id, false, files, protection!);
         return Results.Ok(document);
     }

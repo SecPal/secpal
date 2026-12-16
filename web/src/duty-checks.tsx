@@ -22,6 +22,8 @@ import type {
   DutyPoint,
   DutyPlanInput,
   DutyPlans,
+  DutyPosting,
+  GuardTemplate,
 } from "./api.schema";
 import type { GuardRequest } from "./guard-client";
 import type { GuardDraftFile } from "./guard-attachments";
@@ -52,7 +54,13 @@ export function currentChecks(
           brief.sources.some((s) => s.open && s.knownFor?.includes(point.id))
         )
       )
-        return prior.answer;
+        return {
+          ...prior.answer,
+          journal:
+            prior.answer.state === "exception" && !prior.answer.source
+              ? point.journal?.kind
+              : undefined,
+        };
       return {
         point: point.id,
         state: "pending",
@@ -116,12 +124,16 @@ export function DutyChecks({
   draft,
   change,
   files = [],
+  posted,
+  offline,
 }: {
   brief: DutyBrief;
   answers: DutyCheck[];
   draft?: CheckDraft;
   change?: (d: CheckDraft) => void;
   files?: GuardDraftFile[];
+  posted?: DutyPosting[];
+  offline?: boolean;
 }) {
   const { t } = useTranslation();
   const plan = brief.plan;
@@ -272,6 +284,37 @@ export function DutyChecks({
                 ))}
               {answer.state === "exception" && (
                 <>
+                  {point.journal && (
+                    <Alert
+                      title={t(
+                        point.journal.kind === "matter"
+                          ? "journalMatter"
+                          : "journalEntry",
+                      )}
+                    >
+                      {answer.source ? (
+                        t("journalExisting")
+                      ) : (
+                        <>
+                          <Text>{point.journal.label}</Text>
+                          <Text>
+                            {t(
+                              posted
+                                ? posted.some((p) => p.point === point.id)
+                                  ? "journalDone"
+                                  : "journalWaiting"
+                                : offline
+                                  ? "journalOffline"
+                                  : brief.journalReady?.includes(point.id)
+                                    ? "journalReady"
+                                    : "journalUnavailable",
+                            )}
+                          </Text>
+                          {!posted && <Text>{t("journalFields")}</Text>}
+                        </>
+                      )}
+                    </Alert>
+                  )}
                   {point.action && (
                     <Alert title={t("checkAction")}>{point.action}</Alert>
                   )}
@@ -334,11 +377,13 @@ export function DutyChecks({
 
 export function PlanEditor({
   plans,
+  templates,
   book,
   request,
   refresh,
 }: {
   plans: DutyPlans;
+  templates: GuardTemplate[];
   book: string | null;
   request: GuardRequest;
   refresh: () => Promise<unknown>;
@@ -356,6 +401,7 @@ export function PlanEditor({
       standard: plans.standard?.version ?? null,
       previous: plan?.version ?? null,
       inherit: false,
+      journalRules: true,
       points:
         plan && !plan.inherit ? plan.points : (plans.standard?.points ?? []),
       functionKinds:
@@ -379,6 +425,28 @@ export function PlanEditor({
       </details>
     );
   const points = form.points;
+  const choices = templates.filter(
+    (t) =>
+      t.enabled &&
+      !t.confidentialDefault &&
+      !t.form.attachmentsRequired &&
+      !t.form.fields.length &&
+      (!form.company || !t.siteId),
+  );
+  const options = choices.flatMap((template) =>
+    ["entry", "matter"].map((kind) => ({
+      kind,
+      category: template.categoryId,
+      version: template.version,
+      label: template.form.label.original,
+    })),
+  );
+  const missingTarget = (p: DutyPoint) =>
+    !!p.journal &&
+    !options.some(
+      (o) =>
+        o.version === p.journal?.version && o.category === p.journal?.category,
+    );
   const kinds = form.functionKinds ?? [];
   const update = (index: number, patch: Partial<DutyPoint>) =>
     setForm({
@@ -470,6 +538,40 @@ export function PlanEditor({
                       }
                     />
                   ))}
+                  <NativeSelect
+                    label={t("journalConfigure", { number: i + 1 })}
+                    data={[
+                      { value: "", label: t("journalNone") },
+                      ...(missingTarget(point)
+                        ? [{ value: "missing", label: t("journalMissing") }]
+                        : []),
+                      ...options.map((rule) => ({
+                        value: rule.kind + rule.version,
+                        label:
+                          (rule.kind === "entry"
+                            ? t("journalEntry")
+                            : t("journalMatter")) +
+                          " · " +
+                          rule.label,
+                      })),
+                    ]}
+                    value={
+                      missingTarget(point)
+                        ? "missing"
+                        : point.journal
+                          ? point.journal.kind + point.journal.version
+                          : ""
+                    }
+                    onChange={(e) => {
+                      const value = e.currentTarget.value;
+                      if (value !== "missing")
+                        update(i, {
+                          journal:
+                            options.find((r) => r.kind + r.version === value) ??
+                            null,
+                        });
+                    }}
+                  />
                   <Textarea
                     label={t("checkAction")}
                     maxLength={500}
@@ -523,7 +625,9 @@ export function PlanEditor({
           <Button
             loading={busy}
             disabled={
-              changed || (!form.inherit && points.some((p) => !p.label.trim()))
+              changed ||
+              (!form.inherit &&
+                points.some((p) => !p.label.trim() || missingTarget(p)))
             }
             onClick={async () => {
               setBusy(true);

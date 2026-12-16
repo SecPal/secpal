@@ -187,6 +187,7 @@ function DutyPanel({
           book={book || null}
           scope={scope}
           request={request}
+          templates={setup.templates}
           rights={Number(setup.dutyPermissions)}
           proofControl={proofControl}
           verified={setup.criticalHardwareVerified}
@@ -356,6 +357,7 @@ function Receipt({
         <DutyChecks
           brief={document.brief}
           answers={document.statement.checks}
+          posted={document.journal ?? []}
         />
       )}
       {!document.origin && (
@@ -405,6 +407,7 @@ function DutyForm({
   book,
   request,
   rights,
+  templates,
   proofControl,
   verified,
 }: {
@@ -412,6 +415,7 @@ function DutyForm({
   book: string | null;
   request: GuardRequest;
   rights: number;
+  templates: GuardSetup["templates"];
   proofControl?: ReactNode;
   verified: boolean;
   ready: boolean;
@@ -526,8 +530,18 @@ function DutyForm({
   const [note, setNote] = useState("");
   const [decision, decide] = useState("");
   const [review, setReview] = useState<DutyInput | null>(null);
-  const [receipt, setReceipt] = useState<DutyDocument | null>(null);
+  const [savedReceipt, setReceipt] = useState<DutyDocument | null>(null);
+  const stockDenied = snapshot?.stockAccess === false;
+  const receipt =
+    stockDenied && savedReceipt?.brief.stock ? null : savedReceipt;
   const [error, setError] = useState<Error | null>(null);
+  const [postingError, setPostingError] = useState("");
+  useEffect(() => {
+    if (!stockDenied) return;
+    if (savedReceipt?.brief.stock) setReceipt(null);
+    if (original?.brief.stock) clear();
+    setSurvey({});
+  }, [stockDenied, savedReceipt, original]);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const confirmationScope = useRef<HTMLDivElement>(null);
@@ -627,6 +641,8 @@ function DutyForm({
       </Stack>
     );
   }
+  if (stockDenied && original?.brief.stock)
+    return <Text role="status">{t("dutyUpdating")}</Text>;
   if (view.isError || guardDenied(error))
     return <GuardFeedback error={view.error ?? error} />;
   if (!view.data) return <Text role="status">{t("loading")}</Text>;
@@ -659,9 +675,76 @@ function DutyForm({
     !started &&
     Boolean(rights & 4);
   const exportAllowed = Boolean(proofControl && (rights & 96) === 96);
+  const queue = view.data.journalQueue;
+  const staffed = (kind: string) =>
+    kind === "matter" ? queue?.matters : queue?.entries;
+  const noHandler = brief.plan?.points.some(
+    (p) => p.journal && !staffed(p.journal.kind),
+  );
+  const [stampLanguage, stampZone] = [i18n.language, brief.zone] as const;
+  const localTime = (iso: string) =>
+    new Date(iso).toLocaleString(stampLanguage, {
+      timeZone: stampZone,
+      timeZoneName: "longOffset",
+    });
+  async function postJournal(declaration: string, point: string) {
+    if (sending.current || !current()) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      await request("duty-journal", { declaration, point });
+      setPostingError("");
+      await refetch();
+    } catch {
+      setPostingError(declaration + point);
+      await refetch();
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
   function actions(d: DutyDocument) {
     return (
       <Group>
+        {d.statement.checks
+          ?.filter(
+            (c) => c.journal && !d.journal?.some((p) => p.point === c.point),
+          )
+          .map((check) => {
+            const posted = view.data?.posted?.find(
+              (p) => p.declaration === d.id && p.point === check.point,
+            );
+            const point = d.brief.plan?.points.find(
+              (p) => p.id === check.point,
+            );
+            return (
+              <Stack key={check.point} gap="xs">
+                {posted ? (
+                  <Text>
+                    {point?.label} · {t("journalLater")}{" "}
+                    {localTime(posted.posted)} · {stampZone}
+                  </Text>
+                ) : (
+                  !!(rights & 2) &&
+                  !review && (
+                    <Button
+                      variant="light"
+                      disabled={busy || updating}
+                      onClick={() => void postJournal(d.id, check.point)}
+                    >
+                      {t("journalPost", { point: point?.label })}
+                    </Button>
+                  )
+                )}
+                {!posted && check.journal && !staffed(check.journal) && (
+                  <Alert>{t("journalUnstaffed")}</Alert>
+                )}
+                {!posted && postingError === d.id + check.point && (
+                  <Alert role="alert">{t("journalError")}</Alert>
+                )}
+              </Stack>
+            );
+          })}
         {!!(rights & 32) &&
           d.photos?.map((photo, index) => (
             <DutyPhoto
@@ -728,6 +811,60 @@ function DutyForm({
           {actions(receipt)}
         </Alert>
       )}
+      {noHandler && !updating && <Alert>{t("journalUnstaffed")}</Alert>}
+      {!updating && !review && queue?.tasks?.length > 0 && (
+        <Stack role="region" aria-label={t("journalTasks")}>
+          <Title order={3}>{t("journalTasks")}</Title>
+          {queue.tasks.map(
+            ({
+              target,
+              label,
+              observation,
+              book,
+              rule,
+              received,
+              earliest,
+              latest,
+              ready,
+            }) => (
+              <Paper key={target.declaration + target.point} withBorder p="sm">
+                <Text fw={700}>
+                  {book ?? t("dutySiteWide")} · {label}
+                </Text>
+                <Text>
+                  {rule.label} ·{" "}
+                  {t(rule.kind === "matter" ? "journalMatter" : "journalEntry")}
+                </Text>
+                <Text>{observation}</Text>
+                {earliest && latest && (
+                  <Text>
+                    {t("dutyCapture")} · {localTime(earliest)} –{" "}
+                    {localTime(latest)}
+                  </Text>
+                )}
+                <Text>
+                  {t("dutyServerTime")} · {localTime(received)} · {stampZone}
+                </Text>
+                {ready ? (
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      void postJournal(target.declaration, target.point)
+                    }
+                  >
+                    {t("journalPost", { point: label })}
+                  </Button>
+                ) : (
+                  <Alert>{t("journalBlocked")}</Alert>
+                )}
+                {postingError === target.declaration + target.point && (
+                  <Alert role="alert">{t("journalError")}</Alert>
+                )}
+              </Paper>
+            ),
+          )}
+        </Stack>
+      )}
       <div ref={confirmationScope} tabIndex={-1}>
         {original ? (
           <Stack gap="xs">
@@ -743,6 +880,7 @@ function DutyForm({
       {view.data.plans && !editing && !review && !updating && (
         <PlanEditor
           plans={view.data.plans}
+          templates={templates ?? []}
           book={book}
           request={request}
           refresh={refetch}

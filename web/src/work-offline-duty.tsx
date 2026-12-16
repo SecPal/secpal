@@ -255,6 +255,7 @@ export function OfflineDuty({
                 <Stack>
                   {!stale && review.statement.checks && (
                     <DutyChecks
+                      offline
                       brief={area.brief}
                       answers={review.statement.checks}
                     />
@@ -302,6 +303,7 @@ export function OfflineDuty({
               ) : (
                 <>
                   <DutyChecks
+                    offline
                     brief={area.brief}
                     answers={answers}
                     draft={checks}

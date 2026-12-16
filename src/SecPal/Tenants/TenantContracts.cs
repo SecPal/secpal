@@ -71,7 +71,8 @@ internal enum TenantPermission : long
     DutyEvidence = 1L << 58,
     ExportDuty = 1L << 59,
     DutyRetention = 1L << 60,
-    DutyMask = 255L << 53,
+    ResolveDuty = 1L << 61,
+    DutyMask = 511L << 53,
     GuardLog = ReadGuardLog | CreateGuardEntry | CorrectOwnGuardEntry | CorrectOtherGuardEntry | CancelGuardEntry
         | FlagGuardEntry | ManageGuardMatters | CreateConfidentialGuardEntry | ReadConfidentialGuardEntry | ManageGuardBooks
         | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes | ReviewOfflineGuardEntry | ArchiveConfidentialGuardEntry,
