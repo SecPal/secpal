@@ -384,7 +384,7 @@ class GradleEvidenceTests(unittest.TestCase):
                "path": f".github/workflows/{workflow}", "head_repository": {"id": REPO_ID},
                "repository": {"id": REPO_ID}, "pull_requests": [pr], "status": "completed", "conclusion": "success"}
         marker = "Android buildscript classpath qualified"
-        job = {"status": "completed", "run_id": 71, "run_attempt": 2, "head_sha": HEAD, "name": "assess", "conclusion": "success", "steps": [{"name": marker, "status": "completed", "conclusion": "success"}]}
+        job = {"started_at": run["run_started_at"], "status": "completed", "run_id": 71, "run_attempt": 2, "head_sha": HEAD, "name": "assess", "conclusion": "success", "steps": [{"name": marker, "status": "completed", "conclusion": "success"}]}
         endpoint = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={HEAD}&per_page=100"
         responses = {endpoint: {"total_count": 1, "workflow_runs": [run]}, "actions/runs/71/attempts/2/jobs?per_page=100": {"total_count": 1, "jobs": [job]}}
         check = POLICY["exact_workflow_jobs"]
@@ -473,7 +473,7 @@ class MergeTests(unittest.TestCase):
         if path in self.workflow_jobs:
             return {"total_count": len(self.workflow_jobs[path]), "jobs": self.workflow_jobs[path]}
         self.assertEqual(path, "actions/runs/18/attempts/1/jobs")
-        return {"total_count": 1, "jobs": [{"status": "completed", "name": "Qualify dependency update", "run_id": 18, "run_attempt": 1, "head_sha": HEAD,
+        return {"total_count": 1, "jobs": [{"started_at": self.run["run_started_at"], "status": "completed", "name": "Qualify dependency update", "run_id": 18, "run_attempt": 1, "head_sha": HEAD,
                           "conclusion": "success", "steps": [self.step, {"status": "completed", "name": "Qualify the exact signed change",
                                                                       "conclusion": "success"}]}]}
 
@@ -619,8 +619,27 @@ class MergeTests(unittest.TestCase):
                 "repository": {"id": REPO_ID}, "path": f".github/workflows/{workflow}", "pull_requests": [pr],
             }]
             self.workflow_jobs[f"actions/runs/{run_id}/attempts/2/jobs"] = [
-                {"status": "completed", "name": job, "run_id": run_id, "run_attempt": 2, "head_sha": HEAD, "conclusion": "success", "steps": [{"status": "completed", "name": step, "conclusion": "success"} for step in steps]},
+                {"status": "completed", "started_at": self.run["run_started_at"], "name": job,
+                 "run_id": run_id, "run_attempt": 2, "head_sha": HEAD, "conclusion": "success",
+                 "steps": [{"status": "completed", "name": step, "conclusion": "success"} for step in steps]},
             ]
+        if self.comparison["files"][0]["filename"] == "web/pnpm-lock.yaml":
+            jobs = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+            for name, step in (("work-android", "Build instrumentation and verify the merged release App Link"),
+                               ("work-attestation-verifier", "Build upstream-backed verifier")):
+                jobs.append(jobs[0] | dict(name=name, steps=[dict(name=step, status="completed", conclusion="success")]))
+
+    def test_npm_partial_work_retry_cannot_reuse_previous_attempt_jobs(self):
+        jobs = self.workflow_jobs["actions/runs/71/attempts/2/jobs"]
+        for job in jobs:
+            if job["name"] != "work-android":
+                job["started_at"] = "2026-12-16T09:55:00Z"
+        self.invoke_merge()
+        self.command.assert_not_called()
+        self.base_revisions = [BASE, BASE]
+        jobs[:] = [job for job in jobs if job["name"] == "work-android"]
+        self.invoke_merge()
+        self.command.assert_not_called()
 
     def test_nuget_requires_current_work_server_and_assessment(self):
         for case, reason in (

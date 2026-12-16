@@ -5,6 +5,7 @@
 """Qualify signed dependency updates and submit eligible heads to GitHub."""
 
 import base64
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -427,6 +428,9 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
             return f"individual qualification required ({name} job missing)"
         if job["conclusion"] != "success":
             return f"{name} job {job['conclusion']}"
+        # A partial retry can copy old jobs under the new attempt number.
+        if datetime.fromisoformat(job["started_at"]) < datetime.fromisoformat(run["run_started_at"]):
+            return f"{name} job predates current attempt"
         missing = {name for name in steps if [
             (step["status"], step["conclusion"]) for step in job["steps"] if step["name"] == name
         ] != [("completed", "success")]}
@@ -481,18 +485,21 @@ def merge():
             print(f"{label}: individual qualification required for the signed diff")
             continue
         marker = "Android buildscript candidate identified" if gradle else "Eligible dependency update"
+        work = {"work-server": {"Build qualification server and web assets"}}
+        if PATHS["nuget"][1] not in changed:
+            work.update({"work-android": {"Build instrumentation and verify the merged release App Link"},
+                         "work-attestation-verifier": {"Build upstream-backed verifier"}})
         checks = {
+            "android-work.yml": work,
             WORKFLOW: {"Qualify dependency update": {"Qualify the exact signed change", marker}},
             "product.yml": {"Product verification": {"Test with PostgreSQL and Chromium", "Build and inspect reference image"}},
         }
         if gradle:
             checks.update({
-                "android-work.yml": {name: set() for name in ("work-server", "work-android", "work-attestation-verifier")},
                 "vulnerabilities.yml": {"assess": {"Android buildscript classpath qualified"}},
             })
         else:
             checks.update({
-                "android-work.yml": {"work-server": {"Build qualification server and web assets"}},
                 "vulnerabilities.yml": {"assess": {"Scan pnpm, NuGet and hashed Python source dependency graphs",
                                                    "Record complete assessment"}},
             })
