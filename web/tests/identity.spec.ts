@@ -6433,14 +6433,22 @@ test("personal duty declarations are independent and repeatable in WORK", async 
   }
 });
 
-test("duty inventory records physical observations independently of stock movements", async ({
-  browser,
-}, info) => {
-  test.skip(
-    info.project.name !== "desktop" || !fixture,
-    "Uses the isolated synthetic WORK artifact",
+for (const assignment of [false, true])
+  test(
+    assignment
+      ? "duty personal assignment uses its own receipt after a functional check"
+      : "duty inventory records physical observations independently of stock movements",
+    async ({ browser }, info) => {
+      test.skip(
+        info.project.name !== "desktop" || !fixture,
+        "Uses the isolated synthetic WORK artifact",
+      );
+      test.setTimeout(75000);
+      await exerciseDutyInventory(browser, assignment);
+    },
   );
-  test.setTimeout(75000);
+
+async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
   const a = await signedInOperationsFixture(
     browser,
     "tenant-operations-A-keys",
@@ -6496,9 +6504,194 @@ test("duty inventory records physical observations independently of stock moveme
         a.page,
         stockRoot + "/equipment",
       )) as ApiModels.EquipmentView;
+    async function moveUnit(id: string, kind: string, fields: object) {
+      const current = await stock();
+      const item = current.items.find((i) => i.id === id)!;
+      await tenantPost(
+        a.page.request,
+        stockRoot + "/equipment",
+        {
+          id: randomUUID(),
+          item: id,
+          policy: current.revision,
+          revision: item.revision,
+          previous: item.current.last,
+          confirmed: true,
+          kind,
+          ...fields,
+        },
+        200,
+      );
+    }
+    const movementCount = () =>
+      sql(
+        `SELECT count(*) FROM secpal.equipment_event WHERE site_id='${warehouse}'`,
+      );
+    const scoped = async (
+      page: Page,
+      work: string,
+    ): Promise<ApiModels.DutyView> =>
+      (
+        await tenantPost(
+          page.request,
+          root(work, warehouse) + "/duty-view",
+          { book: null },
+          200,
+        )
+      ).json();
+    const choose = (item: string, place: string) =>
+      a.page
+        .getByLabel("Inspect stock", { exact: true })
+        .selectOption(item + "/" + place);
+    if (assignment) {
+      // A personal assignment requires its own identity check and signed
+      // receipt. Losing the first response must keep the original request.
+      const view = await stock();
+      const radio = view.items.find((i) => i.details.name === "F07")!.id;
+      const person = view.parties.find((p) => p.kind === "employee")!.id;
+      const left = view.places[0]!.id;
+      const inspection = (await scoped(a.page, workA)).history[1]!;
+      expect(
+        inspection.statement.readings!.find((r) => r.item === radio),
+      ).toMatchObject({ function: "working", identity: null });
+      await configureStock({
+        action: "rule",
+        id: radio,
+        revision: (await stock()).items.find((i) => i.id === radio)!.revision,
+        rule: { mode: "any", allowed: [], receipt: "required" },
+      });
+      await moveUnit(radio, "verify", {
+        place: left,
+        condition: "good",
+        usable: true,
+      });
+      await configureStock({
+        action: "standard",
+        policy: {
+          days: 30,
+          purpose: "Duty inventory fixture",
+          receipt: "none",
+          checks: ["identity"],
+        },
+      });
+      await a.page.goto("/work/" + memberA);
+      await a.page
+        .getByRole("tab", { name: "Take over duty", exact: true })
+        .click();
+      await a.page.getByLabel("Site", { exact: true }).selectOption(warehouse);
+      await choose(radio, left);
+      await button("Open separate stock movement").click();
+      const booking = a.page.getByRole("region", {
+        name: "Separate stock movement",
+      });
+      const press = (name: string) =>
+        booking.getByRole("button", { name, exact: true });
+      const prepare = async () => {
+        await press("Issue").click();
+        await booking.getByLabel("Personal assignment").check();
+        await booking
+          .getByLabel("Recipient", { exact: true })
+          .selectOption(person);
+        await expect(press("Record")).toBeDisabled();
+        await booking
+          .getByLabel("Individual identity verified in person")
+          .check();
+        await expect(
+          booking.getByText(/Obtain a signature before issue/),
+        ).toBeVisible();
+        await expect(press("Record")).toBeDisabled();
+      };
+      const beforeLoan = movementCount();
+      await prepare();
+      await booking
+        .getByLabel("Receipt", { exact: true })
+        .selectOption("unavailable");
+      await expect(press("Record")).toBeDisabled();
+      await press("Cancel").click();
+      expect(movementCount()).toBe(beforeLoan);
+      await prepare();
+      const canvas = booking.locator("canvas");
+      await canvas.scrollIntoViewIfNeeded();
+      const box = (await canvas.boundingBox())!;
+      await a.page.mouse.move(box.x + 10, box.y + 10);
+      await a.page.mouse.down();
+      await a.page.mouse.move(box.x + 100, box.y + 45, { steps: 10 });
+      await a.page.mouse.up();
+      await booking
+        .getByLabel("I confirm the actual action or observation.")
+        .check();
+      const submitted: string[] = [];
+      const route = "**" + stockRoot + "/equipment";
+      await a.page.route(route, async (r) => {
+        if (r.request().method() !== "POST") return r.continue();
+        submitted.push(r.request().postDataJSON().id);
+        if (submitted.length > 1) return r.continue();
+        const saved = await r.fetch();
+        expect(saved.status()).toBe(200);
+        await r.abort();
+      });
+      await press("Record").click();
+      await expect(booking.getByText(/Retry unchanged/)).toBeVisible();
+      await press("Record").evaluate((b: HTMLButtonElement) => {
+        b.click();
+        b.click();
+      });
+      await expect(
+        booking.getByText(`F07 · ${radio.slice(-6)} · Server confirmed`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await a.page.unroute(route);
+      expect(submitted).toEqual([submitted[0], submitted[0]]);
+      expect(movementCount()).toBe(String(Number(beforeLoan) + 1));
+      expect(
+        (await stock()).items.find((i) => i.id === radio)!.current,
+      ).toMatchObject({ personal: true, loan: submitted[0] });
+      await button("Back to inspection").click();
+      const batteries = view.items.find((i) => i.details.kind === "material")!;
+      const other = view.places[1]!.id;
+      await choose(batteries.id, other);
+      const count = a.page.getByLabel("Counted amount · pcs");
+      await count.fill("1");
+      await moveUnit(batteries.id, "consume", {
+        stock: {
+          material: batteries.id,
+          place: left,
+          amount: "1",
+          previous: batteries.current.last,
+        },
+      });
+      await a.page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+      await expect(
+        a.page.getByText("Batteries · 16 pcs", { exact: true }),
+      ).toBeVisible();
+      await choose(batteries.id, other);
+      await expect(count).toHaveValue("1");
+      expect((await scoped(a.page, workA)).history[1]).toEqual(inspection);
+      await moveUnit(radio, "return", {
+        place: left,
+        condition: "good",
+        usable: true,
+        identity: true,
+      });
+      await moveUnit(radio, "retire", { source: left });
+      await configureStock({
+        action: "standard",
+        policy: {
+          days: 30,
+          purpose: "Duty inventory fixture",
+          receipt: "none",
+        },
+      });
+      return;
+    }
     await configureStock({
       action: "standard",
-      policy: { days: 30, purpose: "Duty inventory fixture", receipt: "none" },
+      policy: {
+        days: 30,
+        purpose: "Duty inventory fixture",
+        receipt: "none",
+      },
     });
     for (const name of ["Cabinet A", "Cabinet B"])
       await configureStock({
@@ -6524,25 +6717,6 @@ test("duty inventory records physical observations independently of stock moveme
     const person = (await stock()).parties.find(
       (p) => p.kind === "employee",
     )!.id;
-    async function moveUnit(id: string, kind: string, fields: object) {
-      const current = await stock();
-      const item = current.items.find((i) => i.id === id)!;
-      await tenantPost(
-        a.page.request,
-        stockRoot + "/equipment",
-        {
-          id: randomUUID(),
-          item: id,
-          policy: current.revision,
-          revision: item.revision,
-          previous: item.current.last,
-          confirmed: true,
-          kind,
-          ...fields,
-        },
-        200,
-      );
-    }
     const ids: string[] = [];
     for (const name of ["K01", "K02", "K03", "K04", "K05", "K06", "F07"]) {
       await configureStock({
@@ -6572,10 +6746,17 @@ test("duty inventory records physical observations independently of stock moveme
       condition: "good",
       usable: true,
     });
-    await moveUnit(left, "seal", { seal: { action: "apply", number: "0017" } });
+    await moveUnit(left, "seal", {
+      seal: { action: "apply", number: "0017" },
+    });
     await configureStock({
       action: "item",
-      item: { kind: "material", name: "Batteries", home: left, unit: "pcs" },
+      item: {
+        kind: "material",
+        name: "Batteries",
+        home: left,
+        unit: "pcs",
+      },
     });
     const material = (await stock()).items.find(
       (i) => i.details.kind === "material",
@@ -6604,23 +6785,7 @@ test("duty inventory records physical observations independently of stock moveme
     );
     const links = run("dotnet", [fixture, "exercise-duty-stock"]);
     expect(links.status, links.stderr).toBe(0);
-    const movementCount = () =>
-      sql(
-        `SELECT count(*) FROM secpal.equipment_event WHERE site_id='${warehouse}'`,
-      );
     const beforeInspection = movementCount();
-    const scoped = async (
-      page: Page,
-      work: string,
-    ): Promise<ApiModels.DutyView> =>
-      (
-        await tenantPost(
-          page.request,
-          root(work, warehouse) + "/duty-view",
-          { book: null },
-          200,
-        )
-      ).json();
     expect((await scoped(b.page, workB)).brief.stock).toBeUndefined();
     const expected = (await scoped(a.page, workA)).brief.stock!;
     expect(JSON.stringify(expected)).not.toContain("Synthetic courier");
@@ -6641,6 +6806,7 @@ test("duty inventory records physical observations independently of stock moveme
     expect(
       expected.units.filter((u) => u.status === "issued").map((u) => u.name),
     ).toEqual(["K02"]);
+
     await a.page.goto("/work/" + memberA);
     await a.page
       .getByRole("tab", { name: "Take over duty", exact: true })
@@ -6649,10 +6815,6 @@ test("duty inventory records physical observations independently of stock moveme
     await expect(
       a.page.getByText("Cabinet A · Shared · Expected 3"),
     ).toBeVisible();
-    const choose = (item: string, place: string) =>
-      a.page
-        .getByLabel("Inspect stock", { exact: true })
-        .selectOption(item + "/" + place);
     const selectReading = (name: string, value: string) =>
       a.page.getByLabel(name, { exact: true }).selectOption(value);
     for (const id of ids.slice(3, 6)) {
@@ -6693,7 +6855,9 @@ test("duty inventory records physical observations independently of stock moveme
         usable: true,
       });
     for (const id of ids.slice(0, 6))
-      await moveUnit(id, "retire", { source: id === ids[2] ? right : left });
+      await moveUnit(id, "retire", {
+        source: id === ids[2] ? right : left,
+      });
     const later = await scoped(a.page, workA);
     expect(later.brief.stock?.units.some((u) => u.kind === "key")).toBe(false);
     expect(later.history[0]).toEqual(inspection);
@@ -6784,7 +6948,7 @@ test("duty inventory records physical observations independently of stock moveme
       await context.close();
     }
   }
-});
+}
 
 test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
   browser,

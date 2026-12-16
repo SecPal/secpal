@@ -865,6 +865,7 @@ function Confirmation({
   setBusy: (busy: boolean) => void;
 }) {
   const l = useLanguage();
+  const saving = useRef(false);
   const { name, issue, out } = lines[0]!;
   const { i18n } = useTranslation();
   const [ink, setInk] = useState<string | null>(null);
@@ -1049,6 +1050,8 @@ function Confirmation({
           disabled={!ready || !confirmed}
           loading={busy}
           onClick={async () => {
+            if (saving.current) return;
+            saving.current = true;
             setBusy(true);
             try {
               await save(m);
@@ -1056,6 +1059,7 @@ function Confirmation({
             } catch (error) {
               fail(error instanceof Error ? guardStatus(error) : 0);
             } finally {
+              saving.current = false;
               setBusy(false);
             }
           }}

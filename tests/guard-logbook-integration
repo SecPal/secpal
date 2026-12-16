@@ -210,7 +210,7 @@ guard_check_attachment_restore() (
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT encode(e.checkpoint,'hex') FROM secpal.equipment_event e
     JOIN secpal.equipment_part p ON (p.tenant_id,p.site_id,p.event_id)=(e.tenant_id,e.site_id,e.id)
     WHERE e.id='$receipt' AND p.kind='signature'") == "$(<"$scratch/receipt-checkpoint")" ]]
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 4 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 5 original receipts.'
   local material correction
   material=$(jq -er '.material' "$scratch/stock.json")
   correction=$(jq -er '.correction' "$scratch/stock.json")
@@ -233,7 +233,7 @@ guard_check_attachment_restore() (
   pg --dbname=secpal_recovery -c "$flip"
   guard_reject "${equipment[@]}"
   pg --dbname=secpal_recovery -c "$flip"
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 4 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 5 original receipts.'
   local report retired
   report=$(jq -er '.document.id' "$scratch/seal.json")
   retired=$(jq -er '.check.seal.assignment' "$scratch/seal-reconciliation.json")
@@ -250,7 +250,7 @@ guard_check_attachment_restore() (
   pg --dbname=secpal_recovery -c "$flip"
   guard_reject "${equipment[@]}"
   pg --dbname=secpal_recovery -c "$flip"
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 4 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 5 original receipts.'
   local issue composition member
   issue=$(jq -er '.document.id' "$scratch/keyset.json")
   composition=$(jq -er '.document.composition' "$scratch/keyset.json")
@@ -278,7 +278,7 @@ guard_check_attachment_restore() (
   pg --dbname=secpal_recovery -v member="$member" <<'SQL'
 INSERT INTO secpal.equipment_component SELECT * FROM json_populate_record(NULL::secpal.equipment_component, :'member');
 SQL
-  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 4 original receipts.'
+  "${equipment[@]}" | grep -Fx 'Verified equipment custody and 5 original receipts.'
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_item WHERE tenant_id='$guard_organization'
     AND projection->>'status'='stored' AND projection->>'loan' IS NULL") == 2 ]]
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.equipment_event e JOIN secpal.equipment_label l

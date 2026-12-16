@@ -30,8 +30,11 @@ const rowKey = (row: DutyUnit | DutyReading) =>
 const title = (unit: DutyUnit) =>
   [unit.name, unit.inventory, unit.mark].filter(Boolean).join(" · ");
 function same(a: DutyUnit, b: DutyUnit) {
+  // Material predecessor IDs advance across all locations. The location
+  // keeps its own last movement, so a change elsewhere need not erase a count.
   return [...Object.keys(a), ...Object.keys(b)].every(
     (k) =>
+      (k === "basis" && a.kind === "material" && b.kind === "material") ||
       (a[k as keyof DutyUnit] ?? null) === (b[k as keyof DutyUnit] ?? null),
   );
 }
@@ -167,10 +170,24 @@ export function DutyInventoryPanel({
       u.condition === "damaged" ||
       discrepancies(u, byKey.get(rowKey(u))),
   );
+  const missingIdentities = units.filter(
+    (u) =>
+      u.kind !== "place" &&
+      u.kind !== "material" &&
+      u.status !== "retired" &&
+      !byKey.get(rowKey(u))?.identity,
+  );
+  const missingCounts = units.filter(
+    (u) => u.kind === "material" && !byKey.get(rowKey(u))?.quantity,
+  );
   const changed =
     edit &&
     Object.values(edit.draft).filter((r) => !byKey.has(rowKey(r.basis)));
-  const selected = units.find((u) => rowKey(u) === chosen);
+  // An issue changes the custody slot. Keep the independent movement
+  // form and its result mounted while the declaration refreshes.
+  const selected =
+    units.find((u) => rowKey(u) === chosen) ??
+    units.find((u) => u.kind !== "material" && u.item === moving);
   function choose(value: string) {
     select(value);
     move("");
@@ -382,7 +399,6 @@ export function DutyInventoryPanel({
                       "Open separate stock movement",
                     )}
               </Button>
-              {moving === u.item && action(u.item)}
             </>
           )}
         </Stack>
@@ -431,6 +447,17 @@ export function DutyInventoryPanel({
         >
           {open.map(title).join(" · ")}
         </Alert>
+      )}
+      {(missingIdentities.length > 0 || missingCounts.length > 0) && (
+        <Text>
+          {l("Ungeprüfte Einzelidentitäten", "Unchecked identities")} ·{" "}
+          {missingIdentities.length}
+          {" · "}
+          {l(
+            "Ungezählte Materialbestände",
+            "Uncounted material balances",
+          )} · {missingCounts.length}
+        </Text>
       )}
       {changed && changed.length > 0 && (
         <Alert>
@@ -509,7 +536,7 @@ export function DutyInventoryPanel({
           )}
           <NativeSelect
             label={l("Bestand prüfen", "Inspect stock")}
-            value={selected ? chosen : ""}
+            value={selected ? rowKey(selected) : ""}
             data={[
               { value: "", label: "–" },
               ...units.map((u) => ({
@@ -525,6 +552,31 @@ export function DutyInventoryPanel({
             }}
           />
           {selected && row(selected)}
+          {moving && action && (
+            <Paper
+              withBorder
+              p="sm"
+              role="region"
+              aria-label={l(
+                "Gesonderte Bestandsbuchung",
+                "Separate stock movement",
+              )}
+            >
+              <Text fw={700}>
+                {l(
+                  "Bestandsbuchung mit eigenem Beleg",
+                  "Stock movement with its own receipt",
+                )}
+              </Text>
+              <Text>
+                {l(
+                  "Verwerfen der Diensterklärung nimmt eine Buchung nicht zurück.",
+                  "Discarding the duty declaration leaves recorded movements in place.",
+                )}
+              </Text>
+              {action(moving)}
+            </Paper>
+          )}
         </Stack>
       ) : (
         units.filter((u) => byKey.has(rowKey(u))).map(row)
