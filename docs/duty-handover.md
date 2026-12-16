@@ -32,6 +32,14 @@ Use **Create notice** to share a short operational message with authorized users
 
 Use **Amend receipt** on a personal declaration to add a correction, supplement or cancellation. Review the original area, decision, time and observations. An amendment refers to the original receipt ID, logbook (or entire site) and original briefing revision. This also applies after archival or creation of the first logbook. Both times are displayed in the original business zone. The reason and the original stay available in the history. A cancellation does not reverse a separate stock movement.
 
+## Checklists
+
+Open **Configure checklist** under **Take over duty** while connected. The rule permission on the site allows a direct version for the selected duty area. Changing the company default also requires the company-wide rule permission. A direct version replaces the default for this area until a manager restores inheritance. An explicit empty version disables checks. A site-wide version belongs to the area without a logbook. Creating a book does not assign that version to the new book.
+
+Name up to 32 checks. Select required checks, checks eligible for collective confirmation, permitted exceptions for applicability, photo requirements for discrepancies and any operational action. Applying creates an immutable version. A concurrent change requires reopening the template. Users see the effective version and the exact group before confirming it. The group contains only eligible points that are still pending. Record discrepancies or skipped checks individually with a reason. Where applicable select an existing open matter and assign the relevant original from **Photo evidence**. Removing that original clears its assignment. Discarding closes the camera and clears the draft.
+
+Review open checks, missing required photos and operational actions before accepting or refusing. A personal declaration can document incomplete work. It never certifies compliance or authorizes unsafe work. A changed briefing requires review again. Answers for unchanged points are retained. The receipt contains the effective version and ordered answers, including the method of confirmation and any missing evidence. The offline client uses its approved snapshot. Prepare a fresh grant after changing a plan. Linking a matter records the reference only. Automatic reports and stock movements are separate work.
+
 ## Evidence
 
 In the qualified browser workflow, exporting requires both evidence and export rights, current scope and fresh personal hardware verification. **Export evidence** supplies the selected original and salted commitments for the other positions of the site chain. Keep the export protected. To check a package, supply the independently retained site checkpoint from the same revision.
@@ -72,4 +80,4 @@ Migration 050 permits the personal export to verify its own accepted capture. Ve
 
 ## Qualification boundary
 
-Use synthetic data only. Rule and retention permissions are reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Clarification controls, retention, full operational recovery qualification and independent anchoring remain outstanding.
+Use synthetic data only. The retention permission is reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Clarification controls, retention, full operational recovery qualification and independent anchoring remain outstanding.

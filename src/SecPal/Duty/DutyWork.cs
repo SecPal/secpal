@@ -16,13 +16,15 @@ internal sealed record DutyContext(Guid? Book, Guid? Before = null);
 internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open);
 internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
 internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
-    DutyNotice[]? Notices = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next);
+    DutyNotice[]? Notices = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCheck[]? Checks = null);
 internal sealed record DutyObservation(Guid Request, string Text);
 internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
@@ -39,6 +41,9 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-plans", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid site, DutyPlanInput input) =>
+            run(http, store, membershipId, w => w.SaveDutyPlanAsync(site, input))).Produces<TenantReference>();
         write.MapPost("/duty-photo", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, Guid membershipId, Guid site, DutyPhotoTarget input) =>
             run(http, store, membershipId, w => w.ReadDutyPhotoAsync(site, input, protection)))
@@ -163,7 +168,8 @@ internal sealed partial class TenantWork
         {
             var current = await DutyBriefAsync(site, book);
             if (current == null) return GuardUnavailable();
-            brief = current;
+            var plans = await DutyPlansAsync(site, book);
+            brief = current with { Plan = plans.Active };
             var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Encode(new { tenant, site, book, membershipId, brief }))));
             if (input == null)
             {
@@ -174,13 +180,16 @@ internal sealed partial class TenantWork
                     ORDER BY position DESC LIMIT 51
                     """, r => Decode<DutyDocument>(r.GetString(0)), tenant, site, membershipId, PersonnelInput.Db(before));
                 return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
-                    history.Length > 50 ? history[49].Id : null));
+                    history.Length > 50 ? history[49].Id : null,
+                    await CanChangeSiteAsync(site, ManageDuty) ? plans : null));
             }
             if (input.Revision != revision) return Changed();
             if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();
         }
         // Never copy the shared briefing into a notice.
-        if (notice) brief = brief with { Sources = [], Notices = [] };
+        if (notice) brief = brief with { Sources = [], Notices = [], Plan = null };
+        if (notice || amendment ? input.Checks != null : !DutyCheck.Valid(brief, input.Checks, files.Length))
+            return Results.BadRequest();
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,

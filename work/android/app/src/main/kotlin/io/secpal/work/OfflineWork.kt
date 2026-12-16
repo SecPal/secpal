@@ -226,7 +226,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -671,7 +671,7 @@ internal class OfflineWork(
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
         }
         current.dutyDraft = JSONObject().put("note", draft.getString("note")).put("attachments", files.uploads).put("decision", draft.getString("decision"))
-            .put("book", draft.field("book"))
+            .put("book", draft.field("book")).put("checks", draft.optJSONObject("checks"))
     }
 
     private fun recordDuty(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {

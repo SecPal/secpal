@@ -56,6 +56,17 @@ internal static class OfflineUploadFixture
         var expiring = new DutyNotice(Guid.NewGuid(), "First gate", expires.AddMinutes(-1), expires);
         var permanent = expiring with { Id = Guid.NewGuid(), Text = "Second gate", Until = null };
         var brief = new DutyBrief("Company", "Site", null, "Europe/Berlin", [], [permanent, expiring]);
+        var point = new DutyPoint(Guid.NewGuid(), "Gate", true, false, false, true, "Notify supervisor");
+        var planned = brief with { Plan = new DutyPlan(Guid.NewGuid(), 1, true, false, expires, [point]) };
+        var answer = new DutyCheck(point.Id, "exception", false, "Hinge damaged", "1", null);
+        Check(DutyCheck.Valid(planned, [answer], 1));
+        Check(!DutyCheck.Valid(planned, [answer], 0));
+        Check(!DutyCheck.Valid(planned, [answer with { Observation = null }], 1));
+        Check(!DutyCheck.Valid(planned, [answer with { Source = Guid.NewGuid() }], 1));
+        Check(DutyCheck.Valid(planned, [answer with { Photo = null }], 0));
+        Check(!DutyCheck.Valid(planned, [new(point.Id, "na", false, null, null, null)], 0));
+        Check(!DutyCheck.Valid(planned, [new(point.Id, "ok", true, null, null, null)], 0));
+        Check(!DutyCheck.Valid(planned, [], 0));
         var area = OfflineDutyArea.Prepare(null, brief);
         var authority = new OfflineDutyAuthority("current", 19_000, [area.Revision!]);
         var declaration = new DutyInput(Guid.NewGuid(), null, area.Revision!, "refused", "Observed", true);

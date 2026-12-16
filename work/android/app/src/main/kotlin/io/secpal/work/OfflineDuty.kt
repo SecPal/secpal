@@ -46,6 +46,34 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
     val exact = JSONObject().put("requestId", id.toString()).put("decision", statement.getString("decision"))
         .put("confirmed", true).put("book", area.field("book")).put("revision", area.getString("revision"))
         .put("note", statement.field("note"))
+    val brief = area.getJSONObject("brief")
+    val points = brief.optJSONObject("plan")?.rows("points").orEmpty()
+    val answers = if (statement.isNull("checks")) emptyList() else statement.rows("checks")
+    require(points.size == answers.size)
+    val checks = JSONArray()
+    for ((index, point) in points.withIndex()) {
+        val answer = answers[index]
+        require(point.getString("id") == answer.getString("point"))
+        val state = answer.getString("state")
+        require(state in setOf("pending", "ok", "exception", "skipped", "na"))
+        require(state != "na" || point.getBoolean("allowNa"))
+        val collective = answer.getBoolean("collective")
+        require(!collective || state == "ok" && point.getBoolean("collective"))
+        val text = answer.field("observation")
+        require(text == null || text.length <= 500 && '\u0000' !in text)
+        if (state in setOf("exception", "skipped")) require(!text.isNullOrBlank())
+        if (state in setOf("pending", "ok")) require(text == null)
+        val photo = answer.field("photo")
+        if (photo != null) require(state == "exception" && photo in listOf("1", "2", "3") &&
+            photo.toInt() <= (request.optJSONArray("attachments")?.length() ?: 0))
+        val source = answer.field("source")
+        if (source != null) require(state == "exception" && brief.rows("sources").any {
+            it.getBoolean("open") && it.getString("entry") == source
+        })
+        checks.put(JSONObject().put("point", point.getString("id")).put("state", state)
+            .put("collective", collective).put("observation", text).put("source", source).put("photo", photo))
+    }
+    if (points.isNotEmpty()) exact.put("checks", checks)
     return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
 }
 

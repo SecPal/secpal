@@ -1,0 +1,493 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Group,
+  NativeSelect,
+  Paper,
+  Stack,
+  Text,
+  TextInput,
+  Textarea,
+  Title,
+} from "@mantine/core";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import type {
+  DutyBrief,
+  DutyCheck,
+  DutyPoint,
+  DutyPlanInput,
+  DutyPlans,
+} from "./api.schema";
+import type { GuardRequest } from "./guard-client";
+import type { GuardDraftFile } from "./guard-attachments";
+
+const labels: Record<string, string> = {
+  pending: "checkPending",
+  ok: "checkOk",
+  exception: "checkException",
+  skipped: "checkSkipped",
+  na: "checkNa",
+};
+export type CheckDraft = Record<
+  string,
+  { point: DutyPoint; answer: DutyCheck }
+>;
+export function currentChecks(
+  brief: DutyBrief | undefined,
+  draft: CheckDraft,
+): DutyCheck[] {
+  return (
+    brief?.plan?.points.map((point) => {
+      const prior = draft[point.id];
+      if (prior && samePoint(point, prior.point)) return prior.answer;
+      return {
+        point: point.id,
+        state: "pending",
+        collective: false,
+        observation: null,
+        photo: null,
+        source: null,
+      };
+    }) ?? []
+  );
+}
+function samePoint(a: DutyPoint, b: DutyPoint) {
+  return (
+    a.id === b.id &&
+    a.label === b.label &&
+    a.allowNa === b.allowNa &&
+    a.collective === b.collective &&
+    a.required === b.required &&
+    a.photo === b.photo &&
+    a.action === b.action
+  );
+}
+export function readyChecks(
+  brief: DutyBrief | undefined,
+  answers: DutyCheck[],
+) {
+  return answers.every(
+    (a) =>
+      (!["exception", "skipped"].includes(a.state) || a.observation?.trim()) &&
+      (!a.source || brief?.sources.some((s) => s.open && s.entry === a.source)),
+  );
+}
+export function remapPhotos(
+  draft: CheckDraft,
+  was: GuardDraftFile[],
+  next: GuardDraftFile[],
+) {
+  return Object.fromEntries(
+    Object.entries(draft).map(([id, row]) => {
+      if (!row.answer.photo) return [id, row];
+      const index = next.findIndex(
+        (f) => f.file === was[Number(row.answer.photo) - 1]?.file,
+      );
+      return [
+        id,
+        {
+          ...row,
+          answer: {
+            ...row.answer,
+            photo: index < 0 ? null : String(index + 1),
+          },
+        },
+      ];
+    }),
+  );
+}
+
+export function DutyChecks({
+  brief,
+  answers,
+  draft,
+  change,
+  files = [],
+}: {
+  brief: DutyBrief;
+  answers: DutyCheck[];
+  draft?: CheckDraft;
+  change?: (d: CheckDraft) => void;
+  files?: GuardDraftFile[];
+}) {
+  const { t } = useTranslation();
+  const plan = brief.plan;
+  if (!plan?.points.length) return null;
+  const points = plan.points;
+  const batch = points.filter(
+    (p, i) => p.collective && answers[i]?.state === "pending",
+  );
+  const missing = points.filter((p, i) => {
+    const a = answers[i];
+    return (
+      !a ||
+      (p.required && ["pending", "skipped"].includes(a.state)) ||
+      (p.photo && a.state === "exception" && !a.photo)
+    );
+  });
+  const defects = answers.filter((a) => a.state === "exception");
+  function confirmGroup() {
+    const next = { ...draft };
+    for (const point of batch)
+      next[point.id] = {
+        point,
+        answer: {
+          point: point.id,
+          state: "ok",
+          collective: true,
+          observation: null,
+          photo: null,
+          source: null,
+        },
+      };
+    change?.(next);
+  }
+  return (
+    <Stack gap="sm">
+      <Title order={3}>{t("checkList")}</Title>
+      <Text>
+        {t(plan.company ? "checkCompany" : "checkDirect")} ·{" "}
+        {t("checkRevision")} {plan.ordinal}
+      </Text>
+      {missing.length > 0 && (
+        <Alert title={t("checkIncomplete")}>
+          {missing.map((p) => p.label).join(" · ")}
+        </Alert>
+      )}
+      {defects.length > 0 && (
+        <Alert title={t("checkExceptions")}>
+          {points
+            .filter((_, i) => answers[i]?.state === "exception")
+            .map((p) => p.label)
+            .join(" · ")}
+          <Text>{t("checkSafety")}</Text>
+        </Alert>
+      )}
+      {change && batch.length > 0 && (
+        <Paper p="sm" withBorder>
+          <Text fw={600}>{t("checkScope")}</Text>
+          <Text id="duty-batch-scope">
+            {batch.map((p) => p.label).join(" · ")}
+          </Text>
+          <Button
+            mt="xs"
+            variant="light"
+            aria-describedby="duty-batch-scope"
+            onClick={confirmGroup}
+          >
+            {t("checkGroup")}
+          </Button>
+        </Paper>
+      )}
+      {points.map((point, index) => {
+        const answer = answers[index];
+        if (!answer || answer.point !== point.id) return null;
+        const update = (patch: Partial<DutyCheck>) =>
+          change?.({
+            ...draft,
+            [point.id]: { point, answer: { ...answer, ...patch } },
+          });
+        const sources = brief.sources.filter((s) => s.open);
+        const lost =
+          answer.source && !sources.some((s) => s.entry === answer.source);
+        return (
+          <Paper p="sm" withBorder key={point.id}>
+            <Stack gap="xs">
+              <Text fw={600}>
+                {point.label}
+                {point.required ? " · " + t("checkRequired") : ""}
+                {!point.collective ? " · " + t("checkSingle") : ""}
+              </Text>
+              {change ? (
+                <NativeSelect
+                  label={t("checkResult", { name: point.label })}
+                  value={answer.state}
+                  data={Object.keys(labels)
+                    .filter((k) => k !== "na" || point.allowNa)
+                    .map((value) => ({ value, label: t(labels[value]!) }))}
+                  onChange={(event) =>
+                    update({
+                      state: event.currentTarget.value,
+                      collective: false,
+                      source: null,
+                      photo: null,
+                      observation: null,
+                    })
+                  }
+                />
+              ) : (
+                <Text>{t(labels[answer.state]!)}</Text>
+              )}
+              {answer.collective && <Text size="sm">{t("checkGrouped")}</Text>}
+              {["exception", "skipped"].includes(answer.state) &&
+                (change ? (
+                  <Textarea
+                    label={t("checkObservation", { name: point.label })}
+                    required
+                    maxLength={500}
+                    value={answer.observation ?? ""}
+                    onChange={(e) =>
+                      update({ observation: e.currentTarget.value || null })
+                    }
+                  />
+                ) : (
+                  <Text>{answer.observation}</Text>
+                ))}
+              {answer.state === "exception" && (
+                <>
+                  {point.action && (
+                    <Alert title={t("checkAction")}>{point.action}</Alert>
+                  )}
+                  {change && (sources.length > 0 || lost) ? (
+                    <NativeSelect
+                      label={t("checkKnown")}
+                      value={answer.source ?? ""}
+                      error={lost ? t("checkSourceGone") : undefined}
+                      data={[
+                        { value: "", label: t("checkNew") },
+                        ...sources.map((s) => ({
+                          value: s.entry,
+                          label: s.title,
+                        })),
+                      ]}
+                      onChange={(e) =>
+                        update({ source: e.currentTarget.value || null })
+                      }
+                    />
+                  ) : (
+                    answer.source && (
+                      <Text>
+                        {t("checkKnown")} ·{" "}
+                        {sources.find((s) => s.entry === answer.source)?.title}
+                      </Text>
+                    )
+                  )}
+                  {change && files.length > 0 ? (
+                    <NativeSelect
+                      label={t("checkPhoto")}
+                      value={answer.photo ?? ""}
+                      data={[
+                        { value: "", label: t("checkUnassigned") },
+                        ...files.map((_, i) => ({
+                          value: String(i + 1),
+                          label: t("checkPhotoN", { number: i + 1 }),
+                        })),
+                      ]}
+                      onChange={(e) =>
+                        update({ photo: e.currentTarget.value || null })
+                      }
+                    />
+                  ) : (
+                    answer.photo && (
+                      <Text>{t("checkPhotoN", { number: answer.photo })}</Text>
+                    )
+                  )}
+                  {point.photo && !answer.photo && (
+                    <Text fw={600}>{t("checkPhotoMissing")}</Text>
+                  )}
+                </>
+              )}
+            </Stack>
+          </Paper>
+        );
+      })}
+    </Stack>
+  );
+}
+
+export function PlanEditor({
+  plans,
+  book,
+  request,
+  refresh,
+}: {
+  plans: DutyPlans;
+  book: string | null;
+  request: GuardRequest;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const [form, setForm] = useState<DutyPlanInput>();
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  function open(company: boolean) {
+    const plan = company ? plans.standard : plans.direct;
+    setError(false);
+    setForm({
+      book,
+      company,
+      standard: plans.standard?.version ?? null,
+      previous: plan?.version ?? null,
+      inherit: false,
+      points:
+        plan && !plan.inherit ? plan.points : (plans.standard?.points ?? []),
+    });
+  }
+  if (!form)
+    return (
+      <details>
+        <summary>{t("checkConfigure")}</summary>
+        <Group mt="xs">
+          {plans.manageCompany && (
+            <Button variant="light" onClick={() => open(true)}>
+              {t("checkCompany")}
+            </Button>
+          )}
+          <Button variant="light" onClick={() => open(false)}>
+            {t("checkDirect")}
+          </Button>
+        </Group>
+      </details>
+    );
+  const points = form.points;
+  const update = (index: number, patch: Partial<DutyPoint>) =>
+    setForm({
+      ...form,
+      points: points.map((p, i) => (index === i ? { ...p, ...patch } : p)),
+    });
+  const changed =
+    form.standard !== (plans.standard?.version ?? null) ||
+    form.previous !==
+      ((form.company ? plans.standard : plans.direct)?.version ?? null);
+  return (
+    <Paper p="sm" withBorder>
+      <Stack>
+        <Title order={3}>
+          {t(form.company ? "checkCompany" : "checkDirect")}
+        </Title>
+        {!form.company && (
+          <Checkbox
+            label={t("checkInherit")}
+            checked={form.inherit}
+            onChange={(e) =>
+              setForm({ ...form, inherit: e.currentTarget.checked })
+            }
+          />
+        )}
+        {!form.inherit && (
+          <>
+            {points.length === 0 && <Text>{t("checkEmpty")}</Text>}
+            {points.map((point, i) => (
+              <Paper p="sm" withBorder key={point.id}>
+                <Stack gap="xs">
+                  <TextInput
+                    required
+                    label={t("checkName", { number: i + 1 })}
+                    value={point.label}
+                    maxLength={120}
+                    onChange={(e) =>
+                      update(i, { label: e.currentTarget.value })
+                    }
+                  />
+                  {(
+                    ["required", "collective", "allowNa", "photo"] as const
+                  ).map((field) => (
+                    <Checkbox
+                      key={field}
+                      label={t(
+                        (
+                          {
+                            required: "checkRequired",
+                            collective: "checkMayGroup",
+                            allowNa: "checkMayNa",
+                            photo: "checkMustPhoto",
+                          } as const
+                        )[field],
+                      )}
+                      checked={point[field]}
+                      onChange={(e) =>
+                        update(i, { [field]: e.currentTarget.checked })
+                      }
+                    />
+                  ))}
+                  <Textarea
+                    label={t("checkAction")}
+                    maxLength={500}
+                    value={point.action ?? ""}
+                    onChange={(e) =>
+                      update(i, { action: e.currentTarget.value || null })
+                    }
+                  />
+                  <Button
+                    variant="subtle"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        points: points.filter((p) => p !== point),
+                      })
+                    }
+                  >
+                    {t("checkRemove")}
+                  </Button>
+                </Stack>
+              </Paper>
+            ))}
+            <Button
+              variant="light"
+              disabled={points.length >= 32}
+              onClick={() =>
+                setForm({
+                  ...form,
+                  points: [
+                    ...points,
+                    {
+                      id: crypto.randomUUID(),
+                      label: "",
+                      required: false,
+                      collective: false,
+                      allowNa: false,
+                      photo: false,
+                      action: null,
+                    },
+                  ],
+                })
+              }
+            >
+              {t("checkAdd")}
+            </Button>
+          </>
+        )}
+        {changed && <Alert role="alert">{t("checkChanged")}</Alert>}
+        {error && <Alert role="alert">{t("checkSaveFailed")}</Alert>}
+        <Group>
+          <Button
+            loading={busy}
+            disabled={
+              changed || (!form.inherit && points.some((p) => !p.label.trim()))
+            }
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await request("duty-plans", {
+                  ...form,
+                  points: form.inherit ? [] : points,
+                });
+                await refresh();
+                setForm(undefined);
+              } catch {
+                setError(true);
+                await refresh();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t("checkSave")}
+          </Button>
+          <Button
+            variant="light"
+            disabled={busy}
+            onClick={() => setForm(undefined)}
+          >
+            {t("dutyCancel")}
+          </Button>
+        </Group>
+      </Stack>
+    </Paper>
+  );
+}

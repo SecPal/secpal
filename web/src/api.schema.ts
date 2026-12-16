@@ -240,6 +240,27 @@ export type DutyNotice = {
   until: string | null;
 };
 
+export type DutyPoint = {
+  id: string;
+  label: string;
+  required: boolean;
+  collective: boolean;
+  allowNa: boolean;
+  photo: boolean;
+  /** @nullable */
+  action: string | null;
+};
+
+export type DutyPlan = {
+  version: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  company: boolean;
+  inherit: boolean;
+  effective: string;
+  points: DutyPoint[];
+};
+
 export type DutyBrief = {
   company: string;
   site: string;
@@ -249,6 +270,7 @@ export type DutyBrief = {
   sources: DutySource[];
   /** @nullable */
   notices?: DutyNotice[] | null;
+  plan?: null | DutyPlan;
 };
 
 export type DutyObservation = {
@@ -266,6 +288,18 @@ export type DutyCapture = {
   provisional?: DutyObservation[] | null;
   /** @nullable */
   attestation?: string | null;
+};
+
+export type DutyCheck = {
+  point: string;
+  state: string;
+  collective: boolean;
+  /** @nullable */
+  observation: string | null;
+  /** @nullable */
+  photo: string | null;
+  /** @nullable */
+  source: string | null;
 };
 
 export type DutyContext = {
@@ -290,6 +324,8 @@ export type DutyInput = {
   reason?: string | null;
   /** @nullable */
   minutes?: string | null;
+  /** @nullable */
+  checks?: DutyCheck[] | null;
 };
 
 export type DutyOrigin = {
@@ -343,6 +379,24 @@ export type DutyPhotoTarget = {
   photo: string;
 };
 
+export type DutyPlanInput = {
+  /** @nullable */
+  book: string | null;
+  company: boolean;
+  /** @nullable */
+  previous: string | null;
+  /** @nullable */
+  standard: string | null;
+  inherit: boolean;
+  points: DutyPoint[];
+};
+
+export type DutyPlans = {
+  standard: null | DutyPlan;
+  direct: null | DutyPlan;
+  manageCompany: boolean;
+};
+
 export type DutyProofRow = {
   position: string;
   predecessor: string;
@@ -375,6 +429,7 @@ export type DutyView = {
   history: DutyDocument[];
   /** @nullable */
   next: string | null;
+  plans: null | DutyPlans;
 };
 
 export type PersonnelScope = {

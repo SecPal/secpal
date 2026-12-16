@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using SecPal.GuardLog;
+using static SecPal.Tenants.TenantPermission;
+
+namespace SecPal.Tenants;
+
+internal sealed record DutyPoint(Guid Id, string Label, bool Required, bool Collective, bool AllowNa, bool Photo, string? Action);
+internal sealed record DutyPlan(Guid Version, int Ordinal, bool Company, bool Inherit, DateTime Effective, DutyPoint[] Points);
+internal sealed record DutyPlans(DutyPlan? Standard, DutyPlan? Direct, bool ManageCompany)
+{
+    internal DutyPlan? Active => Direct is { Inherit: false } ? Direct : Standard;
+}
+internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points);
+internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source)
+{
+    internal static bool Valid(DutyBrief brief, DutyCheck[]? checks, int files)
+    {
+        if (brief.Plan?.Points is not { Length: > 0 } points) return checks is null or [];
+        if (checks == null || checks.Length != points.Length) return false;
+        foreach (var (index, point) in points.Index())
+        {
+            var check = checks[index];
+            if (check == null || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
+                || check.Collective && (!point.Collective || check.State != "ok")
+                || check.State == "na" && !point.AllowNa
+                || !GuardInput.Text(check.Observation, 500, check.State is "exception" or "skipped")
+                || check.State is "pending" or "ok" && check.Observation != null
+                || check.Photo is string photo && (check.State != "exception" || photo is not ("1" or "2" or "3") || photo[0] - '0' > files)
+                || check.Source is Guid source && (check.State != "exception" || !brief.Sources.Any(s => s.Entry == source && s.Open)))
+                return false;
+        }
+        // Unchecked points and absent required photos stay explicit. A personal
+        // declaration records this fact and cannot mark the inspection complete.
+        return true;
+    }
+}
+
+internal sealed partial class TenantWork
+{
+    private async Task<DutyPlans> DutyPlansAsync(Guid site, Guid? book)
+    {
+        var plans = await EquipmentRows("""
+            SELECT DISTINCT ON (site_id) version,ordinal,site_id IS NULL,inherit,effective,points
+            FROM secpal.duty_plan WHERE tenant_id=$1 AND (site_id IS NULL OR
+                (site_id=$2 AND book_id IS NOT DISTINCT FROM $3::uuid))
+            ORDER BY site_id,ordinal DESC
+            """, r => new DutyPlan(r.GetGuid(0), r.GetInt32(1), r.GetBoolean(2), r.GetBoolean(3), r.GetDateTime(4),
+            Decode<DutyPoint[]>(r.GetString(5))), tenant, site, PersonnelInput.Db(book));
+        return new(plans.SingleOrDefault(p => p.Company), plans.SingleOrDefault(p => !p.Company), Has(ManageDuty));
+    }
+
+    internal async Task<IResult> SaveDutyPlanAsync(Guid site, DutyPlanInput input)
+    {
+        if (!await CanChangeSiteAsync(site, ReadSites | ReadGuardLog | ReadDuty | ManageDuty)
+            || input.Company && !Has(ManageDuty)) return GuardUnavailable();
+        if (!await GuardAdmittedAsync()) return GuardLocked();
+        if (input.Points is not { Length: <= 32 } || input.Inherit && (input.Company || input.Points.Length != 0)
+            || input.Points.Any(p => p == null || p.Id.Version != 4 || !GuardInput.Text(p.Label, 120, true)
+                || !GuardInput.Text(p.Action, 500) || p.Label.Any(char.IsControl))
+            || input.Points.DistinctBy(p => p.Id).Count() != input.Points.Length
+            || input.Points.DistinctBy(p => p.Label.Trim(), StringComparer.OrdinalIgnoreCase).Count() != input.Points.Length)
+            return Results.BadRequest();
+        await EquipmentSql("SELECT set_config('secpal.duty_site',$1,true)", site.ToString());
+        if (await DutyBriefAsync(site, input.Book) == null) return GuardUnavailable();
+        var plans = await DutyPlansAsync(site, input.Book);
+        var previous = input.Company ? plans.Standard : plans.Direct;
+        if (input.Previous != previous?.Version || input.Standard != plans.Standard?.Version) return Changed();
+        var version = Guid.NewGuid();
+        await EquipmentSql("""
+            INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+            """, tenant, input.Company ? DBNull.Value : site, PersonnelInput.Db(input.Company ? null : input.Book),
+            version, (previous?.Ordinal ?? 0) + 1, membershipId, now, input.Inherit, Encode(input.Points));
+        return Results.Ok(new TenantReference(version));
+    }
+}

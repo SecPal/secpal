@@ -23,6 +23,13 @@ import {
   useGuardAttachmentAuthority,
   type GuardDraftFile,
 } from "./guard-attachments";
+import {
+  DutyChecks,
+  currentChecks,
+  readyChecks,
+  remapPhotos,
+  type CheckDraft,
+} from "./duty-checks";
 import { Brief, type DutyDraft } from "./duty";
 
 export type LocalDeclaration = {
@@ -59,6 +66,7 @@ export function OfflineDuty({
   save: (value: LocalDeclaration) => Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
+  const [checks, setChecks] = useState<CheckDraft>(data.draft?.checks ?? {});
   const [files, setFiles] = useState<GuardDraftFile[]>(
     () =>
       data.draft?.attachments?.map((f) => ({
@@ -71,6 +79,7 @@ export function OfflineDuty({
       })) ?? [],
   );
   const upload = useGuardAttachmentAuthority(!!data.photos, true, true);
+  const [pickerEpoch, resetPicker] = useState(0);
   const [open, setOpen] = useState(!!data.draft);
   const [selection, select] = useState(data.draft?.book ?? "");
   const [note, setNote] = useState(data.draft?.note ?? "");
@@ -107,6 +116,7 @@ export function OfflineDuty({
     data.areas.length === 1
       ? data.areas[0]
       : data.areas.find((a) => a.book === selection);
+  const answers = currentChecks(area?.brief, checks);
   const active = area?.brief.notices?.map((n) => n.id) ?? [];
   const observations = area?.provisional?.map((o) => o.request) ?? [];
   const canShare = !!data.share && !!note.trim() && note.length <= 500;
@@ -118,9 +128,11 @@ export function OfflineDuty({
       (review.shared && !canShare));
   const expired = checking || performance.now() >= until;
   function reset() {
+    resetPicker((value) => value + 1);
     decide("");
     setShared(false);
     setNote("");
+    setChecks({});
     setFiles([]);
     setReview(undefined);
     setFailed(false);
@@ -176,7 +188,15 @@ export function OfflineDuty({
           {data.areas.length > 1 && (
             <NativeSelect
               label={t("dutyBook")}
-              disabled={!!(review || decision || note || files.length)}
+              disabled={
+                !!(
+                  review ||
+                  decision ||
+                  note ||
+                  files.length ||
+                  Object.keys(checks).length
+                )
+              }
               value={selection}
               data={[
                 { label: t("guardChoose"), value: "" },
@@ -212,6 +232,12 @@ export function OfflineDuty({
               {failed && <Alert role="alert">{t("dutyStorage")}</Alert>}
               {review ? (
                 <Stack>
+                  {!stale && review.statement.checks && (
+                    <DutyChecks
+                      brief={area.brief}
+                      answers={review.statement.checks}
+                    />
+                  )}
                   <Text>{review.statement.note}</Text>
                   {review.shared && <Alert>{t("dutyShare")}</Alert>}
                   {files.map(({ file }, i) => (
@@ -247,6 +273,13 @@ export function OfflineDuty({
                 </Stack>
               ) : (
                 <>
+                  <DutyChecks
+                    brief={area.brief}
+                    answers={answers}
+                    draft={checks}
+                    change={setChecks}
+                    files={files}
+                  />
                   <Textarea
                     label={t("dutyNote")}
                     value={note}
@@ -268,9 +301,13 @@ export function OfflineDuty({
                   )}
                   {data.photos && (
                     <DutyPhotoPicker
+                      key={pickerEpoch}
                       photoMode="offline"
                       files={files}
-                      onChange={setFiles}
+                      onChange={(next) => {
+                        setChecks(remapPhotos(checks, files, next));
+                        setFiles(next);
+                      }}
                     />
                   )}
                   <Radio.Group
@@ -285,7 +322,7 @@ export function OfflineDuty({
                     </Stack>
                   </Radio.Group>
                   <Button
-                    disabled={!decision}
+                    disabled={!decision || !readyChecks(area.brief, answers)}
                     onClick={() => {
                       if (!area.revision || performance.now() >= until) return;
                       setSaved(undefined);
@@ -297,6 +334,7 @@ export function OfflineDuty({
                           note: note || null,
                           decision,
                           confirmed: true,
+                          ...(answers.length ? { checks: answers } : {}),
                         },
                         active,
                         observations,

@@ -2675,14 +2675,24 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   context,
 }) => {
   await page.addInitScript(() => {
+    const previews = new Map<string, Blob>();
+    Object.assign(window, { previews });
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (data) => {
+      const url = create(data);
+      if (data instanceof Blob) previews.set(url, data);
+      return url;
+    };
+    let cameraNumber = 0;
     navigator.mediaDevices.getUserMedia = async () => {
+      const color = ++cameraNumber % 2 ? "#55aadd" : "#cc4400";
       const frame = document.createElement("canvas");
       frame.width = 120;
       frame.height = 80;
       const ctx = frame.getContext("2d")!;
       const stream = frame.captureStream(10);
       const timer = setInterval(() => {
-        ctx.fillStyle = "#55aadd";
+        ctx.fillStyle = color;
         ctx.fillRect(0, 0, 120, 80);
         if (!stream.active) clearInterval(timer);
       }, 50);
@@ -2702,6 +2712,26 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const source = {
     ...base,
     book: "Gate",
+    plan: {
+      ordinal: 1,
+      company: false,
+      points: [
+        {
+          label: "Hinge",
+          id: "hinge",
+          required: true,
+          collective: false,
+          photo: true,
+        },
+        {
+          label: "Office",
+          id: "office",
+          required: true,
+          collective: true,
+          photo: false,
+        },
+      ],
+    },
     notices: [
       {
         id: "current",
@@ -2788,11 +2818,45 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const observations = page.getByLabel("My observations and discrepancies");
   await expect(observations).toHaveValue("Personal observations");
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
-  await page.getByText(/Photo evidence/).click();
+  const hinge = page.getByLabel("Result for Hinge");
+  await expect(hinge).toHaveValue("pending");
+  await hinge.selectOption("exception");
+  await expect(button("Review declaration")).toBeDisabled();
+  await page.getByLabel("Observation or reason for Hinge").fill("Bolt bent");
+  await button("Confirm group").click();
+  await expect(page.getByText(/Required photo missing/)).toBeVisible();
+  await page
+    .locator("summary")
+    .filter({ hasText: /Photo evidence/ })
+    .click();
   await button("Open camera").click();
   await button("Take photo").click();
   const preview = page.getByAltText("Captured photo original");
   await expect(preview).toBeVisible();
+  await button("Open camera").click();
+  await button("Take photo").click();
+  await expect(preview).toHaveCount(2);
+  const bytes = (index: number) =>
+    preview.nth(index).evaluate(async (img: HTMLImageElement) => {
+      const blob = (
+        window as unknown as Window & { previews: Map<string, Blob> }
+      ).previews.get(img.src)!;
+      return new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]!);
+        reader.readAsDataURL(blob);
+      });
+    });
+  const secondBytes = await bytes(1);
+  expect(secondBytes).toMatch(/^\/9j/);
+  expect(await bytes(0)).not.toBe(secondBytes);
+  const assignment = page.getByLabel("Assign photo");
+  await assignment.selectOption("2");
+  await button("Remove attachment 1").click();
+  await expect(assignment).toHaveValue("1");
+  await expect(preview).toHaveCount(1);
+  expect(await bytes(0)).toBe(secondBytes);
+  await expect(page.getByText(/Required photo missing/)).toHaveCount(0);
   const share = page.getByRole("checkbox", { name: /Share my entire/ });
   await expect(share).not.toBeChecked();
   await share.check();
@@ -2814,6 +2878,15 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       note: "Personal observations",
       decision: "refused",
       revision: "gate-revision",
+      checks: [
+        {
+          point: "hinge",
+          state: "exception",
+          observation: "Bolt bent",
+          photo: "1",
+        },
+        { point: "office", state: "ok", collective: true },
+      ],
     },
     active: ["current"],
     shared: false,
@@ -2822,10 +2895,27 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       {
         source: "captured",
         capturedAt: expect.any(String),
-        bytes: expect.stringMatching(/^\/9j/),
+        bytes: secondBytes,
       },
     ],
   });
+  await observations.fill("Discard this");
+  await hinge.selectOption("exception");
+  await page
+    .locator("summary")
+    .filter({ hasText: /Photo evidence/ })
+    .click();
+  await button("Open camera").click();
+  await button("Take photo").click();
+  await expect(preview).toBeVisible();
+  await assignment.selectOption("1");
+  await button("Remove attachment 1").click();
+  await expect(page.getByText(/Required photo missing/)).toBeVisible();
+  await button("Open camera").click();
+  await button("Discard draft").click();
+  await expect(page.locator("video")).toHaveCount(0);
+  await expect(hinge).toHaveValue("pending");
+  await expect(observations).toHaveValue("");
   await observations.fill("Private draft A");
   await button("Sign out").click();
   await button("Sign in offline").click();
@@ -2841,6 +2931,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await area.selectOption("gate");
   await expect(page.getByText("Gate closed")).toBeVisible();
   await expect(share).toHaveCount(0);
+  await expect(hinge).toHaveValue("pending");
   await expect(observations).toHaveValue("");
   await expect(preview).toHaveCount(0);
   await expect(button("Review declaration")).toBeDisabled();

@@ -5801,8 +5801,16 @@ test("personal duty declarations are independent and repeatable in WORK", async 
   const context = { book: null };
   await tenantPost(a.page.request, root(workA) + "/duty-view", context, 404);
   const role = randomUUID();
+  const planner = randomUUID();
   sql(`SET ROLE secpal_migration;
     INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+    INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
+      VALUES ('${tenant}','${planner}','Synthetic duty planner ${planner}',(8::bigint << 53));
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from)
+    SELECT t.id,m.id,'${planner}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp()
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberA}';
     INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
       VALUES ('${tenant}','${role}','Synthetic duty workers ${role}',(119::bigint << 53) + 16777216 + 262144);
     INSERT INTO secpal.tenant_assignment
@@ -6236,8 +6244,158 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       { id: offlineId },
       404,
     );
+
+    // Author one standard, review a local exception and change the rule while
+    // the employee is deciding. Only unchanged checks retain their answers.
+    const button = (name: string) =>
+      a.page.getByRole("button", { name, exact: true });
+    const planPath = root(workA) + "/duty-plans";
+    const configure = async (company: boolean) => {
+      await a.page.getByText("Configure checklist", { exact: true }).click();
+      await button(
+        company ? "Company default" : "Override for this duty area",
+      ).click();
+    };
+    const apply = async () => {
+      const saved = a.page.waitForResponse(
+        (r) => new URL(r.url()).pathname === planPath,
+      );
+      await button("Apply version").click();
+      const response = await saved;
+      expect(response.status(), await response.text()).toBe(200);
+      await expect(button("Apply version")).toHaveCount(0);
+    };
+    await configure(true);
+    for (const [i, name] of ["Gate", "Keys", "Office", "Documents"].entries()) {
+      await button("Add check").click();
+      await a.page.getByLabel("Check " + (i + 1)).fill(name);
+      await a.page.getByLabel("Required check", { exact: true }).nth(i).check();
+      if (i < 2)
+        await a.page.getByLabel("Allow group confirmation").nth(i).check();
+      if (i === 2)
+        await a.page.getByLabel("Allow not applicable").nth(i).check();
+    }
+    await apply();
+    await configure(false);
+    await a.page.getByLabel("Require photo for discrepancies").first().check();
+    await a.page
+      .getByLabel("Action for a discrepancy")
+      .first()
+      .fill("Call the control room");
+    await apply();
+    const resultFor = (name: string) => a.page.getByLabel("Result for " + name);
+    await resultFor("Gate").selectOption("exception");
+    const photoSummary = a.page
+      .locator("summary")
+      .filter({ hasText: /Photo evidence/ });
+    await photoSummary.click();
+    const [chooser] = await Promise.all([
+      a.page.waitForEvent("filechooser"),
+      button("Choose files").click(),
+    ]);
+    const originals = await a.page.evaluate(() =>
+      ["red", "blue"].map((color) => {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 100, 100);
+        return canvas.toDataURL("image/jpeg").split(",")[1]!;
+      }),
+    );
+    await chooser.setFiles(
+      originals.map((bytes, i) => ({
+        name: "gate-" + i + ".jpg",
+        mimeType: "image/jpeg",
+        buffer: Buffer.from(bytes, "base64"),
+      })),
+    );
+    const assignment = a.page.getByLabel("Assign photo");
+    await assignment.selectOption("2");
+    await button("Remove attachment 1").click();
+    await expect(assignment).toHaveValue("1");
+    await expect(a.page.getByText("gate-1.jpg", { exact: true })).toBeVisible();
+    await button("Discard draft").click();
+    await expect(photoSummary).toHaveText("Photo evidence (0)");
+    await expect(assignment).toHaveCount(0);
+    await expect(resultFor("Gate")).toHaveValue("pending");
+    await resultFor("Gate").selectOption("exception");
+    await a.page
+      .getByLabel("Observation or reason for Gate")
+      .fill("Hinge cracked");
+    await expect(
+      a.page.getByText("Call the control room", { exact: true }),
+    ).toBeVisible();
+    await expect(a.page.locator("#duty-batch-scope")).toHaveText("Keys");
+    await button("Confirm group").click();
+    await expect(resultFor("Gate")).toHaveValue("exception");
+    await expect(resultFor("Keys")).toHaveValue("ok");
+    await resultFor("Office").selectOption("na");
+    await a.page.getByRole("radio", { name: /I take operational/ }).check();
+    await button("Review declaration").click();
+    const config = (await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty-view",
+        { book },
+        200,
+      )
+    ).json()) as ApiModels.DutyView;
+    const direct = config.plans!.direct!;
+    const change = {
+      book,
+      company: false,
+      standard: config.plans!.standard!.version,
+      previous: direct.version,
+      inherit: false,
+      points: direct.points.map((p) =>
+        p.label === "Documents" ? { ...p, label: "Visitor book" } : p,
+      ),
+    };
+    await tenantPost(b.page.request, root(workB) + "/duty-plans", change, 404);
+    await tenantPost(a.page.request, planPath, change, 200);
+    await tenantPost(a.page.request, planPath, change, 409);
+    await button("Confirm declaration").click();
+    await expect(resultFor("Visitor book")).toHaveValue("pending");
+    await expect(resultFor("Keys")).toHaveValue("ok");
+    await expect(
+      a.page.getByLabel("Observation or reason for Gate"),
+    ).toHaveValue("Hinge cracked");
+    await button("Review declaration").click();
+    await expect(a.page.getByText(/Required photo missing/)).toBeVisible();
+    await expect(a.page.getByText("Inspection incomplete")).toBeVisible();
+    const submitted = a.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root(workA) + "/duty",
+    );
+    await button("Confirm declaration").click();
+    const recorded = await submitted;
+    expect(recorded.status(), await recorded.text()).toBe(200);
+    const checked = (await recorded.json()) as ApiModels.DutyDocument;
+    expect(checked.statement.checks?.map((c) => c.state)).toEqual([
+      "exception",
+      "ok",
+      "na",
+      "pending",
+    ]);
+    expect(checked.statement.checks?.[1]?.collective).toBe(true);
+    await configure(false);
+    await a.page.getByLabel("Restore the current company default").check();
+    await apply();
+    await expect(resultFor("Documents")).toHaveValue("pending");
+    await configure(true);
+    for (let i = 0; i < 4; i++) await button("Remove check").first().click();
+    await apply();
+    await expect(resultFor("Documents")).toHaveCount(0);
+    const after = await (
+      await tenantPost(
+        a.page.request,
+        root(workA) + "/duty-view",
+        { book },
+        200,
+      )
+    ).json();
+    expect(after.history[0]).toEqual(checked);
   } finally {
-    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
     for (const [file, { device, context }] of [
       ["tenant-operations-A-keys", a],

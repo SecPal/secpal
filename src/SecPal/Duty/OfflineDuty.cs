@@ -18,7 +18,7 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
         var area = new OfflineDutyArea(book, brief, Digest(book, brief));
         // Never present a shortened area as the full prepared briefing.
         return JsonSerializer.SerializeToUtf8Bytes(area, GuardInput.Json).Length <= 32000
-            ? area : new OfflineDutyArea(book, brief with { Sources = [], Notices = [] }, null);
+            ? area : new OfflineDutyArea(book, brief with { Sources = [], Notices = [], Plan = null }, null);
     }
 
     internal static string Digest(Guid? book, DutyBrief brief) =>
@@ -43,7 +43,7 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
 internal sealed partial class TenantWork
 {
 #if SECPAL_ANDROID_WORK_QUALIFICATION
-    internal async Task<OfflineDutyArea[]> OfflineDutyAreas(string name, string zone)
+    internal async Task<OfflineDutyArea[]> OfflineDutyAreas(Guid site, string name, string zone, bool supportsPlans)
     {
         var areas = await EquipmentRows("""
             SELECT book,label,company,sources,notices FROM secpal.offline_duty_brief()
@@ -52,9 +52,17 @@ internal sealed partial class TenantWork
             Guid? book = r.IsDBNull(0) ? null : r.GetGuid(0);
             var brief = new DutyBrief(r.GetString(2), name, Text(r, 1), zone,
                 Decode<DutySource[]>(r.GetString(3)), Decode<DutyNotice[]>(r.GetString(4)));
-            return OfflineDutyArea.Prepare(book, brief);
+            return (Book: book, Brief: brief);
         });
-        return areas;
+        var result = new List<OfflineDutyArea>();
+        foreach (var area in areas)
+        {
+            var plan = (await DutyPlansAsync(site, area.Book)).Active;
+            result.Add(!supportsPlans && plan is { Points.Length: > 0 }
+                ? new OfflineDutyArea(area.Book, area.Brief with { Sources = [], Notices = [] }, null)
+                : OfflineDutyArea.Prepare(area.Book, area.Brief with { Plan = plan }));
+        }
+        return result.ToArray();
     }
 
     internal async Task<IResult> StoreOfflineDuty(Guid site, OfflineDutyInput declaration, IDataProtectionProvider keys,
@@ -92,6 +100,7 @@ internal sealed partial class TenantWork
         if (files == null || files.Length != (originals?.Length ?? 0)
             || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
             return prior.Digest == null ? Results.BadRequest() : Changed();
+        if (!DutyCheck.Valid(declaration.Brief, input.Checks, files.Length)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var accepted = provenance.WithholdingReason == null;

@@ -37,6 +37,14 @@ import {
   useGuardAttachmentAuthority,
   type GuardDraftFile,
 } from "./guard-attachments";
+import {
+  DutyChecks,
+  PlanEditor,
+  currentChecks,
+  readyChecks,
+  remapPhotos,
+  type CheckDraft,
+} from "./duty-checks";
 import { GuardFeedback } from "./guard-admin";
 const labels: Record<string, string> = {
   accepted: "dutyAccepted",
@@ -52,6 +60,7 @@ export type DutyDraft = {
   book: string | null;
   decision: string;
   note: string;
+  checks?: CheckDraft;
   attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
 };
 type ResumeDuty = (draft: DutyDraft) => Promise<void>;
@@ -321,6 +330,12 @@ function Receipt({ document }: { document: DutyDocument }) {
           />
         </Text>
       )}
+      {document.statement.checks && (
+        <DutyChecks
+          brief={document.brief}
+          answers={document.statement.checks}
+        />
+      )}
       <Text>{document.statement.note}</Text>
       {document.statement.reason && (
         <Text>
@@ -377,6 +392,7 @@ function DutyForm({
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
   const [requiredGeneration, requireGeneration] = useState(0);
+  const [checks, setChecks] = useState<CheckDraft>({});
   const [files, setFiles] = useState<GuardDraftFile[]>([]);
   const upload = useGuardAttachmentAuthority(ready);
   const transfer = useGuardAttachmentAuthority(!!resume, true, true);
@@ -479,7 +495,10 @@ function DutyForm({
   useEffect(() => {
     if (receipt) confirmation.current?.focus();
   }, [receipt]);
+  const [pickerEpoch, resetPicker] = useState(0);
   function clear() {
+    resetPicker((value) => value + 1);
+    setChecks({});
     setFiles([]);
     setReview(null);
     decide("");
@@ -547,7 +566,7 @@ function DutyForm({
               const attachments = files.length
                 ? await encodeGuardDraft(files, transfer!)
                 : undefined;
-              await resume({ book, decision, note, attachments });
+              await resume({ book, decision, note, attachments, checks });
             } catch {
               setSwitchError(true);
             } finally {
@@ -564,6 +583,8 @@ function DutyForm({
     return <GuardFeedback error={view.error ?? error} />;
   if (!view.data) return <Text role="status">{t("loading")}</Text>;
   const { brief, asOf, history, revision } = view.data;
+  const answers = currentChecks(brief, checks);
+  const started = Object.keys(checks).length > 0;
   const updating = !current();
   const stale = review && !original && review.revision !== revision;
   const notice = decision === "notice" || decision === "withdrawn";
@@ -585,6 +606,7 @@ function DutyForm({
     !decision &&
     !note &&
     !files.length &&
+    !started &&
     Boolean(rights & 4);
   const exportAllowed = Boolean(proofControl && (rights & 96) === 96);
   function actions(d: DutyDocument) {
@@ -607,6 +629,7 @@ function DutyForm({
         )}
         {!review &&
           !files.length &&
+          !started &&
           !note &&
           !decision &&
           Boolean(rights & 16) &&
@@ -667,6 +690,14 @@ function DutyForm({
           <Brief brief={brief} change={canNotice ? change : undefined} />
         )}
       </div>
+      {view.data.plans && !editing && !review && !updating && (
+        <PlanEditor
+          plans={view.data.plans}
+          book={book}
+          request={request}
+          refresh={refetch}
+        />
+      )}
       {canNotice && (
         <Group>
           <Button variant="light" onClick={() => change("notice", null)}>
@@ -708,6 +739,9 @@ function DutyForm({
                   <Text>
                     {t("dutyTarget")} · {reference}
                   </Text>
+                )}
+                {!editing && !stale && review.checks && (
+                  <DutyChecks brief={brief} answers={review.checks} />
                 )}
                 <Text>{review.note}</Text>
                 {files.map(({ file, source }, i) =>
@@ -780,6 +814,15 @@ function DutyForm({
                   )}
                 />
               )}
+              {!editing && !updating && (
+                <DutyChecks
+                  brief={brief}
+                  answers={answers}
+                  draft={checks}
+                  change={setChecks}
+                  files={files}
+                />
+              )}
               {hasText && (
                 <Textarea
                   autosize
@@ -812,9 +855,13 @@ function DutyForm({
               )}
               {!editing && (
                 <DutyPhotoPicker
+                  key={pickerEpoch}
                   photoMode={mobile ? "android" : "browser"}
                   files={files}
-                  onChange={setFiles}
+                  onChange={(next) => {
+                    setChecks(remapPhotos(checks, files, next));
+                    setFiles(next);
+                  }}
                 />
               )}
               {!editing && (
@@ -834,6 +881,7 @@ function DutyForm({
                 disabled={
                   updating ||
                   !decision ||
+                  (!editing && !readyChecks(brief, answers)) ||
                   Boolean(
                     target && (!(original || reference) || !reason.trim()),
                   ) ||
@@ -859,6 +907,7 @@ function DutyForm({
                     target,
                     reason: reason || null,
                     minutes: minutes || null,
+                    ...(!editing && answers.length ? { checks: answers } : {}),
                   });
                 }}
               >

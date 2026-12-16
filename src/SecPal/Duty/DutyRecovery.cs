@@ -147,6 +147,8 @@ internal sealed partial class TenantWork
                     && statement.Target == (rows.IsDBNull(6) ? (Guid?)null : rows.GetGuid(6))
                     && document.Received == GuardInput.Instant(rows.GetDateTime(7)) && rows.GetInt64(8) == ordinal
                     && prior.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(10)) && hash.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(11)));
+                if (statement.Decision is "accepted" or "refused")
+                    RequireDuty(DutyCheck.Valid(document.Brief, statement.Checks, document.Photos?.Length ?? 0));
                 if (document.Capture != null) RequireDuty(captures.Add((site, document.Membership, document.Id)));
                 foreach (var original in document.Photos ?? [])
                     RequireDuty(expected.TryAdd((site, document.Membership, document.Id, original.Id), original));

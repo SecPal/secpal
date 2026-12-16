@@ -133,6 +133,10 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,true))
         THEN RAISE EXCEPTION 'Declaration disclosed observations without notice rights'; END IF;
     UPDATE secpal.tenant_role SET permissions=permissions | (4::bigint << 53) WHERE tenant_id=org;
+    INSERT INTO secpal.duty_plan(tenant_id,site_id,book_id,version,ordinal,membership_id,effective,inherit,points)
+    SELECT org,site_id,id,gen_random_uuid(),1,current_setting('secpal.test_member')::uuid,now(),false,'[]'::jsonb
+    FROM secpal.guard_book WHERE tenant_id=org
+    UNION ALL SELECT org,NULL,NULL,gen_random_uuid(),1,current_setting('secpal.test_member')::uuid,now(),false,'[]'::jsonb;
 END;
 $$;
 SET LOCAL ROLE secpal_runtime;
@@ -150,6 +154,9 @@ BEGIN
         OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,true) p WHERE p.permissions=7 AND p.membership_id=member)<>1
         OR EXISTS (SELECT FROM secpal.work_offline_duty_people('https://other.invalid',cert))
         OR (SELECT count(*) FROM secpal.offline_duty_brief())<>1
+        OR (SELECT count(*) FROM secpal.duty_plan)<>2
+        OR EXISTS (SELECT FROM secpal.duty_plan WHERE site_id<>location)
+        OR has_table_privilege('secpal.duty_plan','UPDATE,DELETE')
         OR NOT EXISTS (SELECT FROM secpal.offline_duty_brief() WHERE label='Authorized site book' AND sources='[]' AND notices='[]')
         OR EXISTS (SELECT FROM secpal.offline_duty_receipt(request))
         THEN RAISE EXCEPTION 'Wrong offline duty scope'; END IF;
@@ -158,6 +165,7 @@ BEGIN
         set_config('secpal.offline_custodian_author',member::text,true),
         set_config('secpal.offline_custody_recovery','',true);
     IF EXISTS (SELECT FROM secpal.offline_duty_brief())
+        OR EXISTS (SELECT FROM secpal.duty_plan)
         OR NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE r.ordinal=0 AND r.digest IS NULL)
         THEN RAISE EXCEPTION 'Wrong offline duty custody'; END IF;
     INSERT INTO secpal.duty_capture VALUES(org,location,member,current_setting('secpal.test_endpoint')::uuid,
