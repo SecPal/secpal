@@ -170,8 +170,8 @@ export function PasskeyConfirmation({
     <Stack inert={busy}>
       <Text>
         {l(
-          "Nur online mit dem eigenen Passkey der empfangenden Person. Kein Login. Ein privates Gerät ist freiwillig.",
-          "Online only with the recipient’s own passkey. No sign-in. Personal devices are voluntary.",
+          "Nur online. Die empfangende Person bestätigt mit ihrem persönlichen Passkey. Dabei meldet sie sich nicht an.",
+          "Online only. The recipient confirms with their personal passkey. This does not sign them in.",
         )}
       </Text>
       {onStop && (
