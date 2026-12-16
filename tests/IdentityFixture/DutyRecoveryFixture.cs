@@ -60,6 +60,8 @@ internal static class DutyRecoveryFixture
         OfflineGuardOriginal[]? originals = null;
         if (bytes.Length != 0)
         {
+            if (!GuardAttachmentValidation.Available)
+                throw new InvalidOperationException("The duty fixture requires the synthetic guard-validator and both installed decoders.");
             uploads = [new("captured", bytes, Stamp(5000))];
             originals = [new("image/jpeg", bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Convert.ToHexStringLower(SHA256.HashData(bytes)), "captured", Stamp(5000))];
@@ -83,7 +85,8 @@ internal static class DutyRecoveryFixture
         var storage = new GuardAttachmentStorage(config);
         var result = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
             (position, checkpoint, null, false));
-        if (result is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException();
+        if (result is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } })
+            throw new InvalidOperationException($"Duty fixture acceptance failed with HTTP {(result as IStatusCodeHttpResult)?.StatusCode}.");
         var repeated = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
             (position + 1, null, digest, true));
         if (repeated is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException();
