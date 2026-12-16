@@ -48,3 +48,22 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
         .put("note", statement.field("note"))
     return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
 }
+
+// This projection is for the same prepared grant only. The visibility key
+// disappears before the first transfer attempt. Never expose a decision,
+// photograph, author, personal draft or transport state to the next user.
+internal fun dutyObservation(item: JSONObject, grant: JSONObject, viewer: String, visible: Boolean): JSONObject? {
+    if (!visible || item.field("membership") == viewer || item.optString("state", "pending") != "pending" ||
+        item.field("sharedGrant") != grant.getString("id") ||
+        listOf("installation", "tenant", "policy", "endpoint", "site").any { item.field(it) != grant.field(it) }) return null
+    val statement = item.getJSONObject("duty")
+    val text = statement.field("note")?.takeIf { it.isNotBlank() && it.length <= 500 } ?: return null
+    return JSONObject().put("request", statement.getString("requestId")).put("text", text)
+}
+
+internal fun dutyObservations(rows: List<JSONObject>): JSONArray {
+    val result = JSONArray(rows.sortedBy { it.getString("request") })
+    // Reserve room in the signed envelope for the briefing, assertion and attachments.
+    check(rows.size <= 32 && result.toString().toByteArray().size <= 12000)
+    return result
+}

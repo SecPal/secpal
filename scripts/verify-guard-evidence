@@ -356,7 +356,7 @@ def checkpoint(entry, count, root, previous):
 
 def check_duty(package, reference):
     """Check a site chain against an independently held latest checkpoint."""
-    if package["format"] != "secpal-duty-proof-v1" or not package["events"]:
+    if package["format"] not in ("secpal-duty-proof-v1", "secpal-duty-proof-v2") or not package["events"]:
         raise ValueError("An ordered duty history is required")
     tenant, site = package["tenant"], package["site"]
     previous = GENESIS
@@ -373,13 +373,23 @@ def check_duty(package, reference):
             if doc["id"] in seen or doc["statement"]["confirmed"] is not True:
                 raise ValueError("Invalid duty declaration")
             seen.add(doc["id"])
+            photos = doc.get("photos", [])
+            originals = package.get("photos", [])
+            if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
+                    or bool(photos) != (package["format"] == "secpal-duty-proof-v2")):
+                raise ValueError("Missing or unexpected duty photo")
+            for manifest, encoded in zip(photos, originals, strict=True):
+                content = base64.b64decode(encoded, validate=True)
+                if (manifest["type"] != "image/jpeg" or manifest["length"] != str(len(content))
+                        or digest(manifest["sha256"]) != sha(content)):
+                    raise ValueError("Duty photo differs from the original")
             nonce = digest(row["nonce"])
             if sha(b"SecPal guard request v1\0" + nonce + canonical(raw)) != leaf:
                 raise ValueError("Duty original differs from the committed bytes")
         previous = checkpoint(site, number, leaf, previous)
         if previous != digest(row["checkpoint"]):
             raise ValueError("Duty checkpoint mismatch")
-    if not seen or previous != digest(reference):
+    if len(seen) != 1 or previous != digest(reference):
         raise ValueError("Missing disclosure or independent reference mismatch")
 
 

@@ -70,7 +70,7 @@ internal class WorkTransport(entry: KeyStore.PrivateKeyEntry? = null) {
             val grant = method == "GET" && path.substringBefore('?') == "$API/offline/grant"
             val limit = when {
                 grant -> MAX_AUTHORITY
-                path.endsWith("/guard-log/attachment") -> 5_593_000
+                path.endsWith("/guard-log/attachment") || path.endsWith("/guard-log/duty-photo") -> 5_593_000
                 "/guard-log/" in path -> 2_097_152
                 else -> 262_144
             }

@@ -251,11 +251,19 @@ export type DutyBrief = {
   notices?: DutyNotice[] | null;
 };
 
+export type DutyObservation = {
+  request: string;
+  text: string;
+};
+
 export type DutyCapture = {
   earliest: string;
   latest: string;
   prepared: string;
   evidence: string;
+  shared?: boolean;
+  /** @nullable */
+  provisional?: DutyObservation[] | null;
 };
 
 export type DutyContext = {
@@ -287,6 +295,16 @@ export type DutyOrigin = {
   localTime: string;
 };
 
+export type GuardAttachmentOriginal = {
+  id: string;
+  type: string;
+  length: string;
+  sha256: string;
+  source: string;
+  /** @nullable */
+  capturedAt: string | null;
+};
+
 export type DutyDocument = {
   format: string;
   tenant: string;
@@ -302,6 +320,25 @@ export type DutyDocument = {
   statement: DutyInput;
   origin?: null | DutyOrigin;
   capture?: null | DutyCapture;
+  /** @nullable */
+  photos?: GuardAttachmentOriginal[] | null;
+};
+
+export type GuardAttachmentInput = {
+  source: string;
+  bytes: string;
+  /** @nullable */
+  capturedAt?: string | null;
+};
+
+export type DutyPhotoRequest = {
+  statement: DutyInput;
+  attachments: GuardAttachmentInput[];
+};
+
+export type DutyPhotoTarget = {
+  declaration: string;
+  photo: string;
 };
 
 export type DutyProofRow = {
@@ -320,6 +357,7 @@ export type DutyProof = {
   tenant: string;
   site: string;
   events: DutyProofRow[];
+  photos: string[];
 };
 
 export type DutyProofTarget = {
@@ -754,13 +792,6 @@ export type EstablishmentInput = {
 export type GuardAttachmentContent = {
   type: string;
   bytes: string;
-};
-
-export type GuardAttachmentInput = {
-  source: string;
-  bytes: string;
-  /** @nullable */
-  capturedAt?: string | null;
 };
 
 export type GuardAttachmentTarget = {

@@ -2674,6 +2674,21 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   page,
   context,
 }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const frame = document.createElement("canvas");
+      frame.width = 120;
+      frame.height = 80;
+      const ctx = frame.getContext("2d")!;
+      const stream = frame.captureStream(10);
+      const timer = setInterval(() => {
+        ctx.fillStyle = "#55aadd";
+        ctx.fillRect(0, 0, 120, 80);
+        if (!stream.active) clearInterval(timer);
+      }, 50);
+      return stream;
+    };
+  });
   let user = 0;
   let session: string | undefined;
   const attempts: unknown[] = [];
@@ -2731,6 +2746,8 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           entries: [],
           pending: [],
           duty: {
+            photos: true,
+            share: user === 1,
             validForMillis: 60000,
             prepared: Date.parse("2026-12-01T04:05:06Z"),
             draft:
@@ -2742,7 +2759,15 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
                   }
                 : undefined,
             areas: [
-              { book: "gate", brief: source, revision: "gate-revision" },
+              {
+                book: "gate",
+                brief: source,
+                revision: "gate-revision",
+                provisional:
+                  user === 2
+                    ? [{ request: "observation", text: "Gate closed" }]
+                    : [],
+              },
               {
                 book: "full",
                 brief: { ...base, book: "Dispatch" },
@@ -2763,7 +2788,19 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const observations = page.getByLabel("My observations and discrepancies");
   await expect(observations).toHaveValue("Personal observations");
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
+  await page.getByText(/Photo evidence/).click();
+  await button("Open camera").click();
+  await button("Take photo").click();
+  const preview = page.getByAltText("Captured photo original");
+  await expect(preview).toBeVisible();
+  const share = page.getByRole("checkbox", { name: /Share my entire/ });
+  await expect(share).not.toBeChecked();
+  await share.check();
+  await observations.fill("Personal observations!");
+  await expect(share).not.toBeChecked();
+  await observations.fill("Personal observations");
   await button("Review declaration").click();
+  await expect(preview).toBeVisible();
   await button("Confirm declaration").click();
   await expect(page.getByText(/No local confirmation/)).toBeVisible();
   await expect(page.getByText(/Stored privately/)).toHaveCount(0);
@@ -2779,6 +2816,15 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
       revision: "gate-revision",
     },
     active: ["current"],
+    shared: false,
+    observations: [],
+    attachments: [
+      {
+        source: "captured",
+        capturedAt: expect.any(String),
+        bytes: expect.stringMatching(/^\/9j/),
+      },
+    ],
   });
   await observations.fill("Private draft A");
   await button("Sign out").click();
@@ -2791,7 +2837,11 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await area.selectOption("full");
   await expect(page.getByText(/exceeds the offline data limit/)).toBeVisible();
   await expect(button("Review declaration")).toHaveCount(0);
+  await expect(page.getByText("Gate closed")).toHaveCount(0);
   await area.selectOption("gate");
+  await expect(page.getByText("Gate closed")).toBeVisible();
+  await expect(share).toHaveCount(0);
   await expect(observations).toHaveValue("");
+  await expect(preview).toHaveCount(0);
   await expect(button("Review declaration")).toBeDisabled();
 });

@@ -28,7 +28,6 @@ import net.openid.appauth.ResponseTypeValues
 import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -139,8 +138,8 @@ internal class WorkSession {
 class WorkPlugin : Plugin() {
     // Keep endpoint transitions serialized across Activity recreation.
     private companion object {
-        val executor = Executors.newSingleThreadExecutor()
-        val recovery = Executors.newSingleThreadExecutor()
+        val executor = DutyTransferJob.transport
+        val recovery = DutyTransferJob.recovery
         val recovering = AtomicBoolean()
     }
     private val enrollment by lazy {
@@ -212,6 +211,18 @@ class WorkPlugin : Plugin() {
         activity.activityResultRegistry.register(
             "secpal-offline-original-${UUID.randomUUID()}", ActivityResultContracts.OpenDocument(), ::finishOfflineDocument,
         )
+    }
+
+    override fun load() {
+        super.load()
+        // Also cover originals saved before the persistent job was available.
+        val app = context.applicationContext
+        executor.execute {
+            runCatching {
+                val binding = enrollment.active() ?: return@runCatching
+                if (OfflineWorkStore(app, binding.id).pendingRequests().isNotEmpty()) DutyTransferJob.schedule(app)
+            }
+        }
     }
 
     @PluginMethod
@@ -417,7 +428,10 @@ class WorkPlugin : Plugin() {
     fun recordOfflineGuardEntry(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        offline().record(id, checkNotNull(call.getObject("record"))) { persist ->
+        val input = checkNotNull(call.getObject("record"))
+        // Queue before the durable append. The job runs on this same executor.
+        if (input.has("duty")) DutyTransferJob.schedule(context.applicationContext)
+        offline().record(id, input) { persist ->
             synchronized(offlineTransition) {
                 check(id == offlineSession && !offlineDocumentOpen)
                 persist()
@@ -782,7 +796,7 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("duty-view", "duty", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("duty-view", "duty", "duty-photo", "duty-with-attachments", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)

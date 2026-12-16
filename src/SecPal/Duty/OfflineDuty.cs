@@ -9,7 +9,7 @@ using SecPal.GuardLog;
 
 namespace SecPal.Tenants;
 
-internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas);
+internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas, long? ShareUntil = null);
 
 internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revision)
 {
@@ -25,11 +25,15 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { book, brief }, GuardInput.Json)));
 }
 
-internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active)
+internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null)
 {
     internal bool Valid(OfflineDutyAuthority authority, Guid id, long latest) =>
         Statement is { Confirmed: true, Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null }
         && id.Version == 4 && Statement.RequestId == id && GuardInput.Text(Statement.Note, 2000, false)
+        && (!Shared || authority.ShareUntil > latest && GuardInput.Text(Statement.Note, 500, true))
+        && (Provisional == null || Provisional.Length <= 32
+            && Provisional.All(o => o != null && o.Request.Version == 4 && o.Request != id && GuardInput.Text(o.Text, 500, true))
+            && Provisional.Select(o => o.Request).Distinct().Count() == Provisional.Length)
         && Brief is { Notices: not null } && Active != null && authority.Areas.Contains(Statement.Revision)
         && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
         && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
@@ -54,7 +58,8 @@ internal sealed partial class TenantWork
     }
 
     internal async Task<IResult> StoreOfflineDuty(Guid site, OfflineDutyInput declaration, IDataProtectionProvider keys,
-        OfflineGuardProvenance provenance)
+        GuardAttachmentProtection protection, GuardAttachmentStorage storage, GuardAttachmentInput[]? uploads,
+        OfflineGuardOriginal[]? originals, OfflineGuardProvenance provenance)
     {
         var input = declaration.Statement;
         var id = input.RequestId;
@@ -68,9 +73,13 @@ internal sealed partial class TenantWork
         if (receipts is not [var prior]) return GuardUnavailable();
         var digest = Convert.FromHexString(provenance.EndpointPayloadDigest);
         static IResult Receipt(Guid id, bool accepted) => Results.Ok(new GuardReceipt(id, id, accepted ? "accepted" : "withheld"));
-        if (prior.Digest != null)
-            return CryptographicOperations.FixedTimeEquals(prior.Digest, digest) ? Receipt(id, prior.Accepted) : Changed();
-
+        if (prior.Digest != null && !CryptographicOperations.FixedTimeEquals(prior.Digest, digest)) return Changed();
+        var files = DutyPhotos(uploads);
+        if (files == null || files.Length != (originals?.Length ?? 0)
+            || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
+            return prior.Digest == null ? Results.BadRequest() : Changed();
+        if (prior.Digest != null) return Receipt(id, prior.Accepted);
+        if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var accepted = provenance.WithholdingReason == null;
         if (accepted) provenance = provenance with { AcceptedAt = GuardInput.Instant(now) };
         var evidence = Encode(provenance);
@@ -82,10 +91,11 @@ internal sealed partial class TenantWork
                 Notices = declaration.Brief.Notices!.Where(n => declaration.Active.Contains(n.Id)).ToArray()
             };
             var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
-            var capture = new DutyCapture(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment);
+            var capture = new DutyCapture(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment, declaration.Shared, declaration.Provisional);
             var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint, id,
-                GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Capture: capture);
-            if (!await AppendDuty(document, JsonSerializer.SerializeToElement(input, GuardInput.Json), (prior.Position, prior.Hash)))
+                GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Capture: capture,
+                Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());
+            if (!await AppendDuty(document, GuardRequestDocument(input, files), (prior.Position, prior.Hash)))
                 return Changed();
         }
         var archive = keys.CreateProtector("SecPal.Duty.Offline.v1", tenant.ToString(), site.ToString(), id.ToString()).Protect(evidence);
@@ -94,6 +104,7 @@ internal sealed partial class TenantWork
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
             """, tenant, site, membershipId, WorkEndpoint!.Value, id, now, digest, Encode(new { commitment, archive }),
             accepted ? id : DBNull.Value);
+        await SaveDutyPhotos(site, id, !accepted, files, protection);
         return Receipt(id, accepted);
     }
 }

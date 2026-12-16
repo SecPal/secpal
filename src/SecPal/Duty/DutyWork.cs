@@ -22,20 +22,36 @@ internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null);
-internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence);
+internal sealed record DutyObservation(Guid Request, string Text);
+internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null);
 internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyOrigin? Origin = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCapture? Capture = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCapture? Capture = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardAttachmentOriginal[]? Photos = null);
 
 internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-photo", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, Guid membershipId, Guid site, DutyPhotoTarget input) =>
+            run(http, store, membershipId, w => w.ReadDutyPhotoAsync(site, input, protection)))
+            .RequireRateLimiting("guard-attachments").Produces<GuardAttachmentContent>();
+        write.MapPost("/duty-with-attachments", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, DutyPhotoRequest input) =>
+            run(http, store, membershipId, w => input is { Statement: not null, Attachments.Length: > 0 }
+                ? w.DutyAsync(site, input.Statement.Book, input.Statement, uploads: input.Attachments, protection: protection, storage: storage)
+                : Task.FromResult<IResult>(Results.BadRequest())))
+            .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
+            .Produces<DutyDocument>();
         write.MapPost("/duty-proof", (HttpContext http, [FromServices] TenantStore store,
-            Guid membershipId, Guid site, DutyProofTarget input) =>
-            run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id))).Produces<DutyProof>();
+            [FromServices] GuardAttachmentProtection protection, Guid membershipId, Guid site, DutyProofTarget input) =>
+            run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
             Guid membershipId, Guid site, DutyContext input) =>
             run(http, store, membershipId, w => w.DutyAsync(site, input.Book, null, input.Before))).Produces<DutyView>();
@@ -86,7 +102,8 @@ internal sealed partial class TenantWork
         return scope with { Sources = sources, Notices = notices };
     }
 
-    internal async Task<IResult> DutyAsync(Guid site, Guid? book, DutyInput? input, Guid? before = null)
+    internal async Task<IResult> DutyAsync(Guid site, Guid? book, DutyInput? input, Guid? before = null,
+        GuardAttachmentInput[]? uploads = null, GuardAttachmentProtection? protection = null, GuardAttachmentStorage? storage = null)
     {
         var required = ReadSites | ReadGuardLog | ReadDuty;
         var notice = input?.Decision is "notice" or "withdrawn";
@@ -95,7 +112,9 @@ internal sealed partial class TenantWork
         if (!await CanChangeSiteAsync(site, required)) return GuardUnavailable();
         if (!await GuardAdmittedAsync()) return GuardLocked();
         await EquipmentSql("SELECT set_config('secpal.duty_site',$1,true)", site.ToString());
-        var request = JsonSerializer.SerializeToElement(input, GuardInput.Json);
+        var files = DutyPhotos(uploads);
+        if (files == null || files.Length > 0 && (notice || amendment)) return Results.BadRequest();
+        var request = GuardRequestDocument(input, files);
         if (input != null)
         {
             var replay = (await EquipmentRows("""
@@ -159,13 +178,16 @@ internal sealed partial class TenantWork
         }
         // Never copy the shared briefing into a notice.
         if (notice) brief = brief with { Sources = [], Notices = [] };
+        if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
-            Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin);
+            Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin, Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());
         var head = (await EquipmentRows("""
             SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 ORDER BY position DESC LIMIT 1
             """, r => (Position: r.GetInt64(0), Hash: r.GetFieldValue<byte[]>(1)), tenant, site)).SingleOrDefault();
-        return await AppendDuty(document, request, head) ? Results.Ok(document) : Changed();
+        if (!await AppendDuty(document, request, head)) return Changed();
+        if (files.Length != 0) await SaveDutyPhotos(site, document.Id, false, files, protection!);
+        return Results.Ok(document);
     }
 
     private async Task<bool> AppendDuty(DutyDocument document, JsonElement request, (long Position, byte[]? Hash) head)

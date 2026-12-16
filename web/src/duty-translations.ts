@@ -3,6 +3,17 @@
 
 export const dutyTranslations = {
   de: {
+    dutyProvisional:
+      "Vorläufige Beobachtungen auf diesem Gerät · bei Erklärung noch ohne Serverbestätigung",
+    dutyShare:
+      "Meinen gesamten Text (maximal 500 Zeichen) bis zum Übertragungsversuch für Berechtigte in diesem Bereich auf diesem Gerät freigeben. Der Text kann in ihren Beleg eingehen. Keine vertraulichen Angaben.",
+    dutyShared: "Text für die lokale Weitergabe freigegeben",
+    dutyPhotos: "Fotobelege",
+    dutyShowPhoto: "Foto {{number}} anzeigen",
+    dutyPhotoLimits:
+      "Bis zu drei JPEG-Fotos, höchstens 4 MiB pro Foto und 8 MiB insgesamt. Keine Standortmetadaten.",
+    dutyPhotoInvalid:
+      "Die Fotos konnten nicht angenommen werden. Bitte Originale und Format prüfen.",
     dutySwitch: "Persönlich offline anmelden und Entwurf weiterbearbeiten",
     dutySwitchFailed:
       "Der Entwurf konnte nicht übernommen werden. Persönliche Offline-Berechtigung, Objekt und Bereich müssen übereinstimmen.",
@@ -77,6 +88,17 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutyProvisional:
+      "Provisional observations on this device · awaiting server confirmation at declaration",
+    dutyShare:
+      "Share my entire text (up to 500 characters) with authorized users in this area on this device until transfer starts. It may appear on their receipts. Exclude confidential information.",
+    dutyShared: "Text approved for local sharing",
+    dutyPhotos: "Photo evidence",
+    dutyShowPhoto: "View photo {{number}}",
+    dutyPhotoLimits:
+      "Up to three JPEG photos, 4 MiB per photo and 8 MiB in total. No location metadata.",
+    dutyPhotoInvalid:
+      "The photos could not be accepted. Check the originals and format.",
     dutySwitch: "Sign in offline to continue this draft",
     dutySwitchFailed:
       "Cannot resume this draft. Offline authorization, person, site and duty area must match.",

@@ -227,6 +227,25 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun localObservationRequiresExplicitSharingAndTheSameGrant() {
+        val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"org","site":"site",
+            "policy":"policy","id":"grant"}""")
+        val item = JSONObject(grant.toString()).put("membership", "A").put("photos", JSONArray().put("private"))
+            .put("duty", JSONObject("""{"decision":"refused","requestId":"source","note":"Side gate"}"""))
+        assertTrue(dutyObservation(item, grant, "B", true) == null)
+        item.put("sharedGrant", "grant")
+        val observation = checkNotNull(dutyObservation(item, grant, "B", true))
+        assertEquals(2, observation.length())
+        assertEquals("Side gate", observation.getString("text"))
+        assertEquals("source", observation.getString("request"))
+        assertTrue(dutyObservation(item, grant, "B", false) == null)
+        assertTrue(dutyObservation(item, grant, "A", true) == null)
+        for (field in listOf("installation", "endpoint", "site", "tenant", "policy", "id"))
+            assertTrue(dutyObservation(item, JSONObject(grant.toString()).put(field, "different"), "B", true) == null)
+        assertTrue(dutyObservation(item.put("state", "withheld"), grant, "B", true) == null)
+    }
+
+    @Test
     fun dutyOriginalStaysPrivateAcrossRestartAndLostReceipt() = sharedStock(false, duty = true)
 
     private fun sharedStock(consumables: Boolean, duty: Boolean = false) {
@@ -277,7 +296,7 @@ class OfflineStartupTest {
             if (duty) {
                 users.getJSONObject(0).put("membership", author.toString()).put("dutyUntil", 70000L).put("canRead", true)
                 users.getJSONObject(1).put("canRead", true)
-                response.put("site", site.toString()).put("logbook", JSONObject().put("entries", JSONArray()))
+                response.put("site", site.toString()).put("attachments", true).put("logbook", JSONObject().put("entries", JSONArray()))
                     .put("duty", JSONArray().put(JSONObject().put("revision", "prepared")
                         .put("brief", JSONObject().put("notices", JSONArray()))))
             }
@@ -319,8 +338,14 @@ class OfflineStartupTest {
                     assertEquals("Private observation", first.snapshot(a).getJSONObject("duty").getJSONObject("draft").getString("note"))
                     val statement = draft.put("requestId", request.toString()).put("revision", "prepared").put("confirmed", true)
                     val input = JSONObject().put("duty", JSONObject().put("statement", statement).put("active", JSONArray()))
+                    val photo = encode(byteArrayOf(-1, -40, 0, 0, 0, 0, -1, -39))
+                    input.getJSONObject("duty").put("attachments", JSONArray().put(JSONObject()
+                        .put("source", "captured").put("capturedAt", "2026-12-01T04:05:06Z").put("bytes", photo)))
                     first.record(a, input) { it() }
                     val sealed = pending(request).getJSONObject("submission")
+                    assertEquals(photo, sealed.rows("attachments").single().getString("bytes"))
+                    val signed = JSONObject(Base64.getDecoder().decode(sealed.getString("payload")).toString(Charsets.UTF_8))
+                    assertEquals("image/jpeg", signed.rows("originals").single().getString("type"))
                     first.record(a, input) { it() }
                     assertEquals(sealed.toString(), pending(request).getJSONObject("submission").toString())
                     assertFalse(store.canShowPending(request))
@@ -332,15 +357,16 @@ class OfflineStartupTest {
                     second.clear()
                     var calls = 0
                     fun reconcile() = OfflineWork(context, endpoint, key, { false }) { _, method, data ->
-                        if (method == "GET") throw IOException("Refresh interrupted")
+                        assertEquals("POST", method)
+                        assertEquals(photo, checkNotNull(data).rows("attachments").single().getString("bytes"))
                         assertEquals(sealed.getString("payload"), checkNotNull(data).getString("payload"))
                         assertEquals(sealed.getString("signature"), data.getString("signature"))
                         if (++calls == 1) throw IOException("Lost confirmation")
                         JSONObject().put("state", "accepted").put("entryId", request.toString()).put("version", request.toString())
-                    }.prepare { }
-                    reconcile()
+                    }.sendDuty { false }
+                    assertTrue(reconcile())
                     assertEquals(listOf(request), store.pendingRequests())
-                    reconcile()
+                    assertFalse(reconcile())
                     assertTrue(store.pendingRequests().isEmpty())
                     return@fixture
                 }
@@ -595,6 +621,15 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun persistentDutyTransferCarriesNoPersonalState() {
+        val info = DutyTransferJob.info(InstrumentationRegistry.getInstrumentation().targetContext)
+        assertTrue(info.isPersisted)
+        assertTrue(info.extras.isEmpty)
+        assertTrue(info.transientExtras.isEmpty)
+        assertTrue(info.requiredNetwork != null)
+    }
+
+    @Test
     fun replacementUsesOnlyOriginalKeysAndOutboxesForBothKindsOfCustody() {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->
@@ -603,6 +638,18 @@ class OfflineStartupTest {
                 val old = OfflineWorkStore(context, endpoint)
                 val fresh = OfflineWorkStore(context, replacement)
                 old.append(request, """{"submission":{"ticket":"ordinary"}}""".toByteArray())
+                val duty = UUID.randomUUID()
+                old.append(duty, """{"duty":{},"submission":{"ticket":"sealed duty"}}""".toByteArray(), shared = false)
+                fun sendDuty(offline: Boolean) = OfflineWork.recoverDuty(context, prior, { offline }) { presented, path, data ->
+                    assertEquals(key.certificate, presented.certificate)
+                    assertTrue(path.endsWith("/submit?custody=true"))
+                    assertEquals("sealed duty", checkNotNull(data).getString("ticket"))
+                    JSONObject().put("state", "accepted").put("entryId", duty.toString()).put("version", duty.toString())
+                }
+                assertTrue(sendDuty(true))
+                assertFalse(sendDuty(false))
+                assertTrue(fresh.pendingRequests().isEmpty())
+                assertEquals(listOf(request), old.pendingRequests())
                 val confidential = UUID.randomUUID()
                 val recipient = UUID.randomUUID()
                 val record = JSONObject().put("requestId", confidential.toString()).put("confidential", true)

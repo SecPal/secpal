@@ -30,6 +30,13 @@ import {
   requestId,
   type GuardRequest,
 } from "./guard-client";
+import {
+  CapturedGuardPhoto,
+  DutyPhotoPicker,
+  encodeGuardDraft,
+  useGuardAttachmentAuthority,
+  type GuardDraftFile,
+} from "./guard-attachments";
 import { GuardFeedback } from "./guard-admin";
 const labels: Record<string, string> = {
   accepted: "dutyAccepted",
@@ -41,7 +48,12 @@ const labels: Record<string, string> = {
   cancelled: "dutyCancelRecord",
 };
 
-export type DutyDraft = { book: string | null; decision: string; note: string };
+export type DutyDraft = {
+  book: string | null;
+  decision: string;
+  note: string;
+  attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
+};
 type ResumeDuty = (draft: DutyDraft) => Promise<void>;
 export function DutyEntry({
   scope,
@@ -89,6 +101,7 @@ export function DutyEntry({
       <Title order={2}>{t("dutyStart")}</Title>
       {!ready && <Alert role="status">{t("guardRevalidate")}</Alert>}
       <DutyPanel
+        mobile={mobile}
         ready={ready}
         resume={resume}
         key={setup.data.membershipId}
@@ -104,6 +117,7 @@ export function DutyEntry({
 function DutyPanel({
   setup,
   ready,
+  mobile,
   resume,
   proofControl,
   scope,
@@ -111,6 +125,7 @@ function DutyPanel({
 }: {
   setup: GuardSetup;
   ready: boolean;
+  mobile: boolean;
   resume?: ResumeDuty;
   proofControl?: ReactNode;
   scope: string;
@@ -140,6 +155,7 @@ function DutyPanel({
       )}
       {(book || !books.length) && (
         <DutyForm
+          mobile={mobile}
           ready={ready}
           resume={resume}
           key={book}
@@ -274,6 +290,14 @@ function Receipt({ document }: { document: DutyDocument }) {
       </Text>
       {document.capture && (
         <Stack gap={0}>
+          {document.capture.shared && <Text>{t("dutyShared")}</Text>}
+          {document.capture.provisional?.length ? (
+            <Alert title={t("dutyProvisional")}>
+              {document.capture.provisional.map((o) => (
+                <Text key={o.request}>{o.text}</Text>
+              ))}
+            </Alert>
+          ) : null}
           <Text fw={700}>{t("dutyCapture")}</Text>
           <time dateTime={document.capture.earliest}>
             {interval(document.capture.earliest)}
@@ -330,6 +354,7 @@ function Receipt({ document }: { document: DutyDocument }) {
 function DutyForm({
   scope,
   ready,
+  mobile,
   resume,
   book,
   request,
@@ -344,6 +369,7 @@ function DutyForm({
   proofControl?: ReactNode;
   verified: boolean;
   ready: boolean;
+  mobile: boolean;
   resume?: ResumeDuty;
 }) {
   const { t, i18n } = useTranslation();
@@ -351,6 +377,9 @@ function DutyForm({
   const before = pages.at(-1) ?? null;
   const generation = useRef(0);
   const [requiredGeneration, requireGeneration] = useState(0);
+  const [files, setFiles] = useState<GuardDraftFile[]>([]);
+  const upload = useGuardAttachmentAuthority(ready);
+  const transfer = useGuardAttachmentAuthority(!!resume, true, true);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState(false);
   const view = useQuery({
@@ -451,6 +480,7 @@ function DutyForm({
     if (receipt) confirmation.current?.focus();
   }, [receipt]);
   function clear() {
+    setFiles([]);
     setReview(null);
     decide("");
     setNote("");
@@ -465,14 +495,26 @@ function DutyForm({
     sending.current = true;
     setBusy(true);
     try {
-      const result = await request<DutyDocument>("duty", statement);
+      let result: DutyDocument;
+      if (files.length) {
+        if (!upload) return;
+        const attachments = await encodeGuardDraft(files, upload);
+        if (!current()) return;
+        result = await request<DutyDocument>("duty-with-attachments", {
+          statement,
+          attachments,
+        });
+      } else result = await request<DutyDocument>("duty", statement);
       clear();
       setReceipt(result);
       void view.refetch();
     } catch (e) {
       const failure = e as Error;
       setError(failure);
-      if (guardStatus(failure) === 409) {
+      if (
+        guardStatus(failure) === 409 ||
+        [400, 422].includes(guardStatus(failure))
+      ) {
         setReview(null);
         void view.refetch();
       }
@@ -501,7 +543,11 @@ function DutyForm({
             setSwitching(true);
             setSwitchError(false);
             try {
-              await resume({ book, decision, note });
+              if (files.length && !transfer) return;
+              const attachments = files.length
+                ? await encodeGuardDraft(files, transfer!)
+                : undefined;
+              await resume({ book, decision, note, attachments });
             } catch {
               setSwitchError(true);
             } finally {
@@ -534,17 +580,33 @@ function DutyForm({
     setNote(text);
   }
   const canNotice =
-    !updating && !review && !decision && !note && Boolean(rights & 4);
+    !updating &&
+    !review &&
+    !decision &&
+    !note &&
+    !files.length &&
+    Boolean(rights & 4);
   const exportAllowed = Boolean(proofControl && (rights & 96) === 96);
   function actions(d: DutyDocument) {
     return (
       <Group>
+        {!!(rights & 32) &&
+          d.photos?.map((photo, index) => (
+            <DutyPhoto
+              key={photo.id}
+              request={request}
+              declaration={d.id}
+              photo={photo.id}
+              index={index}
+            />
+          ))}
         {exportAllowed && verified && (
           <Button variant="light" onClick={() => void download(d.id)}>
             {t("dutyProof")}
           </Button>
         )}
         {!review &&
+          !files.length &&
           !note &&
           !decision &&
           Boolean(rights & 16) &&
@@ -630,7 +692,13 @@ function DutyForm({
             <Alert role="alert">{t("dutyChanged")}</Alert>
           )}
           {error && guardStatus(error) !== 409 && (
-            <Alert role="alert">{t("dutyRetry")}</Alert>
+            <Alert role="alert">
+              {t(
+                [400, 422].includes(guardStatus(error))
+                  ? "dutyPhotoInvalid"
+                  : "dutyRetry",
+              )}
+            </Alert>
           )}
           {review ? (
             <Paper p="md" withBorder>
@@ -642,6 +710,20 @@ function DutyForm({
                   </Text>
                 )}
                 <Text>{review.note}</Text>
+                {files.map(({ file, source }, i) =>
+                  source === "captured" ? (
+                    <CapturedGuardPhoto
+                      key={i}
+                      file={file}
+                      authority={upload}
+                    />
+                  ) : (
+                    <Text key={i}>
+                      {file instanceof File ? file.name : t("dutyPhotos")} ·{" "}
+                      {file.size} B
+                    </Text>
+                  ),
+                )}
                 <Text>{review.reason}</Text>
                 {review.minutes && (
                   <Text>
@@ -726,6 +808,13 @@ function DutyForm({
                   value={reason}
                   maxLength={500}
                   onChange={(e) => setReason(e.currentTarget.value)}
+                />
+              )}
+              {!editing && (
+                <DutyPhotoPicker
+                  photoMode={mobile ? "android" : "browser"}
+                  files={files}
+                  onChange={setFiles}
                 />
               )}
               {!editing && (
@@ -821,4 +910,62 @@ function DutyForm({
 }
 function guardStatusOrZero(error: Error | null) {
   return error ? guardStatus(error) : 0;
+}
+
+function DutyPhoto({
+  request,
+  declaration,
+  photo,
+  index,
+}: {
+  request: GuardRequest;
+  declaration: string;
+  photo: string;
+  index: number;
+}) {
+  const { t } = useTranslation();
+  const authority = useGuardAttachmentAuthority();
+  const [preview, setPreview] = useState<Blob>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setPreview(undefined);
+  }, [authority]);
+  async function show() {
+    if (!authority || authority.aborted) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const data = await request<{ type: string; bytes: string }>(
+        "duty-photo",
+        { declaration, photo },
+      );
+      if (authority.aborted) return;
+      if (data.type !== "image/jpeg") throw new Error();
+      const bytes = Uint8Array.from(atob(data.bytes), (b) => b.charCodeAt(0));
+      setPreview(new Blob([bytes], { type: data.type }));
+      bytes.fill(0);
+    } catch {
+      if (!authority.aborted) setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Stack>
+      {preview ? (
+        <>
+          <CapturedGuardPhoto file={preview} authority={authority} />
+          <Button variant="light" onClick={() => setPreview(undefined)}>
+            {t("guardAttachmentClose")}
+          </Button>
+        </>
+      ) : (
+        <Button variant="light" loading={busy} onClick={() => void show()}>
+          {t("dutyShowPhoto", { number: index + 1 })}
+        </Button>
+      )}
+      {failed && <Alert role="alert">{t("guardRevalidate")}</Alert>}
+    </Stack>
+  );
 }

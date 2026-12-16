@@ -130,6 +130,9 @@ BEGIN
     IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
         THEN RAISE EXCEPTION 'Read-only duty role can declare offline'; END IF;
     UPDATE secpal.tenant_role SET permissions=permissions | (2::bigint << 53) WHERE tenant_id=org;
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,true))
+        THEN RAISE EXCEPTION 'Declaration disclosed observations without notice rights'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | (4::bigint << 53) WHERE tenant_id=org;
 END;
 $$;
 SET LOCAL ROLE secpal_runtime;
@@ -144,6 +147,7 @@ DECLARE
     digest bytea := sha256('verified synthetic original'::bytea);
 BEGIN
     IF (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert) p WHERE p.permissions=3 AND p.membership_id=member)<>1
+        OR (SELECT count(*) FROM secpal.work_offline_duty_people(origin,cert,true) p WHERE p.permissions=7 AND p.membership_id=member)<>1
         OR EXISTS (SELECT FROM secpal.work_offline_duty_people('https://other.invalid',cert))
         OR (SELECT count(*) FROM secpal.offline_duty_brief())<>1
         OR NOT EXISTS (SELECT FROM secpal.offline_duty_brief() WHERE label='Authorized site book' AND sources='[]' AND notices='[]')
@@ -158,6 +162,10 @@ BEGIN
         THEN RAISE EXCEPTION 'Wrong offline duty custody'; END IF;
     INSERT INTO secpal.duty_capture VALUES(org,location,member,current_setting('secpal.test_endpoint')::uuid,
         request,statement_timestamp(),digest,'{}',NULL);
+    INSERT INTO secpal.duty_photo(tenant_id,site_id,membership_id,id,held_request,original,wrapped_key,ciphertext)
+        VALUES(org,location,member,gen_random_uuid(),request,'{}',digest,digest);
+    IF EXISTS (SELECT FROM secpal.duty_photo) OR has_table_privilege('secpal.duty_photo','UPDATE,DELETE')
+        THEN RAISE EXCEPTION 'Held observation photo disclosed or mutable'; END IF;
     IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE NOT r.accepted AND r.digest=sha256('verified synthetic original'::bytea))
         OR has_table_privilege('secpal.duty_capture','SELECT,UPDATE,DELETE')
         THEN RAISE EXCEPTION 'Unprotected or missing duty original'; END IF;

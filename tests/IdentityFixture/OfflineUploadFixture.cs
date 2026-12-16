@@ -62,6 +62,13 @@ internal static class OfflineUploadFixture
         var originalDuty = new OfflineDutyInput(declaration, brief, [permanent.Id]);
         Check(originalDuty.Valid(authority, declaration.RequestId, 16_006));
         Check(!originalDuty.Valid(authority, declaration.RequestId, 16_005));
+        var shared = originalDuty with { Shared = true };
+        Check(!shared.Valid(authority, declaration.RequestId, 16_006));
+        Check(!shared.Valid(authority with { ShareUntil = 16_006 }, declaration.RequestId, 16_006));
+        Check(shared.Valid(authority with { ShareUntil = 16_007 }, declaration.RequestId, 16_006));
+        var observation = new DutyObservation(Guid.NewGuid(), "Side gate closed");
+        Check((originalDuty with { Provisional = [observation] }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Provisional = [observation, observation] }).Valid(authority, declaration.RequestId, 16_006));
         Check(!(originalDuty with { Brief = brief with { Site = "Changed" } }).Valid(authority, declaration.RequestId, 16_006));
         Check(!(originalDuty with { Active = [permanent.Id, expiring.Id] }).Valid(authority, declaration.RequestId, 16_006));
         Check(!(originalDuty with { Statement = declaration with { Book = Guid.NewGuid() } }).Valid(authority, declaration.RequestId, 16_006));

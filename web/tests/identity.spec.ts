@@ -6075,7 +6075,7 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     await expect(b.page.getByText("Round 50", { exact: true })).toHaveCount(0);
     await b.page
       .locator("summary")
-      .filter({ hasText: "Beleg" })
+      .filter({ hasText: /^Beleg$/ })
       .first()
       .click();
     await expect(b.page.getByText(second.id, { exact: true })).toBeVisible();
@@ -6405,6 +6405,92 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   )) as ApiModels.GuardSetup;
   const first = setup.books.find((item) => item.general)!.id;
   const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  // Exercise the real validators, scoped encrypted original and stable replay.
+  const dutyRole = randomUUID();
+  sql(`SET ROLE secpal_migration;
+    INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions)
+      VALUES ('${tenant}','${dutyRole}','Duty camera fixture',(99::bigint << 53));
+    INSERT INTO secpal.tenant_assignment
+      (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+    SELECT t.id,m.id,'${dutyRole}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+    FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+    JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id IN ('${aMember}','${alternateMember}')`);
+  let dutyPhoto: ApiModels.DutyPhotoTarget;
+  try {
+    const view = await post<ApiModels.DutyView>(a.page, aWork, "duty-view", {
+      book: first,
+    });
+    const statement = {
+      book: first,
+      requestId: requestId(),
+      revision: view.revision,
+      decision: "refused",
+      note: "Damaged gate",
+      confirmed: true,
+    };
+    const request = {
+      statement,
+      attachments: [{ source: "imported", bytes: picture }],
+    };
+    const submit = () =>
+      post<ApiModels.DutyDocument>(
+        a.page,
+        aWork,
+        "duty-with-attachments",
+        request,
+      );
+    const saved = await submit();
+    expect(await submit()).toEqual(saved);
+    expect(saved.photos).toHaveLength(1);
+    dutyPhoto = { declaration: saved.id, photo: saved.photos![0]!.id };
+    await post(a.page, aWork, "duty", statement, 409);
+    const changed = await a.page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 32;
+      return canvas.toDataURL("image/jpeg").split(",")[1]!;
+    });
+    await post(
+      a.page,
+      aWork,
+      "duty-with-attachments",
+      { statement, attachments: [{ source: "imported", bytes: changed }] },
+      409,
+    );
+    expect(await post(a.page, aWork, "duty-photo", dutyPhoto)).toMatchObject({
+      bytes: picture,
+    });
+    await post(alternate.page, alternateWork, "duty-photo", dutyPhoto, 404);
+    const proof = await post<ApiModels.DutyProof>(a.page, aWork, "duty-proof", {
+      id: saved.id,
+    });
+    const reference = sql(
+      `SELECT encode(checkpoint,'hex') FROM secpal.duty_event WHERE id='${saved.id}'`,
+    );
+    const file = join(fixtureDirectory, "duty-photo.json");
+    const verify = (value: unknown) => {
+      writeFileSync(file, JSON.stringify(value));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        reference,
+      ]);
+    };
+    expect(proof.photos).toEqual([picture]);
+    expect(verify(proof).status).toBe(0);
+    expect(verify({ ...proof, photos: [] }).status).not.toBe(0);
+    expect(verify({ ...proof, photos: ["YQ=="] }).status).not.toBe(0);
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.duty_photo WHERE declaration='${saved.id}'`,
+      ),
+    ).toBe("1");
+  } finally {
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${dutyRole}'`,
+    );
+  }
+  await post(a.page, aWork, "duty-photo", dutyPhoto, 404);
   const technical = setup.templates.find(
     (item) => item.form.label.en === "Technical fault",
   )!;

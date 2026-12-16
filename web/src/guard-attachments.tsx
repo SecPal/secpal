@@ -144,7 +144,7 @@ function readGuardDraftFile(file: Blob, authority: AbortSignal) {
   });
 }
 
-function CapturedGuardPhoto({
+export function CapturedGuardPhoto({
   file,
   authority,
 }: {
@@ -178,22 +178,39 @@ function CapturedGuardPhoto({
   ) : null;
 }
 
+export function DutyPhotoPicker(
+  props: React.ComponentProps<typeof GuardFilePicker>,
+) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        {t("dutyPhotos")} ({props.files.length})
+      </summary>
+      {open && <GuardFilePicker {...props} />}
+    </details>
+  );
+}
+
 export function GuardFilePicker({
   files,
   onChange,
   required,
   offlineImport,
+  photoMode,
   disabled = false,
 }: {
   files: GuardDraftFile[];
   onChange: (files: GuardDraftFile[]) => void;
   required?: boolean;
   offlineImport?: () => Promise<Blob | undefined>;
+  photoMode?: "offline" | "android" | "browser";
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
-  const offline = !!offlineImport;
+  const offline = !!offlineImport || photoMode === "offline";
   const authority = useGuardAttachmentAuthority(!disabled, true, offline);
   const pickerAuthority = useGuardAttachmentAuthority(
     !disabled,
@@ -239,6 +256,9 @@ export function GuardFilePicker({
     const next = [...latestFiles.current, ...selected];
     const rejected =
       next.length > countLimit ||
+      Boolean(
+        photoMode && next.some(({ file }) => file.type !== "image/jpeg"),
+      ) ||
       next.some(({ file }) => file.size === 0 || file.size > fileLimit) ||
       next.reduce((total, { file }) => total + file.size, 0) > totalLimit;
     setError(rejected);
@@ -329,9 +349,11 @@ export function GuardFilePicker({
       <Text fw={600}>
         {t(required ? "guardAttachmentRequired" : "guardAttachments")}
       </Text>
-      <Text size="sm">{t("guardAttachmentLimits")}</Text>
+      <Text size="sm">
+        {t(photoMode ? "dutyPhotoLimits" : "guardAttachmentLimits")}
+      </Text>
       <Group>
-        {offline ? (
+        {photoMode && photoMode !== "browser" ? null : offline ? (
           <Button
             type="button"
             variant="light"
@@ -345,7 +367,11 @@ export function GuardFilePicker({
           <FileButton
             resetRef={reset}
             multiple
-            accept="image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
+            accept={
+              photoMode
+                ? "image/jpeg,.jpg,.jpeg"
+                : "image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
+            }
             onChange={(picked) => {
               reset.current?.();
               const selectedIn = picking.current;
@@ -375,7 +401,7 @@ export function GuardFilePicker({
             )}
           </FileButton>
         )}
-        {(nativeDownload || offline) && !camera && (
+        {(nativeDownload || offline || photoMode === "android") && !camera && (
           <Button
             type="button"
             variant="light"

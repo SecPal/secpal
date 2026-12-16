@@ -4,6 +4,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Group,
   NativeSelect,
   Radio,
@@ -14,14 +15,34 @@ import {
 } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DutyBrief, DutyInput } from "./api.schema";
+import type { DutyBrief, DutyInput, DutyObservation } from "./api.schema";
+import {
+  CapturedGuardPhoto,
+  DutyPhotoPicker,
+  encodeGuardDraft,
+  useGuardAttachmentAuthority,
+  type GuardDraftFile,
+} from "./guard-attachments";
 import { Brief, type DutyDraft } from "./duty";
 
-export type LocalDeclaration = { statement: DutyInput; active: string[] };
+export type LocalDeclaration = {
+  statement: DutyInput;
+  active: string[];
+  observations: string[];
+  shared: boolean;
+  attachments?: DutyDraft["attachments"];
+};
 export type DutySnapshot = {
+  photos?: boolean;
+  share?: boolean;
   prepared: number;
   validForMillis: number;
-  areas: { book?: string | null; brief: DutyBrief; revision?: string | null }[];
+  areas: {
+    book?: string | null;
+    brief: DutyBrief;
+    provisional?: DutyObservation[];
+    revision?: string | null;
+  }[];
   draft?: DutyDraft;
   pending: { requestId: string; decision: string; state: string }[];
 };
@@ -38,9 +59,22 @@ export function OfflineDuty({
   save: (value: LocalDeclaration) => Promise<unknown>;
 }) {
   const { t, i18n } = useTranslation();
+  const [files, setFiles] = useState<GuardDraftFile[]>(
+    () =>
+      data.draft?.attachments?.map((f) => ({
+        file: new Blob(
+          [Uint8Array.from(atob(f.bytes), (b) => b.charCodeAt(0))],
+          { type: "image/jpeg" },
+        ),
+        capturedAt: f.capturedAt,
+        source: "captured",
+      })) ?? [],
+  );
+  const upload = useGuardAttachmentAuthority(!!data.photos, true, true);
   const [open, setOpen] = useState(!!data.draft);
   const [selection, select] = useState(data.draft?.book ?? "");
   const [note, setNote] = useState(data.draft?.note ?? "");
+  const [shared, setShared] = useState(false);
   const [decision, decide] = useState(data.draft?.decision ?? "");
   const [review, setReview] = useState<LocalDeclaration>();
   const [saved, setSaved] = useState<string>();
@@ -74,14 +108,20 @@ export function OfflineDuty({
       ? data.areas[0]
       : data.areas.find((a) => a.book === selection);
   const active = area?.brief.notices?.map((n) => n.id) ?? [];
+  const observations = area?.provisional?.map((o) => o.request) ?? [];
+  const canShare = !!data.share && !!note.trim() && note.length <= 500;
   const stale =
     review &&
     (review.statement.revision !== area?.revision ||
-      review.active.join() !== active.join());
+      review.active.join() !== active.join() ||
+      review.observations.join() !== observations.join() ||
+      (review.shared && !canShare));
   const expired = checking || performance.now() >= until;
   function reset() {
     decide("");
+    setShared(false);
     setNote("");
+    setFiles([]);
     setReview(undefined);
     setFailed(false);
   }
@@ -97,12 +137,18 @@ export function OfflineDuty({
     submitting.current = true;
     setBusy(true);
     try {
-      await save(value);
+      if (files.length) {
+        if (!upload) return;
+        const attachments = await encodeGuardDraft(files, upload);
+        if (performance.now() >= until) return;
+        await save({ ...value, attachments });
+      } else await save(value);
       reset();
       setSaved(value.statement.decision);
       await refresh();
     } catch {
       setFailed(true);
+      await refresh();
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -130,7 +176,7 @@ export function OfflineDuty({
           {data.areas.length > 1 && (
             <NativeSelect
               label={t("dutyBook")}
-              disabled={!!(review || decision || note)}
+              disabled={!!(review || decision || note || files.length)}
               value={selection}
               data={[
                 { label: t("guardChoose"), value: "" },
@@ -154,12 +200,27 @@ export function OfflineDuty({
                 })}{" "}
                 · {area.brief.zone}
               </Text>
+              {area.provisional?.length ? (
+                <Alert title={t("dutyProvisional")}>
+                  {area.provisional.map((o) => (
+                    <Text key={o.request}>{o.text}</Text>
+                  ))}
+                </Alert>
+              ) : null}
               <Brief brief={area.brief} />
               {stale && <Alert role="alert">{t("dutyChanged")}</Alert>}
               {failed && <Alert role="alert">{t("dutyStorage")}</Alert>}
               {review ? (
                 <Stack>
                   <Text>{review.statement.note}</Text>
+                  {review.shared && <Alert>{t("dutyShare")}</Alert>}
+                  {files.map(({ file }, i) => (
+                    <CapturedGuardPhoto
+                      key={i}
+                      file={file}
+                      authority={upload}
+                    />
+                  ))}
                   <Text fw={700}>
                     {t(decision === "accepted" ? "dutyAccept" : "dutyRefuse")}
                   </Text>
@@ -190,8 +251,28 @@ export function OfflineDuty({
                     label={t("dutyNote")}
                     value={note}
                     maxLength={2000}
-                    onChange={(event) => setNote(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setShared(false);
+                      setNote(event.currentTarget.value);
+                    }}
                   />
+                  {data.share && (
+                    <Checkbox
+                      label={t("dutyShare")}
+                      disabled={!canShare}
+                      checked={shared && canShare}
+                      onChange={(event) =>
+                        setShared(event.currentTarget.checked)
+                      }
+                    />
+                  )}
+                  {data.photos && (
+                    <DutyPhotoPicker
+                      photoMode="offline"
+                      files={files}
+                      onChange={setFiles}
+                    />
+                  )}
                   <Radio.Group
                     label={t("dutyStart")}
                     required
@@ -218,6 +299,8 @@ export function OfflineDuty({
                           confirmed: true,
                         },
                         active,
+                        observations,
+                        shared: shared && canShare,
                       });
                     }}
                   >
