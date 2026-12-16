@@ -72,7 +72,7 @@ Use synthetic stock and two personally authenticated operators on the approved X
 
 ## Offline stock qualification
 
-Build code 2026121603 introduces stock capture. Use an in-place update with the existing isolated signing authority. Keep any earlier outbox and refresh the grant for the new actions. Run the focused instrumentation on the authorized synthetic endpoint with the debug test build.
+Build code 2026121604 introduces stock capture. Use an in-place update with the existing isolated signing authority. Keep any earlier outbox and refresh the grant for the new actions. Run the focused instrumentation on the authorized synthetic endpoint with the debug test build.
 
 ```sh
 work/android/gradlew -p work/android :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.secpal.work.OfflineStartupTest#consumablesSurviveRestartHandoverAndLostReceipt

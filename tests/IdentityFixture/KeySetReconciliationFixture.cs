@@ -32,7 +32,7 @@ internal static class KeySetReconciliationFixture
         {
             WorkEndpoint = Guid.NewGuid()
         };
-        var original = before.Items.Single(i => i.Members != null);
+        var original = before.Items.Single(i => i.Members != null && (inspection == null || i.Id == inspection.Item));
         var current = after.Items.Single(i => i.Id == original.Id);
         // API revisions include membership. Rehydrate the underlying rule
         // revisions just as EquipmentSnapshot does before projecting sets.

@@ -177,7 +177,7 @@ export function Material({
       done(true);
     } catch (error) {
       const status = error instanceof Error ? guardStatus(error) : 0;
-      if ([400, 401, 403, 404, 409, 413, 422].includes(status)) {
+      if ([400, 401, 403, 404, 409, 413, 422, 429].includes(status)) {
         remember(undefined);
         reject(true);
       } else remember(movement);

@@ -25,7 +25,7 @@ internal fun checkStock(view: JSONObject, move: JSONObject, projection: JSONObje
     val places = view.rows("places").map { it.getString("id") }
     val place = stock.getString("place")
     val to = stock.field("destination")
-    require(place in places && if (kind == "relocate") to in places && place != to else to == null)
+    require(place in places && if (kind == "relocate") to != null && to in places && place != to else to == null)
     val raw = requireNotNull(stock.opt("amount") as? String)
     require(decimal.matches(raw))
     val amount = BigDecimal(raw)

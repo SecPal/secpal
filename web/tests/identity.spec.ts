@@ -8939,6 +8939,98 @@ test("consumable evidence retains proposals and movement details", async ({
       (i) => i.details.name === name,
     )!;
   await proveOperationsHardware(page);
+  const root = work + "/sites/" + site + "/guard-log/equipment";
+  // This export can originate on 044. Rebuild the exact original from
+  // its retained parts and exercise the server's original fingerprint.
+  const legacy = JSON.parse(
+    readFileSync(join(process.env.SECPAL_TEST_FIXTURE!, "keyset.json"), "utf8"),
+  );
+  const part = (kind: string) =>
+    JSON.parse(
+      legacy.parts.find((p: { kind: string }) => p.kind === kind).value,
+    );
+  const { id, item, kind, previous, policy, revision, members, due } =
+    part("movement");
+  const { ink, declaration } = part("signature");
+  const old = {
+    id,
+    item,
+    kind,
+    previous,
+    policy,
+    revision,
+    members,
+    due,
+    ink,
+    declaration,
+    confirmed: true,
+    person: part("person").person,
+    purpose: part("proof").purpose,
+  };
+  const replay = await tenantPost(page.request, root, old, 200);
+  expect(await replay.json()).toMatchObject({ state: "accepted", entryId: id });
+  await tenantPost(page.request, root, { ...old, purpose: "Other" }, 409);
+
+  const get = () =>
+    readOperations(page, root) as Promise<ApiModels.EquipmentView>;
+  const admin = (body: ApiModels.EquipmentChange) =>
+    tenantPost(page.request, root + "-admin", body, 204);
+  const book = (movement: ApiModels.Movement, status = 200) =>
+    tenantPost(page.request, root, movement, status);
+  const yard = async (name: string) =>
+    (await get()).items.find((i) => i.details.name === name)!;
+  const move = (
+    i: ApiModels.EquipmentItem,
+    kind: string,
+  ): ApiModels.Movement => ({
+    id: randomUUID(),
+    item: i.id,
+    revision: i.revision,
+    kind,
+    previous: i.current.last ?? null,
+    policy: view.revision,
+    confirmed: true,
+    members: i.members,
+  });
+  for (const [kind, name] of [
+    ["keyset", "Yard set"],
+    ["key", "Yard key"],
+  ] as const) {
+    await admin({ action: "item", item: { kind, name, home: a } });
+    await book({
+      ...move(await yard(name), "receive"),
+      place: a,
+      condition: "good",
+      usable: true,
+      ...(kind === "keyset" && { inspection: "complete" }),
+    });
+  }
+  const set = await yard("Yard set"),
+    key = await yard("Yard key");
+  await admin({
+    action: "compose",
+    id: set.id,
+    revision: set.revision,
+    members: [key.id],
+    placeId: a,
+    confirmed: true,
+  });
+  const crossing = {
+    ...move(await yard("Yard set"), "transfer"),
+    source: a,
+    place: b,
+    inspection: "complete",
+  };
+  await book({ ...crossing, members: [] }, 422);
+  await book(
+    { ...move(await yard("Yard key"), "transfer"), source: a, place: b },
+    422,
+  );
+  await book(crossing);
+  await book(crossing);
+  expect((await yard("Yard key")).current.status).toBe("contained");
+  expect((await yard("Yard set")).current.place).toBe(b);
+  await book({ ...move(await yard("Yard set"), "retire"), source: b });
   await page.setViewportSize({ width: 320, height: 780 });
   await page.goto("/work/" + member);
   await page.getByRole("tab", { name: "Keys and equipment" }).click();
@@ -8966,11 +9058,39 @@ test("consumable evidence retains proposals and movement details", async ({
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(320);
 
+  await page.getByRole("button", { name: "Record physical count" }).click();
+  await page.getByLabel(/Quantity · m/).fill("2");
+  await page.getByLabel("Late documentation").check();
+  const actual = new Date(Number(view.now) - 3600000)
+    .toISOString()
+    .replace(/\.\d+Z$/, "Z");
+  await page.getByLabel(/Actual time with UTC offset/).fill(actual);
+  await page
+    .getByLabel("Reason", { exact: false })
+    .first()
+    .fill("Observed earlier");
+  const endpoint = "**" + root;
+  const confirm = page.getByRole("button", { name: "Confirm movement" });
+  await page.route(endpoint, (route) => route.fulfill({ status: 422 }), {
+    times: 1,
+  });
+  await confirm.click();
+  await expect(page.getByText(/^Rejected. Check stock/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toHaveCount(0);
+  await confirm.click();
+  await expect(page.getByText(/^Counted 2 ·/)).toBeVisible();
+  const last = (await get()).history![0]!;
+  expect(last.at).toBe(Date.parse(actual));
+  expect(last.stale).toBe(true);
   const select = page.getByLabel("Material, item or location");
   const proof = async (id: string) => {
     await page
       .getByRole("button", { name: "Show history", exact: true })
       .click();
+    if (id === correction)
+      await page.getByRole("button", { name: "Older records" }).click();
     await page.getByLabel("Record", { exact: true }).selectOption(id);
     await page.getByRole("button", { name: "View proof", exact: true }).click();
     await expect(page.getByText(/^Observation time ·/)).toBeVisible();
@@ -8999,6 +9119,13 @@ test("consumable evidence retains proposals and movement details", async ({
   await expect(
     page.getByText("Damaged · usable", { exact: true }),
   ).toBeVisible();
+  await select.selectOption(set.id);
+  await proof(crossing.id);
+  await expect(
+    page.getByText("Location transfer", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Good · usable", { exact: true })).toBeVisible();
+  await expect(page.getByText(/ → West store$/)).toBeVisible();
   const { credentials } = await device.connection.send(
     "WebAuthn.getCredentials",
     { authenticatorId: device.authenticatorId },

@@ -1041,8 +1041,10 @@ export function History({
           )}
           {!ownItem && (
             <Text>
-              {l("Bewegung des Schlüsselsatzes", "Key set movement")} ·{" "}
-              {itemName(view, entry.item)}
+              {entry.kind === "seal"
+                ? l("Verplombt", "Sealed item")
+                : l("Bewegung des Schlüsselsatzes", "Key set movement")}{" "}
+              · {itemName(view, entry.item)}
             </Text>
           )}
           {can(50) && (

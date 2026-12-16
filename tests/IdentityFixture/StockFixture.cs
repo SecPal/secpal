@@ -117,6 +117,9 @@ internal static class StockFixture
         var proposal = adjustmentProposal with { Stock = adjustmentProposal.Stock! with { Basis = Guid.NewGuid() } };
         await Book(proposal, capture, "withheld");
         Check(Level(a).Balance == "17" && Level(b).Balance == "1");
+        // The authorized browser must still reach the earlier reason and
+        // discrepancy after more than one page of subsequent observations.
+        for (var n = 0; n < 101; ++n) await Book(Move("count", "17"));
         await tx.CommitAsync();
         await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(path)!, "stock-proposal"), proposal.Id.ToString());
         Console.WriteLine("Stock deltas, lost reply, both orders, withdrawal, time, count overlap and rollback passed.");

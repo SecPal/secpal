@@ -183,6 +183,11 @@ class OfflineEquipmentTest {
         val move = JSONObject("""{"kind":"relocate","id":"move","item":"key","previous":"count",
             "policy":"site","revision":"version","confirmed":true,"occurred":71,"late":true,"reason":"Late",
             "stock":{"material":"key","previous":"count","amount":"0.000001","place":"A","destination":"B"}}""")
+        assertThrows(IllegalArgumentException::class.java) {
+            val missing = JSONObject(move.toString())
+            missing.getJSONObject("stock").remove("destination")
+            checkMovement(view, missing, interval)
+        }
         for (bad in listOf("0", "-1", "1.0000001", "1e2", "1,5", ""))
             assertThrows(IllegalArgumentException::class.java) {
                 val invalid = JSONObject(move.toString())
