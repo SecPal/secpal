@@ -29,6 +29,7 @@ Acquire::https::Timeout "30";
 APT
 apt-get -o APT::Update::Error-Mode=any update
 mkdir /evidence
+snapshot_time=$(date -u -d "${snapshot:0:8} ${snapshot:9:2}:${snapshot:11:2}:${snapshot:13:2}" +%s)
 for suite in resolute resolute-updates resolute-security; do
   index="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists_${suite}_InRelease"
   echo "${releases[$suite]}  $index" | sha256sum --check
@@ -37,6 +38,9 @@ for suite in resolute resolute-updates resolute-security; do
   grep -Fx 'Origin: Ubuntu' "$index"
   grep -Fx 'Version: 26.04' "$index"
   grep -E '^Architectures: .*\bamd64\b' "$index"
+  published=$(date -u -d "$(sed -n 's/^Date: //p' "$index")" +%s)
+  (( published <= snapshot_time ))
+  if [[ $suite != resolute ]]; then (( snapshot_time - published <= 48 * 3600 )); fi
   cp "$index" "/evidence/$suite.InRelease"
 done
 # APT verifies each Packages index and .deb against the signed release.
