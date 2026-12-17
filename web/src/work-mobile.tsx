@@ -76,6 +76,9 @@ const messages = {
     workDenied:
       "This endpoint or your current site permissions do not allow access.",
     workSignInAgain: "Sign in again to continue.",
+    workNoNetwork: "No network available.",
+    workNetworkAvailable: "Network available.",
+    workEnrollmentOffline: "A network is required to register this device.",
     offlineSignInIncomplete: "Personal offline sign-in was not completed.",
     offlineSignInUnavailable:
       "Personal offline sign-in is currently unavailable.",
@@ -107,6 +110,9 @@ const messages = {
     workDenied:
       "Das Gerät oder deine aktuellen Objektberechtigungen erlauben keinen Zugriff.",
     workSignInAgain: "Melde dich erneut an, um fortzufahren.",
+    workNoNetwork: "Kein Netz verfügbar.",
+    workNetworkAvailable: "Netz verfügbar.",
+    workEnrollmentOffline: "Für die Registrierung ist ein Netz erforderlich.",
     offlineSignInIncomplete:
       "Die persönliche Offline-Anmeldung wurde nicht abgeschlossen.",
     offlineSignInUnavailable:
@@ -283,13 +289,19 @@ function MobileWork() {
       );
       update();
     });
-    window.addEventListener("online", prepare);
+    const onOnline = () => {
+      update();
+      prepare();
+    };
+    window.addEventListener("offline", update);
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(prepare, 60_000);
     prepare();
     return () => {
       active = false;
-      window.removeEventListener("online", prepare);
+      window.removeEventListener("offline", update);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
       void listener.then((handle) => handle.remove()).catch(() => undefined);
@@ -308,7 +320,14 @@ function MobileWork() {
     activeOffline && activeOffline !== retiredOffline
       ? activeOffline
       : undefined;
-  const error = action.error ?? local.error;
+  const disconnected = local.data?.noDefaultNetwork ?? !navigator.onLine;
+  // A last-moment network loss cancels the native launch. The settlement
+  // refresh supplies the current choices, even if the network has returned.
+  const cancelledLaunch =
+    action.error &&
+    "code" in action.error &&
+    action.error.code === "work_no_network";
+  const error = cancelledLaunch ? local.error : (action.error ?? local.error);
   const signInIssue = offlineSignInIssue(action.error);
   return (
     <Stack>
@@ -324,17 +343,21 @@ function MobileWork() {
           {t("offlineSnapshotLimit")}
         </Alert>
       )}
-      {local.data && !local.data.id && (
-        <>
-          <Text>{t("workEnrolling")}</Text>
-          <Button
-            loading={action.isPending}
-            onClick={() => action.mutate(native.enroll)}
-          >
-            {t(local.data.enrollmentPending ? "workResume" : "workEnroll")}
-          </Button>
-        </>
-      )}
+      {local.data &&
+        !local.data.id &&
+        (disconnected ? (
+          <Text>{t("workEnrollmentOffline")}</Text>
+        ) : (
+          <>
+            <Text>{t("workEnrolling")}</Text>
+            <Button
+              loading={action.isPending}
+              onClick={() => action.mutate(native.enroll)}
+            >
+              {t(local.data.enrollmentPending ? "workResume" : "workEnroll")}
+            </Button>
+          </>
+        ))}
       {local.data?.id &&
         (session ? (
           <MobileSession
@@ -388,17 +411,24 @@ function MobileWork() {
           />
         ) : (
           <>
-            {retired && !signInIssue && <Text>{t("workSignInAgain")}</Text>}
-            <Button
-              loading={action.isPending}
-              onClick={() => action.mutate(native.signIn)}
-            >
-              {t("signIn")}
-            </Button>
+            <Text>
+              {t(disconnected ? "workNoNetwork" : "workNetworkAvailable")}
+            </Text>
+            {retired && !signInIssue && !disconnected && (
+              <Text>{t("workSignInAgain")}</Text>
+            )}
+            {!disconnected && (
+              <Button
+                disabled={action.isPending}
+                onClick={() => action.mutate(native.signIn)}
+              >
+                {t("signIn")}
+              </Button>
+            )}
             {!snapshotLimit &&
               (local.data.offline?.ready ? (
                 <Button
-                  variant="light"
+                  variant={disconnected ? "filled" : "light"}
                   disabled={action.isPending}
                   onClick={() => action.mutate(() => native.signInOffline())}
                 >
@@ -406,22 +436,22 @@ function MobileWork() {
                 </Button>
               ) : (
                 !signInIssue &&
-                (local.data.noDefaultNetwork || !navigator.onLine) && (
-                  <Text>{t("offlineNoAuthority")}</Text>
-                )
+                disconnected && <Text>{t("offlineNoAuthority")}</Text>
               ))}
-            <Button
-              variant="subtle"
-              disabled={action.isPending || local.data.noDefaultNetwork}
-              onClick={() => {
-                if (enrolled)
-                  action.mutate(() =>
-                    native.replaceEndpoint({ endpoint: enrolled }),
-                  );
-              }}
-            >
-              {t(local.data.enrollmentPending ? "workResume" : "workReplace")}
-            </Button>
+            {!disconnected && (
+              <Button
+                variant="subtle"
+                disabled={action.isPending}
+                onClick={() => {
+                  if (enrolled)
+                    action.mutate(() =>
+                      native.replaceEndpoint({ endpoint: enrolled }),
+                    );
+                }}
+              >
+                {t(local.data.enrollmentPending ? "workResume" : "workReplace")}
+              </Button>
+            )}
           </>
         ))}
     </Stack>

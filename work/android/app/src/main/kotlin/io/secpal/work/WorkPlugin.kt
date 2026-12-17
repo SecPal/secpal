@@ -235,10 +235,10 @@ class WorkPlugin : Plugin() {
         val binding = enrollment.active()
         val access = session.access
         val status = JSONObject().put("enrollmentPending", enrollment.pending())
+            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
         if (binding == null) status else status
             .put("id", binding.id.toString()).put("fingerprint", binding.fingerprint)
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
-            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
             .put("offline", offlineStatus())
     }
 
@@ -253,6 +253,10 @@ class WorkPlugin : Plugin() {
 
     private fun beginEnrollment(call: PluginCall, replacing: Boolean) {
         activity.runOnUiThread {
+            if (context.hasNoDefaultNetwork()) {
+                call.reject("Network unavailable", "work_no_network")
+                return@runOnUiThread
+            }
             if (enrolling || !signedOut()) {
                 call.reject("End the current WORK session first", "work_unavailable")
                 return@runOnUiThread
@@ -312,6 +316,11 @@ class WorkPlugin : Plugin() {
         activity.runOnUiThread {
             try {
                 check(!destroyed && !enrolling && flow == null && !offlineSigningIn && offlineSession == null)
+                // The network may have disappeared after the last localStatus poll.
+                if (context.hasNoDefaultNetwork()) {
+                    call.reject("Network unavailable", "work_no_network")
+                    return@runOnUiThread
+                }
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
                 val transport = transport()

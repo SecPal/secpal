@@ -26,6 +26,8 @@ test("offline guard submits a required original and isolates a late import at ha
     releaseImport = () => resolve(original);
   });
   let imports = 0;
+  let disconnected = true;
+  let polls = 0;
   let submitted:
     | { title: string; attachments?: { source: string; bytes: string }[] }
     | undefined;
@@ -35,11 +37,14 @@ test("offline guard submits a required original and isolates a late import at ha
       method: string,
       input: { sessionId?: string; record?: typeof submitted },
     ) => {
-      if (method === "localStatus")
+      if (method === "localStatus") {
+        polls++;
         return {
           id: "qualified",
+          noDefaultNetwork: disconnected,
           offline: session ? { sessionId: session } : { ready: true },
         };
+      }
       if (method === "prepareOffline") return {};
       if (method === "signInOffline") {
         session = `offline-${++signIns}`;
@@ -85,6 +90,7 @@ test("offline guard submits a required original and isolates a late import at ha
       return {};
     },
   );
+  await page.clock.install();
   await openWorkPage(page);
   await context.setOffline(true);
   const signIn = page.getByRole("button", { name: "Sign in offline" });
@@ -92,6 +98,15 @@ test("offline guard submits a required original and isolates a late import at ha
   await signIn.click();
   await expect(page.getByText("Synthetic approved site")).toBeVisible();
   await event.fill("Submitted ordinary entry");
+  for (const lost of [false, true]) {
+    const before = polls;
+    disconnected = lost;
+    await page.clock.fastForward(5200);
+    await expect.poll(() => polls).toBeGreaterThan(before);
+    await expect(event).toBeFocused();
+    await expect(event).toHaveValue("Submitted ordinary entry");
+    await expect(signIn).toHaveCount(0);
+  }
   const save = page.getByRole("button", { name: "Save on this device" });
   const choose = page.getByRole("button", { name: "Choose files" });
   const draftOriginal = page.getByText("Imported PDF original");
@@ -160,6 +175,7 @@ async function openWorkPage(page: Page) {
             ...[
               "localStatus",
               "prepareOffline",
+              "signIn",
               "signInOffline",
               "offlineLogbook",
               "importOfflineGuardOriginal",
@@ -189,7 +205,7 @@ async function openWorkPage(page: Page) {
         // Capacitor turns the Android error payload into an Error in the
         // WebView. A rejection across Playwright's binding loses custom fields.
         if (
-          method === "signInOffline" &&
+          (method === "signInOffline" || method === "signIn") &&
           result &&
           typeof result === "object" &&
           "error" in result
@@ -210,6 +226,141 @@ async function openWorkPage(page: Page) {
 }
 
 for (const language of ["en", "de"]) {
+  test(`native network status offers only usable sign-in actions (${language})`, async ({
+    page,
+  }, testInfo) => {
+    const de = language === "de";
+    await page.setViewportSize({
+      width: testInfo.project.name === "mobile" ? 320 : 1280,
+      height: 800,
+    });
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let disconnected = true;
+    let prepared = true;
+    let enrolled = true;
+    const attempts: string[] = [];
+    let loseOnLaunch = false;
+    let reads = 0;
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus") {
+        reads++;
+        return {
+          id: enrolled ? "qualified" : undefined,
+          noDefaultNetwork: disconnected,
+          offline: { ready: prepared },
+        };
+      }
+      if (method === "signIn" || method === "signInOffline")
+        attempts.push(method);
+      if (method === "signIn" && loseOnLaunch) {
+        loseOnLaunch = false;
+        disconnected = true;
+        prepared = true;
+        return {
+          error: {
+            code: "work_no_network",
+            message: "Synthetic private detail",
+          },
+        };
+      }
+      return {};
+    });
+    await page.clock.install();
+    await openWorkPage(page);
+    const poll = async () => {
+      const before = reads;
+      await page.clock.fastForward(5100);
+      await expect.poll(() => reads).toBeGreaterThan(before);
+    };
+    const offline = page.getByRole("button", {
+      name: de ? "Offline anmelden" : "Sign in offline",
+    });
+    const passkey = page.getByRole("button", {
+      name: de ? "Mit Passkey anmelden" : "Sign in with a passkey",
+    });
+    const all = page.getByRole("button");
+    await expect(offline).toBeEnabled();
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    await expect(all).toHaveCount(1);
+    await expect(passkey).toHaveCount(0);
+    await expect(
+      page.getByText(de ? /Kein Netz verfügbar/ : /No network available/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "SecPal WORK" }),
+    ).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await expect(offline).toBeFocused();
+    await poll();
+    await expect(offline).toBeFocused();
+    disconnected = false;
+    await poll();
+    await expect(passkey).toBeEnabled();
+    await expect(
+      page.getByText(de ? "Netz verfügbar." : "Network available.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(offline).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(passkey).toBeFocused();
+    await poll();
+    await expect(passkey).toBeFocused();
+    await page.keyboard.press("Tab");
+    disconnected = true;
+    await poll();
+    await expect(all).toHaveCount(1);
+    await expect(offline).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => attempts).toEqual(["signInOffline"]);
+    await expect(offline).toBeEnabled();
+    await checkDutyAlerts(page, "system");
+    prepared = false;
+    await poll();
+    await expect(all).toHaveCount(0);
+    await expect(
+      page.getByText(
+        de
+          ? /Offline-Arbeit ist nicht verfügbar/
+          : /Offline work is unavailable/,
+      ),
+    ).toBeVisible();
+    enrolled = false;
+    await poll();
+    await expect(
+      page.getByText(
+        de
+          ? /Registrierung ist ein Netz erforderlich/
+          : /network is required to register/,
+      ),
+    ).toBeVisible();
+    await expect(all).toHaveCount(0);
+    enrolled = true;
+    disconnected = false;
+    await poll();
+    await expect(passkey).toBeEnabled();
+    // Android loses the route between the last poll and the native launch.
+    loseOnLaunch = true;
+    await passkey.click();
+    await expect(offline).toBeEnabled();
+    await expect(passkey).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    disconnected = false;
+    await poll();
+    await passkey.click();
+    await expect
+      .poll(() => attempts)
+      .toEqual(["signInOffline", "signIn", "signIn"]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+
   test(`personal offline sign-in distinguishes an unfinished dialog from unavailable access (${language})`, async ({
     page,
     context,

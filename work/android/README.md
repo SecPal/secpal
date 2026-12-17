@@ -44,6 +44,12 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121728` uses Android's network status on the signed-out screen. With no default network, a prepared personal offline sign-in is the first and only action. Without a usable preparation, read the status and reconnect. Network availability permits starting the online flow and does not establish server availability or authorization.
+
+Run `SignInWebViewTest.packagedSignInUsesNativeAvailabilityWithoutMovingFocus` with the debug instrumentation. It uses the packaged page, Android WebView and Capacitor dispatcher with a synthetic status plugin in a non-exported debug activity. The browser cases exercise both languages, narrow and wide layouts, tab order, interrupted launches and active input during polling. Neither test establishes spoken output or a personal authentication result.
+
+On the independently approved handset, check both TalkBack navigation and Tab without simultaneous UI automation. Confirm the audible control before and after the test. Check the offline label, unchanged focus across polls and the return of passkey sign-in after reconnecting. Keep the display, profile and keyboard protections in effect. Test successful personal authentication separately.
+
 Build code `2026121727` binds scheduled submissions to the [job network](../../docs/duty-handover.md#photos-sharing-and-transfer). Repeat the recovery checks below in the separate test package.
 
 - Run `OfflineStartupTest.dutyJobNeverFallsBackFromAssignedNetwork` for missing, blocked, mismatched and replaced assignments, job stop, host checks and an interrupted upload. Run `dutyJobReplaysOnFreshAssignmentForBothBindings` on the test handset for the current and historical paths. The synthetic connection checks request bytes and receipt handling. It cannot verify system routing or a live TLS handshake.
