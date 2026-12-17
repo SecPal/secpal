@@ -75,7 +75,11 @@ A changed or unavailable destination blocks posting. The task stays available fo
 
 If a new observation concerns the exact movement that has already posted an ordinary entry in this book, select that movement at the check. The item and time identify the choice. WORK records the movement line, book, entry and entry version with the authorized inventory. For a batch, the selected line refers to the common journal entry. The declaration creates no second ordinary entry. An independent finding still uses its configured action. A required report remains independent, and a stock entry cannot replace a required open matter.
 
-Only an accepted, current movement with a visible journal entry is eligible. A locally pending movement is not proof of an existing journal entry. The offline selection uses the prepared stock and excludes units with provisional changes. A lost reference requires reassignment or explicit removal.
+Only an accepted, current movement with a visible journal entry qualifies for immediate reuse. A lost reference requires reassignment or explicit removal.
+
+With migration 067 and a new preparation, Android also offers **Pending on this device** for a visible local movement when the equipment policy records movements in the same general logbook. Select it only for that exact finding. The declaration retains the local movement reference and a pending matching task. The source, item and place come from the authorized stock view. Existing reports retain their own rules.
+
+After synchronization, use **Match movement entry** in personal history or the assigned journal queue. Processing requires stock access and the usual posting authority. WORK verifies the original device, movement payloads, relevant predecessors and book. If the declaration arrives first, a required predecessor is missing, the source is under review or the entry has disappeared, the task stays open. An unrelated missing movement keeps the overall stock uncertain without blocking this link. It cannot create a replacement. A successful match records the existing entry and version separately from the original declaration. Repeating the action returns the same link.
 
 ## Duty reports
 

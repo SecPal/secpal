@@ -277,6 +277,9 @@ stop_app
 start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
 stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty movement posting"
+stop_app
 # Race two personal sessions on independent connections, with a fresh rate budget.
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 start_app

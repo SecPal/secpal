@@ -13,6 +13,8 @@ using SecPal.Work;
 
 internal static class DutyRecoveryFixture
 {
+    private sealed record Arrival(Movement Movement, OfflineGuardProvenance Proof);
+
     internal static async Task ExerciseExpiryAsync(Guid receipt, Guid role)
     {
         // At even the earliest possible erasure an online request, including
@@ -73,7 +75,8 @@ internal static class DutyRecoveryFixture
 
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false, bool photo = false)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false,
+        bool photo = false, string? movementFile = null, bool deliver = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -106,11 +109,24 @@ internal static class DutyRecoveryFixture
             if (until > TimeSpan.Zero) await Task.Delay(until);
             now = DateTime.UtcNow;
         }
-        var endpoint = Guid.NewGuid();
+        var endpoint = deliver ? basis.Endpoint!.Value : Guid.NewGuid();
         var work = new TenantWork(db, tenant, membership, basis.Account, now, default, false, [], default)
         {
             WorkEndpoint = endpoint
         };
+        async Task<EquipmentView> PreparedStock() => JsonSerializer.Deserialize<EquipmentView>(
+            await File.ReadAllTextAsync(movementFile + ".stock"), GuardInput.Json)!;
+        if (deliver)
+        {
+            var arrived = JsonSerializer.Deserialize<Arrival>(await File.ReadAllTextAsync(movementFile!), GuardInput.Json)!;
+            var view = await PreparedStock();
+            var outcome = await work.BookEquipment(site, view with { Policy = view.Policy! with { Journal = true } },
+                keys, arrived.Movement, arrived.Proof);
+            if (outcome is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException("Movement rejected");
+            await tx.CommitAsync();
+            Console.WriteLine(arrived.Movement.Id);
+            return;
+        }
         var id = Guid.NewGuid();
         var grant = Guid.NewGuid();
         var policy = Guid.NewGuid();
@@ -171,6 +187,40 @@ internal static class DutyRecoveryFixture
             var writer = new OfflineDutyAuthority("", 0, [statement.Revision], NoticeRevision: "synthetic", NoticeUntil: start + 8000);
             if (!duty.Valid(writer, id, start + 6006)) throw new InvalidOperationException("Notice window mismatch");
         }
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        if (movementFile != null)
+        {
+            var view = await PreparedStock();
+            var stock = await work.WithDutyBookings(site, DutyInventory.Project(view)!, [book!.Value], true, true);
+            var material = stock.Units.Single(u => u.Kind == "material" && u.Balance == "16");
+            var cabinet = stock.Units.Single(u => u.Kind == "place" && u.Name == "Cabinet B");
+            var move = new Movement(Guid.NewGuid(), material.Item, material.Revision, view.Revision, material.Basis, "consume", true,
+                Stock: new(material.Item, material.Place!.Value, "1", Previous: material.Basis));
+            var body = JsonSerializer.SerializeToUtf8Bytes(new { tenant, site, endpoint, movement = move }, GuardInput.Json);
+            var hash = SHA256.HashData(body);
+            var evidence = new OfflineGuardProvenance(installation, grant, policy, "synthetic-restore", fingerprint,
+                Stamp(3100), Stamp(3800), Stamp(3003), Convert.ToHexStringLower(hash), Convert.ToBase64String(body),
+                Convert.ToBase64String(signer.SignHash(hash, DSASignatureFormat.Rfc3279DerSequence)),
+                Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo()), "")
+            {
+                Authority = new OfflineGuardAuthority(Guid.NewGuid(), Guid.NewGuid(), "synthetic", Stamp(0), Stamp(8000))
+            };
+            await File.WriteAllTextAsync(movementFile, JsonSerializer.Serialize(new Arrival(move, evidence), GuardInput.Json));
+            var other = Guid.NewGuid();
+            var plan = JsonSerializer.Deserialize<DutyPlan>(await File.ReadAllTextAsync(movementFile + ".plan"), GuardInput.Json)!;
+            brief = brief with { Plan = plan };
+            var finding = new DutyCheck(plan.Points.Single().Id, "exception", false, "Replacement used", null, null, "entry", Movement: move.Id);
+            statement = statement with { Checks = [finding], Revision = OfflineDutyArea.Digest(book, brief) };
+            duty = new OfflineDutyInput(statement, brief, [], Stock: stock,
+                Changes: [material with { Balance = "15", Last = move.Id, Pending = true, Uncertain = true },
+                    cabinet with { SealVersion = other, Pending = true, Uncertain = true }],
+                Movements: [new(move.Id, move.Item, move.Kind, move.Previous, move.Item, move.Previous,
+                    material.Place, null, false, null, evidence.EndpointPayloadDigest, "1"),
+                    new(other, cabinet.Item, "seal", cabinet.Basis, null, null, null, null, true, cabinet.SealBasis,
+                        Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), null)]);
+            if (!stock.Accepts(duty.Changes, duty.Movements) || !duty.EffectiveBrief().Stock!.Linked())
+                throw new InvalidOperationException("Invalid stock fixture");
+        }
         var encoded = (await Console.In.ReadToEndAsync()).Trim();
         var bytes = Convert.FromBase64String(encoded);
         if (photo && bytes.Length == 0) throw new InvalidOperationException("Expected a synthetic photograph");
@@ -190,7 +240,6 @@ internal static class DutyRecoveryFixture
             proofEarliest = start + 897, proofLatest = start + 3003, captureEarliest = start + 3894, captureLatest = start + 6006,
             timing = new OfflineTiming(100, 2000, 5000), record = new { requestId = id }, duty, originals
         }, GuardInput.Json);
-        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var digest = SHA256.HashData(payload);
         var provenance = new OfflineGuardProvenance(installation, grant, policy, "synthetic-restore", fingerprint,
             Stamp(3894), Stamp(6006), Stamp(3003), Convert.ToHexStringLower(digest), Convert.ToBase64String(payload),

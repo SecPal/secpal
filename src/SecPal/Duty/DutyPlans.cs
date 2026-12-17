@@ -29,14 +29,15 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
         foreach (var (index, point) in points.Index())
         {
             var check = checks[index];
+            var pending = check?.Movement is Guid id && brief.Stock?.PendingBooking(id) == true;
             var report = check is { State: "exception", Source: null } ? point.Report : null;
             if (check == null || (report == null ? check.Report != null : check.Report == null || report.Required && check.Report != true)
                 || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
                 || check.Collective && (!point.Collective || check.State != "ok"
                     || brief.Sources.Any(s => s.Open && s.KnownFor?.Contains(point.Id) == true))
                 || check.Movement is Guid move && (check.State != "exception" || check.Source != null
-                    || point.Journal?.Kind != "entry" || brief.Stock?.Bookings?.Any(b => b.Movement == move && brief.Stock.Units.Any(b.Current)) != true)
-                || check.Journal != (check.State == "exception" && check.Source == null && check.Movement == null ? point.Journal?.Kind : null)
+                    || point.Journal?.Kind != "entry" || !pending && brief.Stock?.Bookings?.Any(b => b.Movement == move && brief.Stock.Units.Any(b.Current)) != true)
+                || check.Journal != (check.State == "exception" && check.Source == null && (pending || check.Movement == null) ? point.Journal?.Kind : null)
                 || check.State == "na" && !point.AllowNa
                 || !GuardInput.Text(check.Observation, 500, check.State is "exception" or "skipped")
                 || check.State is "pending" or "ok" && check.Observation != null

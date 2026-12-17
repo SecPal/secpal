@@ -371,6 +371,8 @@ export type DutyInventory = {
   movements?: DutyMovement[] | null;
   /** @nullable */
   bookings?: DutyBooking[] | null;
+  /** @nullable */
+  journalBook?: string | null;
 };
 
 export type DutyBrief = {
@@ -542,6 +544,8 @@ export type DutyPosting = {
   entry: string;
   version: string;
   posted: string;
+  /** @nullable */
+  movement?: string | null;
 };
 
 export type DutyDocument = {
@@ -661,11 +665,13 @@ export type DutyJournalTask = {
   /** @nullable */
   latest: string | null;
   ready: boolean;
+  matchMovement: boolean;
 };
 
 export type DutyJournalQueue = {
   entries: boolean;
   matters: boolean;
+  movements: boolean;
   unstaffed: boolean;
   tasks: DutyJournalTask[];
 };

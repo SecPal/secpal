@@ -126,6 +126,7 @@ internal sealed partial class TenantWork
         var held = new Dictionary<(Guid Site, Guid Member, Guid Request), List<OfflineGuardOriginal>>();
         var heldBindings = new Dictionary<(Guid Site, Guid Member, Guid Request), (Guid? Book, string Digest, string Commitment)>();
         var reports = new HashSet<(Guid Site, Guid Declaration, Guid Point)>();
+        var movementLinks = new Dictionary<(Guid Site, Guid Declaration, Guid Point), Guid>();
         var postings = new Dictionary<(Guid Site, Guid Declaration, Guid Point), DutyPosting?>();
         var captures = new HashSet<(Guid Site, Guid Member, Guid Request)>();
         long count = 0, originals = 0, photos = 0;
@@ -182,6 +183,11 @@ internal sealed partial class TenantWork
                 {
                     if (check.Report == true) RequireDuty(reports.Add((site, document.Id, check.Point)));
                     if (check.Journal == null) continue;
+                    if (check.Movement is Guid movement)
+                    {
+                        RequireDuty(document.Capture != null && document.Brief.Stock?.JournalBook == statement.Book);
+                        movementLinks.Add((site, document.Id, check.Point), movement);
+                    }
                     var link = document.Journal?.SingleOrDefault(p => p.Point == check.Point);
                     var immediate = document.Capture == null && document.Brief.JournalReady?.Contains(check.Point) == true;
                     RequireDuty((link != null) == immediate && postings.TryAdd((site, document.Id, check.Point), link));
@@ -255,7 +261,7 @@ internal sealed partial class TenantWork
             }
         }
         await using (var posted = db.Command("""
-            SELECT site_id,membership_id,declaration,point,entry_id,version,posted,proof
+            SELECT site_id,membership_id,declaration,point,entry_id,version,posted,proof,linked_movement
             FROM secpal.duty_journal WHERE tenant_id=$1 ORDER BY site_id,declaration,point
             """, org))
         await using (var rows = await posted.ExecuteReaderAsync())
@@ -265,8 +271,10 @@ internal sealed partial class TenantWork
                 var site = rows.GetGuid(0);
                 var handler = rows.GetGuid(1);
                 var link = VerifyPosting(keys, org, site, handler,
-                    new(rows.GetGuid(2), rows.GetGuid(3), rows.GetGuid(4), rows.GetGuid(5), GuardInput.Instant(rows.GetDateTime(6))),
-                    rows.GetString(7));
+                    new(rows.GetGuid(2), rows.GetGuid(3), rows.GetGuid(4), rows.GetGuid(5), GuardInput.Instant(rows.GetDateTime(6)),
+                        rows.IsDBNull(8) ? null : rows.GetGuid(8)), rows.GetString(7));
+                RequireDuty(movementLinks.TryGetValue((site, link.Declaration, link.Point), out var movement)
+                    ? link.Movement == movement : link.Movement == null);
                 RequireDuty(postings.Remove((site, link.Declaration, link.Point), out var expectedLink)
                     && (expectedLink == null || link == expectedLink));
                 fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, link }))));

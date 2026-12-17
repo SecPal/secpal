@@ -8218,6 +8218,7 @@ test("duty known matters follow the check across independent declarations", asyn
       unstaffed: false,
       entries: false,
       matters: false,
+      movements: false,
       tasks: [],
     });
     // This declaration is cancelled after acknowledgement. Neither the
@@ -8328,6 +8329,7 @@ test("duty known matters follow the check across independent declarations", asyn
       unstaffed: true,
       entries: false,
       matters: false,
+      movements: false,
       tasks: [],
     });
     expect(JSON.stringify(unassigned)).not.toContain(
@@ -8370,9 +8372,11 @@ test("duty known matters follow the check across independent declarations", asyn
       unstaffed: false,
       entries: true,
       matters: true,
+      movements: false,
       tasks: [
         {
           target: deferred,
+          matchMovement: false,
           ready: true,
           label: "Door hinge",
           observation: "New damage during offline inspection",
@@ -9440,6 +9444,179 @@ for (const stage of ["before", "after"]) {
     },
   );
 }
+
+test("duty movement posting keeps the exact source across retry and restore", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const dir = process.env.SECPAL_TEST_FIXTURE!;
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const work = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const member = work.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${member}'`,
+  );
+  const { site, book, basis } = JSON.parse(
+    readFileSync(join(dir, "duty-warehouse.json"), "utf8"),
+  ) as Warehouse & { basis: string };
+  const role = randomUUID();
+  const point = randomUUID();
+  const root = work + "/sites/" + site + "/guard-log";
+  const category = "5ec00000-0020-0040-0000-000000000000";
+  const admitted =
+    sql(
+      `SELECT count(*) FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`,
+    ) === "1";
+  const view = async (): Promise<ApiModels.DutyView> =>
+    (
+      await tenantPost(b.page.request, root + "/duty-view", { book }, 200)
+    ).json();
+  try {
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}') ON CONFLICT DO NOTHING;
+      INSERT INTO secpal.guard_category VALUES('${tenant}','${category}',NULL) ON CONFLICT DO NOTHING;
+      INSERT INTO secpal.guard_template
+        SELECT '${tenant}','${category}',NULL,'${randomUUID()}',NULL,'{"label":{"original":"Stock entry"},"fields":[]}',true,false
+        WHERE NOT EXISTS (SELECT FROM secpal.guard_template WHERE tenant_id='${tenant}' AND category_id='${category}');
+      INSERT INTO secpal.guard_retention_policy VALUES('${tenant}','${site}','${category}',30) ON CONFLICT DO NOTHING;
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions,duty_actions)
+        VALUES ('${tenant}','${role}','Movement matching ${role}', (265::bigint << 53) + 16777216 + 262144 + 33554432 + (1::bigint << 41) + (1::bigint << 42) + (1::bigint << 52),32);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+        FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+        JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${member}'`);
+    const plans = (await view()).plans!;
+    const journal = plans.direct!.points[0]!.journal!;
+    await tenantPost(
+      b.page.request,
+      root + "/duty-plans",
+      {
+        company: false,
+        book,
+        previous: plans.direct!.version,
+        standard: plans.standard?.version ?? null,
+        inherit: false,
+        reportRules: true,
+        journalRules: true,
+        functionKinds: [],
+        points: [
+          {
+            id: point,
+            label: "Battery replacement",
+            required: true,
+            collective: false,
+            allowNa: false,
+            photo: false,
+            action: null,
+            journal: { ...journal, kind: "entry" },
+          },
+        ],
+      },
+      200,
+    );
+    const prepared = await view();
+    expect(prepared.journalQueue.movements).toBe(true);
+    writeFileSync(
+      join(dir, "duty-movement.json.stock"),
+      JSON.stringify(await readOperations(b.page, root + "/equipment")),
+    );
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions - (1::bigint << 42) - (1::bigint << 52)
+      WHERE tenant_id='${tenant}' AND id='${role}'`);
+    writeFileSync(
+      join(dir, "duty-movement.json.plan"),
+      JSON.stringify(prepared.brief.plan),
+    );
+    const count = () =>
+      Number(
+        sql(
+          `SELECT count(*) FROM secpal.guard_entry WHERE tenant_id='${tenant}' AND book_id='${book}'`,
+        ),
+      );
+    const before = count();
+    const captured = run("dotnet", [fixture, "exercise-duty-link", basis]);
+    expect(captured.status, captured.stderr).toBe(0);
+    const declaration = captured.stdout.trim();
+    const target = { declaration, point };
+    const task = async () =>
+      (await view()).journalQueue.tasks.find(
+        (t) => t.target.declaration === declaration,
+      );
+    expect(await task()).toMatchObject({
+      target,
+      matchMovement: true,
+      ready: true,
+    });
+    const post = async (status: number) =>
+      tenantPost(b.page.request, root + "/duty-journal", target, status);
+    await post(409);
+    expect(count()).toBe(before);
+    const arrived = run("dotnet", [
+      fixture,
+      "exercise-duty-arrival",
+      declaration,
+    ]);
+    expect(arrived.status, arrived.stderr).toBe(0);
+    const movement = arrived.stdout.trim();
+    expect(count()).toBe(before + 1);
+    const access = (enabled: boolean) =>
+      sql(
+        `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions ${enabled ? "|" : "& ~"} (1::bigint << 41) WHERE tenant_id='${tenant}' AND id='${role}'`,
+      );
+    access(false);
+    expect(await task()).toBeUndefined();
+    expect((await view()).journalQueue.unstaffed).toBe(true);
+    await post(404);
+    access(true);
+    await b.page.goto("/work/" + member);
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    const saved = b.page.waitForResponse(
+      (r) => new URL(r.url()).pathname === root + "/duty-journal",
+    );
+    await b.page
+      .getByRole("button", {
+        name: "Match movement entry · Battery replacement",
+        exact: true,
+      })
+      .click();
+    const response = await saved;
+    expect(response.status(), await response.text()).toBe(200);
+    const link: ApiModels.DutyPosting = await response.json();
+    expect(link).toMatchObject({ declaration, point, movement });
+    expect(await (await post(200)).json()).toEqual(link);
+    expect(await task()).toBeUndefined();
+    expect(count()).toBe(before + 1);
+    expect(
+      sql(`SELECT count(*) FROM secpal.duty_journal j JOIN secpal.equipment_event e
+       ON (e.tenant_id,e.site_id,e.id,e.journal)=(j.tenant_id,j.site_id,j.linked_movement,j.entry_id)
+       JOIN secpal.guard_entry g ON (g.tenant_id,g.site_id,g.id,g.last_event)=(j.tenant_id,j.site_id,j.entry_id,j.version)
+       WHERE j.declaration='${declaration}' AND j.membership_id='${member}' AND j.point='${point}'
+         AND j.linked_movement='${movement}' AND g.book_id='${book}' AND j.version='${link.version}'
+         AND j.entry_id='${link.entry}' AND g.creator_membership<>j.membership_id`),
+    ).toBe("1");
+    writeFileSync(join(dir, "duty-linked.json"), JSON.stringify(link));
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    ${admitted ? "" : `DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`}`);
+    const { credentials } = await b.device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: b.device.authenticatorId },
+    );
+    saveCredential("tenant-operations-B-keys", credentials);
+    await b.context.close();
+  }
+});
 
 test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
   browser,

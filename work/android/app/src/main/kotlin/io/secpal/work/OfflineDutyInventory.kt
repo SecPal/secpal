@@ -116,10 +116,29 @@ internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, referen
             }
         }
 
+    private fun localMovements(book: String?): List<JSONObject> {
+        if (book == null || book != base.field("journalBook")) return emptyList()
+        val rows = effective.rows("units")
+        return sources.distinctBy { it.getString("id") }.filter { source ->
+            val id = source.getString("id")
+            rows.any { row ->
+                row.optBoolean("pending") && !row.optBoolean("unresolved") && row.isNull("parent") &&
+                    id in listOf(row.field("last"), row.field("sealVersion")) &&
+                    if (row.field("kind") == "material") source.field("material") == row.field("item") &&
+                        row.field("place") in listOf(source.field("from"), source.field("destination"))
+                    else source.field("item") == row.field("item")
+            }
+        }
+    }
+
     fun validateBookings(statement: JSONObject) {
         if (statement.isNull("checks")) return
         val ids = bookings(statement.field("book")).map { it.getString("movement") }.toSet()
-        require(statement.rows("checks").all { check -> check.field("movement")?.let { it in ids } ?: true })
+        val local = localMovements(statement.field("book")).map { it.getString("id") }.toSet()
+        require(statement.rows("checks").all { check ->
+            val movement = check.field("movement") ?: return@all true
+            if (check.isNull("journal")) movement in ids else check.field("journal") == "entry" && movement in local
+        })
     }
 
     fun show(projection: JSONObject, grant: JSONObject) {
@@ -133,6 +152,13 @@ internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, referen
                 area.put("brief", JSONObject().put("book", old.field("book")))
             } else {
                 val stock = JSONObject(effective.toString())
+                val local = localMovements(area.field("book"))
+                if (local.isEmpty()) stock.remove("journalBook")
+                else stock.put("movements", JSONArray(local.map { line ->
+                    JSONObject().apply {
+                        for (key in listOf("id", "item", "material", "kind", "from", "destination", "amount")) put(key, line.field(key))
+                    }
+                }))
                 val links = bookings(area.field("book"))
                 if (links.isEmpty()) stock.remove("bookings") else stock.put("bookings", JSONArray(links))
                 area.getJSONObject("brief").put("stock", stock)

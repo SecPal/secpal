@@ -29,6 +29,13 @@ if (args is ["exercise-seal-reconciliation"])
     return 0;
 }
 
+if (args is ["exercise-duty-link" or "exercise-duty-arrival", var declaration])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(declaration), movementFile: Path.Combine(directory, "duty-movement.json"),
+        deliver: args[0] == "exercise-duty-arrival");
+    return 0;
+}
+
 if (args is ["exercise-duty-stock"])
 {
     await StockFixture.ExerciseAsync(Path.Combine(directory, "duty-stock.json"), dutyOnly: true);

@@ -221,7 +221,7 @@ internal sealed class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings 
         {
             var books = areas.Where(a => a.Revision != null && a.Brief.Plan?.Points.Any(p => p.Journal?.Kind == "entry") == true)
                 .Select(a => a.Book).OfType<Guid>().ToArray();
-            catalog = await work.WithDutyBookings(site.Site, catalog, books, true);
+            catalog = await work.WithDutyBookings(site.Site, catalog, books, true, inventory?.Policy?.Journal == true);
         }
         var catalogDigest = catalog?.Digest();
         var inspectors = catalog == null ? [] : await PeopleAsync(connection, hash, null, null, token, duty: true, stock: true);

@@ -108,7 +108,10 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
         })
         val movement = answer.field("movement")
         if (movement != null) require(state == "exception" && source == null && point.optJSONObject("journal")?.field("kind") == "entry")
-        val journal = if (state == "exception" && source == null && movement == null) point.optJSONObject("journal")?.getString("kind") else null
+        // The stock snapshot validates the exact movement and whether its
+        // posting is already known or still needs server reconciliation.
+        val journal = if (movement != null) answer.field("journal")?.also { require(it == "entry") }
+            else if (state == "exception" && source == null) point.optJSONObject("journal")?.getString("kind") else null
         require(answer.field("journal") == journal)
         val rule = if (state == "exception" && source == null) point.optJSONObject("report") else null
         val report = if (answer.isNull("report")) null else answer.get("report") as Boolean

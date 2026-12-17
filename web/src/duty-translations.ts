@@ -85,6 +85,11 @@ export const dutyTranslations = {
     heldExclude: "Original von der Annahme ausschließen",
     heldRecheck: "Neue Prüfung vor Ort erforderlich",
     heldSave: "Klärung verbindlich festhalten",
+    dutyLocalMovement: "Lokal ausstehend",
+    dutyBookingAwait:
+      "Der Wachbucheintrag zur Bewegung muss nach dem Abgleich zugeordnet werden. Es entsteht kein zweiter Eintrag.",
+    dutyMatch: "Bewegungsbeleg zuordnen · {{point}}",
+    dutyMatched: "Bewegungsbeleg zugeordnet",
     dutyBooking: "Bereits gebuchte Bestandsbewegung für {{name}}",
     dutyBookingNew: "Eigenständiger Sachverhalt",
     dutyBookingGone: "Bezug nicht mehr aktuell. Bitte neu zuordnen oder lösen.",
@@ -434,6 +439,11 @@ export const dutyTranslations = {
     heldExclude: "Exclude original from acceptance",
     heldRecheck: "New inspection required on site",
     heldSave: "Record review decision",
+    dutyLocalMovement: "Pending on this device",
+    dutyBookingAwait:
+      "Match the movement entry after synchronization. No second entry will be created.",
+    dutyMatch: "Match movement entry · {{point}}",
+    dutyMatched: "Movement entry matched",
     dutyBooking: "Movement already recorded for {{name}}",
     dutyBookingNew: "Independent finding",
     dutyBookingGone: "Reference no longer current. Select again or clear it.",

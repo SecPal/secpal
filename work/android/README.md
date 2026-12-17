@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121714` adds selection of a pending local movement for an ordinary journal action. Prepare a general book with movement journaling enabled and a checklist with an entry rule. Record a movement and select its **Pending on this device** option. Check that the summary describes matching after synchronization. Transfer the declaration first, verify the open task, then transfer the movement and match it twice. Confirm a single equipment entry and the same link. Repeat with a different book and with ambiguous stock. Neither may offer the local movement. Confirm that the independent report and open matter rules remain in force.
+
 Build code `2026121713` places the decision, scope, incomplete checks, stock observations, planned actions and offline transfer limit at the top of the review. Compare the numbers with the detailed checks before confirming. The packaged test uses a simulated bridge. Check the same flow on the handset during offline qualification.
 
 Build code `2026121712` requires reassessment of changed or removed checklist answers when resuming an authorized draft. In the packaged client test, verify that a changed reporting purpose retains the observation, clears the optional report selection and blocks review until removed answers are resolved. Exercise the transfer from an online draft on the handset separately.

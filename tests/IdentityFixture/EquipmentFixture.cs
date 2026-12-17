@@ -29,6 +29,18 @@ internal static class EquipmentFixture
         Check(!stock.Accepts([next], [source with { Destination = b.Id }]));
         var projected = stock.WithPending([next], [source]);
         Check(projected.Linked() && projected.Units.Length == 2 && projected.Units.Contains(unchanged));
+        var book = Guid.NewGuid();
+        var catalog = projected with { JournalBook = book };
+        var point = new DutyPoint(Guid.NewGuid(), "Consumption", true, false, false, false, null,
+            new("entry", Guid.NewGuid(), Guid.NewGuid(), "Observation"));
+        var plan = new DutyPlan(Guid.NewGuid(), 1, false, false, DateTime.UtcNow, [point]);
+        var brief = new DutyBrief("Company", "Site", "General", "UTC", [], Plan: plan, Stock: catalog.ForBook(book));
+        var finding = new DutyCheck(point.Id, "exception", false, "Replacement", null, null, "entry", Movement: source.Id);
+        Check(DutyCheck.Valid(brief, [finding], 0));
+        Check(!DutyCheck.Valid(brief, [finding with { Journal = null }], 0));
+        Check(!DutyCheck.Valid(brief, [finding with { Movement = last }], 0));
+        Check(!DutyCheck.Valid(brief with { Stock = catalog.ForBook(Guid.NewGuid()) }, [finding], 0));
+        Check(!DutyCheck.Valid(brief with { Stock = projected }, [finding], 0));
         Check(projected.Units.Single(u => u.Place == a.Id) is { Balance: "18", Pending: true, Uncertain: true });
         Check(!stock.WithPending([next with { Balance = "17" }], [source]).Linked());
         Check(!stock.WithPending([next with { Unresolved = true }], [source]).Linked());
@@ -42,6 +54,14 @@ internal static class EquipmentFixture
         var other = unchanged with { Last = later.Id, Balance = "8", Pending = true, Uncertain = true };
         Check(!stock.WithPending([other], [later]).Linked());
         Check(stock.WithPending([other, next], [later, source]).Linked());
+        var ordered = stock.WithPending([other, next], [later, source]) with { JournalBook = book };
+        Check(ordered.BookingChain(source.Id).SequenceEqual([source]));
+        Check(ordered.BookingChain(later.Id).ToHashSet().SetEquals([source, later]));
+        Check((ordered with { Movements = [later] }).BookingChain(later.Id).Length == 0);
+        var fork = later with { Previous = last, StockPrevious = last };
+        Check((ordered with { Movements = [fork, source] }).BookingChain(source.Id).Length == 0);
+        var cycle = source with { Previous = later.Id, StockPrevious = later.Id };
+        Check((ordered with { Movements = [later, cycle] }).BookingChain(later.Id).Length == 0);
         Check(!stock.WithPending([other, next], [later with { StockPrevious = last }, source]).Linked());
         Check(!stock.WithPending([other, next], [later, source with { StockPrevious = later.Id }]).Linked());
         Check(!stock.WithPending([changed with { Pending = true, Uncertain = true }]).Linked());

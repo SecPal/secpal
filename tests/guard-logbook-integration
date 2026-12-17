@@ -21,7 +21,9 @@ guard_check_after_work() {
   guard_organization=$(<"$scratch/guard-tenant")
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
-  grep -Eq '^Verified [1-9][0-9]* duty events, 9 offline originals and 4 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  guard_duty_movement secpal > "$scratch/linked-movement"
+  [[ $(wc -l < "$scratch/linked-movement") == 1 ]]
+  grep -Eq '^Verified [1-9][0-9]* duty events, 10 offline originals and 4 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   local movement movement_digest
   movement=$(<"$scratch/movement-id")
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
@@ -154,7 +156,8 @@ SQL
   guard_custody_exercise "$custody" "$fixture"
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
-  grep -Eq '^Verified [1-9][0-9]* duty events, 8 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  guard_duty_movement secpal | cmp "$scratch/linked-movement" -
+  grep -Eq '^Verified [1-9][0-9]* duty events, 9 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$proposal' AND hold AND offline_review='declined'") == 1 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$released_proposal'") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '$released_proposal'") == 0 ]]
@@ -192,11 +195,28 @@ ORDER BY l.location,l.original;
 SQL
 }
 
+guard_duty_movement() {
+  pg --dbname="$1" -Atq -v tenant="$guard_organization" -v link="$(jq -ce . "$scratch/duty-linked.json")" <<'SQL'
+SELECT jsonb_build_array(j.site_id,j.declaration,j.point,j.linked_movement,j.entry_id,j.version,
+    j.membership_id,extract(epoch FROM j.posted),j.proof)
+FROM secpal.duty_journal j
+JOIN secpal.equipment_event e ON (e.tenant_id,e.site_id,e.id,e.journal)=(j.tenant_id,j.site_id,j.linked_movement,j.entry_id)
+JOIN secpal.guard_entry g ON (g.tenant_id,g.site_id,g.id,g.last_event)=(j.tenant_id,j.site_id,j.entry_id,j.version)
+JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id,d.book_id)=(j.tenant_id,j.site_id,j.declaration,g.book_id)
+CROSS JOIN jsonb_to_record(:'link'::jsonb) AS a(declaration uuid,point uuid,movement uuid,entry uuid,version uuid,posted timestamptz)
+JOIN secpal.duty_lifecycle(:'tenant') l ON (l.location,l.original)=(j.site_id,j.declaration)
+WHERE l.stock_pending AND j.tenant_id=:'tenant' AND j.membership_id<>d.membership_id AND j.membership_id<>g.creator_membership
+    AND (j.declaration,j.point,j.linked_movement,j.entry_id,j.version,j.posted)
+        =(a.declaration,a.point,a.movement,a.entry,a.version,a.posted);
+SQL
+}
+
 guard_check_duty_restore() {
   local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-duty "$guard_organization")
   local flip expired
   expired=$(jq -er .expired "$scratch/duty-erasure.json")
   guard_duty_lifecycle secpal_recovery | cmp "$scratch/duty-lifecycle" -
+  guard_duty_movement secpal_recovery | cmp "$scratch/linked-movement" -
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.duty_capture WHERE request_id='$expired'") == 0 ]]
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.duty_event WHERE id='$expired'") == 0 ]]
   "${verify[@]}" | cmp "$scratch/duty-reference" -
@@ -211,6 +231,7 @@ guard_check_duty_restore() {
     "UPDATE secpal.duty_hold SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_review SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_report SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
+    "UPDATE secpal.duty_journal SET linked_movement=CASE WHEN linked_movement IS NOT NULL THEN entry_id END,entry_id=coalesce(linked_movement,entry_id)" \
     "UPDATE secpal.duty_journal SET entry_id=version,version=entry_id" \
     "UPDATE secpal.duty_capture SET payload_digest=set_byte(payload_digest,0,get_byte(payload_digest,0) # 1)" \
     "UPDATE secpal.duty_event SET checkpoint=set_byte(checkpoint,0,get_byte(checkpoint,0) # 1)"; do

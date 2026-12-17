@@ -156,11 +156,32 @@ internal static class StockFixture
                 await retention.ExecuteNonQueryAsync();
             view = view with { Policy = view.Policy! with { Journal = true } };
             var used = Move("consume", "2");
-            await Book(used);
+            var proof = Evidence(used);
+            var prepared = await work.WithDutyBookings(site, inventory, [book], true, true);
+            Check(prepared.JournalBook == book);
+            var local = prepared.WithPending([atA with { Pending = true, Uncertain = true, Balance = "15", Last = used.Id }], [proof.Link]);
+            var localCheck = new DutyCheck(Guid.NewGuid(), "exception", false, "Replacement used", null, null, "entry", Movement: used.Id);
+            var waiting = receipt with
+            {
+                Brief = brief with { Stock = local, Book = "Stock" },
+                Statement = receipt.Statement with { Book = book, Checks = [localCheck] }
+            };
+            Task<DutyPosting?> Match(DutyDocument d) => work.MatchDutyMovement(site, d, localCheck, keys);
+            Check(await Match(waiting) == null);
+            await Book(used, proof.Proof);
+            var linked = await Match(waiting);
+            Check(linked?.Movement == used.Id && linked == await Match(waiting));
+            Check(await Match(waiting with { Endpoint = Guid.NewGuid() }) == null);
+            Check(await Match(waiting with { Statement = waiting.Statement with { Book = Guid.NewGuid() } }) == null);
             var active = DutyInventory.Project(view with { Items = [current] })!;
             var covered = await work.WithDutyBookings(site, active, [book], false);
             var booking = covered.Bookings!.Single();
             Check(booking.Movement == used.Id && booking.Item == material && booking.Book == book);
+            Check(linked?.Entry == booking.Entry && linked.Version == booking.Version);
+            await using (var count = db.Command("""
+                SELECT count(*) FROM secpal.guard_entry WHERE tenant_id=$1 AND site_id=$2 AND book_id=$3
+                """, tenant, site, book))
+                Check((long)(await count.ExecuteScalarAsync())! == 1);
             Check((await work.WithDutyBookings(site, active, [Guid.NewGuid()], false)).Bookings == null);
             var point = new DutyPoint(Guid.NewGuid(), "Consumption", true, false, false, false, null,
                 new("entry", category, template, "Stock entry"));

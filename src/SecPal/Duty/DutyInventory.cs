@@ -41,13 +41,62 @@ internal sealed record DutyBooking(Guid Movement, Guid Item, Guid Book, Guid Ent
 
 internal sealed record DutyInventory(Guid Policy, string[] Checks, Place[] Places, DutyUnit[] Units,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyMovement[]? Movements = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyBooking[]? Bookings = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyBooking[]? Bookings = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? JournalBook = null)
 {
     internal DutyInventory ForBook(Guid? book)
     {
-        if (Bookings == null) return this;
-        var current = Bookings.Where(b => b.Book == book && Units.Any(b.Current)).ToArray();
-        return this with { Bookings = current.Length == 0 ? null : current };
+        var current = Bookings?.Where(b => b.Book == book && Units.Any(b.Current)).ToArray();
+        return this with
+        {
+            Bookings = current is { Length: > 0 } ? current : null,
+            JournalBook = JournalBook == book ? book : null
+        };
+    }
+
+    internal bool PendingBooking(Guid id) =>
+        JournalBook != null && Movements?.Any(m => m.Id == id && Units.Any(u => u.Pending && !u.Unresolved
+            && u.Parent == null && m.Touches(u) && (u.Last == id || u.SealVersion == id))) == true;
+
+    // A journal link attests one movement. Trace its own predecessor
+    // streams to the prepared heads. Later or unrelated operations do
+    // not decide this link or clear outstanding stock in the receipt.
+    internal DutyMovement[] BookingChain(Guid id)
+    {
+        if (!PendingBooking(id) || Movements == null) return [];
+        var needed = new HashSet<DutyMovement>();
+        var visiting = new HashSet<Guid>();
+
+        bool Visit(DutyMovement line)
+        {
+            if (needed.Contains(line)) return true;
+            if (!visiting.Add(line.Id)) return false;
+            if (line.Material is Guid material)
+            {
+                var row = Units.FirstOrDefault(u => u.Item == material && u.Kind == "material" && line.Touches(u));
+                if (row == null || line.Item == material && line.Previous != line.StockPrevious
+                    || !DependsOn(line.StockPrevious, row.Basis, m => m.Material == material, m => m.StockPrevious)) return false;
+            }
+            if (line.Item != line.Material)
+            {
+                var unit = Units.FirstOrDefault(u => u.Item == line.Item && u.Parent == null);
+                if (unit == null || line.Kind != "seal" && !DependsOn(line.Previous, unit.Basis,
+                        m => m.Item == line.Item && m.Kind != "seal", m => m.Previous)
+                    || line.Seal && !DependsOn(line.SealPrevious, unit.SealBasis,
+                        m => m.Item == line.Item && m.Seal, m => m.SealPrevious)) return false;
+            }
+            visiting.Remove(line.Id);
+            return needed.Add(line);
+        }
+
+        bool DependsOn(Guid? prior, Guid? basis, Func<DutyMovement, bool> stream, Func<DutyMovement, Guid?> parent)
+        {
+            if (Movements.Count(m => stream(m) && parent(m) == prior) != 1) return false;
+            return prior == basis || prior != null
+                && Movements.SingleOrDefault(m => m.Id == prior && stream(m)) is { } previous && Visit(previous);
+        }
+
+        return Visit(Movements.Single(m => m.Id == id)) ? needed.ToArray() : [];
     }
 
     internal string Digest() => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this, GuardInput.Json)));
@@ -278,6 +327,13 @@ internal sealed partial class TenantWork
         var candidates = history.Where(d => d.Capture != null && d.Brief.Stock?.Linked() == true).ToArray();
         if (candidates.Length == 0) return [];
         var ids = candidates.SelectMany(d => d.Brief.Stock!.Movements!).Select(m => m.Id).Distinct().ToArray();
+        var accepted = await VerifiedDutyMovements(site, keys, ids);
+        return candidates.Where(d => d.Endpoint is Guid endpoint && d.Brief.Stock!.Movements!.All(m => accepted.Contains((endpoint, m))))
+            .Select(d => d.Id).ToArray();
+    }
+
+    private async Task<HashSet<(Guid Endpoint, DutyMovement Source)>> VerifiedDutyMovements(Guid site, IDataProtectionProvider keys, Guid[] ids)
+    {
         var rows = await EquipmentRows("""
             SELECT e.id,p.event_id,p.ciphertext FROM secpal.equipment_event e
             JOIN secpal.equipment_part p ON (p.tenant_id,p.site_id,p.event_id,p.kind)=
@@ -285,13 +341,19 @@ internal sealed partial class TenantWork
             WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.id=ANY($3) AND e.state='accepted'
                 AND NOT coalesce((e.document->>'historical')::boolean,false)
             """, r => MovementSource(site, r.GetGuid(0), r.GetGuid(1), r.GetFieldValue<byte[]>(2), keys), tenant, site, ids);
-        var accepted = rows.OfType<(Guid Endpoint, DutyMovement Source)>().ToHashSet();
-        return candidates.Where(d => d.Endpoint is Guid endpoint && d.Brief.Stock!.Movements!.All(m => accepted.Contains((endpoint, m))))
-            .Select(d => d.Id).ToArray();
+        return rows.OfType<(Guid Endpoint, DutyMovement Source)>().ToHashSet();
     }
 
-    internal async Task<DutyInventory> WithDutyBookings(Guid site, DutyInventory stock, Guid[] books, bool offline)
+    internal async Task<DutyInventory> WithDutyBookings(Guid site, DutyInventory stock, Guid[] books, bool offline, bool journal = false)
     {
+        if (offline && journal && books.Length > 0)
+        {
+            var general = await EquipmentRows("""
+                SELECT id FROM secpal.guard_book
+                WHERE tenant_id=$1 AND site_id=$2 AND general AND archived_at IS NULL AND id=ANY($3)
+                """, r => r.GetGuid(0), tenant, site, books);
+            if (general is [var book]) stock = stock with { JournalBook = book };
+        }
         var ids = stock.Units.SelectMany(u => new[] { u.Last, u.SealVersion }).OfType<Guid>().Distinct().ToArray();
         if (ids.Length == 0 || books.Length == 0) return stock;
         var sources = await EquipmentRows(offline

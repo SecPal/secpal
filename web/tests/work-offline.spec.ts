@@ -2756,6 +2756,19 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
             label: "Observation",
           },
         },
+        {
+          label: "Consumables",
+          id: "supplies",
+          required: false,
+          collective: false,
+          photo: false,
+          journal: {
+            kind: "entry",
+            category: "entry",
+            version: "first",
+            label: "Observation",
+          },
+        },
       ],
     },
     notices: [
@@ -2878,6 +2891,17 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
                             { id: "A", name: "Cabinet A", control: "shared" },
                             { id: "B", name: "Cabinet B", control: "shared" },
                           ],
+                          journalBook: "gate",
+                          movements: [
+                            {
+                              id: "local",
+                              item: "paper",
+                              material: "paper",
+                              kind: "consume",
+                              from: "A",
+                              amount: "2",
+                            },
+                          ],
                           bookings: [
                             {
                               movement: "movement",
@@ -2939,6 +2963,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
                               status: "material",
                               place: "A",
                               balance: "18",
+                              last: "local",
                               pending: true,
                               uncertain: true,
                             },
@@ -3067,6 +3092,18 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(page.getByText(/Existing movement entry/)).toContainText(
     "Site radio",
   );
+  await page.getByLabel("Result for Consumables").selectOption("exception");
+  await page
+    .getByLabel("Observation or reason for Consumables")
+    .fill("Paper used");
+  await page
+    .getByLabel("Movement already recorded for Consumables")
+    .selectOption("local");
+  await expect(
+    page.getByText(/Match the movement entry after synchronization/),
+  ).toContainText(
+    "Pending on this device · Paper · Consume · Cabinet A · 2 kg",
+  );
   const hinge = page.getByLabel("Result for Hinge");
   await expect(page.getByText("Bolt loose", { exact: true })).toBeVisible();
   await expect(page.getByText("Access closed", { exact: true })).toBeVisible();
@@ -3140,7 +3177,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     "Server confirmation requires synchronization",
   );
   await expect(overview).toContainText(
-    "Checks 3 · Incomplete 0 · Discrepancies 2",
+    "Checks 4 · Incomplete 0 · Discrepancies 3",
   );
   await expect(overview).toContainText(
     "Required checks open 7 / 9 · My observations 2 · Rows needing review 2",
@@ -3148,6 +3185,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(overview).toContainText(
     "New entries 0 · New matters 1 · Reports 1",
   );
+  await expect(overview).toContainText("No second entry will be created");
   await expect(overview).toContainText("Time-critical");
   await expect(overview).toContainText("Personal observations");
   await expect(page.getByText(/Report pending offline/)).toBeVisible();
@@ -3209,6 +3247,13 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
           state: "exception",
           observation: "Radio replaced",
           movement: "movement",
+        },
+        {
+          point: "supplies",
+          state: "exception",
+          observation: "Paper used",
+          movement: "local",
+          journal: "entry",
         },
       ],
     },

@@ -682,7 +682,7 @@ type ReceiptView = InspectionProof & {
   ink?: string | null;
 };
 
-function movementName(l: ReturnType<typeof useLanguage>, kind: string) {
+export function movementName(l: ReturnType<typeof useLanguage>, kind: string) {
   const names: Record<string, string> = {
     transfer: l("Umlagerung", "Location transfer"),
     inspect: l("Folgeprüfung", "Follow-up inspection"),

@@ -233,7 +233,7 @@ export function DeclarationOverview({
   const answers = statement.checks ?? [];
   const stock =
     brief.stock && inventoryReview(brief.stock, brief.plan, statement.readings);
-  const journals = answers.filter((a) => a.journal);
+  const journals = answers.filter((a) => a.journal && !a.movement);
   const reports = answers.filter((a) => a.report);
   const urgent = answers.some(
     (a, i) =>
@@ -284,6 +284,9 @@ export function DeclarationOverview({
             reports: reports.length,
           })}
         </Text>
+      )}
+      {answers.some((a) => a.journal && a.movement) && (
+        <Text>{t("dutyBookingAwait")}</Text>
       )}
       {urgent && <Text fw={700}>{t("dutyImmediate")}</Text>}
       {statement.note && <Text>{statement.note}</Text>}
@@ -1038,7 +1041,8 @@ function DutyForm({
               <Stack key={check.point} gap="xs">
                 {posted ? (
                   <Text>
-                    {point?.label} · {t("journalLater")}{" "}
+                    {point?.label} ·{" "}
+                    {t(posted.movement ? "dutyMatched" : "journalLater")}{" "}
                     {localTime(posted.posted)} · {stampZone}
                   </Text>
                 ) : (
@@ -1050,7 +1054,9 @@ function DutyForm({
                       disabled={busy || updating}
                       onClick={() => void postJournal(d.id, check.point)}
                     >
-                      {t("journalPost", { point: point?.label })}
+                      {t(check.movement ? "dutyMatch" : "journalPost", {
+                        point: point?.label,
+                      })}
                     </Button>
                   )
                 )}
@@ -1058,7 +1064,9 @@ function DutyForm({
                   !!(rights & 2) &&
                   !posted &&
                   check.journal &&
-                  !staffed(check.journal) && (
+                  !(check.movement
+                    ? queue?.movements
+                    : staffed(check.journal)) && (
                     <Alert>{t("journalUnstaffed")}</Alert>
                   )}
                 {!posted && postingError === d.id + check.point && (
@@ -1243,6 +1251,7 @@ function DutyForm({
               received,
               earliest,
               latest,
+              matchMovement,
               ready,
             }) => (
               <Paper key={target.declaration + target.point} withBorder p="sm">
@@ -1263,6 +1272,7 @@ function DutyForm({
                 <Text>
                   {t("dutyServerTime")} · {localTime(received)} · {stampZone}
                 </Text>
+                {matchMovement && <Text>{t("dutyBookingAwait")}</Text>}
                 {ready ? (
                   <Button
                     disabled={busy}
@@ -1270,7 +1280,9 @@ function DutyForm({
                       void postJournal(target.declaration, target.point)
                     }
                   >
-                    {t("journalPost", { point: label })}
+                    {t(matchMovement ? "dutyMatch" : "journalPost", {
+                      point: label,
+                    })}
                   </Button>
                 ) : (
                   <Alert>{t("journalBlocked")}</Alert>

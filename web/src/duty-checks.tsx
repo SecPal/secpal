@@ -28,6 +28,8 @@ import type {
 } from "./api.schema";
 import type { GuardDraftFile } from "./guard-attachments";
 
+import { movementName } from "./equipment-admin";
+import { useLanguage } from "./equipment";
 import styles from "./main.module.css";
 
 const labels: Record<string, string> = {
@@ -41,6 +43,24 @@ export type CheckDraft = Record<
   string,
   { point: DutyPoint; answer: DutyCheck }
 >;
+function pendingBookings(brief: DutyBrief) {
+  const stock = brief.stock;
+  if (!stock?.journalBook) return [];
+  return (stock.movements ?? []).flatMap((m) => {
+    const unit = stock.units.find(
+      (u) =>
+        u.pending &&
+        !u.unresolved &&
+        !u.parent &&
+        (u.last === m.id || u.sealVersion === m.id) &&
+        (u.kind === "material"
+          ? u.item === m.material &&
+            (u.place === m.from || u.place === m.destination)
+          : u.item === m.item),
+    );
+    return unit ? [{ m, unit }] : [];
+  });
+}
 export function currentChecks(
   brief: DutyBrief | undefined,
   draft: CheckDraft,
@@ -62,10 +82,10 @@ export function currentChecks(
                   prior.answer.report === true)
               : undefined,
           journal:
-            prior.answer.state === "exception" &&
-            !prior.answer.source &&
-            !prior.answer.movement
-              ? point.journal?.kind
+            prior.answer.state === "exception" && !prior.answer.source
+              ? prior.answer.movement
+                ? prior.answer.journal
+                : point.journal?.kind
               : undefined,
         };
       return {
@@ -121,7 +141,12 @@ export function readyChecks(
         (!["exception", "skipped"].includes(a.state) ||
           a.observation?.trim()) &&
         (!a.movement ||
-          (brief?.stock?.bookings?.some((b) => b.movement === a.movement) &&
+          (brief &&
+            (a.journal === "entry"
+              ? pendingBookings(brief).some(({ m }) => m.id === a.movement)
+              : brief.stock?.bookings?.some(
+                  (b) => b.movement === a.movement,
+                )) &&
             brief.plan?.points.find((p) => p.id === a.point)?.journal?.kind ===
               "entry")) &&
         (!a.source ||
@@ -185,6 +210,8 @@ export function DutyChecks({
   reports?: DutyReports;
 }) {
   const { t, i18n } = useTranslation();
+  const language = useLanguage();
+  const local = pendingBookings(brief);
   const plan = brief.plan;
   const points = plan?.points ?? [];
   const changed = change && draft ? changedChecks(brief, draft) : [];
@@ -349,6 +376,7 @@ export function DutyChecks({
           const unit = brief.stock!.units.find((u) => u.item === b.item)!;
           return {
             value: b.movement,
+            pending: false,
             label: [
               unit.name,
               unit.inventory,
@@ -362,7 +390,30 @@ export function DutyChecks({
               .join(" · "),
           };
         });
-        const selected = bookings.find((b) => b.value === answer.movement);
+        if (point.journal?.kind === "entry" && !answer.source) {
+          const place = (id: string | null) =>
+            brief.stock?.places.find((p) => p.id === id)?.name;
+          for (const { m, unit } of local)
+            bookings.push({
+              value: m.id,
+              pending: true,
+              label: [
+                t("dutyLocalMovement"),
+                unit.name,
+                unit.inventory,
+                unit.mark,
+                movementName(language, m.kind),
+                place(m.from),
+                place(m.destination),
+                m.amount && [m.amount, unit.unit].filter(Boolean).join(" "),
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            });
+        }
+        const selected = bookings.find(
+          (b) => b.value === answer.movement && b.pending === !!answer.journal,
+        );
         const sources = brief.sources.filter((s) => s.open);
         const lost =
           answer.source && !sources.some((s) => s.entry === answer.source);
@@ -484,7 +535,9 @@ export function DutyChecks({
                       value={answer.movement ?? ""}
                       data={[
                         { value: "", label: t("dutyBookingNew") },
-                        ...bookings,
+                        ...bookings.filter(
+                          (b) => selected || b.value !== answer.movement,
+                        ),
                         ...(answer.movement && !selected
                           ? [
                               {
@@ -499,9 +552,17 @@ export function DutyChecks({
                           ? t("dutyBookingGone")
                           : undefined
                       }
-                      onChange={(e) =>
-                        update({ movement: e.currentTarget.value || null })
-                      }
+                      onChange={(e) => {
+                        const movement = e.currentTarget.value || null;
+                        update({
+                          movement,
+                          journal: bookings.some(
+                            (b) => b.value === movement && b.pending,
+                          )
+                            ? "entry"
+                            : undefined,
+                        });
+                      }}
                     />
                   )}
                   {point.journal && (
@@ -516,7 +577,12 @@ export function DutyChecks({
                         t("journalExisting")
                       ) : selected ? (
                         <Text>
-                          {t("dutyBookingLinked")} · {selected.label}
+                          {t(
+                            selected.pending
+                              ? "dutyBookingAwait"
+                              : "dutyBookingLinked",
+                          )}{" "}
+                          · {selected.label}
                         </Text>
                       ) : (
                         <>
