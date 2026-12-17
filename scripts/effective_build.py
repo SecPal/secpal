@@ -4,6 +4,7 @@
 
 """Bind effective-stage inventories to a protected product build."""
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -230,21 +231,17 @@ def package_scan(data, identity, stage, sbom=None):
         raise ValueError("Missing effective frontend language inventory")
     if sbom is not None:
         family = "ubuntu" if stage in ("guard-validator", "runtime") else "alpine"
-        expected = set()
+        # The same package can occur in multiple SDK tools and application manifests.
+        expected = Counter()
         for component in sbom["components"]:
             if not component.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/")):
+                if component.get("type") not in {"operating-system", "application"} or component.get("purl"):
+                    raise ValueError("Unsupported or unidentified package in stage inventory")
                 continue
             kind, = [prop["value"] for prop in component["properties"]
                      if prop["name"] == "aquasecurity:trivy:PkgType"]
-            expected.add((kind, component["name"].lower(), component["version"], component["purl"]))
-        actual = set()
-        for row in data["Results"]:
-            for pkg in row.get("Packages") or []:
-                epoch = pkg.get("Epoch", 0)
-                if type(epoch) is not int or epoch < 0:
-                    raise ValueError("Invalid package epoch")
-                version = f"{epoch}:{pkg['Version']}" if epoch else pkg["Version"]
-                actual.add((row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]))
+            expected[kind, component["name"].lower(), component["version"], component["purl"]] += 1
+        actual = Counter(NATIVE["package_identities"](data))
         required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
                     "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
                     "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]

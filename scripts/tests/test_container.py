@@ -61,29 +61,67 @@ class ContainerTests(unittest.TestCase):
 
     def test_inventory_cannot_omit_packages(self):
         identity = "sha256:" + "1" * 64
+        for stage, family, packages in [
+                ("backend", "alpine", [
+                    ("alpine", "musl", "pkg:apk/alpine/musl@1", 0),
+                    ("nuget", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                    ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                    ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0)]),
+                ("guard-validator", "ubuntu", [
+                    ("ubuntu", "linux-libc-dev", "pkg:deb/ubuntu/linux-libc-dev@1", 0),
+                    ("ubuntu", "libjpeg-turbo-progs", "pkg:deb/ubuntu/libjpeg-turbo-progs@1", 0),
+                    ("ubuntu", "libjpeg-turbo8", "pkg:deb/ubuntu/libjpeg-turbo8@1", 0),
+                    ("ubuntu", "g++", "pkg:deb/ubuntu/g%2B%2B@1?epoch=4", 4)])]:
+            sbom = {"components": []}
+            data = {"Metadata": {"ImageID": identity, "OS": {"Family": family}}, "Results": []}
+            for kind, name, purl, epoch in packages:
+                sbom["components"].append(dict(name=name, version="4:1" if epoch else "1", purl=purl,
+                                               properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+                package = dict(Name=name, Version="1", Identifier=dict(PURL=purl), Epoch=epoch)
+                data["Results"].append({"Class": "os-pkgs" if kind == family else "lang-pkgs",
+                                        "Type": kind, "Packages": [package]})
+
+            def check():
+                return BUILD["package_scan"](data, identity, stage, sbom)
+
+            actual = check()
+            for index in range(len(data["Results"])):
+                row = data["Results"].pop(index)
+                with self.subTest(stage=stage, index=index), self.assertRaises(ValueError):
+                    check()
+                data["Results"].insert(index, row)
+            if stage == "guard-validator":
+                self.assertIn(("ubuntu", "g++", "4:1"), actual)
+                for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1"}}):
+                    data["Results"][-1]["Packages"] = [package | override]
+                    with self.assertRaises(ValueError):
+                        check()
+
+    def test_direct_runtime_scan_requires_release_and_epoch(self):
+        names = ("libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "Npgsql")
+        identity = "sha256:" + "1" * 64
         sbom = {"components": []}
-        data = {"Metadata": {"ImageID": identity, "OS": {"Family": "alpine"}}, "Results": []}
-        for kind, name, purl, epoch in [
-                ("alpine", "musl", "pkg:apk/alpine/musl@1", 0),
-                ("nuget", "Npgsql", "pkg:nuget/Npgsql@1", 0),
-                ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0),
-                ("ubuntu", "g++", "pkg:deb/ubuntu/g%2B%2B@1?epoch=4", 4)]:
-            sbom["components"].append(dict(name=name, version="4:1" if epoch else "1", purl=purl,
+        data = {"Metadata": {"ImageID": identity, "OS": {"Family": "ubuntu"}}, "Results": []}
+        for name in names:
+            deb = name not in ("libsodium", "Npgsql")
+            kind = "ubuntu" if deb else "dotnet-core"
+            purl = f"pkg:deb/ubuntu/{name}@2-3?epoch=1" if deb else f"pkg:nuget/{name}@2"
+            sbom["components"].append(dict(name=name, version="1:2-3" if deb else "2", purl=purl,
                                            properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
-            package = dict(Name=name, Version="1", Identifier=dict(PURL=purl), Epoch=epoch)
-            data["Results"].append({"Class": "os-pkgs" if kind == "alpine" else "lang-pkgs",
+            package = dict(Name=name, Version="2", Identifier=dict(PURL=purl))
+            if deb:
+                package.update(Epoch=1, Release="3")
+            data["Results"].append({"Class": "os-pkgs" if deb else "lang-pkgs",
                                     "Type": kind, "Packages": [package]})
-        check = lambda: BUILD["package_scan"](data, identity, "backend", sbom)
-        self.assertIn(("ubuntu", "g++", "4:1"), check())
-        for index in range(len(data["Results"])):
-            row = data["Results"].pop(index)
+        actual = BUILD["package_scan"](data, identity, "runtime", sbom)
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), actual)
+        original = data["Results"][0]["Packages"][0]
+        for override in ({"Epoch": 0}, {"Release": ""}, {"Release": "4"}, {"Version": "2-3"}):
+            data["Results"][0]["Packages"] = [original | override]
             with self.assertRaises(ValueError):
-                check()
-            data["Results"].insert(index, row)
-        for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1"}}):
-            data["Results"][-1]["Packages"] = [package | override]
-            with self.assertRaises(ValueError):
-                check()
+                BUILD["package_scan"](data, identity, "runtime", sbom)
+        data["Results"][0]["Packages"] = [original]
+        self.assertIn(("ubuntu", "libc6", "2"), BUILD["resolved_packages"](data))
 
     def test_linux_x64(self):
         framework = ".NETCoreApp,Version=v11.0"
@@ -156,7 +194,7 @@ class ContainerTests(unittest.TestCase):
         native = BUILD["NATIVE"]
         document = {"packages": [], "relationships": [], "files": []}
         packages = []
-        scan = {"Results": [{"Packages": packages}]}
+        scan = {"Results": packages}
         for name in sorted(set(native["OWNERS"].values())):
             purl = f"pkg:generic/{name}@1"
             if name in native["JPEG"]:
@@ -164,7 +202,8 @@ class ContainerTests(unittest.TestCase):
             if name == "libsodium":
                 purl = "pkg:nuget/libsodium@1"
             if name in (*native["JPEG"], "libsodium"):
-                packages.append(dict(Name=name, Version="1"))
+                packages.append(dict(Type="ubuntu" if name in native["JPEG"] else "dotnet-core",
+                                     Packages=[dict(Name=name, Version="1", Identifier=dict(PURL=purl))]))
             document["packages"].append(dict(name=name, SPDXID=name, versionInfo="1",
                                               externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
         for index, (path, owner) in enumerate(native["OWNERS"].items()):
@@ -179,7 +218,9 @@ class ContainerTests(unittest.TestCase):
         self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])
         for index in range(len(packages)):
             with self.assertRaises(ValueError):
-                native["inventory"](document, {"Results": [{"Packages": packages[:index] + packages[index+1:]}]})
+                native["inventory"](document, {"Results": packages[:index] + packages[index+1:]})
+        with self.assertRaises(ValueError):
+            native["inventory"](document, {"Results": [packages[0] | {"Type": "wrong"}, *packages[1:]]})
         for key in document:
             for index in range(len(document[key])):
                 short = document[key][:index] + document[key][index+1:]

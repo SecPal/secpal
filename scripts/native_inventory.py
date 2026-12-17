@@ -197,10 +197,25 @@ def spdx_records(build, document, read):
     return {"packages": additions, "files": files, "relationships": links}
 
 
+def package_identities(scan):
+    """Trivy splits the Debian revision in direct image scans and joins it in SBOM scans."""
+    for row in scan["Results"]:
+        for pkg in row.get("Packages") or []:
+            epoch = pkg.get("Epoch", 0)
+            release = pkg.get("Release", "")
+            if type(epoch) is not int or epoch < 0 or not isinstance(release, str):
+                raise ValueError("Invalid package epoch or release")
+            version = pkg["Version"]
+            if release:
+                version += "-" + release
+            if epoch:
+                version = f"{epoch}:{version}"
+            yield row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]
+
+
 def inventory(document, scan):
     """Report source builds even when the scanner cannot resolve generic packages."""
-    assessed = {(pkg["Name"].lower(), pkg["Version"])
-                for row in scan["Results"] for pkg in row.get("Packages") or []}
+    assessed = set(package_identities(scan))
     result = {}
     packages = document["packages"]
     for owner in sorted(set(OWNERS.values())):
@@ -213,7 +228,8 @@ def inventory(document, scan):
             expected = f"pkg:nuget/{owner}@{version}"
         else:
             expected = f"pkg:generic/{owner}@{version}"
-        present = (owner, version) in assessed
+        kind = "ubuntu" if owner in JPEG else "dotnet-core" if owner == "libsodium" else "generic"
+        present = (kind, owner, version, purl) in assessed
         if purl != expected or (owner in (*JPEG, "libsodium") and not present):
             raise ValueError(f"Different or missing native package {owner}")
         files = {}
