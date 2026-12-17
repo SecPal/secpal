@@ -36,39 +36,62 @@ def digest(path):
 
 # Only first-parent protected publications from the introduction of Bake
 # through the last three-base build. Unknown revisions always use today's rules.
-# These workflows only emitted trigger.json on authenticated repository dispatches.
-FALLBACK_ONLY = frozenset("""
-561838400000b284279d055d030aa7df22f40d7d
-b0020aa894346f302d40bd167329345a4eab45f8
-231bc33dc0ca9629d3c1078cc6f62f7805716ab3
-9ef9138714b68862c6794a29b40779b2a554259a
-061cf621ac71e36fac759b7bf7f5781985704716
-5a92cf6b3172453307a41c6cb6f56531fb50128c
-9da9d483d536065cba7496251bf793713a4a2287
-f4a80e7d08e20d40877a4b5a328de81c077fe96d
-cdd984d716b1fa108ecb78a18cadefe71e45ddb7
-585045c598042443ad1c6818f7de0ca3de5c6560
+FIRST_BAKE = "4f1eb6877b5500b20e7714776df3518489771df4"
+# SHA-256 of the historical data file at each protected revision. No historical code runs.
+ARCHIVE_REVIEWS = {
+    **dict.fromkeys("""
 025f815cb783b392bc890fda7fa5a458a95aa942
-b2c241b70f60eb90a69de417a5be0d15a86a21a6
-f9eefc057ab79480a3951256ee84af44344a15db
-d30f5a571addb5967635401b5de4596dd4ed6320
 37f987c3e574b164cbadd7c9e6044e104fd7f2d3
-4f1eb6877b5500b20e7714776df3518489771df4
-""".split())
-OLD_SUMMARIES = FALLBACK_ONLY | frozenset("""
-61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
-77eaaef69a7336158207f60f78f3ef9480aec657
-6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+585045c598042443ad1c6818f7de0ca3de5c6560
+b2c241b70f60eb90a69de417a5be0d15a86a21a6
+cdd984d716b1fa108ecb78a18cadefe71e45ddb7
+d30f5a571addb5967635401b5de4596dd4ed6320
+f4a80e7d08e20d40877a4b5a328de81c077fe96d
+f9eefc057ab79480a3951256ee84af44344a15db
+""".split(), "562c485868762e77985d9cc898da24dd377f81047d9b740cea272bfb19278222"),
+    **dict.fromkeys("""
+061cf621ac71e36fac759b7bf7f5781985704716
+231bc33dc0ca9629d3c1078cc6f62f7805716ab3
+561838400000b284279d055d030aa7df22f40d7d
+5a92cf6b3172453307a41c6cb6f56531fb50128c
+852d07c62450e74cbddf9bba635ceb00e5917a52
+9da9d483d536065cba7496251bf793713a4a2287
+9ef9138714b68862c6794a29b40779b2a554259a
+b0020aa894346f302d40bd167329345a4eab45f8
+""".split(), "4a338f6fe218eddd305953b8a4853375c134fef5e140c115e4aa25b89d82cff3"),
+    **dict.fromkeys("""
 12bbbe6a40e6a700edff4d49c9231717d1d4d029
-5357757c0d0aa412cd9532fbfaee47abe7e53b3a
 167b28e981656680b2a4d27265fd067d7ca8910d
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
 5eb099becf7d54f30798d69b8292629f2240ee06
-8188b53c8ee70eaa218421af5d946ca7ba752750
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
 66fab038394bbb59ec35eb29aae23e1544e8eabe
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+77eaaef69a7336158207f60f78f3ef9480aec657
+8188b53c8ee70eaa218421af5d946ca7ba752750
+""".split(), "be2b0c2ed5d4cc0fa002fdb555479b97706bca0f4679126a4bf51377058b52b3"),
+    **dict.fromkeys("""
+8e8b263f5fc886b97855970cad05b599a02809ba
 8ea14f760d5959835cabc37f0084397ff00c8714
 95b062a2790b7718e025a7605c81f88cd9650bc8
-8e8b263f5fc886b97855970cad05b599a02809ba
+""".split(), "97f3316f9dd5ffe03398926e42269e0f0c817756e2305b75f72ab3f710a06826"),
+}
+OLD_SUMMARIES = frozenset(ARCHIVE_REVIEWS) | {FIRST_BAKE}
+# Only the earlier workflows recorded trigger.json exclusively on repository dispatch.
+FALLBACK_ONLY = OLD_SUMMARIES - frozenset("""
+12bbbe6a40e6a700edff4d49c9231717d1d4d029
+167b28e981656680b2a4d27265fd067d7ca8910d
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
+5eb099becf7d54f30798d69b8292629f2240ee06
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
+66fab038394bbb59ec35eb29aae23e1544e8eabe
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+77eaaef69a7336158207f60f78f3ef9480aec657
+8188b53c8ee70eaa218421af5d946ca7ba752750
 852d07c62450e74cbddf9bba635ceb00e5917a52
+8e8b263f5fc886b97855970cad05b599a02809ba
+8ea14f760d5959835cabc37f0084397ff00c8714
+95b062a2790b7718e025a7605c81f88cd9650bc8
 """.split())
 THREE_BASES = OLD_SUMMARIES | frozenset("""
 71a58e3d7edc940b277ae13ceb50a3ea872bf363
@@ -240,15 +263,16 @@ def package_scan(data, identity, stage, sbom=None):
                 continue
             kind, = [prop["value"] for prop in component["properties"]
                      if prop["name"] == "aquasecurity:trivy:PkgType"]
-            expected[kind, component["name"].lower(), component["version"], component["purl"]] += 1
-        actual = Counter(NATIVE["package_identities"](data))
+            identity = (kind, component["name"].lower(), component["version"], component["purl"])
+            expected[identity if stage == "runtime" else (*identity, component["bom-ref"])] += 1
+        actual = Counter(NATIVE["package_identities"](data, references=stage != "runtime"))
         required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
                     "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
                     "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]
-        if (os["Family"] != family or not required <= {name for _, name, _, _ in expected}
+        if (os["Family"] != family or not required <= {item[1] for item in expected}
                 or expected != actual):
             raise ValueError(f"Incomplete {stage} inventory")
-        return {(kind, name, version) for kind, name, version, _ in actual}
+        return {item[:3] for item in actual}
     return resolved_packages(data)
 
 
@@ -324,10 +348,11 @@ def coverage(directory, revision, publication, targets, inventory):
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
         verify_images(evidence)
-        inventory["spdx"]["native"] = NATIVE["inventory"](
-            json.loads((directory / "inputs/spdx.json").read_bytes()),
-            json.loads((directory / "spdx.json").read_bytes()))
         final = evidence["runtime"]
+        document = json.loads((directory / "inputs/spdx.json").read_bytes())
+        decoded = json.loads((directory / "spdx.json").read_bytes())
+        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
+        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded)
         runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
                                         final["image"]["id"], "runtime", final["sbom"])
     if revision == published and not matched:
@@ -354,7 +379,7 @@ def linux_x64(deps, paths):
     sodium = NATIVE["SODIUM"]
     native = {path for path in paths if "/native/" in "/" + path or re.search(r"\.(so(\..*)?|dylib|a|node)$", path)}
     if (deps["runtimeTarget"]["name"] != target or set(deps["targets"]) != {framework, target}
-            or deps["targets"][framework] or "SecPal.dll" not in paths or paths & {"SecPal", "SecPal.exe"}
+            or deps["targets"][framework] or "SecPal.dll" not in paths or paths & {"SecPal", "SecPal.exe", "packages.work-qualification.lock.json"}
             or native != set(NATIVE["ASSETS"])
             or deps["libraries"][sodium]["sha512"] != "sha512-" + NATIVE["CONTENT_HASH"]):
         raise ValueError("Expected framework-dependent linux-x64 output and the locked libsodium asset")

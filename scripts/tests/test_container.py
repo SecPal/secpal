@@ -77,7 +77,9 @@ class ContainerTests(unittest.TestCase):
             for kind, name, purl, epoch in packages:
                 sbom["components"].append(dict(name=name, version="4:1" if epoch else "1", purl=purl,
                                                properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
-                package = dict(Name=name, Version="1", Identifier=dict(PURL=purl), Epoch=epoch)
+                reference = str(len(sbom["components"]))
+                sbom["components"][-1]["bom-ref"] = reference
+                package = dict(Name=name, Version="1", Identifier=dict(PURL=purl, BOMRef=reference), Epoch=epoch)
                 data["Results"].append({"Class": "os-pkgs" if kind == family else "lang-pkgs",
                                         "Type": kind, "Packages": [package]})
 
@@ -90,9 +92,15 @@ class ContainerTests(unittest.TestCase):
                 with self.subTest(stage=stage, index=index), self.assertRaises(ValueError):
                     check()
                 data["Results"].insert(index, row)
+            if stage == "backend":
+                for i, row in enumerate(data["Results"]):
+                    row["Target"] = f"tool-{i}/SecPal.deps.json"
+                data["Results"][-1]["Packages"][0]["Identifier"]["BOMRef"] = "3"
+                with self.assertRaises(ValueError):
+                    check()
             if stage == "guard-validator":
                 self.assertIn(("ubuntu", "g++", "4:1"), actual)
-                for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1"}}):
+                for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1", "BOMRef": reference}}):
                     data["Results"][-1]["Packages"] = [package | override]
                     with self.assertRaises(ValueError):
                         check()
@@ -136,7 +144,8 @@ class ContainerTests(unittest.TestCase):
         BUILD["linux_x64"](deps, paths)
         with self.assertRaises(ValueError):
             BUILD["linux_x64"](deps, paths - {"libsodium.so"})
-        for extra in ("SecPal", "SecPal.exe", "runtimes/linux-musl-x64/native/tool", "libfoo.so.8"):
+        for extra in ("SecPal", "SecPal.exe", "packages.work-qualification.lock.json",
+                      "runtimes/linux-musl-x64/native/tool", "libfoo.so.8"):
             with self.assertRaises(ValueError):
                 BUILD["linux_x64"](deps, paths | {extra})
         for rid in (framework + "/linux-musl-x64", framework):
@@ -178,6 +187,21 @@ class ContainerTests(unittest.TestCase):
         for wrong in (bases[:3], bases[::-1], bases + bases[:1]):
             with self.assertRaises(ValueError):
                 BUILD["verify_recipe"](revision, evidence | {"bases": wrong}, contents.__getitem__)
+
+    def test_runtime_packages_must_reach_spdx_and_scanner(self):
+        verify = BUILD["NATIVE"]["verify_runtime_packages"]
+        purls = ["pkg:nuget/Fido2@4.3.3", "pkg:deb/ubuntu/libc6@2.43", "pkg:deb/ubuntu/libicu78@78.2"]
+        sbom = {"components": [dict(purl=purl) for purl in purls]}
+        packages = [dict(name=purl, externalRefs=[dict(referenceType="purl", referenceLocator=purl)]) for purl in purls]
+        scan = [dict(Type="ubuntu", Packages=[dict(Name=purl, Version="1", Identifier=dict(PURL=purl))])
+                for purl in purls]
+        verify(sbom, {"packages": packages}, {"Results": scan})
+        for i in range(len(purls)):
+            short = {"Results": scan[:i] + scan[i+1:]}
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages[:i] + packages[i+1:]}, short)
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages}, short)
 
     def test_jpeg_file_origin_and_license(self):
         native = BUILD["NATIVE"]

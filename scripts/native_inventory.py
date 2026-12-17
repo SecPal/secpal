@@ -3,6 +3,7 @@
 
 """Reconcile the validator stage, exported runtime and final SPDX files."""
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -197,7 +198,7 @@ def spdx_records(build, document, read):
     return {"packages": additions, "files": files, "relationships": links}
 
 
-def package_identities(scan):
+def package_identities(scan, *, references=False):
     """Trivy splits the Debian revision in direct image scans and joins it in SBOM scans."""
     for row in scan["Results"]:
         for pkg in row.get("Packages") or []:
@@ -210,7 +211,8 @@ def package_identities(scan):
                 version += "-" + release
             if epoch:
                 version = f"{epoch}:{version}"
-            yield row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]
+            identity = row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]
+            yield (*identity, pkg["Identifier"]["BOMRef"]) if references else identity
 
 
 def inventory(document, scan):
@@ -247,7 +249,22 @@ def inventory(document, scan):
     return result
 
 
+def verify_runtime_packages(sbom, document, scan=None):
+    expected = Counter(c["purl"] for c in sbom["components"] if c.get("purl"))
+    source_builds = {f'pkg:generic/{p["name"]}@{p["versionInfo"]}' for p in document["packages"]
+                     if p["name"] in ("guard-validator", "qpdf")}
+    actual = Counter(ref["referenceLocator"] for p in document["packages"]
+                     for ref in p.get("externalRefs", []) if ref["referenceType"] == "purl")
+    if not expected or actual != expected + Counter(source_builds):
+        raise ValueError("Runtime and SPDX package inventories differ")
+    if scan is not None:
+        scanned = Counter(purl for _, _, _, purl in package_identities(scan) if purl not in source_builds)
+        if scanned != expected:
+            raise ValueError("Incomplete SPDX scanner inventory")
+
+
 def verify(build, document, read):
+    verify_runtime_packages(build["runtime"]["sbom"], document)
     for key, records in spdx_records(build, document, read).items():
         if any(document[key].count(item) != 1 for item in records):
             raise ValueError(f"Missing or ambiguous native SPDX {key}")
