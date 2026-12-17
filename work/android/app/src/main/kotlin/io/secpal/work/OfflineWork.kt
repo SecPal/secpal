@@ -771,6 +771,7 @@ internal class OfflineWork(
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
             item.put(field, grant.getString(field))
         val stored = item.toString().toByteArray(Charsets.UTF_8)
+        var disposition = "pending"
         try {
             persist {
                 active(current.id)
@@ -782,19 +783,17 @@ internal class OfflineWork(
                 check(dutyObservations(visible, activeIds, latest, true).observationKeys() == expected)
                 if (id in store.pendingRequests()) {
                     val prior = readPending(id)
-                    check(prior.field("membership") == item.field("membership") &&
-                        prior.field("stockRevision") == item.field("stockRevision") &&
-                        prior.field("sharedGrant") == item.field("sharedGrant") && prior.ids("observations") == expected &&
-                        prior.ids("active") == item.ids("active") &&
-                        prior.getJSONObject("duty").toString() == item.getJSONObject("duty").toString() &&
-                        prior.optJSONArray("photos")?.toString().orEmpty().ifEmpty { "[]" } == files.originals.toString())
+                    check(prior.has("duty"))
+                    val bound = if (prior.has("dutyReceipt")) prior.getString("retry") else dutyRetryDigest(prior)
+                    check(bound == dutyRetryDigest(item))
+                    disposition = prior.optString("state", "pending")
                 } else store.append(id, stored, shared = shared || notice)
                 current.dutyDraft = null
             }
         } finally {
             stored.fill(0)
         }
-        return JSONObject().put("requestId", id.toString()).put("state", "pending")
+        return JSONObject().put("requestId", id.toString()).put("state", disposition)
     }
 
     fun record(id: String, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
@@ -1030,10 +1029,15 @@ internal class OfflineWork(
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
         val start = after.coerceAtLeast(0)
         // Retain only the dependency edges, never an entire batch of originals in memory.
+        val received = mutableSetOf<UUID>()
         val owners = mutableMapOf<UUID, UUID>()
         val dependencies = mutableMapOf<UUID, List<UUID>>()
         for (id in requests) {
             val item = runCatching { readPending(id) }.getOrNull() ?: continue
+            if (item.has("dutyReceipt")) {
+                received.add(id)
+                continue
+            }
             val movement = item.optJSONObject("movement")
             if (movement != null && !movement.isNull("additional")) {
                 for (line in movement.rows("additional")) owners[UUID.fromString(line.getString("id"))] = id
@@ -1045,7 +1049,7 @@ internal class OfflineWork(
         // A later return or inspection references its own line ID, but the
         // earlier group can only be transferred under its first request ID.
         val predecessors = dependencies.mapValues { (_, ids) -> ids.map { owners[it] ?: it }.distinct() }
-        val batch = causalOrder(requests.drop(start) + requests.take(start), predecessors).take(20)
+        val batch = causalOrder((requests.drop(start) + requests.take(start)).filterNot { it in received }, predecessors).take(20)
         val blocked = mutableSetOf<UUID>()
         for (request in batch) {
             if (stopped() || noDefaultNetwork()) break
@@ -1076,7 +1080,7 @@ internal class OfflineWork(
                 UUID.fromString(receipt.getString("version"))
                 val state = receipt.optString("state", "accepted")
                 if (item.has("duty") && (receipt.field("entryId") != request.toString() ||
-                        receipt.field("version") != request.toString() || state !in setOf("accepted", "withheld"))) break
+                        receipt.field("version") != request.toString() || receipt.field("state") !in setOf("accepted", "withheld"))) break
                 val movement = item.optJSONObject("movement")
                 if (movement != null) {
                     if (receipt.field("entryId") != request.toString() || receipt.field("version") != request.toString()) break
@@ -1093,6 +1097,9 @@ internal class OfflineWork(
                 }
                 when (state) {
                     "accepted", "declined", "purged" -> {
+                        // A grant fetched before submission still contains the
+                        // prior notice. Refresh after an accepted notice change.
+                        if (item.optJSONObject("duty")?.field("decision") in setOf("notice", "withdrawn")) changed = true
                         if (movement != null && acknowledged != null) {
                             acknowledged[request] = emptyList()
                             changed = true
@@ -1100,7 +1107,14 @@ internal class OfflineWork(
                     }
                     "withheld", "clarification" -> {
                         if (item.has("movement")) changed = item.optString("state") != state || changed
-                        saveDisposition(request, item, state)
+                        if (item.has("duty")) {
+                            val retained = withheldDutyReceipt(request, item).toString().toByteArray(Charsets.UTF_8)
+                            try {
+                                store.markHeld(request, retained)
+                            } finally {
+                                retained.fill(0)
+                            }
+                        } else saveDisposition(request, item, state)
                     }
                     else -> break
                 }

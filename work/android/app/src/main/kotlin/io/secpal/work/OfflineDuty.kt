@@ -5,6 +5,7 @@ package io.secpal.work
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -119,20 +120,59 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
     return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
 }
 
+private val dutyScope = listOf("installation", "tenant", "policy", "endpoint", "site")
+
+// Only the statement and its review inputs participate in a local retry.
+// The second capture can have a different proof and sampling interval.
+internal fun dutyRetryDigest(item: JSONObject): String {
+    val input = JSONArray()
+    for (field in dutyScope + listOf("membership", "duty", "stockRevision", "sharedGrant", "observations", "active"))
+        input.put(item.opt(field) ?: JSONObject.NULL)
+    input.put(item.optJSONArray("photos") ?: JSONArray())
+    val bytes = input.toString().toByteArray(Charsets.UTF_8)
+    return try {
+        Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+    } finally {
+        bytes.fill(0)
+    }
+}
+
+// Only after the server acknowledges protected custody of this exact request
+// can the local status replace its sealed upload. Keep the scope for a later
+// personal sign-in, never the attachment, authentication proof or free text.
+internal fun withheldDutyReceipt(request: UUID, item: JSONObject): JSONObject {
+    val original = item.getJSONObject("duty")
+    val receipt = dutyReceiptDetails(request, item).put("state", "withheld")
+    val retained = JSONObject().put("state", "withheld").put("retry", dutyRetryDigest(item))
+        .put("dutyReceipt", receipt).put("duty", JSONObject()
+            .put("decision", original.getString("decision")).put("book", original.field("book")))
+    for (field in dutyScope + "membership") retained.put(field, item.getString(field))
+    return retained
+}
+
 // Derive a personal receipt from the original in the encrypted queue. A
 // replacement grant cannot turn it into a shared observation or reveal an
 // area no longer in scope. Never forward the signed envelope to the WebView.
 internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObject, viewer: String): JSONObject? {
-    val scope = listOf("installation", "tenant", "policy", "endpoint", "site")
-    if (item.field("membership") != viewer || scope.any { item.getString(it) != grant.getString(it) }) return null
+    if (item.field("membership") != viewer || dutyScope.any { item.getString(it) != grant.getString(it) }) return null
     val statement = item.getJSONObject("duty")
     if (grant.rows("duty").none { it.field("book") == statement.field("book") }) return null
+    item.optJSONObject("dutyReceipt")?.let { receipt ->
+        check(item.getString("state") == "withheld" && receipt.getString("state") == "withheld" &&
+            receipt.getString("requestId") == request.toString() && receipt.getString("decision") == statement.getString("decision"))
+        return receipt
+    }
+    return dutyReceiptDetails(request, item)
+}
+
+private fun dutyReceiptDetails(request: UUID, item: JSONObject): JSONObject {
+    val statement = item.getJSONObject("duty")
     val payload = Base64.getDecoder().decode(item.getJSONObject("submission").getString("payload"))
     try {
         val capture = JSONObject(payload.toString(Charsets.UTF_8))
         val duty = capture.getJSONObject("duty")
         val original = duty.getJSONObject("statement")
-        check(capture.getString("membership") == viewer && scope.all { capture.getString(it) == grant.getString(it) })
+        check((dutyScope + "membership").all { capture.getString(it) == item.getString(it) })
         check(original.getString("requestId") == request.toString() && original.getBoolean("confirmed") &&
             original.field("book") == statement.field("book") && original.getString("decision") == statement.getString("decision"))
         val brief = duty.getJSONObject("brief")
