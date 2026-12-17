@@ -47,6 +47,15 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-schedule", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPriorScope input) =>
+            run(http, store, membershipId, w => w.DutyScheduleAsync(site, input.Book, keys))).Produces<DutySchedule>();
+        write.MapPost("/duty-period", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid site, DutyPeriodInput input) =>
+            run(http, store, membershipId, w => w.SetDutyPeriodAsync(site, input))).Produces<DutyPeriod>();
+        write.MapPost("/duty-hold", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyHoldInput input) =>
+            run(http, store, membershipId, w => w.HoldDutyAsync(site, input, keys))).Produces<DutyHold>();
         write.MapPost("/duty-held", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPriorScope input) =>
             run(http, store, membershipId, w => w.DutyReviewAsync(site, input.Book, keys, null))).Produces<DutyHeld[]>();
@@ -212,7 +221,7 @@ internal sealed partial class TenantWork
                 {
                     if (await SiteAuthorityAsync(site) is not { Active: true } access ||
                         (access.Permissions & (long)(ManageDuty | ResolveDuty)) == 0 &&
-                        (access.Actions & (DutyAction.SendReport | DutyAction.ReceiveReport | DutyAction.Clarify)) == 0)
+                        (access.Actions & (DutyAction.SendReport | DutyAction.ReceiveReport | DutyAction.Clarify | DutyAction.Hold | DutyAction.Delete)) == 0)
                         return GuardUnavailable();
                     taskBook = priorTasks.Book;
                     if (taskBook == null ? book == null : (await EquipmentRows("""

@@ -8260,6 +8260,7 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     ),
   ) as Warehouse & { otherBook: string; basis: string };
   const role = randomUUID();
+  const retention = randomUUID();
   const root = (work: string) => work + "/sites/" + site + "/guard-log";
   try {
     sql(`SET ROLE secpal_migration;
@@ -8409,8 +8410,164 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     );
     await tenantPost(b.page.request, heldPath, { book }, 404);
     await tenantPost(b.page.request, reviewPath, review, 404);
+    const periods = root(workB) + "/duty-period";
+    const holds = root(workB) + "/duty-hold";
+    const schedule = root(workB) + "/duty-schedule";
+    const rules = async (target = book): Promise<ApiModels.DutySchedule> =>
+      (
+        await tenantPost(b.page.request, schedule, { book: target }, 200)
+      ).json();
+    const policy = {
+      requestId: requestId(),
+      company: false,
+      purpose: "all",
+      days: 10,
+      previous: 0,
+    };
+    await tenantPost(b.page.request, schedule, { book }, 404);
+    await tenantPost(b.page.request, periods, policy, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (128::bigint << 53) WHERE id='${role}'`,
+    );
+    await tenantPost(
+      b.page.request,
+      periods,
+      { ...policy, company: true },
+      404,
+    );
+    const setPeriod = async (input: ApiModels.DutyPeriodInput) =>
+      (await tenantPost(b.page.request, periods, input, 200)).json();
+    const siteVersion = await setPeriod(policy);
+    expect(await setPeriod(policy)).toEqual(siteVersion);
+    await tenantPost(b.page.request, periods, { ...policy, days: 20 }, 409);
+    expect((await rules()).groups).toEqual([]);
+    const baseHold = {
+      requestId: requestId(),
+      book,
+      original: basis,
+      previous: 0,
+      reviewDays: 5,
+      reason: "Preserve the hinge record",
+    };
+    await tenantPost(b.page.request, holds, baseHold, 404);
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+        ('${tenant}','${retention}','Periods ${retention}',128::bigint << 53);
+      INSERT INTO secpal.tenant_assignment(tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from)
+      SELECT t.id,m.id,'${retention}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp()
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberB}';
+      UPDATE secpal.tenant_role SET duty_actions=8 WHERE id='${role}'`);
+    const special = {
+      ...policy,
+      company: true,
+      purpose: "report",
+      days: 15,
+      requestId: requestId(),
+    };
+    await tenantPost(b.page.request, periods, special, 422);
+    expect((await rules()).periods).toEqual([siteVersion]);
+    const combined = await setPeriod({
+      ...special,
+      company: false,
+      days: 12,
+      requestId: requestId(),
+    });
+    await setPeriod(special);
+    await tenantPost(
+      b.page.request,
+      periods,
+      {
+        ...special,
+        company: false,
+        days: null,
+        previous: 1,
+        requestId: requestId(),
+      },
+      422,
+    );
+    expect((await rules(otherBook)).groups).toEqual([]);
+    const item = async () =>
+      (await rules()).groups.find((g) => g.original === basis)!;
+    const retained = await item();
+    expect(
+      retained.deadlines.find((d) => d.purpose === "report")?.period,
+    ).toEqual(combined);
+    expect(
+      retained.deadlines.find((d) => d.purpose === "declaration")?.period,
+    ).toEqual(siteVersion);
+    expect(
+      new Date(
+        retained.deadlines.find((d) => d.purpose === "report")!.until!,
+      ).getTime() - new Date(retained.latest).getTime(),
+    ).toBe(12 * 86400000);
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...baseHold, book: otherBook },
+      404,
+    );
+    await tenantPost(b.page.request, holds, { ...baseHold, reason: "" }, 400);
+    await b.page.reload();
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    const panel = b.page.locator("details").filter({
+      has: b.page
+        .locator("summary")
+        .filter({ hasText: "Retention and deletion holds" }),
+    });
+    await panel.locator("summary").first().click();
+    const group = panel.getByText(new RegExp(basis.slice(-8))).locator("..");
+    await group.getByRole("button", { name: "Place deletion hold" }).click();
+    await group.getByLabel(/Review in days/).fill("5");
+    await group.getByLabel("Reason").fill(baseHold.reason);
+    const holding = b.page.waitForResponse((r) =>
+      r.url().endsWith("/duty-hold"),
+    );
+    await group.getByRole("button", { name: "Confirm deletion hold" }).click();
+    const recorded = await holding;
+    expect(recorded.status()).toBe(200);
+    const placed = await recorded.json();
+    await expect(group.getByText(/Deletion hold placed/)).toContainText(
+      baseHold.reason,
+    );
+    expect((await item()).holds).toEqual([placed]);
+    expect(
+      await (
+        await tenantPost(
+          b.page.request,
+          holds,
+          recorded.request().postDataJSON(),
+          200,
+        )
+      ).json(),
+    ).toEqual(placed);
+    await tenantPost(b.page.request, holds, baseHold, 409);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=16 WHERE id='${role}'`,
+    );
+    expect((await item()).holds).toEqual([{ ...placed, reason: null }]);
+    const release = {
+      ...baseHold,
+      requestId: requestId(),
+      previous: 1,
+      reviewDays: null,
+      reason: "Evidence check complete",
+    };
+    await tenantPost(b.page.request, holds, release, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=8 WHERE id='${role}'`,
+    );
+    await tenantPost(b.page.request, holds, release, 200);
+    expect((await item()).holds).toMatchObject([
+      placed,
+      { ordinal: 2, reason: release.reason, reviewAt: null },
+    ]);
   } finally {
-    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${retention}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
     for (const [file, { device, context }] of [
       ["tenant-operations-A-keys", a],

@@ -47,6 +47,7 @@ import {
   remapPhotos,
   type CheckDraft,
 } from "./duty-checks";
+import { DutyRetention } from "./duty-retention";
 import { DutyReviews } from "./duty-review";
 import { DutyChanges } from "./duty-change";
 import {
@@ -456,9 +457,13 @@ function DutyForm({
   const { t, i18n } = useTranslation();
   const [priorArea, setPriorArea] = useState("");
   const archives = books.filter((b) => b.archived);
+  const retentionCases = !!(rights & 32) && !!(rights & (4096 | 8192));
+  const retention = Boolean(proofControl && (rights & 128 || retentionCases));
   const canReview = Boolean(proofControl && (rights & 2080) === 2080);
   const allowPrior =
-    (canReview || !!(rights & (8 | 256 | 512 | 1024))) &&
+    (canReview ||
+      (retention && retentionCases) ||
+      !!(rights & (8 | 256 | 512 | 1024))) &&
     (!!book || archives.length > 0);
   const prior = allowPrior ? priorArea : "";
   const [pages, setPages] = useState<string[]>([]);
@@ -1413,9 +1418,27 @@ function DutyForm({
           book={prior === "site" ? null : prior || book}
         />
       )}
-      {(exportAllowed || canReview) && !verified && (
+      {retention && verified && !review && !updating && (
+        <DutyRetention
+          key={"period" + prior}
+          book={prior === "site" ? null : prior || book}
+          rights={rights}
+          scope={scope}
+          request={request}
+          stamp={localTime}
+        />
+      )}
+      {(exportAllowed || canReview || retention) && !verified && (
         <details>
-          <summary>{t(exportAllowed ? "dutyProof" : "heldTitle")}</summary>
+          <summary>
+            {t(
+              exportAllowed
+                ? "dutyProof"
+                : canReview
+                  ? "heldTitle"
+                  : "periodTitle",
+            )}
+          </summary>
           {proofControl}
         </details>
       )}

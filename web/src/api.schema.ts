@@ -436,6 +436,27 @@ export type DutyContext = {
   priorTasks?: null | DutyPriorScope;
 };
 
+export type DutyPeriod = {
+  version: string;
+  company: boolean;
+  purpose: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  days: number | string | null;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  effective: string;
+};
+
+export type DutyDeadline = {
+  purpose: string;
+  period: null | DutyPeriod;
+  /** @nullable */
+  until: string | null;
+};
+
 export type DutyReading = {
   item: string;
   /** @nullable */
@@ -529,6 +550,24 @@ export type DutyDocument = {
   journal?: DutyPosting[] | null;
 };
 
+export type DutyHold = {
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  recorded: string;
+  /** @nullable */
+  reviewAt: string | null;
+  /** @nullable */
+  reason: string | null;
+};
+
+export type DutyGroup = {
+  original: string;
+  started: string;
+  latest: string;
+  deadlines: DutyDeadline[];
+  holds: DutyHold[];
+};
+
 export type DutyResolution = {
   outcome: string;
   reason: string;
@@ -547,6 +586,21 @@ export type DutyHeld = {
   expires: string;
   received: string;
   resolution: null | DutyResolution;
+};
+
+export type DutyHoldInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  original: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  previous: number | string;
+  reason: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  reviewDays: number | string | null;
 };
 
 export type DutyJournalTarget = {
@@ -574,6 +628,19 @@ export type DutyJournalQueue = {
   matters: boolean;
   unstaffed: boolean;
   tasks: DutyJournalTask[];
+};
+
+export type DutyPeriodInput = {
+  requestId: string;
+  company: boolean;
+  purpose: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  days: number | string | null;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  previous: number | string;
 };
 
 export type GuardAttachmentInput = {
@@ -672,6 +739,12 @@ export type DutyReviewInput = {
   digest: string;
   outcome: string;
   reason: string;
+};
+
+export type DutySchedule = {
+  company: boolean;
+  periods: DutyPeriod[];
+  groups: DutyGroup[];
 };
 
 export type DutyView = {

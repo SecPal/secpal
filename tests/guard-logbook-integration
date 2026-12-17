@@ -188,6 +188,7 @@ guard_check_duty_restore() {
     "UPDATE secpal.duty_photo SET ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0) # 1)" \
     "UPDATE secpal.duty_capture SET evidence=translate(evidence,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_capture SET received=received + CASE WHEN extract(microseconds FROM received)::bigint % 2 = 0 THEN interval '1 microsecond' ELSE interval '-1 microsecond' END" \
+    "UPDATE secpal.duty_hold SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_review SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_report SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_journal SET entry_id=version,version=entry_id" \

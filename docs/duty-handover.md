@@ -143,6 +143,14 @@ Migration 049 computes an independent window for optional local sharing with the
 
 On confirmation, WORK schedules a network job on the same serialized transport queue used by the app. It resolves the active endpoint and submits only sealed duty originals without fetching a grant or obtaining a personal session. Lost replies keep the original queued. Android controls job timing. Foreground reconciliation is still available if scheduling fails. Android persists the network job across reboot. Each previous registration uses its original certificate and protected storage on the separate recovery queue. Only the custody endpoint accepts those submissions. No user authority survives reboot.
 
+## Retention and deletion holds
+
+In the protected browser, verify the personal hardware key and open **Retention and deletion holds**. Migration 061 starts without a predefined retention period. Only a retention manager can edit periods. A company rule also requires company-wide authority. Choose a purpose and a duration in 24-hour days. The site setting covers every duty area at that site. A company purpose rule and an all-purpose site rule with different durations require an explicit site-and-purpose rule first. Removing that combined rule while the conflict exists is blocked.
+
+Each change adds a version. The schedule shows the applicable scope, version and deadline for each purpose. The clock starts on the latest server receipt in the group, including amendments and follow-up receipts. Movement references are separate from the equipment ledger. No operation here changes a balance, assignment or signature.
+
+Viewing the original groups requires evidence access and a hold or deletion grant. Select the area and identify the original by time and reference. A hold covers the original, associated changes, attachments and follow-up receipts. Enter a reason and a review interval. The review date does not release a hold. Only an explicit release with its own reason does so. Deletion authority alone cannot place or release holds or reveal the reasons. A hold never grants additional access to a declaration.
+
 ## Verify an isolated restore
 
 Use the backup reader, the matching database and historical installation key material on the isolated recovery environment. With the application identity settings and `SECPAL_GUARD_BACKUP_CONNECTION_FILE` set as for the guard attachment check, run the following command at a consistent backup point and again against the restore.
@@ -157,4 +165,4 @@ Migration 050 permits the personal export to verify its own accepted capture. Ve
 
 ## Qualification boundary
 
-Use synthetic data only. The retention permission is reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Retention, full operational recovery qualification and independent anchoring remain outstanding.
+Use synthetic data only. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Erasure, full operational recovery qualification and independent anchoring remain outstanding.

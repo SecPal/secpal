@@ -178,6 +178,49 @@ internal sealed partial class TenantWork
                 count++;
             }
         }
+        await using (var periods = db.Command("""
+            SELECT site_id,purpose,ordinal,days,membership_id,request_id,effective
+            FROM secpal.duty_period WHERE tenant_id=$1 ORDER BY site_id,purpose,ordinal
+            """, org))
+        await using (var rows = await periods.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var policy = new
+                {
+                    Site = rows.IsDBNull(0) ? (Guid?)null : rows.GetGuid(0),
+                    Purpose = rows.GetString(1),
+                    Ordinal = rows.GetInt32(2),
+                    Days = rows.IsDBNull(3) ? (int?)null : rows.GetInt32(3),
+                    Actor = rows.GetGuid(4),
+                    Version = rows.GetGuid(5),
+                    Effective = GuardInput.Instant(rows.GetDateTime(6))
+                };
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(policy))));
+            }
+        }
+        await using (var holds = db.Command("""
+            SELECT h.site_id,h.membership_id,h.request_id,h.declaration,d.book_id,h.ordinal,h.recorded,h.review_at,h.proof
+            FROM secpal.duty_hold h JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(h.tenant_id,h.site_id,h.declaration)
+            WHERE h.tenant_id=$1 ORDER BY h.site_id,h.declaration,h.ordinal
+            """, org))
+        await using (var rows = await holds.ExecuteReaderAsync())
+        {
+            var versions = new Dictionary<(Guid, Guid), int>();
+            while (await rows.ReadAsync())
+            {
+                var site = rows.GetGuid(0);
+                var handler = rows.GetGuid(1);
+                var key = (site, rows.GetGuid(3));
+                var hold = VerifyHold(keys, org, site, handler, rows.GetGuid(2), key.Item2,
+                    rows.IsDBNull(4) ? null : rows.GetGuid(4), rows.GetInt32(5), rows.GetDateTime(6),
+                    rows.IsDBNull(7) ? null : rows.GetDateTime(7), rows.GetString(8));
+                RequireDuty(hold.Input.Previous == versions.GetValueOrDefault(key)
+                    && hold.Input.ReviewDays.HasValue == (hold.Input.Previous % 2 == 0));
+                versions[key] = hold.Input.Previous + 1;
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, hold }))));
+            }
+        }
         await using (var posted = db.Command("""
             SELECT site_id,membership_id,declaration,point,entry_id,version,posted,proof
             FROM secpal.duty_journal WHERE tenant_id=$1 ORDER BY site_id,declaration,point
