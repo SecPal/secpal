@@ -60,13 +60,18 @@ def apply_dispositions(package, findings, *, archive_revision=None):
     # Reconstruct the reviewed table for this archive only. Never accept both
     # fingerprints or revive a withdrawn or superseded review.
     advisories = reviewed["advisories"]
-    replay = reviewed["archive_replay"].get(archive_revision, {}) if archive_revision is not None else {}
-    if replay and any("legacy_sha256" in finding for finding in findings):
-        raise ValueError("Header replay requires full advisory hashes")
-    for cve, pair in replay.items():
-        if advisories.get(cve) != pair["current"]:
-            raise ValueError(f"Stale header review for {cve}")
-        advisories[cve] = pair["previous"]
+    if archive_revision is not None:
+        # Undo only the reviews named for this revision, newest first. An
+        # overlapping pair must match the preceding step's restored hash.
+        for review in reviewed["archive_replay"]:
+            if archive_revision not in review["revisions"]:
+                continue
+            if any("legacy_sha256" in finding for finding in findings):
+                raise ValueError("Header replay requires full advisory hashes")
+            for cve, pair in review["pairs"].items():
+                if advisories.get(cve) != pair["current"]:
+                    raise ValueError(f"Stale header review for {cve}")
+                advisories[cve] = pair["previous"]
     for finding in findings:
         fingerprint = advisories.get(finding["id"])
         if (finding["input"] == "effective-guard-validator" and finding["type"] == "ubuntu"
