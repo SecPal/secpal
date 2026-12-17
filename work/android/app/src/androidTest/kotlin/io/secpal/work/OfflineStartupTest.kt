@@ -373,9 +373,52 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun competingNoticesKeepOnlyTheAuthorizedSubsetUntilTheQualifiedBoundary() {
+        val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"org","site":"site",
+            "policy":"policy","id":"grant","issuedAt":10000,"duty":[{"book":"gate","revision":"prepared",
+            "brief":{"notices":[{"id":"previous","text":"Earlier notice"}]}}]}""")
+        val item = JSONObject(grant.toString()).put("membership", "A").put("sharedGrant", "grant")
+            .put("noticeEarliest", 10000L).put("duty", JSONObject("""{"revision":"prepared","book":"gate",
+                "decision":"notice","target":"previous","requestId":"b","note":"Use east gate","minutes":"1",
+                "reason":"Private reason"}"""))
+        fun read() = dutyObservation(item, grant, "B", true)
+        val change = checkNotNull(read())
+        assertFalse(change.toString().contains("Private"))
+        assertTrue(dutyObservation(item, grant, "B", false) == null)
+        val statement = item.getJSONObject("duty")
+        statement.put("book", "other")
+        assertTrue(read() == null)
+        statement.put("book", "gate").put("revision", "other")
+        assertTrue(read() == null)
+        statement.put("revision", "prepared").remove("target")
+        val addition = checkNotNull(read()).put("request", "c")
+        statement.put("decision", "withdrawn").put("requestId", "a").put("target", "previous")
+        statement.remove("minutes")
+        statement.remove("note")
+        val withdrawal = checkNotNull(read())
+        assertEquals("", withdrawal.getString("text"))
+        val rows = listOf(change, addition, withdrawal, JSONObject("""{"request":"d","text":"Opted in"}"""))
+        val active = listOf("previous")
+        val projected = dutyProjection(grant, 68000, 60000, JSONArray(), null)
+        val area = projected.rows("areas").single()
+        showDutyObservations(projected, area, rows, 68000, false)
+        val visible = area.getJSONArray("provisional")
+        assertEquals(listOf("a/withdrawn", "b/notice", "c/notice"), visible.observationKeys())
+        assertEquals(1998L, projected.getLong("validForMillis"))
+        val expired = dutyObservations(rows, active, 70000, true)
+        assertEquals(listOf("a/withdrawn", "b/lapsed", "d"), expired.observationKeys())
+        assertFalse(expired.toString().contains("Use east gate"))
+        assertEquals("Use east gate", visible.getJSONObject(1).getString("text"))
+        assertEquals(0, dutyObservations(rows, emptyList(), 70000, false).length())
+    }
+
+    @Test
     fun dutyOriginalStaysPrivateAcrossRestartAndLostReceipt() = sharedStock(false, duty = true)
 
-    private fun sharedStock(consumables: Boolean, duty: Boolean = false) {
+    @Test
+    fun dutyWriterAndDeclarantReviewTheSamePendingChangesAfterRestart() = sharedStock(false, duty = true, notices = true)
+
+    private fun sharedStock(consumables: Boolean, duty: Boolean = false, notices: Boolean = false) {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->
             val store = OfflineWorkStore(context, endpoint)
@@ -427,6 +470,15 @@ class OfflineStartupTest {
                     .put("duty", JSONArray().put(JSONObject().put("revision", "prepared")
                         .put("brief", JSONObject().put("site", "Test").put("zone", "Europe/Berlin").put("notices", JSONArray()))))
             }
+            val previous = UUID.randomUUID().toString()
+            if (notices) {
+                val writer = users.getJSONObject(0)
+                writer.remove("dutyUntil")
+                writer.put("noticeUntil", 70000L)
+                users.getJSONObject(1).put("dutyUntil", 70000L)
+                response.rows("duty").single().getJSONObject("brief").getJSONArray("notices")
+                    .put(JSONObject().put("id", previous).put("text", "Earlier notice"))
+            }
             val past = clocks.elapsedMillis - 5000
             store.replaceAuthority(JSONObject().put("boot", clocks.bootCount).put("started", past).put("received", past)
                 .put("grant", response).toString().toByteArray())
@@ -457,6 +509,44 @@ class OfflineStartupTest {
             try {
                 val first = disconnected()
                 val a = authenticate(first, 0)
+                if (notices) {
+                    fun entry(id: UUID, decision: String, note: String?, observations: JSONArray = JSONArray()): JSONObject {
+                        val statement = JSONObject().put("requestId", id.toString()).put("revision", "prepared")
+                            .put("confirmed", true).put("decision", decision).put("note", note)
+                        if (decision != "accepted") statement.put("target", previous).put("reason", "Private reason")
+                        if (decision == "notice") statement.put("minutes", "5")
+                        return JSONObject().put("duty", JSONObject().put("statement", statement)
+                            .put("active", JSONArray().put(previous)).put("observations", observations))
+                    }
+                    val change = entry(group, "notice", "Shared correction")
+                    first.record(a, change) { it() }
+                    first.record(a, entry(radio, "withdrawn", null)) { it() }
+                    val original = pending(group).getJSONObject("submission").getString("payload")
+                    assertTrue(Base64.getDecoder().decode(original).toString(Charsets.UTF_8).contains("Private reason"))
+                    first.clear()
+                    val second = disconnected()
+                    val b = authenticate(second, 1)
+                    val view = second.snapshot(b).getJSONObject("duty")
+                    assertTrue(view.getBoolean("canDeclare") && !view.getBoolean("canWriteNotice"))
+                    assertEquals(0, view.getJSONArray("pending").length())
+                    assertFalse(view.toString().contains("Private reason"))
+                    val rows = view.rows("areas").single().getJSONArray("provisional")
+                    assertEquals(setOf("$group/notice", "$radio/withdrawn"), rows.observationKeys().toSet())
+                    val empty = entry(returned, "accepted", "Personal B")
+                    assertTrue(runCatching { second.record(b, empty) { it() } }.isFailure)
+                    second.record(b, entry(returned, "accepted", "Personal B", JSONArray(rows.observationKeys()))) { it() }
+                    val payload = pending(returned).getJSONObject("submission").getString("payload")
+                    val recorded = JSONObject(Base64.getDecoder().decode(payload).toString(Charsets.UTF_8)).getJSONObject("duty")
+                    assertEquals(rows.observationKeys(), recorded.getJSONArray("provisional").observationKeys())
+                    assertFalse(recorded.toString().contains("Private reason"))
+                    assertTrue(recorded.toString().contains("Shared correction"))
+                    assertEquals(original, pending(group).getJSONObject("submission").getString("payload"))
+                    store.hidePending(group)
+                    val next = second.snapshot(b).getJSONObject("duty").rows("areas").single()
+                    assertEquals(listOf("$radio/withdrawn"), next.getJSONArray("provisional").observationKeys())
+                    second.clear()
+                    return@fixture
+                }
                 if (duty) {
                     val draft = JSONObject().put("decision", "refused").put("note", "Private observation")
                     assertTrue(runCatching { first.resumeDuty(a, UUID.randomUUID(), site, draft) }.isFailure)

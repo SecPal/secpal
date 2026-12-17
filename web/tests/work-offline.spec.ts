@@ -3311,8 +3311,17 @@ test("offline notice writing and duty declaration have independent grants", asyn
 }) => {
   let signed = false;
   let author = true;
+  let elapsed = false;
+  let both = false;
+  let writingOnly = false;
   const submissions: {
-    statement: { decision: string; requestId: string; reason?: string };
+    statement: {
+      decision: string;
+      requestId: string;
+      reason?: string;
+      target?: string;
+      note?: string;
+    };
   }[] = [];
   await page.exposeFunction(
     "offlineFixture",
@@ -3351,11 +3360,26 @@ test("offline notice writing and duty declaration have independent grants", asyn
           duty: {
             validForMillis: 60000,
             prepared: Date.now(),
-            canDeclare: !author,
-            canWriteNotice: author,
+            canDeclare: !author && !writingOnly,
+            canWriteNotice: author || both || writingOnly,
             areas: [
               {
                 revision: "original",
+                provisional: submissions
+                  .slice(0, 3)
+                  .flatMap(({ statement: s }, i) => {
+                    if (elapsed && i === 0) return [];
+                    const lapsed = elapsed && i === 1;
+                    return [
+                      {
+                        request: s.requestId,
+                        text: lapsed ? "" : (s.note ?? ""),
+                        action: lapsed ? "lapsed" : s.decision,
+                        target: s.target,
+                        until: i === 2 ? undefined : "2026-10-25T01:25:00.000Z",
+                      },
+                    ];
+                  }),
                 brief: {
                   company: "Test",
                   site: "Gate",
@@ -3418,6 +3442,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   });
   for (const action of ["Correct notice", "Withdraw notice"]) {
     await button(action).click();
+    if (action === "Correct notice") await minutes.fill("1");
     if (action === "Correct notice")
       await page
         .getByLabel("Shared notice for this duty area")
@@ -3426,14 +3451,17 @@ test("offline notice writing and duty declaration have independent grants", asyn
     await page.getByLabel("Reason").fill("Private reason");
     await button("Review notice").click();
     await expect(page.getByText("Reason · Private reason")).toBeVisible();
-    if (action === "Correct notice") {
-      await button("Confirm notice change").click();
-      await expect(button("Create notice")).toBeVisible();
-    } else {
-      await button("Discard draft").click();
-    }
+    await button("Confirm notice change").click();
+    await expect(button("Create notice")).toBeVisible();
   }
-  expect(submissions).toHaveLength(2);
+  expect(submissions).toHaveLength(3);
+  expect(submissions[2]).toMatchObject({
+    statement: {
+      decision: "withdrawn",
+      target: "current",
+      reason: "Private reason",
+    },
+  });
   expect(submissions[1]).toMatchObject({
     statement: {
       decision: "notice",
@@ -3447,8 +3475,66 @@ test("offline notice writing and duty declaration have independent grants", asyn
   await expect(button("Create notice")).toHaveCount(0);
   await expect(button("Correct notice")).toHaveCount(0);
   await expect(button("Withdraw notice")).toHaveCount(0);
+  await expect(page.getByText(/Private reason/)).toHaveCount(0);
+  await expect(page.getByText("Independent message")).toBeVisible();
+  await expect(page.getByText("Use east gate")).toBeVisible();
+  await expect(page.getByText("Withdrawal", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Conflicting changes/)).toBeVisible();
   await expect(
-    page.getByText(/Private reason|Independent message|Use east gate/),
-  ).toHaveCount(0);
+    page.getByText(/validity of the notice above is uncertain/),
+  ).toBeVisible();
+  await expect(page.getByText(/no server confirmation/)).toHaveCount(2);
   await expect(page.getByRole("radio")).toHaveCount(2);
+  const own = page.getByLabel("My observations and discrepancies");
+  await own.fill("Separate B");
+  await page.getByRole("radio", { name: /I take operational/ }).check();
+  await button("Review declaration").click();
+  const refresh = () =>
+    page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  elapsed = true;
+  await refresh();
+  await expect(page.getByText(/Correction may have expired/)).toBeVisible();
+  await expect(
+    page.getByText(/Independent message|Use east gate|Private reason/),
+  ).toHaveCount(0);
+  await expect(button("Confirm declaration")).toBeDisabled();
+  await expect(page.getByText(/Conflicting changes/)).toBeVisible();
+  await button("Back to editing").click();
+  await expect(own).toHaveValue("Separate B");
+  await button("Review declaration").click();
+  await button("Confirm declaration").click();
+  expect(submissions[3]).toMatchObject({
+    statement: { decision: "accepted", note: "Separate B" },
+    observations: [
+      submissions[1]!.statement.requestId + "/lapsed",
+      submissions[2]!.statement.requestId + "/withdrawn",
+    ],
+  });
+  both = true;
+  await refresh();
+  await button("Create notice").click();
+  await page.getByLabel("Shared notice for this duty area").fill("Draft by B");
+  await button("Review notice").click();
+  both = false;
+  await refresh();
+  await expect(
+    page.getByText(/Permission for this draft has expired/),
+  ).toBeVisible();
+  await expect(page.getByText("Draft by B")).toHaveCount(0);
+  await expect(button("Confirm notice change")).toHaveCount(0);
+  await button("Discard draft").click();
+  await page.getByRole("radio", { name: /I take operational/ }).check();
+  await button("Review declaration").click();
+  writingOnly = true;
+  await refresh();
+  await expect(
+    page.getByText(/Permission for this draft has expired/),
+  ).toBeVisible();
+  await expect(button("Confirm declaration")).toHaveCount(0);
+  await button("Discard draft").click();
+  await expect(button("Create notice")).toBeEnabled();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  expect(submissions).toHaveLength(4);
 });

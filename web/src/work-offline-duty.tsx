@@ -255,7 +255,9 @@ export function OfflineDuty({
   const active = area?.brief.notices?.map((n) => n.id) ?? [];
   const observations = notice
     ? []
-    : (area?.provisional?.map((o) => o.request) ?? []);
+    : (area?.provisional?.map((o) =>
+        o.action ? o.request + "/" + o.action : o.request,
+      ) ?? []);
   const targetNotice = area?.brief.notices?.find((n) => n.id === target);
   const title =
     decision === "withdrawn"
@@ -263,9 +265,22 @@ export function OfflineDuty({
       : target
         ? "dutyReplace"
         : "dutyNew";
-  const blocked = notice
-    ? !data.canWriteNotice || (!!target && !targetNotice)
-    : data.canDeclare === false;
+  const lostRight = notice ? !data.canWriteNotice : data.canDeclare === false;
+  const blocked = lostRight || (!!target && !targetNotice);
+  const inactiveDraft =
+    lostRight &&
+    !!(
+      decision ||
+      note ||
+      files.length ||
+      Object.keys(checks).length ||
+      Object.keys(survey).length
+    );
+  const showSaved =
+    saved &&
+    (["notice", "withdrawn"].includes(saved.decision)
+      ? data.canWriteNotice
+      : data.canDeclare !== false);
   const canShare = !!data.share && !!note.trim() && note.length <= 500;
   const stale =
     review &&
@@ -325,7 +340,7 @@ export function OfflineDuty({
   return (
     <Stack>
       <Title order={3}>{t("dutyStart")}</Title>
-      {saved && !expired && (
+      {showSaved && saved && !expired && (
         <Alert
           role="status"
           ref={receipt}
@@ -386,14 +401,9 @@ export function OfflineDuty({
                   zone={area.brief.zone}
                 />
               </Text>
-              {area.provisional?.length ? (
-                <Alert title={t("dutyProvisional")}>
-                  {area.provisional.map((o) => (
-                    <Text key={o.request}>{o.text}</Text>
-                  ))}
-                </Alert>
-              ) : null}
               <Brief
+                prepared
+                provisional={area.provisional}
                 brief={area.brief}
                 change={canWrite ? changeNotice : undefined}
               />
@@ -402,7 +412,7 @@ export function OfflineDuty({
                   {t("dutyNew")}
                 </Button>
               )}
-              {notice && (
+              {notice && !lostRight && (
                 <Alert title={t(title)}>
                   {t("dutyOfflineNotice")}
                   {targetNotice && (
@@ -412,10 +422,10 @@ export function OfflineDuty({
                   )}
                 </Alert>
               )}
-              {blocked && !!decision && (
+              {blocked && !inactiveDraft && !!decision && (
                 <Alert role="alert">{t("dutyChanged")}</Alert>
               )}
-              {stale && review && (
+              {stale && review && !inactiveDraft && (
                 <Alert role="alert">
                   <Text>{t("dutyChanged")}</Text>
                   {review.active.join() !== active.join() && (
@@ -434,7 +444,9 @@ export function OfflineDuty({
                 </Alert>
               )}
               {failed && <Alert role="alert">{t("dutyStorage")}</Alert>}
-              {review ? (
+              {inactiveDraft ? (
+                <Alert role="alert">{t("dutyRightEnded")}</Alert>
+              ) : review ? (
                 <Stack>
                   <Title order={4} ref={focus.title} tabIndex={-1}>
                     {t(notice ? "dutyCheckNotice" : "dutySummary")}
@@ -666,10 +678,10 @@ export function OfflineDuty({
                   </>
                 )
               )}
-              {(data.canDeclare !== false || notice) && (
+              {(data.canDeclare !== false || notice || inactiveDraft) && (
                 <Button
                   variant="subtle"
-                  disabled={busy || failed}
+                  disabled={busy || (failed && !inactiveDraft)}
                   onClick={reset}
                 >
                   {t("dutyCancel")}

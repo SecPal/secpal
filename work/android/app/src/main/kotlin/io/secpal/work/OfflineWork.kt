@@ -357,7 +357,7 @@ internal class OfflineWork(
             privateEntries.put(view.put("actions", JSONArray(allowed)))
         }
         val pending = JSONArray()
-        val dutyPending = JSONArray()
+        val dutyPending = mutableListOf<JSONObject>()
         val observations = mutableMapOf<String?, MutableList<JSONObject>>()
         var confidentialPending = false
         var confidentialHeld = false
@@ -382,14 +382,14 @@ internal class OfflineWork(
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
             if (item.has("duty")) {
-                if (current.credential.optLong("dutyUntil") > 0L && item.has("sharedGrant")) {
+                if (item.has("sharedGrant") && (dutyWindow(current) != null || dutyWindow(current, true) != null)) {
                     dutyObservation(item, grant.response, memberId, store.canShowPending(request))?.let {
                         observations.getOrPut(item.getJSONObject("duty").field("book")) { mutableListOf() }.add(it)
                     }
                 }
                 val writing = item.getJSONObject("duty").getString("decision") in setOf("notice", "withdrawn")
                 if (dutyWindow(current, writing)?.at(now()) != null) {
-                    dutyPendingReceipt(request, item, grant.response, memberId)?.let { dutyPending.put(it) }
+                    dutyPendingReceipt(request, item, grant.response, memberId)?.let { dutyPending.add(it) }
                 }
                 continue
             }
@@ -447,26 +447,29 @@ internal class OfflineWork(
         val stockUntil = current.credential.optLong("dutyStockUntil")
         val sources = mutableListOf<JSONObject>()
         val inventory = stock(current, references = if (stockUntil > 0) sources else null)
+        // Evaluate both grants at the same instant, including the transition
+        // where one expires but the other still permits a protected view.
+        val sample = now()
+        val declaring = dutyWindow(current)?.takeIf { it.at(sample) != null }
+        val writingNotices = dutyWindow(current, true)?.takeIf { it.at(sample) != null }
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("equipment", inventory)
-            .put("duty", listOfNotNull(dutyWindow(current), dutyWindow(current, true)).let { windows ->
-                val valid = windows.filter { it.at(now()) != null }
-                valid.minByOrNull { it.remainingMillis(now()) }
-            }?.let { window ->
-                val sample = now()
+            .put("duty", listOfNotNull(declaring, writingNotices).minByOrNull { it.remainingMillis(sample) }?.let { window ->
                 window.at(sample)?.let { capture ->
-                    val canDeclare = dutyWindow(current)?.at(sample) != null
-                    val canWrite = dutyWindow(current, true)?.at(sample) != null
+                    val canDeclare = declaring != null
+                    val canWrite = writingNotices != null
                     val shareUntil = current.credential.optLong("shareUntil")
-                    val share = shareUntil > capture.latestEpochMillis
+                    val share = canDeclare && shareUntil > capture.latestEpochMillis
                     val inspecting = canDeclare && stockUntil > capture.latestEpochMillis
                     val remaining = if (inspecting) minOf(window.remainingMillis(sample),
                         grant.deadline(stockUntil).remainingMillis(sample)) else window.remainingMillis(sample)
                     dutyProjection(grant.response, capture.latestEpochMillis,
                         if (share) minOf(remaining, grant.deadline(shareUntil).remainingMillis(sample)) else remaining,
-                        dutyPending, if (canDeclare) current.dutyDraft else null)
+                        JSONArray(dutyPending.filter {
+                            if (it.getString("decision") in setOf("notice", "withdrawn")) canWrite else canDeclare
+                        }), if (canDeclare) current.dutyDraft else null)
                         .put("canDeclare", canDeclare).put("canWriteNotice", canWrite)
-                        .put("share", canDeclare && share).put("photos", grant.response.optBoolean("attachments"))
+                        .put("share", share).put("photos", canDeclare && grant.response.optBoolean("attachments"))
                         .also { projection ->
                             if (current.credential.optBoolean("dutyUnavailable")) projection.put("areas", JSONArray())
                             if (inspecting) {
@@ -475,8 +478,7 @@ internal class OfflineWork(
                             for (area in projection.rows("areas")) {
                                 if (area.isNull("revision")) continue
                                 val rows = observations[area.field("book")] ?: continue
-                                val selected = runCatching { dutyObservations(rows) }.getOrNull()
-                                if (selected == null) area.remove("revision") else area.put("provisional", selected)
+                                showDutyObservations(projection, area, rows, capture.latestEpochMillis, canDeclare)
                             }
                         }
                         .also { current.dutyDraft = null }
@@ -733,8 +735,9 @@ internal class OfflineWork(
             if (!item.has("sharedGrant") || item.getJSONObject("duty").field("book") != statement.field("book")) null
             else dutyObservation(item, grant, current.credential.getString("membership"), store.canShowPending(source))
         }
-        val provisional = dutyObservations(visible)
-        val expected = List(provisional.length()) { provisional.getJSONObject(it).getString("request") }
+        val activeIds = checkNotNull(duty.ids("active"))
+        val provisional = dutyObservations(visible, activeIds, capture.latestEpochMillis, true)
+        val expected = provisional.observationKeys()
         check(request.ids("observations").orEmpty() == expected)
         if (expected.isNotEmpty()) duty.put("provisional", provisional)
         val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
@@ -753,7 +756,8 @@ internal class OfflineWork(
         val item = JSONObject().put("membership", current.credential.getString("membership"))
             .put("duty", duty.getJSONObject("statement")).put("submission", submission)
             .put("stockRevision", request.field("stockRevision"))
-            .put("photos", files.originals).put("sharedGrant", if (shared) grant.getString("id") else null)
+            .put("photos", files.originals).put("sharedGrant", if (shared || notice) grant.getString("id") else null)
+            .put("noticeEarliest", if (notice) capture.earliestEpochMillis else null)
             .put("observations", JSONArray(expected)).put("active", duty.getJSONArray("active"))
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
             item.put(field, grant.getString(field))
@@ -763,6 +767,10 @@ internal class OfflineWork(
                 active(current.id)
                 val latest = checkNotNull(window.at(now())).latestEpochMillis
                 check(!inspecting || latest < stockUntil)
+                check(!shared || latest < current.credential.optLong("shareUntil"))
+                val reviewed = grant.rows("duty").single { it.field("book") == statement.field("book") }
+                check(dutyNotices(reviewed, latest).map { it.getString("id") } == activeIds)
+                check(dutyObservations(visible, activeIds, latest, true).observationKeys() == expected)
                 if (id in store.pendingRequests()) {
                     val prior = readPending(id)
                     check(prior.field("membership") == item.field("membership") &&
@@ -771,7 +779,7 @@ internal class OfflineWork(
                         prior.ids("active") == item.ids("active") &&
                         prior.getJSONObject("duty").toString() == item.getJSONObject("duty").toString() &&
                         prior.optJSONArray("photos")?.toString().orEmpty().ifEmpty { "[]" } == files.originals.toString())
-                } else store.append(id, stored, shared = shared)
+                } else store.append(id, stored, shared = shared || notice)
                 current.dutyDraft = null
             }
         } finally {

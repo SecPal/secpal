@@ -7228,6 +7228,12 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
     expect(historical.linkedStock).toEqual([]);
     const recorded = historical.history[0]!;
     expect(recorded.id).toBe(pending);
+    const target = recorded.brief.notices![0]!.id;
+    expect(recorded.capture?.provisional).toMatchObject([
+      { action: "notice", target, text: "Local gate correction" },
+      { action: "withdrawn", target, text: "" },
+    ]);
+    expect(historical.brief.notices?.some((n) => n.id === target)).toBe(false);
     const rows = recorded.brief.stock!.units.filter((u) => u.item === material);
     expect(rows.find((u) => u.place === left)).toMatchObject({
       opening: "17",
@@ -7259,6 +7265,14 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         checkpoint,
       ]);
     };
+    expect(verify().status).toBe(0);
+    const intact = disclosed.document;
+    disclosed.document = disclosed.document!.replace(
+      "Local gate correction",
+      "Other correction",
+    );
+    expect(verify().status).not.toBe(0);
+    disclosed.document = intact;
     expect(verify().status).toBe(0);
     disclosed.document = disclosed.document!.replace(
       '"uncertain":true',

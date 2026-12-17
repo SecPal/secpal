@@ -21,6 +21,7 @@ import type {
   DutyBrief,
   DutyDocument,
   DutyInput,
+  DutyObservation,
   DutyPlanInput,
   DutyReportStatus,
   DutyStockReview,
@@ -244,12 +245,68 @@ export function DutyTime({ iso, zone }: { iso: string; zone: string }) {
   );
 }
 
+function LocalChanges({
+  rows,
+  zone,
+  historical,
+  linked = false,
+}: {
+  rows: DutyObservation[];
+  zone: string;
+  historical: boolean;
+  linked?: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!rows.length) return null;
+  const competing = rows.some(
+    (r) =>
+      r.target &&
+      rows.some((other) => other !== r && other.target === r.target),
+  );
+  return (
+    <Alert
+      color="orange"
+      title={t(historical ? "dutyProvisional" : "dutyLocalChanges")}
+    >
+      {linked && <Text fw={700}>{t("dutyDisputed")}</Text>}
+      {competing && <Text fw={700}>{t("dutyCompeting")}</Text>}
+      {rows.map((o) => (
+        <Stack key={o.request} gap={0} mt="xs">
+          {o.action && (
+            <Text fw={600}>
+              {t(
+                o.action === "withdrawn"
+                  ? "dutyLocalWithdrawal"
+                  : o.action === "lapsed"
+                    ? "dutyLocalElapsed"
+                    : o.target
+                      ? "dutyLocalCorrection"
+                      : "dutyLocalNew",
+              )}
+            </Text>
+          )}
+          {o.text && <Text>{o.text}</Text>}
+          {o.until && (
+            <Text>
+              {t("dutyUntil")} · <DutyTime iso={o.until} zone={zone} />
+            </Text>
+          )}
+        </Stack>
+      ))}
+    </Alert>
+  );
+}
+
 export function Brief({
   brief,
   historical = false,
+  provisional,
+  prepared = false,
   change,
 }: {
   brief: DutyBrief;
+  provisional?: DutyObservation[] | null;
+  prepared?: boolean;
   historical?: boolean;
   change?: (action: string, id: string, text?: string) => void;
 }) {
@@ -257,10 +314,23 @@ export function Brief({
   return (
     <Stack gap="xs">
       <Area brief={brief} />
+      <LocalChanges
+        rows={(provisional ?? []).filter(
+          (o) => !o.target || !brief.notices?.some((n) => n.id === o.target),
+        )}
+        zone={brief.zone}
+        historical={historical}
+      />
       {Boolean(brief.notices?.length) && (
         <>
           <Title order={3} size="h4">
-            {t(historical ? "dutyRecordedNotices" : "dutyActive")}
+            {t(
+              historical
+                ? "dutyRecordedNotices"
+                : prepared
+                  ? "dutyPreparedNotices"
+                  : "dutyActive",
+            )}
           </Title>
           {brief.notices?.map((n) => (
             <Stack key={n.id} gap="xs">
@@ -273,6 +343,12 @@ export function Brief({
                   </>
                 )}
               </Text>
+              <LocalChanges
+                linked
+                rows={(provisional ?? []).filter((o) => o.target === n.id)}
+                zone={brief.zone}
+                historical={historical}
+              />
               {change && (
                 <Group>
                   <Button
@@ -357,13 +433,6 @@ function Receipt({
       {document.capture && (
         <Stack gap={0}>
           {document.capture.shared && <Text>{t("dutyShared")}</Text>}
-          {document.capture.provisional?.length ? (
-            <Alert title={t("dutyProvisional")}>
-              {document.capture.provisional.map((o) => (
-                <Text key={o.request}>{o.text}</Text>
-              ))}
-            </Alert>
-          ) : null}
           <Text fw={700}>{t("dutyCapture")}</Text>
           <time dateTime={document.capture.earliest}>
             {interval(document.capture.earliest)}
@@ -422,7 +491,11 @@ function Receipt({
         {!["notice", "withdrawn"].includes(document.statement.decision) && (
           <>
             <Text fw={700}>{t("dutyOriginalBrief")}</Text>
-            <Brief brief={document.brief} historical />
+            <Brief
+              brief={document.brief}
+              historical
+              provisional={document.capture?.provisional}
+            />
           </>
         )}
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>

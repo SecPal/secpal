@@ -30,7 +30,10 @@ internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Minutes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyCheck[]? Checks = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyReading[]? Readings = null);
-internal sealed record DutyObservation(Guid Request, string Text);
+internal sealed record DutyObservation(Guid Request, string Text,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Action = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? Until = null);
 internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null,

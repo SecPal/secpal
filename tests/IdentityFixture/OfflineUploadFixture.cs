@@ -128,6 +128,15 @@ internal static class OfflineUploadFixture
         Check(shared.Valid(authority with { ShareUntil = 16_007 }, declaration.RequestId, 16_006));
         var observation = new DutyObservation(Guid.NewGuid(), "Side gate closed");
         Check((originalDuty with { Provisional = [observation] }).Valid(authority, declaration.RequestId, 16_006));
+        var proposal = observation with { Action = "notice", Target = permanent.Id, Until = DateTime.UnixEpoch.AddMilliseconds(16_007) };
+        var retract = new DutyObservation(Guid.NewGuid(), "", "withdrawn", permanent.Id);
+        bool Presented(params DutyObservation[] rows) => (originalDuty with { Provisional = rows }).Valid(authority, declaration.RequestId, 16_006);
+        Check(Presented(proposal, retract) && Presented(proposal with { Target = null }));
+        Check(!Presented(proposal with { Target = Guid.NewGuid() }) && !Presented(retract with { Target = expiring.Id }));
+        Check(!Presented(retract with { Text = "Private reason" }) && !Presented(observation with { Target = permanent.Id }));
+        var elapsed = proposal with { Until = DateTime.UnixEpoch.AddMilliseconds(16_006) };
+        Check(!Presented(elapsed) && !Presented(elapsed with { Action = "lapsed" }));
+        Check(Presented(elapsed with { Action = "lapsed", Text = "" }, retract));
         Check(!(originalDuty with { Provisional = [observation, observation] }).Valid(authority, declaration.RequestId, 16_006));
         Check(!(originalDuty with { Brief = brief with { Site = "Changed" } }).Valid(authority, declaration.RequestId, 16_006));
         Check(!(originalDuty with { Active = [permanent.Id, expiring.Id] }).Valid(authority, declaration.RequestId, 16_006));

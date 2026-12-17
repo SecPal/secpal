@@ -82,6 +82,7 @@ internal sealed partial class TenantWork
             && signed.ProofLatest == DutyEpoch(origin.PersonalProofAt)
             && signed.Timing.Matches(DutyEpoch(authority.IssuedAt), DutyEpoch(authority.ExpiresAt),
                 signed.ProofEarliest, signed.ProofLatest, signed.CaptureEarliest, signed.CaptureLatest)
+            && input.ValidObservations(id, signed.CaptureLatest)
             && (!input.IsNotice || input.ValidNotice() && signed.Originals == null)
             && input.Statement.Revision == OfflineDutyArea.Digest(input.Statement.Book, input.Brief)
             && (input.Stock == null ? input.Changes == null && input.Movements == null : input.Stock.Accepts(input.Changes, input.Movements))

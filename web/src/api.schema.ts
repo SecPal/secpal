@@ -391,6 +391,12 @@ export type DutyBrief = {
 export type DutyObservation = {
   request: string;
   text: string;
+  /** @nullable */
+  action?: string | null;
+  /** @nullable */
+  target?: string | null;
+  /** @nullable */
+  until?: string | null;
 };
 
 export type DutyCapture = {

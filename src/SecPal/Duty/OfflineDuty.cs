@@ -63,12 +63,30 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
                 && (Statement.Minutes == null || int.TryParse(Statement.Minutes, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var minutes) && minutes is >= 1 and <= 525600));
 
+    private bool ValidObservation(DutyObservation row, long latest)
+    {
+        if (row.Target is Guid target && !Brief.Notices!.Any(n => n.Id == target)) return false;
+        var activeTarget = row.Target is Guid prior && Active.Contains(prior);
+        var until = row.Until is DateTime end ? new DateTimeOffset(end).ToUnixTimeMilliseconds() : (long?)null;
+        return row.Action switch
+        {
+            null => row.Target == null && until == null && GuardInput.Text(row.Text, 500, true),
+            "notice" => (until == null || until > latest) && GuardInput.Text(row.Text, 500, true),
+            "withdrawn" => activeTarget && until == null && row.Text == "",
+            "lapsed" => activeTarget && until <= latest && row.Text == "",
+            _ => false
+        };
+    }
+
+    internal bool ValidObservations(Guid id, long latest) =>
+        Provisional == null || !IsNotice && Provisional.Length <= 32
+        && Provisional.All(o => o != null && o.Request.Version == 4 && o.Request != id && ValidObservation(o, latest))
+        && Provisional.Select(o => o.Request).Distinct().Count() == Provisional.Length;
+
     private bool ValidDecision(OfflineDutyAuthority authority, Guid id, long latest) =>
         Statement is { Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null } && GuardInput.Text(Statement.Note, 2000, false)
         && (!Shared || authority.ShareUntil > latest && GuardInput.Text(Statement.Note, 500, true))
-        && (Provisional == null || Provisional.Length <= 32
-            && Provisional.All(o => o != null && o.Request.Version == 4 && o.Request != id && GuardInput.Text(o.Text, 500, true))
-            && Provisional.Select(o => o.Request).Distinct().Count() == Provisional.Length)
+        && ValidObservations(id, latest)
         && (Stock == null ? Changes == null && Movements == null && !(authority.Stock?.ExpiresAt > latest)
             : authority.Stock is { } grant && grant.ExpiresAt > latest && grant.Digest == Stock.Digest() && Stock.Accepts(Changes, Movements));
 }

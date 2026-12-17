@@ -134,17 +134,63 @@ internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObje
 // disappears before the first transfer attempt. Never expose a decision,
 // photograph, author, personal draft or transport state to the next user.
 internal fun dutyObservation(item: JSONObject, grant: JSONObject, viewer: String, visible: Boolean): JSONObject? {
-    if (!visible || item.field("membership") == viewer || item.optString("state", "pending") != "pending" ||
+    if (!visible || item.optString("state", "pending") != "pending" ||
         item.field("sharedGrant") != grant.getString("id") ||
         listOf("installation", "tenant", "policy", "endpoint", "site").any { item.field(it) != grant.field(it) }) return null
     val statement = item.getJSONObject("duty")
-    val text = statement.field("note")?.takeIf { it.isNotBlank() && it.length <= 500 } ?: return null
-    return JSONObject().put("request", statement.getString("requestId")).put("text", text)
+    val action = statement.getString("decision")
+    val notice = action in setOf("notice", "withdrawn")
+    if (!notice && item.field("membership") == viewer) return null
+    val text = if (action == "withdrawn") "" else
+        statement.field("note")?.takeIf { it.isNotBlank() && it.length <= 500 } ?: return null
+    val row = JSONObject().put("request", statement.getString("requestId")).put("text", text)
+    if (!notice) return row
+    if (grant.rows("duty").none { !it.isNull("revision") && it.field("book") == statement.field("book") &&
+            it.getString("revision") == statement.field("revision") }) return null
+    row.put("action", action).put("target", statement.field("target"))
+    statement.field("minutes")?.let {
+        val until = item.getLong("noticeEarliest") + it.toLong() * 60_000L
+        row.put("until", Instant.ofEpochMilli(until).toString())
+    }
+    return row
 }
 
-internal fun dutyObservations(rows: List<JSONObject>): JSONArray {
-    val result = JSONArray(rows.sortedBy { it.getString("request") })
+// Preserve every competing proposal. Request order is only for a stable
+// review comparison. An expired correction can still supersede its target.
+internal fun dutyObservations(rows: List<JSONObject>, active: List<String>, latest: Long, canDeclare: Boolean): JSONArray {
+    val selected = rows.mapNotNull { row ->
+        val action = row.field("action")
+        val applies = row.field("target")?.let { it in active } == true
+        val end = row.field("until")?.let { Instant.parse(it).toEpochMilli() }
+        when {
+            action == null && !canDeclare -> null
+            action == "withdrawn" && !applies -> null
+            end == null || end > latest -> row
+            applies -> JSONObject(row.toString()).put("action", "lapsed").put("text", "")
+            else -> null
+        }
+    }
+    val result = JSONArray(selected.sortedBy { it.getString("request") })
     // Reserve room in the signed envelope for the briefing, assertion and attachments.
-    check(rows.size <= 32 && result.toString().toByteArray().size <= 12000)
+    check(selected.size <= 32 && result.toString().toByteArray().size <= 12000)
     return result
+}
+
+internal fun JSONArray.observationKeys(): List<String> = List(length()) { index ->
+    val row = getJSONObject(index)
+    row.getString("request") + (row.field("action")?.let { "/$it" } ?: "")
+}
+
+internal fun showDutyObservations(projection: JSONObject, area: JSONObject, rows: List<JSONObject>, latest: Long, canDeclare: Boolean) {
+    val active = area.getJSONObject("brief").rows("notices").map { it.getString("id") }
+    val selected = runCatching { dutyObservations(rows, active, latest, canDeclare) }.getOrNull()
+    if (selected == null) {
+        area.remove("revision")
+        return
+    }
+    area.put("provisional", selected)
+    for (row in area.rows("provisional")) row.field("until")?.let {
+        val remaining = Instant.parse(it).toEpochMilli() - latest
+        if (remaining > 0) projection.put("validForMillis", minOf(projection.getLong("validForMillis"), remaining * 1000 / 1001))
+    }
 }

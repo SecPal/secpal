@@ -119,6 +119,9 @@ internal static class DutyRecoveryFixture
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
         var brief = basis.Brief with { Notices = [], Sources = [], Stock = null, JournalReady = null };
         if (aged) brief = brief with { Plan = null };
+        var prior = Guid.NewGuid();
+        if (pending)
+            brief = brief with { Notices = [new DutyNotice(prior, "Prepared gate notice", DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, null)] };
         var book = basis.Statement.Book;
         var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
         if (brief.Plan?.Points is [var point] && point.Journal is { } journal)
@@ -137,6 +140,12 @@ internal static class DutyRecoveryFixture
                 source.Basis, source.Place, null, false, null, hash, "2");
             duty = duty with
             {
+                Active = [prior],
+                Provisional = [
+                    new DutyObservation(Guid.NewGuid(), "Local gate correction", "notice", prior,
+                        DateTimeOffset.FromUnixTimeMilliseconds(start + 60_000).UtcDateTime),
+                    new DutyObservation(Guid.NewGuid(), "", "withdrawn", prior)
+                ],
                 Changes = [source with { Balance = "15", Pending = true, Uncertain = true, Last = missing }],
                 Movements = [consume],
                 Statement = statement with { Readings = [new(source.Item, source.Place, Quantity: "14")] }
