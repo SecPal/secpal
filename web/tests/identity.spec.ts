@@ -9722,10 +9722,13 @@ test("duty movement posting keeps the exact source across retry and restore", as
     for (const width of [320, 1280]) {
       await b.page.setViewportSize({ width, height: 800 });
       let calls = 0;
-      const gate = Promise.withResolvers<void>();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       await b.page.route("**/duty-source", async (route) => {
         if (++calls === 1) {
-          await gate.promise;
+          await gate;
           await route.continue();
         } else await route.fulfill({ status: 503 });
       });
@@ -9737,7 +9740,7 @@ test("duty movement posting keeps the exact source across retry and restore", as
         await b.page.keyboard.press("Space");
         await expect.poll(() => calls).toBe(1);
       } finally {
-        gate.resolve();
+        release();
       }
       await expect(
         b.page.getByText("Public reading only on demand"),
