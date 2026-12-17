@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+snapshot=20261217T080000Z
+declare -A releases=(
+  [resolute]=45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c
+  [resolute-updates]=3fad94ba20fdd8a0b3a7ca1a09958446f13e434966393ce0e8c9cd89e0dbbeb6
+  [resolute-security]=32a0f676e994452c9ea485e30cd53fb1736673ea1f8b0485af69dcc19ab442a3
+)
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 26.04 && $VERSION_CODENAME == resolute ]]
+[[ $(dpkg --print-architecture) == amd64 && -z $(dpkg --print-foreign-architectures) ]]
+test -s /etc/ssl/certs/ca-certificates.crt
+rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /etc/apt/sources.list.d/* /etc/apt/sources.list
+cat >/etc/apt/sources.list.d/ubuntu.sources <<SOURCES
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/$snapshot/
+Suites: resolute resolute-updates resolute-security
+Components: main universe
+Architectures: amd64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+echo 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";' >/etc/apt/apt.conf.d/99snapshot-ca
+apt-get -o APT::Update::Error-Mode=any update
+mkdir /evidence
+for suite in resolute resolute-updates resolute-security; do
+  index="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists_${suite}_InRelease"
+  echo "${releases[$suite]}  $index" | sha256sum --check
+  grep -Fx "Suite: $suite" "$index"
+  grep -Fx 'Codename: resolute' "$index"
+  grep -Fx 'Origin: Ubuntu' "$index"
+  grep -Fx 'Version: 26.04' "$index"
+  grep -E '^Architectures: .*\bamd64\b' "$index"
+  cp "$index" "/evidence/$suite.InRelease"
+done
+# APT verifies each Packages index and .deb against the signed release.
+# Retain the exact archives' hashes before Docker's apt post-invoke cleanup.
+cat >/etc/apt/apt.conf.d/99record <<'APT'
+DPkg::Pre-Install-Pkgs { "xargs -r sha256sum >> /evidence/packages.sha256"; };
+APT
+apt-get -y --no-install-recommends --no-remove upgrade
+apt-get -y --no-install-recommends --no-remove install ca-certificates cmake curl g++ \
+  libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
+test -s /evidence/packages.sha256
+for pin in libc6=2.43-2ubuntu2.8 libc-bin=2.43-2ubuntu2.8 libc-gconv-modules-extra=2.43-2ubuntu2.8 \
+  dpkg=1.23.7ubuntu1.1 libzstd1=1.5.7+dfsg-3ubuntu0.1 tar=1.35+dfsg-4ubuntu0.5 \
+  login.defs=1:4.17.4-2ubuntu3.2 passwd=1:4.17.4-2ubuntu3.2 perl-base=5.40.1-7ubuntu0.6; do
+  test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}"
+done
+dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > /evidence/installed
+rm /usr/bin/pebble
+rm -rf /var/lib/apt/lists/*
