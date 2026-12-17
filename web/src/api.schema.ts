@@ -457,6 +457,14 @@ export type DutyDeadline = {
   until: string | null;
 };
 
+export type DutyDisposal = {
+  /** @nullable */
+  revision: string | null;
+  pending: boolean;
+  ordered: boolean;
+  authorityPending: boolean;
+};
+
 export type DutyReading = {
   item: string;
   /** @nullable */
@@ -550,6 +558,15 @@ export type DutyDocument = {
   journal?: DutyPosting[] | null;
 };
 
+export type DutyErasureInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  original: string;
+  revision: string;
+  confirmed: boolean;
+};
+
 export type DutyHold = {
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   ordinal: number | string;
@@ -560,12 +577,26 @@ export type DutyHold = {
   reason: string | null;
 };
 
+export type DutyNoticeLife = {
+  state: string;
+  /** @nullable */
+  end: string | null;
+  version: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  count: number | string;
+};
+
 export type DutyGroup = {
   original: string;
   started: string;
-  latest: string;
+  /** @nullable */
+  latest: string | null;
   deadlines: DutyDeadline[];
   holds: DutyHold[];
+  disposal: null | DutyDisposal;
+  notice: null | DutyNoticeLife;
+  awaitingReceipt: boolean;
+  stockPending: boolean;
 };
 
 export type DutyResolution = {

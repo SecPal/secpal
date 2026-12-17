@@ -644,19 +644,26 @@ def duty_streams(rows, tenant, key):
     """Retain the ordered site prefix and one separately releasable digest per receipt."""
     streams = {}
     for row in rows:
-        site, entry = row["site"], row["id"]
-        if (row["tenant"] != tenant or row["bound"] is not True or str(uuid.UUID(site)) != site
-                or str(uuid.UUID(entry)) != entry or type(row["browser"]) is not bool):
+        site = row["site"]
+        erased = row.get("erased") is True
+        if erased and set(row) != {"tenant", "site", "position", "leaf", "predecessor", "checkpoint", "erased"}:
+            raise ValueError("Invalid duty continuity record")
+        entry = row.get("id")
+        if (row["tenant"] != tenant or str(uuid.UUID(site)) != site or not erased and (
+                row["bound"] is not True or str(uuid.UUID(entry)) != entry or type(row["browser"]) is not bool)):
             raise ValueError("Duty row differs from its declared context")
         chain = streams.setdefault(duty_handle(key, tenant, site), [])
         prior = digest(chain[-1]) if chain else GENESIS
         number = position(row["position"])
-        handle = duty_handle(key, tenant, site, entry)
+        handle = (authenticate(key, b"SecPal duty gap v1", [tenant, site, number]) if erased
+                  else duty_handle(key, tenant, site, entry))
         if (number != len(chain) + 1 or prior != digest(row["predecessor"]) or handle in streams
                 or checkpoint(site, number, digest(row["leaf"]), prior) != digest(row["checkpoint"])):
             raise ValueError("Incomplete or inconsistent duty stream")
         chain.append(row["checkpoint"])
-        streams[handle] = [row["leaf"]]
+        # Remember the closed position even after the deletion receipt's
+        # reconciliation horizon. It can never become an opening again.
+        streams[handle] = [authenticate(key, b"SecPal duty closed v1", row) if erased else row["leaf"]]
     return streams
 
 
@@ -978,10 +985,52 @@ COMMIT;
     return transition(state, streams, transaction_status=status, live_authority=live_authority), snapshot
 
 
+def duty_periods(values):
+    allowed = {"all", "declaration", "notice", "photo", "report", "proof", "movement"}
+    seen = set()
+    for site, purpose, days, version in values:
+        if ((site is not None and str(uuid.UUID(site)) != site) or purpose not in allowed
+                or (site, purpose) in seen or str(uuid.UUID(version)) != version
+                or days is not None and (type(days) is not int or not 1 <= days <= 36500)):
+            raise ValueError("Invalid duty retention policy")
+        seen.add((site, purpose))
+    return values
+
+
+def duty_targets(snapshot, approved, decided, batch):
+    if duty_periods(snapshot["dutyPolicies"]) != approved:
+        raise ValueError("Duty policy requires independent approval")
+    periods = [(site, None if purpose == "all" else purpose, days)
+               for site, purpose, days, _ in approved if days is not None]
+    live = {(row["site"], row["id"]): row["leaf"] for row in snapshot["duty"] if not row.get("erased")}
+    targets = []
+    remaining = batch
+    for order in sorted(snapshot["dutyOrders"], key=lambda item: (item["site"], item["original"])):
+        site = order["site"]
+        purposes = set(order["purposes"])
+        if (order["original"] not in order["members"] or "proof" not in purposes
+                or len(purposes & {"declaration", "notice"}) != 1
+                or not purposes <= {"declaration", "notice", "photo", "report", "movement", "proof"}):
+            raise ValueError("Invalid duty deletion scope")
+        if order["held"] is not False or order["pending"] is not False:
+            continue
+        start = parse_instant(order["latest"])
+        periods_due = [effective_days(periods, site, purpose) for purpose in purposes]
+        if any(days is None or start + datetime.timedelta(days=days) > decided for days in periods_due):
+            continue
+        for member in sorted(order["members"]):
+            targets.append({"checkpoint": live.pop((site, member))})
+        remaining -= 1
+        if not remaining:
+            break
+    return targets
+
+
 def authorize_retention(directory, state, key, backup, recovery):
     snapshot = live_snapshot(backup, state["tenant"])
     live_authority = authority(snapshot.get("authority"))
     approved = policies(snapshot.get("policies"))
+    duty = duty_periods(snapshot.get("dutyPolicies", []))
     streams = identify_streams(snapshot, state, key)
     if state["pending"]:
         raise ValueError("Pending deletion must be reconciled on its originating primary")
@@ -996,15 +1045,16 @@ def authorize_retention(directory, state, key, backup, recovery):
     elif not recovery:
         raise ValueError("A different database authority requires controlled recovery reconciliation")
     elif {handle: history[-1] for handle, history in streams.items()} != state["heads"] \
-            or state.get("policies") != approved:
+            or state.get("policies") != approved or state.get("dutyPolicies", []) != duty:
         raise ValueError("Recovery candidate differs from the independent evidence or policy reference")
     state["authority"] = live_authority
     state["policies"] = approved
+    state["dutyPolicies"] = duty
     save(directory, state)
     print("Retention policy and database authority approved.")
 
 
-def maintain(directory, state, key, backup, retention, batch):
+def maintain(directory, state, key, backup, retention, batch, duty=False):
     if not 1 <= batch <= 1000 or backup == retention:
         raise ValueError("Distinct libpq services and a batch of 1–1000 are required")
     tenant = state["tenant"]
@@ -1012,6 +1062,10 @@ def maintain(directory, state, key, backup, retention, batch):
     state, snapshot = live_transition(state, key, backup)
     if had_pending:
         save(directory, state)
+
+    procedure = "duty_purge" if duty else "guard_purge"
+    if duty and ("dutyPolicies" not in state or duty_periods(snapshot["dutyPolicies"]) != state["dutyPolicies"]):
+        raise ValueError("Duty policy requires independent approval")
 
     # Deletion is uncommitted until the independent prepare record is durable.
     # Closing stdin on any failure rolls back the database transaction.
@@ -1021,19 +1075,23 @@ def maintain(directory, state, key, backup, retention, batch):
             db.stdin.write(f"""BEGIN;
 SET LOCAL statement_timeout = '60s';
 SET LOCAL idle_in_transaction_session_timeout = '90s';
-SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_tenant'::uuid, {batch}));
+SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.{procedure}(:'guard_tenant'::uuid, {batch}));
 """)
             db.stdin.flush()
             xid, plan = json.loads(db.stdout.readline(), object_pairs_hook=unique_pairs)
             plan_authority = authority(plan.get("authority"))
             decided = parse_instant(plan.get("decided"))
-            if plan_authority != state["authority"] or policies(plan.get("policies")) != state["policies"]:
+            matching = (duty_periods(plan["policies"]) == state["dutyPolicies"] if duty
+                        else policies(plan.get("policies")) == state["policies"])
+            if plan_authority != state["authority"] or not matching:
                 raise ValueError("Retention connection differs from the approved database or policy authority")
             now = datetime.datetime.now(datetime.timezone.utc)
             if abs((decided - now).total_seconds()) > 300:
                 raise ValueError("Retention decision time is outside the independent clock bound")
             targets = plan.get("targets")
-            if not isinstance(targets, list) or targets != eligible_targets(snapshot, tenant, state["policies"], decided, batch):
+            expected = (duty_targets(snapshot, state["dutyPolicies"], decided, batch) if duty
+                        else eligible_targets(snapshot, tenant, state["policies"], decided, batch))
+            if not isinstance(targets, list) or targets != expected:
                 raise ValueError("Database deletion plan differs from independently verified eligibility")
             if targets:
                 state = prepare_deletion(state, key, targets, xid)
@@ -1049,7 +1107,7 @@ SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_
 
     state, _ = live_transition(state, key, backup)
     save(directory, state)
-    print("Guard custody and retention completed.")
+    print("Duty custody and retention completed." if duty else "Guard custody and retention completed.")
 
 
 def anchor_batch(directory, state, key, args):
@@ -1075,7 +1133,7 @@ def anchor_batch(directory, state, key, args):
                for row in snapshot["evidence"]}
     if args.include_duty:
         allowed.update(duty_handle(key, state["tenant"], row["site"], row["id"])
-                       for row in snapshot.get("duty", []) if row["browser"])
+                       for row in snapshot.get("duty", []) if row.get("browser"))
     heads = {handle: state["heads"][handle] for handle in allowed}
     ots.run_batch(anchors, heads, calendar, bitcoin, lambda: save(directory, state), now, eligible=allowed)
     if args.publisher_service:
@@ -1189,6 +1247,7 @@ def main():
     run.add_argument("backup_service")
     run.add_argument("retention_service")
     run.add_argument("--batch", type=int, default=100)
+    run.add_argument("--duty", action="store_true", help="Process only explicit duty erasure orders")
     authorize = modes.add_parser("authorize-retention")
     authorize.add_argument("custody", type=Path)
     authorize.add_argument("backup_service")
@@ -1260,7 +1319,7 @@ def main():
             elif args.mode == "anchor-status":
                 report_anchors(state, int(time.time()), detailed=True)
             elif args.mode == "maintain":
-                maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch)
+                maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch, args.duty)
             elif args.mode == "authorize-retention":
                 authorize_retention(args.custody, state, key, args.backup_service, args.recovery)
             elif args.mode == "prune-receipts":

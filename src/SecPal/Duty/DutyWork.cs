@@ -47,6 +47,9 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-erasure", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyErasureInput input) =>
+            run(http, store, membershipId, w => w.EraseDutyAsync(site, input, keys))).Produces<TenantReference>();
         write.MapPost("/duty-schedule", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPriorScope input) =>
             run(http, store, membershipId, w => w.DutyScheduleAsync(site, input.Book, keys))).Produces<DutySchedule>();
@@ -275,7 +278,9 @@ internal sealed partial class TenantWork
             if (posted.Count > 0) document = document with { Journal = posted.ToArray() };
         }
         var head = (await EquipmentRows("""
-            SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 ORDER BY position DESC LIMIT 1
+            SELECT position,checkpoint FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
+            UNION ALL SELECT position,checkpoint FROM secpal.duty_gap WHERE tenant_id=$1 AND site_id=$2
+            ORDER BY position DESC LIMIT 1
             """, r => (Position: r.GetInt64(0), Hash: r.GetFieldValue<byte[]>(1)), tenant, site)).SingleOrDefault();
         if (!await AppendDuty(document, request, head)) return Changed();
         foreach (var link in document.Journal ?? []) await SaveDutyPosting(site, link, keys);

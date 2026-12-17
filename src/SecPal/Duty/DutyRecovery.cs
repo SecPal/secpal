@@ -128,8 +128,10 @@ internal sealed partial class TenantWork
         var captures = new HashSet<(Guid Site, Guid Member, Guid Request)>();
         long count = 0, originals = 0, photos = 0;
         await using (var events = db.Command("""
-            SELECT site_id,membership_id,id,request_id,kind,book_id,target,received,position,nonce,predecessor,checkpoint,document
-            FROM secpal.duty_event WHERE tenant_id=$1 ORDER BY site_id,position
+            SELECT site_id,membership_id,id,request_id,kind,book_id,target,received,position,nonce,predecessor,checkpoint,document,NULL,NULL
+            FROM secpal.duty_event WHERE tenant_id=$1
+            UNION ALL SELECT site_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,position,leaf,predecessor,checkpoint,NULL,retry,digest
+            FROM secpal.duty_gap WHERE tenant_id=$1 ORDER BY site_id,position
             """, org))
         await using (var rows = await events.ExecuteReaderAsync())
         {
@@ -144,6 +146,20 @@ internal sealed partial class TenantWork
                     current = site;
                     ordinal = 0;
                     prior = GuardIntegrity.Genesis;
+                }
+                if (rows.IsDBNull(12))
+                {
+                    var gap = GuardIntegrity.Checkpoint(site, ++ordinal, rows.GetFieldValue<byte[]>(9), prior);
+                    RequireDuty(ordinal == rows.GetInt64(8) && prior.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(10))
+                        && gap.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(11)));
+                    fingerprint.AppendData(gap);
+                    if (!rows.IsDBNull(13))
+                    {
+                        fingerprint.AppendData(rows.GetFieldValue<byte[]>(13));
+                        fingerprint.AppendData(rows.GetFieldValue<byte[]>(14));
+                    }
+                    prior = gap;
+                    continue;
                 }
                 var raw = rows.GetString(12);
                 var document = Decode<DutyDocument>(raw);
@@ -176,6 +192,21 @@ internal sealed partial class TenantWork
                 fingerprint.AppendData(hash);
                 prior = hash;
                 count++;
+            }
+        }
+        await using (var orders = db.Command("""
+            SELECT site_id,declaration,membership_id,request_id,revision,recorded,mandate
+            FROM secpal.duty_erasure WHERE tenant_id=$1 ORDER BY site_id,declaration,membership_id,request_id
+            """, org))
+        await using (var rows = await orders.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                for (var index = 0; index < 4; index++)
+                    fingerprint.AppendData(rows.GetGuid(index).ToByteArray(bigEndian: true));
+                fingerprint.AppendData(rows.GetFieldValue<byte[]>(4));
+                fingerprint.AppendData(rows.GetFieldValue<byte[]>(6));
+                fingerprint.AppendData(Encoding.UTF8.GetBytes(GuardInput.Instant(rows.GetDateTime(5))));
             }
         }
         await using (var periods = db.Command("""

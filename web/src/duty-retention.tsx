@@ -51,6 +51,7 @@ export function DutyRetention({
   const [purpose, setPurpose] = useState("declaration");
   const [days, setDays] = useState("");
   const [inherit, setInherit] = useState(false);
+  const [erase, setErase] = useState<DutyGroup | null>(null);
   const [selected, select] = useState<DutyGroup | null>(null);
   const [reviewDays, setReviewDays] = useState("");
   const [reason, setReason] = useState("");
@@ -85,6 +86,7 @@ export function DutyRetention({
   const canHold = !!(rights & 4096) && !!(rights & 32);
   const active = selected?.holds.at(-1);
   function reset() {
+    setErase(null);
     select(null);
     setReason("");
     setReviewDays("");
@@ -226,14 +228,36 @@ export function DutyRetention({
                           {purposeLabel(group.deadlines[0]!.purpose)} ·{" "}
                           {stamp(group.started)} · {group.original.slice(-8)}
                         </Text>
+                        {group.notice && (
+                          <Text>
+                            {t("lifeVersion", { number: group.notice.count })} ·{" "}
+                            {stamp(group.notice.version)}
+                            <br />
+                            {t("life_" + group.notice.state)}{" "}
+                            {group.notice.end && stamp(group.notice.end)}
+                          </Text>
+                        )}
                         <Text>
-                          {t("periodStart")} · {stamp(group.latest)}
+                          {group.latest
+                            ? t("periodStart") + " · " + stamp(group.latest)
+                            : t("lifeNotStarted")}
                         </Text>
+                        {last?.reviewAt && (
+                          <Alert color="orange">{t("lifeHeld")}</Alert>
+                        )}
+                        {group.awaitingReceipt && (
+                          <Text>{t("lifeReceipt")}</Text>
+                        )}
+                        {group.stockPending && <Text>{t("lifeStock")}</Text>}
+                        {group.disposal?.authorityPending && (
+                          <Text>{t("lifeAuthority")}</Text>
+                        )}
                         {group.deadlines.map((d) => (
                           <Text key={d.purpose}>
                             {purposeLabel(d.purpose)} ·{" "}
-                            {d.period && d.until
-                              ? version(d.period) + " · " + stamp(d.until)
+                            {d.period
+                              ? version(d.period) +
+                                (d.until ? " · " + stamp(d.until) : "")
                               : t("periodMissing")}
                           </Text>
                         ))}
@@ -245,7 +269,54 @@ export function DutyRetention({
                               " · " + t("holdReview") + " " + stamp(h.reviewAt)}
                           </Text>
                         ))}
-                        {canHold && !current && (
+                        {group.disposal?.pending &&
+                          !group.notice &&
+                          !group.awaitingReceipt &&
+                          !group.stockPending && (
+                            <Text>{t("erasePending")}</Text>
+                          )}
+                        {group.disposal?.ordered && (
+                          <Alert role="status">{t("eraseRequested")}</Alert>
+                        )}
+                        {group.disposal?.revision &&
+                          !group.disposal.ordered &&
+                          !selected &&
+                          (erase?.original === group.original ? (
+                            <>
+                              <Alert color="red">{t("eraseScope")}</Alert>
+                              <Button
+                                color="red"
+                                disabled={
+                                  erase.disposal?.revision !==
+                                  group.disposal.revision
+                                }
+                                onClick={() =>
+                                  submit("duty-erasure", {
+                                    requestId: requestId(),
+                                    book,
+                                    original: group.original,
+                                    revision: erase.disposal!.revision,
+                                    confirmed: true,
+                                  })
+                                }
+                              >
+                                {t("eraseConfirm")}
+                              </Button>
+                              <Button variant="light" onClick={reset}>
+                                {t("dutyCancel")}
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              color="red"
+                              variant="light"
+                              disabled={!!erase}
+                              onClick={() => setErase(group)}
+                            >
+                              {t("eraseRequest")}
+                            </Button>
+                          ))}
+                        {canHold && !current && !erase && (
                           <Button
                             variant="light"
                             disabled={!!selected}

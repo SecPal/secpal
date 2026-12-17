@@ -8293,7 +8293,6 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     ),
   ) as Warehouse & { otherBook: string; basis: string };
   const role = randomUUID();
-  const retention = randomUUID();
   const root = (work: string) => work + "/sites/" + site + "/guard-log";
   try {
     sql(`SET ROLE secpal_migration;
@@ -8485,6 +8484,65 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     );
     await tenantPost(b.page.request, heldPath, { book }, 404);
     await tenantPost(b.page.request, reviewPath, review, 404);
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    for (const [file, { device, context }] of [
+      ["tenant-operations-A-keys", a],
+      ["tenant-operations-B-keys", b],
+    ] as const) {
+      const { credentials } = await device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: device.authenticatorId },
+      );
+      saveCredential(file, credentials);
+      await context.close();
+    }
+  }
+});
+
+test("duty retention protects live notices, pending outcomes and holds", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  b.page.setDefaultTimeout(9000);
+  const workB = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberB = workB.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberB}'`,
+  );
+  const { site, book, otherBook, basis } = JSON.parse(
+    readFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "duty-warehouse.json"),
+      "utf8",
+    ),
+  ) as Warehouse & { otherBook: string; basis: string };
+  const role = randomUUID();
+  const retention = randomUUID();
+  const root = (work: string) => work + "/sites/" + site + "/guard-log";
+  try {
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+        ('${tenant}','${role}','Retention ${role}', (33::bigint << 53) + 16777216 + 262144);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id
+      WHERE m.id='${memberB}'`);
+    await proveOperationsHardware(b.page);
+    const aged = run("dotnet", [fixture, "exercise-duty-aged", basis]);
+    expect(aged.status, aged.stderr).toBe(0);
+    const expired = aged.stdout.trim();
     const periods = root(workB) + "/duty-period";
     const holds = root(workB) + "/duty-hold";
     const schedule = root(workB) + "/duty-schedule";
@@ -8574,7 +8632,7 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     expect(
       new Date(
         retained.deadlines.find((d) => d.purpose === "report")!.until!,
-      ).getTime() - new Date(retained.latest).getTime(),
+      ).getTime() - new Date(retained.latest!).getTime(),
     ).toBe(12 * 86400000);
     await tenantPost(
       b.page.request,
@@ -8583,7 +8641,7 @@ test("duty custody keeps a reviewed original separate from accepted declarations
       404,
     );
     await tenantPost(b.page.request, holds, { ...baseHold, reason: "" }, 400);
-    await b.page.reload();
+    await b.page.goto("/work/" + memberB);
     await b.page
       .getByRole("tab", { name: "Take over duty", exact: true })
       .click();
@@ -8641,11 +8699,245 @@ test("duty custody keeps a reviewed original separate from accepted declarations
       placed,
       { ordinal: 2, reason: release.reason, reviewAt: null },
     ]);
+    const erasePath = root(workB) + "/duty-erasure";
+    const checkAged = async () =>
+      (await rules()).groups.find((g) => g.original === expired)!;
+    expect((await checkAged()).disposal).toBeNull();
+    const erase = {
+      book,
+      original: expired,
+      revision: "0".repeat(64),
+      confirmed: true,
+      requestId: requestId(),
+    };
+    await tenantPost(b.page.request, erasePath, erase, 404);
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...baseHold, requestId: requestId(), original: expired },
+      200,
+    );
+    // Keep one explicit, time-limited test grant for the independent
+    // retention service. The custody exercise withdraws it after erasure.
+    const disposer = randomUUID();
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions,duty_actions) VALUES
+        ('${tenant}','${disposer}','Duty disposal ${disposer}',(33::bigint << 53) + 16777216 + 262144,16);
+      INSERT INTO secpal.tenant_assignment(tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,valid_until,site_id)
+      SELECT t.id,m.id,'${disposer}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),statement_timestamp()+interval '1 hour','${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberB}'`);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (4::bigint << 53) WHERE id='${role}'`,
+    );
+    const changeNotice = async (
+      target?: string,
+      minutes?: string,
+      withdraw = false,
+    ) => {
+      const current: ApiModels.DutyView = await (
+        await tenantPost(
+          b.page.request,
+          root(workB) + "/duty-view",
+          { book },
+          200,
+        )
+      ).json();
+      return (await (
+        await tenantPost(
+          b.page.request,
+          root(workB) + "/duty",
+          {
+            book,
+            revision: current.revision,
+            requestId: requestId(),
+            confirmed: true,
+            decision: withdraw ? "withdrawn" : "notice",
+            target,
+            minutes,
+            reason: target ? "Gate changed" : null,
+            note: withdraw
+              ? null
+              : minutes
+                ? "Use entrance one"
+                : "Use entrance two",
+          },
+          200,
+        )
+      ).json()) as ApiModels.DutyDocument;
+    };
+    const originalNotice = await changeNotice(undefined, "43200");
+    const noticeGroup = async () =>
+      (await rules()).groups.find((g) => g.original === originalNotice.id)!;
+    const activeNotice = await noticeGroup();
+    expect(activeNotice).toMatchObject({
+      latest: null,
+      notice: { state: "active", count: 1 },
+      disposal: { revision: null, pending: true },
+    });
+    expect(activeNotice.deadlines.every((d) => !d.until)).toBe(true);
+    const correctedNotice = await changeNotice(originalNotice.id);
+    expect(await noticeGroup()).toMatchObject({
+      latest: null,
+      notice: { state: "indefinite", count: 2, end: null },
+      disposal: { revision: null, pending: true },
+    });
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...erase, original: originalNotice.id },
+      409,
+    );
+    const revised = await changeNotice(correctedNotice.id, "28800");
+    const lastNotice = await noticeGroup();
+    expect(lastNotice.notice).toMatchObject({ count: 3, state: "active" });
+    expect(
+      Date.parse(lastNotice.notice!.end!) - Date.parse(revised.received),
+    ).toBe(20 * 86400000);
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...baseHold, requestId: requestId(), original: originalNotice.id },
+      200,
+    );
+    const withdrawn = await changeNotice(revised.id, undefined, true);
+    const finished = await noticeGroup();
+    expect(finished).toMatchObject({
+      notice: { count: 4, state: "withdrawn" },
+      disposal: { revision: null, pending: false },
+    });
+    expect(Date.parse(finished.latest!)).toBe(Date.parse(withdrawn.received));
+    expect(finished.holds[0]!.reviewAt).toBeTruthy();
+    expect(
+      Date.parse(finished.deadlines[0]!.until!) -
+        Date.parse(withdrawn.received),
+    ).toBe(10 * 86400000);
+    expect((await item()).disposal?.revision).toBeNull();
+    expect((await checkAged()).disposal?.revision).toBeNull();
+    await tenantPost(b.page.request, erasePath, erase, 409);
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...release, original: expired, requestId: requestId() },
+      200,
+    );
+    const eligible = (await checkAged()).disposal!.revision!;
+    expect(eligible).toHaveLength(64);
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...erase, revision: eligible, confirmed: false },
+      400,
+    );
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...erase, revision: eligible, original: basis },
+      409,
+    );
+    await b.page.reload();
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    await panel.locator("summary").first().click();
+    await expect(panel.getByText(/Latest change · Version 4/)).toContainText(
+      "Notice withdrawn on",
+    );
+    await expect(
+      panel.getByText(/Deletion hold active for the whole group/),
+    ).toHaveCount(1);
+    await panel.getByRole("button", { name: "Review erasure" }).click();
+    const sendOrder = b.page.waitForResponse((r) =>
+      r.url().endsWith("/duty-erasure"),
+    );
+    await panel
+      .getByRole("button", { name: "Request permanent erasure" })
+      .click();
+    const placedOrder = await sendOrder;
+    expect(placedOrder.status()).toBe(200);
+    await expect(panel.getByText(/Erasure requested/)).toBeVisible();
+    const order = placedOrder.request().postDataJSON();
+    expect(order).toMatchObject({ original: expired, revision: eligible });
+    expect(
+      await (await tenantPost(b.page.request, erasePath, order, 200)).json(),
+    ).toEqual(await placedOrder.json());
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...order, original: basis },
+      409,
+    );
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...order, requestId: requestId() },
+      409,
+    );
+    expect((await checkAged()).disposal?.ordered).toBe(true);
+    // A hold supersedes the order. Releasing it requires a fresh decision.
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...baseHold, requestId: requestId(), original: expired, previous: 2 },
+      200,
+    );
+    expect((await checkAged()).disposal).toMatchObject({
+      revision: null,
+      ordered: false,
+    });
+    await tenantPost(
+      b.page.request,
+      holds,
+      { ...release, requestId: requestId(), original: expired, previous: 3 },
+      200,
+    );
+    const changed = (await checkAged()).disposal!;
+    expect(changed.revision).not.toBe(eligible);
+    expect(changed.ordered).toBe(false);
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...order, requestId: requestId() },
+      409,
+    );
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...order, requestId: requestId(), revision: changed.revision },
+      200,
+    );
+    // The same scope granted again is a different authorization. A new
+    // decision is required after the original assignment has been withdrawn.
+    sql(`SET ROLE secpal_migration;
+      UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${disposer}' AND revoked_at IS NULL;
+      INSERT INTO secpal.tenant_assignment(tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,valid_until,site_id)
+      SELECT t.id,m.id,'${disposer}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),statement_timestamp()+interval '1 hour','${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberB}'`);
+    expect((await checkAged()).disposal).toMatchObject({
+      ordered: false,
+      authorityPending: true,
+    });
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...order, requestId: requestId(), revision: changed.revision },
+      200,
+    );
+    expect((await checkAged()).disposal).toMatchObject({
+      ordered: true,
+      authorityPending: false,
+    });
+    writeFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "duty-erasure.json"),
+      JSON.stringify({ site, expired, disposer, basis }),
+    );
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${retention}');
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
     for (const [file, { device, context }] of [
-      ["tenant-operations-A-keys", a],
       ["tenant-operations-B-keys", b],
     ] as const) {
       const { credentials } = await device.connection.send(

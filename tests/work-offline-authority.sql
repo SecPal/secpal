@@ -659,6 +659,28 @@ BEGIN
 END;
 $$;
 SET LOCAL ROLE secpal_migration;
+-- An accepted original can be retried after its opening was erased. The
+-- continuity record grants no access to the old declaration or its contents.
+INSERT INTO secpal.duty_gap(tenant_id,site_id,position,leaf,predecessor,checkpoint,retry,digest)
+SELECT tenant_id,site_id,1,payload_digest,payload_digest,payload_digest,
+    sha256(uuid_send(membership_id)||uuid_send(endpoint_id)||uuid_send(request_id)),payload_digest
+FROM secpal.duty_capture WHERE request_id=(current_setting('secpal.test_duty')::jsonb->>'request')::uuid;
+DELETE FROM secpal.duty_capture WHERE request_id=(current_setting('secpal.test_duty')::jsonb->>'request')::uuid;
+DELETE FROM secpal.duty_event WHERE id=(current_setting('secpal.test_duty')::jsonb->>'request')::uuid;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    id uuid := (current_setting('secpal.test_duty')::jsonb->>'request')::uuid;
+BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(id) r WHERE r.accepted AND r.ordinal=1
+            AND r.digest=sha256('verified synthetic statement'::bytea))
+        OR EXISTS (SELECT FROM secpal.offline_duty_receipt(gen_random_uuid()) r WHERE r.accepted OR r.digest IS NOT NULL)
+        OR EXISTS (SELECT FROM secpal.duty_event)
+        OR EXISTS (SELECT FROM secpal.duty_capture)
+        THEN RAISE EXCEPTION 'Lost or overbroad closed receipt'; END IF;
+END;
+$$;
+SET LOCAL ROLE secpal_migration;
 UPDATE secpal.tenant_membership SET state='revoked' WHERE id=current_setting('secpal.test_member')::uuid;
 SET LOCAL ROLE secpal_runtime;
 DO $$

@@ -147,9 +147,24 @@ On confirmation, WORK schedules a network job on the same serialized transport q
 
 In the protected browser, verify the personal hardware key and open **Retention and deletion holds**. Migration 061 starts without a predefined retention period. Only a retention manager can edit periods. A company rule also requires company-wide authority. Choose a purpose and a duration in 24-hour days. The site setting covers every duty area at that site. A company purpose rule and an all-purpose site rule with different durations require an explicit site-and-purpose rule first. Removing that combined rule while the conflict exists is blocked.
 
-Each change adds a version. The schedule shows the applicable scope, version and deadline for each purpose. The clock starts on the latest server receipt in the group, including amendments and follow-up receipts. Movement references are separate from the equipment ledger. No operation here changes a balance, assignment or signature.
+Each change adds a version. The schedule shows the applicable scope, version and deadline for each purpose. The clock starts on the latest server receipt in the group, including amendments, accepted pending movements and follow-up receipts. An active notice has no running retention clock. Its last replacement governs the whole chain. The clock starts on actual expiry or explicit withdrawal. An indefinite notice stays protected while active, regardless of earlier expiry dates. The schedule shows the last version, effective end and the hold status for the group. Movement references are separate from the equipment ledger. No operation here changes a balance, assignment or signature.
 
 Viewing the original groups requires evidence access and a hold or deletion grant. Select the area and identify the original by time and reference. A hold covers the original, associated changes, attachments and follow-up receipts. Enter a reason and a review interval. The review date does not release a hold. Only an explicit release with its own reason does so. Deletion authority alone cannot place or release holds or reveal the reasons. A hold never grants additional access to a declaration.
+
+### Execute a qualified erasure in isolation
+
+Migration 062 adds a separate erasure order. The operator needs the deletion grant, evidence access, current site access and hardware verification. **Review erasure** becomes available when the applicable periods in the group have elapsed, the required follow-ups have been processed or cancelled and no hold applies. An already delivered report still needs acknowledgement after cancellation. Missing or uncertain stock links require a current equipment reader to reconcile the signed sources before ordering erasure. The worker's original stock view stays unchanged. Review the scope and confirm. The order is pending until independent execution. A later hold, release, material change to the group or change to its effective rule versions requires a fresh decision.
+
+For synthetic qualification only, use the existing independent guard custody directory and separate backup and retention services. Review the duty periods alongside the ordinary policies before approving them. The normal guard maintenance command leaves duty records untouched. Use the explicit duty mode only for the authorized test population.
+
+```sh
+scripts/verify-guard-evidence authorize-retention "$custody" "$backup_service"
+scripts/verify-guard-evidence maintain "$custody" "$backup_service" "$retention_service" --duty
+```
+
+The service rechecks the exact deletion assignments, identity and tenant epochs under the tenant lock. The service uses a single decision time taken after acquiring the lock for the business date, grant start and expiry, notice status and retention deadline. A new assignment cannot reactivate an order made under a withdrawn grant. The independent process compares the policy versions, deadlines, applicable purposes and ordered receipt commitments before allowing commit. A durable preparation record permits reconciliation after interruption. The current declaration and dependent corrections, protected captures, photos, hold details, posting links and report receipts are removed as one group. An inventory movement or logbook source has its own lifecycle. A closed position retains the chain commitment and, for offline originals, a one-way retry lookup and payload digest. It contains no worker, book, opening nonce or receipt identifier. Online request IDs expire after 12 hours with up to five minutes of initial clock skew, before the minimum 24-hour retention period ends. An earlier backup with the original must fail independent reconciliation. Historical backups and previously issued exports require their own disposition.
+
+The current implementation uses the latest applicable deadline across a group. It cannot yet dispose of an individual attachment earlier than its associated declaration. Withheld uploads outside the declaration chain and device-local copies need separate lifecycle qualification.
 
 ## Verify an isolated restore
 
@@ -165,4 +180,4 @@ Migration 050 permits the personal export to verify its own accepted capture. Ve
 
 ## Qualification boundary
 
-Use synthetic data only. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Erasure, full operational recovery qualification and independent anchoring remain outstanding.
+Use synthetic data only. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Independent component erasure, full operational recovery qualification and independent anchoring remain outstanding.

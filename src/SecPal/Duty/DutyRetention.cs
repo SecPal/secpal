@@ -12,7 +12,11 @@ internal sealed record DutyPeriod(Guid Version, bool Company, string Purpose, in
 internal sealed record DutyHoldInput(Guid RequestId, Guid? Book, Guid Original, int Previous, string Reason, int? ReviewDays);
 internal sealed record DutyHold(int Ordinal, string Recorded, string? ReviewAt, string? Reason);
 internal sealed record DutyDeadline(string Purpose, DutyPeriod? Period, DateTime? Until);
-internal sealed record DutyGroup(Guid Original, DateTime Started, DateTime Latest, DutyDeadline[] Deadlines, DutyHold[] Holds);
+internal sealed record DutyErasureInput(Guid RequestId, Guid? Book, Guid Original, string Revision, bool Confirmed);
+internal sealed record DutyDisposal(string? Revision, bool Pending, bool Ordered, bool AuthorityPending);
+internal sealed record DutyNoticeLife(string State, DateTime? End, DateTime Version, int Count);
+internal sealed record DutyGroup(Guid Original, DateTime Started, DateTime? Latest, DutyDeadline[] Deadlines,
+    DutyHold[] Holds, DutyDisposal? Disposal, DutyNoticeLife? Notice, bool AwaitingReceipt, bool StockPending);
 internal sealed record DutySchedule(bool Company, DutyPeriod[] Periods, DutyGroup[] Groups);
 
 internal sealed partial class TenantWork
@@ -84,11 +88,30 @@ internal sealed partial class TenantWork
         return inserted.Length == 1 ? Results.Ok(period) : Changed();
     }
 
-    private static DutyDeadline Deadline(DutyPeriod[] periods, string purpose, DateTime latest)
+    private static DutyDeadline Deadline(DutyPeriod[] periods, string purpose, DateTime? latest)
     {
         var period = periods.Where(p => p.Days.HasValue && (p.Purpose == purpose || p.Purpose == "all"))
             .OrderBy(p => p.Company).ThenBy(p => p.Purpose == "all").FirstOrDefault();
-        return new(purpose, period, period?.Days is int days ? latest.AddDays(days) : null);
+        return new(purpose, period, period?.Days is int days ? latest?.AddDays(days) : null);
+    }
+
+    private async Task<HashSet<Guid>> PendingDutyStock(Guid site, Guid? book, IDataProtectionProvider keys)
+    {
+        var documents = await EquipmentRows("""
+            SELECT id,document FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2
+                AND book_id IS NOT DISTINCT FROM $3::uuid AND target IS NULL
+                AND (document::jsonb @? '$.brief.stock.units[*] ? (@.pending == true)'
+                    OR document::jsonb @? '$.brief.stock.movements[*]')
+            """, r => (Id: r.GetGuid(0), Body: r.GetString(1)), tenant, site, PersonnelInput.Db(book));
+        var pending = documents.Select(d => d.Id).ToHashSet();
+        if (pending.Count != 0 && await DutyStockAccess(site))
+        {
+            await EquipmentSql("""
+                SELECT set_config('secpal.equipment_tenant',$1,true),set_config('secpal.equipment_site',$2,true)
+                """, tenant.ToString(), site.ToString());
+            pending.ExceptWith(await LinkedDutyStock(site, keys, documents.Select(d => Decode<DutyDocument>(d.Body))));
+        }
+        return pending;
     }
 
     internal async Task<IResult> DutyScheduleAsync(Guid site, Guid? book, IDataProtectionProvider keys)
@@ -112,20 +135,59 @@ internal sealed partial class TenantWork
             return (Id: r.GetGuid(0), Value: new DutyHold(r.GetInt32(3), held.Recorded, held.ReviewAt, hold ? held.Input.Reason : null));
         }, tenant, site, PersonnelInput.Db(book));
         var byId = holds.ToLookup(h => h.Id, h => h.Value);
+        var pendingStock = await PendingDutyStock(site, book, keys);
+        var disposal = new Dictionary<Guid, DutyDisposal>();
+        if (access.Actions.HasFlag(DutyAction.Delete))
+        {
+            var decisions = await EquipmentRows("""
+                SELECT original,encode(revision,'hex'),pending,ordered,authority_pending FROM secpal.duty_disposal()
+                """, r => (Id: r.GetGuid(0), Value: new DutyDisposal(Text(r, 1), r.GetBoolean(2), r.GetBoolean(3), r.GetBoolean(4))));
+            disposal = decisions.ToDictionary(d => d.Id, d => d.Value);
+        }
         var groups = await EquipmentRows("""
-            SELECT original,started,latest,category,photos,reports,movements FROM secpal.duty_groups($1)
+            SELECT original,started,latest,category,photos,reports,movements,notice_state,notice_end,
+                last_version,cardinality(members),awaiting,stock_pending FROM secpal.duty_lifecycle($1)
             WHERE location=$2 AND area IS NOT DISTINCT FROM $3::uuid ORDER BY started DESC,original
             """, r =>
         {
-            var latest = r.GetDateTime(2);
+            var stock = pendingStock.Contains(r.GetGuid(0)) || r.GetBoolean(12);
+            var latest = r.IsDBNull(2) || stock ? (DateTime?)null : r.GetDateTime(2);
+            var decision = disposal.GetValueOrDefault(r.GetGuid(0));
+            if (stock && decision != null) decision = decision with { Pending = true, Revision = null, Ordered = false, AuthorityPending = false };
             var purposes = new List<string> { r.GetString(3), "proof" };
             if (r.GetBoolean(4)) purposes.Add("photo");
             if (r.GetBoolean(5)) purposes.Add("report");
             if (r.GetBoolean(6)) purposes.Add("movement");
             return new DutyGroup(r.GetGuid(0), r.GetDateTime(1), latest,
-                purposes.Select(p => Deadline(periods, p, latest)).ToArray(), byId[r.GetGuid(0)].ToArray());
+                purposes.Select(p => Deadline(periods, p, latest)).ToArray(), byId[r.GetGuid(0)].ToArray(), decision,
+                r.IsDBNull(7) ? null : new DutyNoticeLife(r.GetString(7), r.IsDBNull(8) ? null : r.GetDateTime(8),
+                    r.GetDateTime(9), r.GetInt32(10)), r.GetBoolean(11), stock);
         }, tenant, site, PersonnelInput.Db(book));
         return Results.Ok(new DutySchedule(Has(DutyRetention), periods, groups));
+    }
+
+    internal async Task<IResult> EraseDutyAsync(Guid site, DutyErasureInput input, IDataProtectionProvider keys)
+    {
+        if (await RetentionAccess(site, DutyAction.Delete) is { } problem) return problem;
+        if (!input.Confirmed || input.Revision is not { Length: 64 }) return Results.BadRequest();
+        var replay = (await EquipmentRows("""
+            SELECT e.declaration,d.book_id,encode(e.revision,'hex') FROM secpal.duty_erasure e
+            JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(e.tenant_id,e.site_id,e.declaration)
+            WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.membership_id=$3 AND e.request_id=$4
+            """, r => (Id: r.GetGuid(0), Book: r.IsDBNull(1) ? (Guid?)null : r.GetGuid(1), Revision: r.GetString(2)),
+            tenant, site, membershipId, input.RequestId)).SingleOrDefault();
+        if (replay.Id != Guid.Empty)
+            return replay == (input.Original, input.Book, input.Revision) ? Results.Ok(new TenantReference(input.RequestId)) : Changed();
+        if (!GuardInput.FreshRequest(input.RequestId, now)) return Results.BadRequest();
+        if ((await PendingDutyStock(site, input.Book, keys)).Contains(input.Original)) return Changed();
+        var recorded = await EquipmentSql("""
+            INSERT INTO secpal.duty_erasure(tenant_id,site_id,declaration,membership_id,request_id,revision,mandate,recorded)
+            SELECT d.tenant_id,d.site_id,d.id,$3,$4,e.revision,e.mandate,$5 FROM secpal.duty_event d
+            JOIN secpal.duty_disposal() e ON e.original=d.id
+            WHERE (d.tenant_id,d.site_id,d.id)=($1,$2,$6) AND d.book_id IS NOT DISTINCT FROM $7::uuid
+                AND NOT e.ordered AND encode(e.revision,'hex')=$8 ON CONFLICT DO NOTHING
+            """, tenant, site, membershipId, input.RequestId, now, input.Original, PersonnelInput.Db(input.Book), input.Revision);
+        return recorded == 1 ? Results.Ok(new TenantReference(input.RequestId)) : Changed();
     }
 
     internal async Task<IResult> HoldDutyAsync(Guid site, DutyHoldInput input, IDataProtectionProvider keys)

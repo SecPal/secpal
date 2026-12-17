@@ -13,9 +13,67 @@ using SecPal.Work;
 
 internal static class DutyRecoveryFixture
 {
+    internal static async Task ExerciseExpiryAsync(Guid receipt, Guid role)
+    {
+        // At even the earliest possible erasure an online request, including
+        // the full allowance for clock skew, cannot create a new declaration.
+        var accepted = DateTime.UtcNow;
+        var online = Guid.CreateVersion7(accepted.AddMinutes(5));
+        if (!GuardInput.FreshRequest(online, accepted) || GuardInput.FreshRequest(online, accepted.AddDays(1)))
+            throw new InvalidOperationException("Online request lifetime exceeds minimum retention");
+
+        var file = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
+        var connection = (await File.ReadAllTextAsync(file)).Trim();
+        await using var worker = new NpgsqlConnection(connection);
+        await using var holder = new NpgsqlConnection(connection);
+        await worker.OpenAsync();
+        await holder.OpenAsync();
+        await using var setup = await worker.BeginTransactionAsync();
+        await using var gate = await holder.BeginTransactionAsync();
+        // Keep the entire synthetic grant and order change private to this transaction.
+        await using var shorten = worker.Command("""
+            UPDATE secpal.tenant_assignment SET valid_until=clock_timestamp()+interval '2 seconds'
+            WHERE role_id=$1 AND revoked_at IS NULL RETURNING valid_until
+            """, role);
+        var expires = (DateTime)(await shorten.ExecuteScalarAsync())!;
+        await using var bind = worker.Command("""
+            UPDATE secpal.duty_erasure SET mandate=secpal.duty_erase_mandate(tenant_id,site_id,membership_id,statement_timestamp())
+            WHERE declaration=$1 AND request_id=(SELECT request_id FROM secpal.duty_erasure
+                WHERE declaration=$1 ORDER BY recorded DESC LIMIT 1) RETURNING tenant_id
+            """, receipt);
+        var tenant = (Guid)(await bind.ExecuteScalarAsync())!;
+        await using var eligible = worker.Command("""
+            SELECT ordered AND eligible<=statement_timestamp() FROM secpal.duty_disposition($1) WHERE original=$2
+            """, tenant, receipt);
+        if (await eligible.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Expected effective order");
+        await TenantStore.LockAsync(holder, "tenant", tenant.ToByteArray(bigEndian: true), default);
+        await using var purge = worker.Command("SELECT secpal.duty_purge($1,10)::text", tenant);
+        var execution = purge.ExecuteScalarAsync();
+        await using var waiting = holder.Command("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", worker.ProcessID);
+        await using var live = holder.Command("SELECT clock_timestamp()<$1", expires);
+        while (await waiting.ExecuteScalarAsync() is not true)
+        {
+            if (execution.IsCompleted || await live.ExecuteScalarAsync() is not true)
+                throw new InvalidOperationException("Expected a waiting execution");
+            await Task.Delay(20);
+        }
+        if (await live.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Grant expired before wait");
+        await using var delay = holder.Command("SELECT pg_sleep_until($1)", expires);
+        await delay.ExecuteNonQueryAsync();
+        await gate.RollbackAsync();
+        using var result = JsonDocument.Parse((string)(await execution)!);
+        await using var retained = worker.Command("SELECT EXISTS (SELECT FROM secpal.duty_event WHERE id=$1)", receipt);
+        if (result.RootElement.GetProperty("decided").GetDateTime() < expires
+            || result.RootElement.GetProperty("targets").GetArrayLength() != 0
+            || await retained.ExecuteScalarAsync() is not true)
+            throw new InvalidOperationException("Grant expired while waiting for the tenant lock");
+        await setup.RollbackAsync();
+        Console.WriteLine("Verified duty order expiry across a tenant lock wait and online request lifetime.");
+    }
+
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -37,7 +95,7 @@ internal static class DutyRecoveryFixture
         var position = row.GetInt64(0);
         var checkpoint = row.GetFieldValue<byte[]>(1);
         await row.CloseAsync();
-        var now = DateTime.UtcNow;
+        var now = aged ? DateTime.UtcNow.AddDays(-20) : DateTime.UtcNow;
         var endpoint = Guid.NewGuid();
         var work = new TenantWork(db, tenant, membership, basis.Account, now, default, false, [], default)
         {
@@ -51,6 +109,7 @@ internal static class DutyRecoveryFixture
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
         var brief = basis.Brief with { Notices = [], Sources = [], Stock = null, JournalReady = null };
+        if (aged) brief = brief with { Plan = null };
         var book = basis.Statement.Book;
         var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
         if (brief.Plan?.Points is [var point] && point.Journal is { } journal)

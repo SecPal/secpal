@@ -3,6 +3,26 @@
 
 export const dutyTranslations = {
   de: {
+    lifeVersion: "Letzter Stand · Fassung {{number}}",
+    life_active: "Wirksamer Hinweis. Löschung gesperrt bis mindestens",
+    life_indefinite:
+      "Unbefristeter Hinweis. Löschung bis zur Rücknahme oder Ablösung gesperrt.",
+    life_expired: "Hinweis abgelaufen am",
+    life_withdrawn: "Hinweis zurückgenommen am",
+    lifeNotStarted: "Aufbewahrungsfrist noch nicht begonnen",
+    lifeHeld:
+      "Löschsperre für die gesamte Folge aktiv. Nur eine ausdrückliche Aufhebung beendet sie.",
+    lifeReceipt: "Die Empfangsbestätigung steht aus. Löschung gesperrt.",
+    lifeStock: "Bestandsbezug noch nicht nachgewiesen. Löschung gesperrt.",
+    lifeAuthority:
+      "Die aktuelle Berechtigung für den Löschauftrag ist nicht nachgewiesen. Ausführung gesperrt.",
+    erasePending: "Folgeauftrag offen. Vor der Löschung klären.",
+    eraseRequested:
+      "Löschung beauftragt. Unabhängige Prüfung und Ausführung stehen aus.",
+    eraseScope:
+      "Der Auftrag umfasst das Original mit Änderungen, Anhängen und Folgenachweisen. Bei Ausführung werden die Inhalte unwiderruflich gelöscht. Zugehörige Bestandsbewegungen und Wachbucheinträge bleiben bestehen.",
+    eraseRequest: "Löschung prüfen",
+    eraseConfirm: "Löschung verbindlich beauftragen",
     heldServer: "Vom Server nicht angenommen",
     heldAccepted:
       "Ursprüngliche Entscheidung der Dienstkraft · Dienst übernommen",
@@ -10,7 +30,7 @@ export const dutyTranslations = {
       "Ursprüngliche Entscheidung der Dienstkraft · Dienstübernahme verweigert",
     periodTitle: "Aufbewahrung und Löschsperren",
     periodHelp:
-      "Ohne Auswahl des Unternehmens gilt die Änderung für das gesamte Objekt. Ein Tag entspricht 24 Stunden. Fristbeginn ist der letzte zugehörige Serverbeleg.",
+      "Ohne Auswahl des Unternehmens gilt die Änderung für das gesamte Objekt. Ein Tag entspricht 24 Stunden. Fristbeginn ist der letzte zugehörige Serverbeleg, bei Hinweisen frühestens das Ende der Gültigkeit.",
     periodPurpose: "Zweck",
     periodCompany: "Unternehmensweit",
     periodSite: "Objekt",
@@ -276,12 +296,32 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    lifeVersion: "Latest change · Version {{number}}",
+    life_active: "Active notice. Erasure blocked at least until",
+    life_indefinite:
+      "Indefinite notice. Erasure blocked until withdrawal or replacement.",
+    life_expired: "Notice expired on",
+    life_withdrawn: "Notice withdrawn on",
+    lifeNotStarted: "Retention period has not started",
+    lifeHeld:
+      "Deletion hold active for the whole group until explicitly released.",
+    lifeReceipt: "Receipt acknowledgement outstanding. Erasure blocked.",
+    lifeStock: "Movement link still unverified. Erasure blocked.",
+    lifeAuthority:
+      "Current authority for the erasure order is unverified. Execution blocked.",
+    erasePending: "Resolve the outstanding follow-up before erasure.",
+    eraseRequested:
+      "Erasure requested. Independent verification and execution are pending.",
+    eraseScope:
+      "This order covers the original, changes, attachments and follow-up receipts. Execution permanently erases the contents. Related stock movements and logbook entries remain.",
+    eraseRequest: "Review erasure",
+    eraseConfirm: "Request permanent erasure",
     heldServer: "Not accepted by the server",
     heldAccepted: "Original worker decision · Accepted duty",
     heldRefused: "Original worker decision · Refused duty",
     periodTitle: "Retention and deletion holds",
     periodHelp:
-      "Changes apply to the entire site unless you select the company. Each day is 24 hours. Retention starts with the latest related server receipt.",
+      "Changes apply to the entire site unless you select the company. Each day is 24 hours. Retention starts with the latest related server receipt or, if later, the end of notice validity.",
     periodPurpose: "Purpose",
     periodCompany: "Company-wide",
     periodSite: "Site",
