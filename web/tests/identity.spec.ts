@@ -7019,6 +7019,16 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       const noHistory = await scoped(a.page, workA);
       expect(noHistory.history).toEqual(historical.history);
       expect(noHistory.stockReviews).toEqual([]);
+      expect(noHistory.stockHistory).toBe(false);
+      await a.page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+      await expect(
+        a.page.getByText(
+          "Reassessment from equipment history is unavailable in this view.",
+        ),
+      ).toBeVisible();
+      await expect(
+        a.page.getByText("Reassess stock", { exact: true }),
+      ).toHaveCount(0);
       return;
     }
     await configureStock({
@@ -7271,6 +7281,8 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
     const limited = await scoped(a.page, workA);
     expect(limited.history).toEqual([]);
     expect(limited.brief.stock).toBeUndefined();
+    expect(limited.stockAccess).toBe(false);
+    expect(limited.stockHistory).toBe(false);
     await tenantPost(
       a.page.request,
       stockRoot + "/duty-proof",

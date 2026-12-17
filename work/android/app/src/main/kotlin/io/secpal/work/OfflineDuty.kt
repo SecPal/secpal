@@ -6,6 +6,7 @@ package io.secpal.work
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 // The WebView sees only the effective subset. The complete prepared area
@@ -84,6 +85,33 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
     }
     if (points.isNotEmpty()) exact.put("checks", checks)
     return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
+}
+
+// Derive a personal receipt from the original in the encrypted queue. A
+// replacement grant cannot turn it into a shared observation or reveal an
+// area no longer in scope. Never forward the signed envelope to the WebView.
+internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObject, viewer: String): JSONObject? {
+    val scope = listOf("installation", "tenant", "policy", "endpoint", "site")
+    if (item.field("membership") != viewer || scope.any { item.getString(it) != grant.getString(it) }) return null
+    val statement = item.getJSONObject("duty")
+    if (grant.rows("duty").none { it.field("book") == statement.field("book") }) return null
+    val payload = Base64.getDecoder().decode(item.getJSONObject("submission").getString("payload"))
+    try {
+        val capture = JSONObject(payload.toString(Charsets.UTF_8))
+        val duty = capture.getJSONObject("duty")
+        val original = duty.getJSONObject("statement")
+        check(capture.getString("membership") == viewer && scope.all { capture.getString(it) == grant.getString(it) })
+        check(original.getString("requestId") == request.toString() && original.getBoolean("confirmed") &&
+            original.field("book") == statement.field("book") && original.getString("decision") == statement.getString("decision"))
+        val brief = duty.getJSONObject("brief")
+        return JSONObject().put("requestId", request.toString()).put("decision", original.getString("decision"))
+            .put("state", item.optString("state", "pending")).put("site", brief.getString("site"))
+            .put("book", brief.field("book")).put("zone", brief.getString("zone"))
+            .put("earliest", capture.getLong("captureEarliest")).put("latest", capture.getLong("captureLatest"))
+            .put("photos", capture.optJSONArray("originals")?.length() ?: 0).put("shared", duty.optBoolean("shared"))
+    } finally {
+        payload.fill(0)
+    }
 }
 
 // This projection is for the same prepared grant only. The visibility key

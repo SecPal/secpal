@@ -2791,6 +2791,8 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
       if (method === "recordOfflineGuardEntry") {
         attempts.push(input.record?.duty);
         if (attempts.length === 1) throw new Error("Synthetic storage failure");
+        if (user === 2)
+          throw new Error("Synthetic lost bridge response after persistence");
         return { state: "pending" };
       }
       if (method === "offlineLogbook")
@@ -2925,7 +2927,38 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
                 revision: null,
               },
             ],
-            pending: [],
+            pending:
+              (user === 1 && attempts.length === 2) ||
+              (user >= 2 && attempts.length === 3)
+                ? [
+                    {
+                      requestId: (
+                        attempts.at(-1) as { statement: { requestId: string } }
+                      ).statement.requestId,
+                      decision: user === 1 ? "refused" : "accepted",
+                      state:
+                        user === 3
+                          ? "withheld"
+                          : user === 4
+                            ? "rejected"
+                            : "pending",
+                      site: "Approved site",
+                      book: "Gate",
+                      photos: user === 1 ? 1 : 0,
+                      earliest: Date.parse(
+                        user === 1
+                          ? "2026-10-25T00:59:59Z"
+                          : "2026-10-25T01:26:00Z",
+                      ),
+                      latest: Date.parse(
+                        user === 1
+                          ? "2026-10-25T01:00:01Z"
+                          : "2026-10-25T01:26:02Z",
+                      ),
+                      zone: "Europe/Berlin",
+                    },
+                  ]
+                : [],
           },
         };
       return {};
@@ -3071,6 +3104,16 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(page.getByText(/Stored privately/)).toBeVisible();
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual(attempts[0]);
+  const receipt = page
+    .getByRole("status")
+    .filter({ hasText: "Offline capture interval" });
+  await expect(receipt).toBeFocused();
+  await expect(receipt).toContainText("Refused");
+  await expect(receipt).toContainText("Photo evidence · 1");
+  await expect(receipt).toContainText("Approved site · Gate");
+  await expect(receipt.locator("time").first()).toContainText("UTC+02:00");
+  await expect(receipt.locator("time").last()).toContainText("UTC+01:00");
+  await expect(receipt).not.toContainText("Personal observations");
   expect(attempts[0]).not.toHaveProperty("statement.checks.2.journal", "entry");
   expect(attempts[0]).toMatchObject({
     statement: {
@@ -3155,4 +3198,32 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(observations).toHaveValue("");
   await expect(preview).toHaveCount(0);
   await expect(button("Review declaration")).toBeDisabled();
+  await observations.fill("Independent observation B");
+  await page.getByRole("radio", { name: /I take operational/ }).check();
+  await button("Review declaration").click();
+  await button("Confirm declaration").click();
+  await expect(receipt).toContainText("Accepted");
+  await expect(receipt).toContainText("Awaiting server confirmation");
+  await expect(receipt).not.toContainText(/Refused|Photo evidence/);
+  await expect(button("Confirm declaration")).toHaveCount(0);
+  expect(attempts[2]).toMatchObject({
+    statement: { decision: "accepted", note: "Independent observation B" },
+    observations: ["observation"],
+  });
+  expect(attempts).toHaveLength(3);
+  for (const status of [
+    /Received by the server for review/,
+    /Delivery blocked/,
+  ]) {
+    await button("Sign out").click();
+    await button("Sign in offline").click();
+    await expect(page.getByText("My pending duty records · 1")).toBeVisible();
+    await button("Take over duty").click();
+    await expect(page.getByText(status)).toBeVisible();
+    await expect(
+      page.getByText(
+        /Independent observation B|Private draft A|Personal observations/,
+      ),
+    ).toHaveCount(0);
+  }
 });

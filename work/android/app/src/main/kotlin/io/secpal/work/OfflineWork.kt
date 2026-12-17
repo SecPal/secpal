@@ -387,11 +387,8 @@ internal class OfflineWork(
                         observations.getOrPut(item.getJSONObject("duty").field("book")) { mutableListOf() }.add(it)
                     }
                 }
-                if (item.field("membership") == memberId &&
-                    listOf("installation", "tenant", "policy", "endpoint").all { item.field(it) == grant.response.field(it) }) {
-                    dutyPending.put(JSONObject().put("requestId", request.toString())
-                        .put("decision", item.getJSONObject("duty").getString("decision"))
-                        .put("state", item.optString("state", "pending")))
+                if (current.credential.optLong("dutyUntil") > 0L) {
+                    dutyPendingReceipt(request, item, grant.response, memberId)?.let { dutyPending.put(it) }
                 }
                 continue
             }

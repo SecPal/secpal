@@ -60,8 +60,69 @@ export type DutySnapshot = {
     revision?: string | null;
   }[];
   draft?: DutyDraft;
-  pending: { requestId: string; decision: string; state: string }[];
+  pending: {
+    requestId: string;
+    decision: string;
+    state: string;
+    site?: string;
+    book?: string;
+    zone?: string;
+    earliest?: number;
+    latest?: number;
+    photos?: number;
+    shared?: boolean;
+  }[];
 };
+
+function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
+  const { t } = useTranslation();
+  const status =
+    item.state === "pending"
+      ? "dutyLocal"
+      : item.state === "stored"
+        ? "dutyStored"
+        : item.state === "withheld"
+          ? "dutyAwaitingReview"
+          : item.state === "rejected"
+            ? "dutyRejected"
+            : "dutyHeld";
+  return (
+    <Stack gap="xs">
+      <Text fw={700}>
+        {t(item.decision === "accepted" ? "dutyAccepted" : "dutyRefused")} ·{" "}
+        {t(status)}
+      </Text>
+      {item.site && (
+        <Text>
+          {item.site} · {item.book ?? t("dutySiteWide")}
+        </Text>
+      )}
+      {item.zone && item.earliest != null && item.latest != null && (
+        <Text>
+          {t("dutyCapture")} ·{" "}
+          <DutyTime
+            iso={new Date(item.earliest).toISOString()}
+            zone={item.zone}
+          />{" "}
+          –{" "}
+          <DutyTime
+            iso={new Date(item.latest).toISOString()}
+            zone={item.zone}
+          />
+        </Text>
+      )}
+      {!!item.photos && (
+        <Text>
+          {t("dutyPhotos")} · {item.photos}
+        </Text>
+      )}
+      {item.shared && <Text>{t("dutyShared")}</Text>}
+      <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+        {t("dutyReceipt")} · {item.requestId}
+      </Text>
+    </Stack>
+  );
+}
 
 export function OfflineDuty({
   reader,
@@ -104,7 +165,10 @@ export function OfflineDuty({
   const [decision, decide] = useState(data.draft?.decision ?? "");
   const [review, setReview] = useState<LocalDeclaration>();
   const focus = useReviewFocus(!!review);
-  const [saved, setSaved] = useState<string>();
+  const [saved, setSaved] = useState<{ requestId: string; decision: string }>();
+  const currentReceipt = data.pending.find(
+    (p) => p.requestId === saved?.requestId,
+  );
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -128,8 +192,31 @@ export function OfflineDuty({
       document.removeEventListener("visibilitychange", next);
     };
   }, [until, refresh]);
+  // A local write can outlive the bridge reply. The authenticated queue
+  // is the authority for whether this exact request was persisted.
+  useEffect(() => {
+    if (!failed || busy || !review) return;
+    const { requestId, decision } = review.statement;
+    if (
+      data.pending.some(
+        (p) => p.requestId === requestId && p.decision === decision,
+      )
+    ) {
+      reset();
+      setSaved({ requestId, decision });
+    }
+  }, [failed, busy, review, data.pending]);
   if (!open)
-    return <Button onClick={() => setOpen(true)}>{t("dutyStart")}</Button>;
+    return (
+      <Stack gap="xs">
+        <Button onClick={() => setOpen(true)}>{t("dutyStart")}</Button>
+        {!!data.pending.length && performance.now() < until && (
+          <Text role="status">
+            {t("dutyQueue")} · {data.pending.length}
+          </Text>
+        )}
+      </Stack>
+    );
   const area =
     data.areas.length === 1
       ? data.areas[0]
@@ -177,7 +264,10 @@ export function OfflineDuty({
         await save({ ...value, attachments });
       } else await save(value);
       reset();
-      setSaved(value.statement.decision);
+      setSaved({
+        requestId: value.statement.requestId,
+        decision: value.statement.decision,
+      });
       await refresh();
     } catch {
       setFailed(true);
@@ -190,18 +280,27 @@ export function OfflineDuty({
   return (
     <Stack>
       <Title order={3}>{t("dutyStart")}</Title>
-      {saved && (
-        <Alert role="status" ref={receipt} tabIndex={-1} title={t("dutyLocal")}>
-          {t(saved === "accepted" ? "dutyAccepted" : "dutyRefused")}
+      {saved && !expired && (
+        <Alert
+          role="status"
+          ref={receipt}
+          tabIndex={-1}
+          title={t("dutyReceipt")}
+        >
+          <LocalReceipt
+            item={currentReceipt ?? { ...saved, state: "stored" }}
+          />
         </Alert>
       )}
       <Alert>{t("dutyOffline")}</Alert>
-      {data.pending.map((item) => (
-        <Text key={item.requestId}>
-          {t(item.decision === "accepted" ? "dutyAccepted" : "dutyRefused")} ·{" "}
-          {t(item.state === "pending" ? "dutyLocal" : "dutyHeld")}
-        </Text>
-      ))}
+      {!expired &&
+        data.pending
+          .filter((p) => p.requestId !== saved?.requestId)
+          .map((item) => (
+            <Alert key={item.requestId} title={t("dutyQueue")} role="group">
+              <LocalReceipt item={item} />
+            </Alert>
+          ))}
       {expired ? (
         <Text role="status">{t("dutyUpdating")}</Text>
       ) : (

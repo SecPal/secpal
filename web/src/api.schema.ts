@@ -798,6 +798,7 @@ export type DutyView = {
   stockReviews: DutyStockReview[];
   posted: DutyPosting[];
   stockAccess: boolean;
+  stockHistory: boolean;
   journalQueue: DutyJournalQueue;
   reports: DutyReports;
   routeCompanyReports: boolean;

@@ -1155,6 +1155,13 @@ function DutyForm({
           </Button>
         </Group>
       )}
+      {stockDenied ? (
+        <Text role="status">{t("dutyStockUnavailable")}</Text>
+      ) : (
+        view.data.stockHistory === false && (
+          <Text role="status">{t("dutyHistoryUnavailable")}</Text>
+        )
+      )}
       {!original && !updating && (
         <Text size="sm">
           {t("dutyAsOf", {

@@ -77,8 +77,10 @@ internal sealed partial class TenantWork
                 throw new CryptographicException("Equipment checkpoint mismatch");
             var arrival = doc.Deserialize<DutyArrival>(GuardInput.Json)!;
             var line = StockLine(site, id, doc, nonce, r.IsDBNull(5) ? null : r.GetFieldValue<byte[]>(5), keys);
-            var start = line?.Occurred ?? long.Parse(arrival.First);
-            var end = line?.Occurred ?? long.Parse(arrival.Last);
+            // The retained header bounds capture only. A now erased part
+            // could have specified an earlier occurrence.
+            long? start = line == null ? null : line.Occurred ?? long.Parse(arrival.First);
+            long? end = line == null ? null : line.Occurred ?? long.Parse(arrival.Last);
             foreach (var w in windows)
             {
                 if (received <= w.Prepared) continue;
@@ -100,6 +102,11 @@ internal sealed partial class TenantWork
                         : m.Seal && line?.Seal != null && m.SealPrevious == line.Seal.Previous
                             || m.Kind != "seal" && arrival.Kind != "seal" && m.Previous == arrival.Previous));
                     if (start > w.Last && !corrected && !competes) continue;
+                    if (line == null)
+                    {
+                        changes.Add(new(w.Id, unit.Item, unit.Place, "unavailable"));
+                        if (!corrected && arrival.State == "accepted") continue;
+                    }
                     var reason = arrival.State != "accepted" ? "unresolved" : corrected ? "corrected"
                         : competes ? "competing" : end < w.First ? "earlier" : "overlap";
                     changes.Add(new(w.Id, unit.Item, unit.Place, reason));

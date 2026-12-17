@@ -124,6 +124,20 @@ internal static class StockFixture
                 r == new DutyStockReview(id, material, a, "unresolved")));
             await tx.RollbackAsync("original");
             current = baseline;
+            var prior = independent with { Capture = null, Received = At(view.Now - 50) };
+            var backdated = Move("consume", "1") with { Occurred = view.Now - 200, Late = true, Reason = "Earlier use" };
+            await Book(backdated);
+            Check(await Review(prior, "earlier"));
+            await using (var age = db.Command("""
+                UPDATE secpal.equipment_part SET expires=statement_timestamp()-interval '1 second'
+                WHERE tenant_id=$1 AND site_id=$2 AND event_id=$3 AND kind='movement'
+                """, tenant, site, backdated.Id))
+                Check(await age.ExecuteNonQueryAsync() == 1);
+            await using (var expire = db.Command("SELECT secpal.expire_equipment_events($1,$2)", tenant, site))
+                await expire.ExecuteNonQueryAsync();
+            Check(await Review(prior, "unavailable"));
+            await tx.RollbackAsync("original");
+            current = baseline;
             var book = Guid.NewGuid();
             var category = new Guid(0x5ec00000, 0x20, 0x40, new byte[8]);
             var template = Guid.NewGuid();

@@ -398,7 +398,7 @@ class OfflineStartupTest {
                 users.getJSONObject(1).put("canRead", true)
                 response.put("site", site.toString()).put("attachments", true).put("logbook", JSONObject().put("entries", JSONArray()))
                     .put("duty", JSONArray().put(JSONObject().put("revision", "prepared")
-                        .put("brief", JSONObject().put("notices", JSONArray()))))
+                        .put("brief", JSONObject().put("site", "Test").put("zone", "Europe/Berlin").put("notices", JSONArray()))))
             }
             val past = clocks.elapsedMillis - 5000
             store.replaceAuthority(JSONObject().put("boot", clocks.bootCount).put("started", past).put("received", past)
@@ -449,7 +449,19 @@ class OfflineStartupTest {
                     first.record(a, input) { it() }
                     assertEquals(sealed.toString(), pending(request).getJSONObject("submission").toString())
                     assertFalse(store.canShowPending(request))
-                    assertEquals(1, first.snapshot(a).getJSONObject("duty").rows("pending").size)
+                    val local = first.snapshot(a).getJSONObject("duty").rows("pending").single()
+                    assertEquals("refused", local.getString("decision"))
+                    assertEquals("pending", local.getString("state"))
+                    assertEquals("Europe/Berlin", local.getString("zone"))
+                    assertEquals(1, local.getInt("photos"))
+                    assertEquals(signed.getLong("captureEarliest"), local.getLong("earliest"))
+                    assertEquals(signed.getLong("captureLatest"), local.getLong("latest"))
+                    assertFalse(local.toString().contains("Private observation") || local.has("submission") || local.has("membership"))
+                    assertEquals(null, dutyPendingReceipt(request, pending(request), response, UUID.randomUUID().toString()))
+                    assertEquals(null, dutyPendingReceipt(request, pending(request),
+                        JSONObject(response.toString()).put("endpoint", UUID.randomUUID().toString()), author.toString()))
+                    assertEquals(null, dutyPendingReceipt(request, pending(request),
+                        JSONObject(response.toString()).put("duty", JSONArray()), author.toString()))
                     first.clear()
                     val second = disconnected()
                     val next = second.snapshot(authenticate(second, 1))
@@ -466,6 +478,10 @@ class OfflineStartupTest {
                     }.sendDuty { false }
                     assertTrue(reconcile())
                     assertEquals(listOf(request), store.pendingRequests())
+                    val resumed = disconnected()
+                    val own = resumed.snapshot(authenticate(resumed, 0)).getJSONObject("duty").rows("pending").single()
+                    assertEquals(local.toString(), own.toString())
+                    resumed.clear()
                     assertFalse(reconcile())
                     assertTrue(store.pendingRequests().isEmpty())
                     return@fixture

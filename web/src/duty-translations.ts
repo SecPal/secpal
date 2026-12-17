@@ -229,9 +229,20 @@ export const dutyTranslations = {
       "Nur der vorbereitete Stand ist verfügbar. Neuere Änderungen und ausstehende Vorgänge können fehlen.",
     dutyLocal:
       "Persönlich auf diesem Gerät gespeichert. Serverbestätigung steht aus.",
+    dutyQueue: "Meine ausstehenden Dienstvorgänge",
+    dutyStored:
+      "Persönlich auf diesem Gerät gespeichert. Serverstatus online im Verlauf prüfen.",
+    dutyAwaitingReview:
+      "Beim Server zur Klärung eingegangen. Annahme steht aus.",
+    dutyRejected:
+      "Übertragung gesperrt. Original bleibt geschützt. Klärung erforderlich.",
     dutyHeld: "Die Übertragung benötigt Klärung.",
     dutyStorage:
       "Keine lokale Bestätigung. Speicherung prüfen und denselben Vorgang wiederholen.",
+    dutyStockUnavailable:
+      "Für diese Ansicht ist kein Bestandsabgleich verfügbar.",
+    dutyHistoryUnavailable:
+      "Für diese Ansicht ist keine Neubewertung aus dem Bestandsverlauf verfügbar.",
     dutySiteWide: "Gesamtes Objekt",
     dutyOriginal: "Ursprüngliche Erklärung",
     dutyOriginalBrief: "Lage bei der ursprünglichen Erklärung",
@@ -515,9 +526,19 @@ export const dutyTranslations = {
     dutyOffline:
       "Only the prepared snapshot is available. Recent changes and pending actions may be missing.",
     dutyLocal: "Stored privately on this device. Awaiting server confirmation.",
+    dutyQueue: "My pending duty records",
+    dutyStored:
+      "Stored privately on this device. Check online history for server status.",
+    dutyAwaitingReview:
+      "Received by the server for review. Acceptance pending.",
+    dutyRejected:
+      "Delivery blocked. The original remains protected for review.",
     dutyHeld: "Delivery needs clarification.",
     dutyStorage:
       "No local confirmation. Check storage and retry the same request.",
+    dutyStockUnavailable: "Stock comparison is unavailable in this view.",
+    dutyHistoryUnavailable:
+      "Reassessment from equipment history is unavailable in this view.",
     dutySiteWide: "Entire site",
     dutyOriginal: "Original declaration",
     dutyOriginalBrief: "Situation at the original declaration",

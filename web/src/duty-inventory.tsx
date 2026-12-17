@@ -153,6 +153,10 @@ export function DutyInventoryPanel({
     partial: l("Teilzugriff", "Partial access"),
   };
   const reasons: Record<string, string> = {
+    unavailable: l(
+      "Ereigniszeit nicht mehr belegbar. Reihenfolge offen.",
+      "Movement evidence no longer establishes event time. Order unknown.",
+    ),
     earlier: l(
       "Frühere Bewegung nachträglich erfasst",
       "Earlier movement recorded later",
