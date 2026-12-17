@@ -103,6 +103,7 @@ jobs:
           python3 scripts/effective_build.py --check
           docker buildx bake -f docker-bake.hcl --load
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
+          scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
             sed -n 's/^qpdf version //p')
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
