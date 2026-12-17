@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121712` requires reassessment of changed or removed checklist answers when resuming an authorized draft. In the packaged client test, verify that a changed reporting purpose retains the observation, clears the optional report selection and blocks review until removed answers are resolved. Exercise the transfer from an online draft on the handset separately.
+
 Build code `2026121711` reduces a local duty upload to a private receipt after explicit server custody. Run `OfflineStartupTest.dutyCustodyReceiptRetainsTheOriginalScopeAndRetryBinding` and the handset check `OfflineStartupTest.dutyCustodyKeepsOnlyAPrivateReceiptAfterExactAcknowledgement`. Check that a missing status or mismatched version preserves the original and the photo. Restart after a matched withholding response, verify private status without the upload and check that a changed retry conflicts. On the handset run `OfflineStartupTest.foregroundNoticeAcceptanceRefreshesThePreparedView` to check the second grant request after acceptance. A background transfer cannot issue a grant.
 
 Build code `2026121710` keeps individual observations in the [same open declaration](../../docs/duty-handover.md#recheck-a-changed-expectation). Prepare a radio F07 in cabinet A and one material at cabinets A and B. Repeat the following sequence online and disconnected.

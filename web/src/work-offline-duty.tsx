@@ -648,7 +648,7 @@ export function OfflineDuty({
                       ref={focus.trigger}
                       disabled={
                         !decision ||
-                        !readyChecks(area.brief, answers) ||
+                        !readyChecks(area.brief, answers, checks) ||
                         !readyReadings(area.brief.stock, readings, survey)
                       }
                       onClick={() => {

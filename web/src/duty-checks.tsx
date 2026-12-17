@@ -28,6 +28,8 @@ import type {
 } from "./api.schema";
 import type { GuardDraftFile } from "./guard-attachments";
 
+import styles from "./main.module.css";
+
 const labels: Record<string, string> = {
   pending: "checkPending",
   ok: "checkOk",
@@ -46,14 +48,7 @@ export function currentChecks(
   return (
     brief?.plan?.points.map((point) => {
       const prior = draft[point.id];
-      if (
-        prior &&
-        samePoint(point, prior.point) &&
-        !(
-          prior.answer.collective &&
-          brief.sources.some((s) => s.open && s.knownFor?.includes(point.id))
-        )
-      )
+      if (prior && applies(brief, point, prior))
         return {
           ...prior.answer,
           report:
@@ -84,8 +79,20 @@ export function currentChecks(
     }) ?? []
   );
 }
-function samePoint(a: DutyPoint, b: DutyPoint) {
+function applies(brief: DutyBrief, a: DutyPoint, prior: CheckDraft[string]) {
+  const b = prior.point;
   return (
+    !(
+      prior.answer.collective &&
+      brief.sources.some((s) => s.open && s.knownFor?.includes(a.id))
+    ) &&
+    a.report?.purpose === b.report?.purpose &&
+    a.report?.required === b.report?.required &&
+    a.report?.urgent === b.report?.urgent &&
+    a.journal?.kind === b.journal?.kind &&
+    a.journal?.category === b.journal?.category &&
+    a.journal?.version === b.journal?.version &&
+    a.journal?.label === b.journal?.label &&
     a.id === b.id &&
     a.label === b.label &&
     a.allowNa === b.allowNa &&
@@ -95,18 +102,31 @@ function samePoint(a: DutyPoint, b: DutyPoint) {
     a.action === b.action
   );
 }
+function changedChecks(brief: DutyBrief | undefined, draft: CheckDraft) {
+  return Object.values(draft).filter((row) => {
+    if (row.answer.state === "pending") return false;
+    const point = brief?.plan?.points.find((p) => p.id === row.point.id);
+    return !brief || !point || !applies(brief, point, row);
+  });
+}
 export function readyChecks(
   brief: DutyBrief | undefined,
   answers: DutyCheck[],
+  draft: CheckDraft,
 ) {
-  return answers.every(
-    (a) =>
-      (!["exception", "skipped"].includes(a.state) || a.observation?.trim()) &&
-      (!a.movement ||
-        (brief?.stock?.bookings?.some((b) => b.movement === a.movement) &&
-          brief.plan?.points.find((p) => p.id === a.point)?.journal?.kind ===
-            "entry")) &&
-      (!a.source || brief?.sources.some((s) => s.open && s.entry === a.source)),
+  return (
+    !changedChecks(brief, draft).length &&
+    answers.every(
+      (a) =>
+        (!["exception", "skipped"].includes(a.state) ||
+          a.observation?.trim()) &&
+        (!a.movement ||
+          (brief?.stock?.bookings?.some((b) => b.movement === a.movement) &&
+            brief.plan?.points.find((p) => p.id === a.point)?.journal?.kind ===
+              "entry")) &&
+        (!a.source ||
+          brief?.sources.some((s) => s.open && s.entry === a.source)),
+    )
   );
 }
 export function remapPhotos(
@@ -155,13 +175,18 @@ export function DutyChecks({
 }) {
   const { t, i18n } = useTranslation();
   const plan = brief.plan;
-  if (!plan?.points.length) return null;
-  const points = plan.points;
+  const points = plan?.points ?? [];
+  const changed = change && draft ? changedChecks(brief, draft) : [];
+  if (!points.length && !changed.length) return null;
+  const blocked = new Set(changed.map((row) => row.point.id));
   const known = (point: DutyPoint) =>
     brief.sources.filter((s) => s.open && s.knownFor?.includes(point.id));
   const batch = points.filter(
     (p, i) =>
-      p.collective && answers[i]?.state === "pending" && !known(p).length,
+      !blocked.has(p.id) &&
+      p.collective &&
+      answers[i]?.state === "pending" &&
+      !known(p).length,
   );
   const missing = points.filter((p, i) => {
     const a = answers[i];
@@ -191,10 +216,88 @@ export function DutyChecks({
   return (
     <Stack gap="sm">
       <Title order={3}>{t("checkList")}</Title>
-      <Text>
-        {t(plan.company ? "checkCompany" : "checkDirect")} ·{" "}
-        {t("checkRevision")} {plan.ordinal}
-      </Text>
+      {plan && (
+        <Text>
+          {t(plan.company ? "checkCompany" : "checkDirect")} ·{" "}
+          {t("checkRevision")} {plan.ordinal}
+        </Text>
+      )}
+      {changed.map(({ point: old, answer }) => {
+        const point = points.find((p) => p.id === old.id);
+        return (
+          <Alert
+            key={old.id}
+            color="orange"
+            title={t(point ? "checkReassess" : "checkRemoved")}
+          >
+            <Stack gap="xs">
+              <Text>
+                {old.label} · {t(labels[answer.state]!)}
+              </Text>
+              {answer.observation && <Text>{answer.observation}</Text>}
+              {answer.photo && (
+                <Text>
+                  {t("checkPhotoN", { number: answer.photo })} ·{" "}
+                  {t("checkPhotoRetained")}
+                </Text>
+              )}
+              {point && (
+                <>
+                  <Text fw={600}>{point.label}</Text>
+                  {point.action && <Text>{point.action}</Text>}
+                  {point.journal && (
+                    <Text>
+                      {t(
+                        point.journal.kind === "matter"
+                          ? "journalMatter"
+                          : "journalEntry",
+                      )}{" "}
+                      · {point.journal.label}
+                    </Text>
+                  )}
+                  {point.report && (
+                    <Text>
+                      {t(
+                        point.report.required
+                          ? "reportRequired"
+                          : "reportSuggested",
+                      )}{" "}
+                      · {point.report.purpose}
+                    </Text>
+                  )}
+                  {["exception", "skipped"].includes(answer.state) && (
+                    <Button
+                      className={styles.wrappingButton}
+                      onClick={() =>
+                        change?.({
+                          ...draft,
+                          [point.id]: {
+                            point,
+                            answer: { ...answer, report: undefined },
+                          },
+                        })
+                      }
+                    >
+                      {t("checkKeep", { name: point.label })}
+                    </Button>
+                  )}
+                </>
+              )}
+              <Button
+                variant="light"
+                className={styles.wrappingButton}
+                onClick={() => {
+                  const next = { ...draft };
+                  delete next[old.id];
+                  change?.(next);
+                }}
+              >
+                {t("checkReset", { name: old.label })}
+              </Button>
+            </Stack>
+          </Alert>
+        );
+      })}
       {missing.length > 0 && (
         <Alert title={t("checkIncomplete")}>
           {missing.map((p) => p.label).join(" · ")}
@@ -227,7 +330,8 @@ export function DutyChecks({
       )}
       {points.map((point, index) => {
         const answer = answers[index];
-        if (!answer || answer.point !== point.id) return null;
+        if (blocked.has(point.id) || !answer || answer.point !== point.id)
+          return null;
         const update = (patch: Partial<DutyCheck>) =>
           change?.({
             ...draft,

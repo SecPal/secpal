@@ -6467,7 +6467,11 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       previous: direct.version,
       inherit: false,
       points: direct.points.map((p) =>
-        p.label === "Documents" ? { ...p, label: "Visitor book" } : p,
+        p.label === "Documents"
+          ? { ...p, label: "Visitor book" }
+          : p.label === "Gate"
+            ? { ...p, action: "Inform reception" }
+            : p,
       ),
     };
     await tenantPost(b.page.request, root(workB) + "/duty-plans", change, 404);
@@ -6476,9 +6480,18 @@ test("personal duty declarations are independent and repeatable in WORK", async 
     await button("Confirm declaration").click();
     await expect(resultFor("Visitor book")).toHaveValue("pending");
     await expect(
-      a.page.getByText("Checklist · Visitor book", { exact: true }),
+      a.page.getByText("Checklist · Gate · Visitor book", { exact: true }),
     ).toBeVisible();
+    await expect(
+      a.page.getByText("Hinge cracked", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      a.page.getByText("Inform reception", { exact: true }),
+    ).toBeVisible();
+    await expect(button("Review declaration")).toBeDisabled();
+    await expect(button("Confirm group")).toHaveCount(0);
     await expect(resultFor("Keys")).toHaveValue("ok");
+    await button("Continue editing observation for Gate").click();
     await expect(
       a.page.getByLabel("Observation or reason for Gate"),
     ).toHaveValue("Hinge cracked");
@@ -6499,6 +6512,8 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       "pending",
     ]);
     expect(checked.statement.checks?.[1]?.collective).toBe(true);
+    expect(checked.statement.checks?.[0]?.observation).toBe("Hinge cracked");
+    expect(checked.brief.plan?.points[0]?.action).toBe("Inform reception");
     await configure(false);
     await a.page.getByLabel("Restore the current company default").check();
     await apply();

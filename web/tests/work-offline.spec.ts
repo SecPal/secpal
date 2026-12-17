@@ -2817,6 +2817,46 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
                     book: "gate",
                     decision: "refused",
                     note: "Personal observations",
+                    checks: {
+                      hinge: {
+                        point: {
+                          ...source.plan.points[0],
+                          report: {
+                            required: false,
+                            purpose: "Earlier purpose",
+                            urgent: true,
+                          },
+                        },
+                        answer: {
+                          point: "hinge",
+                          state: "exception",
+                          collective: false,
+                          observation: "Bolt loose",
+                          report: true,
+                          source: null,
+                          photo: null,
+                        },
+                      },
+                      replacement: {
+                        point: source.plan.points[2],
+                        answer: {
+                          point: "replacement",
+                          state: "exception",
+                          collective: false,
+                          observation: "Radio replaced",
+                          source: null,
+                          photo: null,
+                        },
+                      },
+                      retired: {
+                        point: { id: "retired", label: "Retired check" },
+                        answer: {
+                          point: "retired",
+                          state: "skipped",
+                          observation: "Access closed",
+                        },
+                      },
+                    },
                   }
                 : undefined,
             areas: [
@@ -3015,12 +3055,12 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     .selectOption("paper/A");
   const amount = page.getByLabel("Counted amount · kg");
   await amount.fill("17.5");
-  await page
-    .getByLabel("Result for Radio replacement")
-    .selectOption("exception");
-  await page
-    .getByLabel("Observation or reason for Radio replacement")
-    .fill("Radio replaced");
+  await expect(page.getByLabel("Result for Radio replacement")).toHaveValue(
+    "exception",
+  );
+  await expect(
+    page.getByLabel("Observation or reason for Radio replacement"),
+  ).toHaveValue("Radio replaced");
   await page
     .getByLabel("Movement already recorded for Radio replacement")
     .selectOption("movement");
@@ -3028,8 +3068,20 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     "Site radio",
   );
   const hinge = page.getByLabel("Result for Hinge");
-  await expect(hinge).toHaveValue("pending");
-  await hinge.selectOption("exception");
+  await expect(page.getByText("Bolt loose", { exact: true })).toBeVisible();
+  await expect(page.getByText("Access closed", { exact: true })).toBeVisible();
+  await button("Continue editing observation for Hinge").click();
+  await expect(hinge).toHaveValue("exception");
+  await expect(page.getByLabel("Observation or reason for Hinge")).toHaveValue(
+    "Bolt loose",
+  );
+  await expect(
+    page.getByRole("checkbox", { name: "Create a report for Hinge" }),
+  ).not.toBeChecked();
+  await expect(button("Review declaration")).toBeDisabled();
+  await button("Discard answer for Retired check").click();
+  await expect(button("Review declaration")).toBeEnabled();
+  await page.getByLabel("Observation or reason for Hinge").clear();
   await expect(button("Review declaration")).toBeDisabled();
   await page.getByLabel("Observation or reason for Hinge").fill("Bolt bent");
   await button("Confirm group").click();

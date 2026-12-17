@@ -1486,7 +1486,7 @@ function DutyForm({
                   updating ||
                   !decision ||
                   (!editing &&
-                    (!readyChecks(brief, answers) ||
+                    (!readyChecks(brief, answers, checks) ||
                       !readyReadings(brief.stock, readings, survey))) ||
                   Boolean(
                     target && (!(original || reference) || !reason.trim()),
