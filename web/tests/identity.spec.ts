@@ -9462,7 +9462,7 @@ for (const stage of ["before", "after"]) {
         "Uses the synthetic evidence and retention services",
       );
       const dir = process.env.SECPAL_TEST_FIXTURE!;
-      const { site, book, source, basis } = JSON.parse(
+      const { site, book, source, basis, disposer } = JSON.parse(
         readFileSync(join(dir, "duty-erasure.json"), "utf8"),
       );
       const b = await signedInOperationsFixture(
@@ -9592,14 +9592,46 @@ for (const stage of ["before", "after"]) {
           const { id, photo, document, withheld } = JSON.parse(
             readFileSync(file, "utf8"),
           );
-          const retained: ApiModels.DutySchedule = await post("duty-schedule", {
-            book,
-          });
-          const preserved = retained.groups.find(
-            (g) => g.withheld && g.original === withheld,
-          )!;
-          expect(preserved.photosErased).toBeTruthy();
-          expect(preserved.disposal?.revision).toBeNull();
+          // Independent maintenance withdrew the original erasure authority.
+          // Personal photo evidence alone cannot expose the disposal schedule.
+          expect(
+            sql(`SELECT bool_and(revoked_at IS NOT NULL) FROM secpal.tenant_assignment
+              WHERE tenant_id='${tenant}' AND membership_id='${member}' AND site_id='${site}' AND role_id='${disposer}'`),
+          ).toBe("t");
+          await post("duty-schedule", { book }, 404);
+          // Only Delete exposes the disposal decision. Add just this action
+          // for one request at this site, then verify the withdrawal again.
+          const inspection = randomUUID();
+          sql(`SET ROLE secpal_migration;
+            INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions,duty_actions)
+            VALUES ('${tenant}','${inspection}','Photo disposal ${inspection}',0,16);
+            INSERT INTO secpal.tenant_assignment
+              (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,valid_until,site_id)
+            SELECT tenant_id,membership_id,'${inspection}',scope_tenant_id,identity_epoch,tenant_epoch,
+              statement_timestamp(),statement_timestamp()+interval '1 minute',site_id
+            FROM secpal.tenant_assignment WHERE tenant_id='${tenant}' AND membership_id='${member}'
+              AND site_id='${site}' AND role_id='${role}' AND revoked_at IS NULL`);
+          try {
+            const retained: ApiModels.DutySchedule = await post(
+              "duty-schedule",
+              {
+                book,
+              },
+            );
+            const preserved = retained.groups.find(
+              (g) => g.withheld && g.original === withheld,
+            )!;
+            expect(preserved.photosErased).toBeTruthy();
+            expect(preserved.disposal).toMatchObject({
+              revision: null,
+              ordered: false,
+              photosOnly: false,
+            });
+          } finally {
+            sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp()
+              WHERE tenant_id='${tenant}' AND role_id='${inspection}' AND revoked_at IS NULL`);
+          }
+          await post("duty-schedule", { book }, 404);
           await post("duty-photo", { declaration: id, photo }, 404);
           const view: ApiModels.DutyView = await post("duty-view", { book });
           expect(view.history.find((d) => d.id === id)).toEqual(
