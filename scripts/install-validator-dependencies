@@ -22,7 +22,11 @@ Components: main universe
 Architectures: amd64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
-echo 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";' >/etc/apt/apt.conf.d/99snapshot-ca
+cat >/etc/apt/apt.conf.d/99snapshot-ca <<'APT'
+Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";
+Acquire::Retries "5";
+Acquire::https::Timeout "30";
+APT
 apt-get -o APT::Update::Error-Mode=any update
 mkdir /evidence
 for suite in resolute resolute-updates resolute-security; do
