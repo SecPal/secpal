@@ -224,6 +224,25 @@ export function useReviewFocus(reviewing: boolean) {
   return { title, trigger, returning };
 }
 
+export function DutyTime({ iso, zone }: { iso: string; zone: string }) {
+  const { i18n } = useTranslation();
+  const instant = new Date(iso);
+  const offset = new Intl.DateTimeFormat("en", {
+    timeZone: zone,
+    timeZoneName: "longOffset",
+  })
+    .formatToParts(instant)
+    .find((p) => p.type === "timeZoneName")!
+    .value.slice(3);
+  return (
+    <time dateTime={iso}>
+      {instant.toLocaleString(i18n.language, { timeZone: zone })}{" "}
+      <span style={{ whiteSpace: "nowrap" }}>UTC{offset || "+00:00"}</span> ·{" "}
+      {zone}
+    </time>
+  );
+}
+
 export function Brief({
   brief,
   historical = false,
@@ -233,25 +252,7 @@ export function Brief({
   historical?: boolean;
   change?: (action: string, id: string, text?: string) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const eventTime = (iso: string) => {
-    const instant = new Date(iso);
-    const zone = brief.zone;
-    const offset = new Intl.DateTimeFormat("en", {
-      timeZone: zone,
-      timeZoneName: "longOffset",
-    })
-      .formatToParts(instant)
-      .find((p) => p.type === "timeZoneName")!
-      .value.slice(3);
-    return (
-      <time dateTime={iso}>
-        {instant.toLocaleString(i18n.language, { timeZone: zone })}{" "}
-        <span style={{ whiteSpace: "nowrap" }}>UTC{offset || "+00:00"}</span> ·{" "}
-        {zone}
-      </time>
-    );
-  };
+  const { t } = useTranslation();
   return (
     <Stack gap="xs">
       <Area brief={brief} />
@@ -266,7 +267,8 @@ export function Brief({
                 {n.text}{" "}
                 {n.until && (
                   <>
-                    · {t("dutyUntil")} {eventTime(n.until)}
+                    · {t("dutyUntil")}{" "}
+                    <DutyTime iso={n.until} zone={brief.zone} />
                   </>
                 )}
               </Text>
@@ -296,7 +298,7 @@ export function Brief({
       {!brief.sources.length && <Text>{t("dutyEmpty")}</Text>}
       {brief.sources.map((s) => (
         <Text key={s.entry}>
-          {s.title} · {eventTime(s.occurred)}
+          {s.title} · <DutyTime iso={s.occurred} zone={brief.zone} />
         </Text>
       ))}
     </Stack>

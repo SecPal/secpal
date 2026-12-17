@@ -37,7 +37,7 @@ import {
   type StockReader,
   type Survey,
 } from "./duty-inventory";
-import { Brief, useReviewFocus, type DutyDraft } from "./duty";
+import { Brief, DutyTime, useReviewFocus, type DutyDraft } from "./duty";
 
 export type LocalDeclaration = {
   stockRevision?: string;
@@ -78,7 +78,7 @@ export function OfflineDuty({
   refresh: () => Promise<unknown>;
   save: (value: LocalDeclaration) => Promise<unknown>;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [survey, setSurvey] = useState<Survey>(data.draft?.survey ?? {});
   useEffect(() => {
     if (!data.stockRevision) setSurvey({});
@@ -237,10 +237,10 @@ export function OfflineDuty({
             <>
               <Text>
                 {t("dutyPrepared")} ·{" "}
-                {new Date(data.prepared).toLocaleString(i18n.language, {
-                  timeZone: area.brief.zone,
-                })}{" "}
-                · {area.brief.zone}
+                <DutyTime
+                  iso={new Date(data.prepared).toISOString()}
+                  zone={area.brief.zone}
+                />
               </Text>
               {area.provisional?.length ? (
                 <Alert title={t("dutyProvisional")}>

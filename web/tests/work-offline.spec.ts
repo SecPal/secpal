@@ -2670,10 +2670,9 @@ test("equipment material-only stock keeps exact amounts and retries the same lat
   ).toBeLessThanOrEqual(de ? 360 : 320);
 });
 
-test("offline duty uses the authorized area, preserves an interrupted draft and isolates personal submissions", async ({
-  page,
-  context,
-}) => {
+const tokyoTest = test.extend({ timezoneId: "Asia/Tokyo" });
+tokyoTest("offline duty preserves private drafts", async ({ page }) => {
+  const context = page.context();
   await page.addInitScript(() => {
     const previews = new Map<string, Blob>();
     Object.assign(window, { previews });
@@ -2807,7 +2806,9 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
             stockRevision: user === 1 ? "inventory-revision" : undefined,
             share: user === 1,
             validForMillis: 60000,
-            prepared: Date.parse("2026-12-01T04:05:06Z"),
+            prepared: Date.parse(
+              user === 1 ? "2026-10-25T00:25:00Z" : "2026-10-25T01:25:00Z",
+            ),
             draft:
               user === 1 && !attempts.length
                 ? {
@@ -2935,6 +2936,12 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   await button("Sign in offline").click();
+  const prepared = page.getByText(/^Offline data as of/).locator("time");
+  await expect(prepared).toHaveAttribute(
+    "datetime",
+    "2026-10-25T00:25:00.000Z",
+  );
+  await expect(prepared).toContainText(/2:25.*UTC\+02:00 · Europe\/Berlin/);
   const observations = page.getByLabel("My observations and discrepancies");
   await expect(observations).toHaveValue("Personal observations");
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
@@ -3138,6 +3145,11 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await expect(page.getByText("Gate closed")).toHaveCount(0);
   await area.selectOption("gate");
   await expect(page.getByText("Gate closed")).toBeVisible();
+  await expect(prepared).toHaveAttribute(
+    "datetime",
+    "2026-10-25T01:25:00.000Z",
+  );
+  await expect(prepared).toContainText(/2:25.*UTC\+01:00 · Europe\/Berlin/);
   await expect(share).toHaveCount(0);
   await expect(hinge).toHaveValue("pending");
   await expect(observations).toHaveValue("");
