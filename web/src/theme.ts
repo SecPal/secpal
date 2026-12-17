@@ -1,12 +1,27 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { createTheme } from "@mantine/core";
+import { Alert, createTheme } from "@mantine/core";
 
 export const theme = createTheme({
   primaryColor: "secpal",
   primaryShade: 7,
   autoContrast: true,
+  components: {
+    Alert: Alert.extend({
+      // autoContrast only applies to filled alerts. The orange label on
+      // the default tinted background falls below 4.5:1 in light mode.
+      styles: (_, { color, variant = "light" }) =>
+        color === "orange" && variant === "light"
+          ? {
+              label: {
+                color:
+                  "light-dark(var(--mantine-color-text), var(--alert-color))",
+              },
+            }
+          : {},
+    }),
+  },
   colors: {
     secpal: [
       "#eff8ff",

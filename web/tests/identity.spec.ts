@@ -27,6 +27,7 @@ import {
 
 import { requestId } from "../src/guard-client";
 import type * as ApiModels from "../src/api.schema";
+import { checkDutyAlerts } from "./duty-accessibility";
 
 const origin = process.env.SECPAL_TEST_URL!;
 const app = process.env.SECPAL_TEST_APP!;
@@ -7668,6 +7669,11 @@ test("duty known matters follow the check across independent declarations", asyn
     await expect(
       b.page.getByText("Previously reported here and still open"),
     ).toBeVisible();
+    await checkDutyAlerts(
+      b.page,
+      "appearance",
+      "Previously reported here and still open",
+    );
     await expect(button("Confirm group")).toHaveCount(0);
     await button("Record continuing issue").click();
     await expect(b.page.getByLabel("Known open matter")).toHaveValue(
@@ -7882,6 +7888,11 @@ test("duty known matters follow the check across independent declarations", asyn
         /Logbook entry with open matter · Warehouse observation/,
       ),
     ).toBeVisible();
+    await checkDutyAlerts(
+      a.page,
+      "appearance",
+      "Check changed. Review your previous answer.",
+    );
     await act("Continue editing observation for Door hinge").click();
     await expect(result).toHaveValue("exception");
     await expect(observation).toHaveValue("Initial observation");
@@ -7921,6 +7932,12 @@ test("duty known matters follow the check across independent declarations", asyn
       await expect(
         a.page.getByText(/Use the immediate operational channel/),
       ).toBeVisible();
+      await checkDutyAlerts(
+        a.page,
+        "appearance",
+        "Discrepancies",
+        "Mandatory report",
+      );
       await act("Back to editing").click();
       await expect(act("Review declaration")).toBeFocused();
       await expect(observation).toHaveValue("New crack in upper hinge");
@@ -7943,6 +7960,7 @@ test("duty known matters follow the check across independent declarations", asyn
     await expect(
       a.page.getByText("Recorded in the logbook on confirmation.").first(),
     ).toBeVisible();
+    await checkDutyAlerts(a.page, "appearance", "Confirmed by server");
     expect(
       await (
         await tenantPost(
@@ -8754,6 +8772,11 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     const review = reviewed.request().postDataJSON();
     const resolution = await reviewed.json();
     await expect(heldPanel.getByRole("status")).toContainText(caseData.reason);
+    await checkDutyAlerts(
+      b.page,
+      "appearance",
+      "New inspection required on site",
+    );
     expect((await heldCases())[0]!.resolution).toEqual(resolution);
     const resolvedCase = (await custodyGroups())[0]!;
     expect(new Date(resolvedCase.latest!).getTime()).toBe(

@@ -12,7 +12,7 @@ android {
         applicationId = 'io.secpal'
         minSdk = 35
         targetSdk = 36
-        versionCode = 2026121718
+        versionCode = 2026121719
         versionName = 'Android WORK qualification'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }

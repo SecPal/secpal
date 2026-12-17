@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { prepareZXingModule, writeBarcode } from "zxing-wasm/writer";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { checkDutyAlerts } from "./duty-accessibility";
 
 test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
@@ -3203,6 +3204,12 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   const hinge = page.getByLabel("Result for Hinge");
   await expect(page.getByText("Bolt loose", { exact: true })).toBeVisible();
   await expect(page.getByText("Access closed", { exact: true })).toBeVisible();
+  await checkDutyAlerts(
+    page,
+    "system",
+    "Check changed. Review your previous answer.",
+    "Check removed. Review and discard your previous answer.",
+  );
   await button("Continue editing observation for Hinge").click();
   await expect(hinge).toHaveValue("exception");
   await expect(page.getByLabel("Observation or reason for Hinge")).toHaveValue(
@@ -3287,6 +3294,14 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(page.getByText(/Report pending offline/)).toBeVisible();
   const summary = page.getByRole("heading", { name: "Declaration summary" });
   await expect(summary).toBeFocused();
+  await checkDutyAlerts(
+    page,
+    "system",
+    "Discrepancies",
+    "Uncertain expected stock",
+    "Suggest a report",
+    "Logbook entry with open matter",
+  );
   for (const offset of ["+02:00", "+01:00"]) {
     const time = page.locator(
       'time[datetime="2026-10-25T02:25:00' + offset + '"]',
@@ -3317,6 +3332,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(receipt.locator("time").first()).toContainText("UTC+02:00");
   await expect(receipt.locator("time").last()).toContainText("UTC+01:00");
   await expect(receipt).not.toContainText("Personal observations");
+  await checkDutyAlerts(page, "system", "Receipt", "Inspection incomplete");
   expect(attempts[0]).not.toHaveProperty("statement.checks.2.journal", "entry");
   expect(attempts[0]).toMatchObject({
     statement: {
@@ -3442,8 +3458,10 @@ for (const language of ["de", "en"]) {
   test(`personal duty decision and server review are separate (${language})`, async ({
     page,
     context,
+    isMobile,
   }) => {
     const de = language === "de";
+    if (isMobile) await page.setViewportSize({ width: 320, height: 780 });
     await page.addInitScript(
       (lang) => localStorage.setItem("secpal-language", lang),
       language,
@@ -3480,6 +3498,12 @@ for (const language of ["de", "en"]) {
                   sources: [],
                   notices: [],
                 },
+                provisional: [
+                  {
+                    request: "local",
+                    text: de ? "Tor gesperrt" : "Gate closed",
+                  },
+                ],
               },
             ],
             pending: ["accepted", "refused"].map((decision, i) => ({
@@ -3497,6 +3521,14 @@ for (const language of ["de", "en"]) {
       page.getByRole("button", { name, exact: true });
     await button(de ? "Offline anmelden" : "Sign in offline").click();
     await button(de ? "Dienst übernehmen" : "Take over duty").click();
+    await checkDutyAlerts(
+      page,
+      "system",
+      de ? "Meine ausstehenden Dienstvorgänge" : "My pending duty records",
+      de
+        ? "Vorläufig auf diesem Gerät · ohne Serverbestätigung"
+        : "Provisional on this device · no server confirmation",
+    );
     const status = de
       ? "Beim Server zur Klärung eingegangen. Serverbestätigung steht aus."
       : "Received by the server for review. Server confirmation pending.";
@@ -3648,6 +3680,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   ).toHaveValue("25");
   await expect(button("Confirm notice change")).toHaveCount(0);
   await expect(button("Review notice")).toBeEnabled();
+  await checkDutyAlerts(page, "system", "Correct notice");
   await button("Discard draft").click();
   expect(submissions).toHaveLength(0);
   await expect(page.getByRole("radio")).toHaveCount(0);
@@ -3692,6 +3725,14 @@ test("offline notice writing and duty declaration have independent grants", asyn
     await expect(button("Create notice")).toBeVisible();
   }
   expect(submissions).toHaveLength(3);
+  const provisional = "Provisional on this device · no server confirmation";
+  await checkDutyAlerts(
+    page,
+    "system",
+    "Receipt",
+    "My pending duty records",
+    provisional,
+  );
   expect(submissions[2]).toMatchObject({
     statement: {
       decision: "withdrawn",
@@ -3725,9 +3766,11 @@ test("offline notice writing and duty declaration have independent grants", asyn
   await expect(page.getByText(/no server confirmation/)).toHaveCount(2);
   await expect(page.getByRole("radio")).toHaveCount(2);
   const own = page.getByLabel("My observations and discrepancies");
+  await checkDutyAlerts(page, "system", provisional);
   await own.fill("Separate B");
   await page.getByRole("radio", { name: /I take operational/ }).check();
   await button("Review declaration").click();
+  await checkDutyAlerts(page, "system", provisional);
   const refresh = () =>
     page.evaluate(() => {
       document.dispatchEvent(new Event("visibilitychange"));
@@ -4131,6 +4174,18 @@ test("offline private history binds reason, original and amendment without decla
                         book: "archive",
                         revision: "original-" + id,
                       },
+                      capture:
+                        i === 0
+                          ? {
+                              prepared: "2026-10-25T00:10:00Z",
+                              earliest: "2026-10-25T00:20:00Z",
+                              latest: "2026-10-25T00:21:00Z",
+                              evidence: "offline",
+                              provisional: [
+                                { request: "local", text: "Gate closed" },
+                              ],
+                            }
+                          : undefined,
                       localTime: "2026-10-25T02:25:00+02:00",
                     },
                     head: "latest-" + id,
@@ -4158,6 +4213,17 @@ test("offline private history binds reason, original and amendment without decla
   await expect(page.getByText("Only A A1")).toBeVisible();
   await expect(page.getByText(/Only part of your history/)).toBeVisible();
   await expect(button("Take over duty")).toHaveCount(0);
+  const receipt = page
+    .locator("summary")
+    .filter({ hasText: /^Receipt$/ })
+    .first();
+  await receipt.click();
+  await checkDutyAlerts(
+    page,
+    "system",
+    "Provisional observations on this device · awaiting server confirmation at declaration",
+  );
+  await receipt.click();
   for (const [index, name] of [
     "Supplement",
     "Correction",
