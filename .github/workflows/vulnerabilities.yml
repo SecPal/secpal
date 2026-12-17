@@ -24,6 +24,7 @@ on:
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/effective_build.py'
+      - 'scripts/native_inventory.py'
       - 'scripts/linux_headers.py'
       - 'scripts/linux-header-dispositions.json'
       - 'scripts/record-effective-build'
@@ -128,7 +129,7 @@ jobs:
               # Keep the reviewed reporting tools. All assessed inputs come from the published tree.
               git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
               mkdir "$RUNNER_TEMP/assessment-tools"
-              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,effective_build.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
+              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,effective_build.py,native_inventory.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
               ASSESSMENT="$RUNNER_TEMP/assessment-tools/scan-vulnerabilities"
               printf 'ASSESSMENT=%s\n' "$ASSESSMENT" >> "$GITHUB_ENV"
               git switch --detach "$revision"

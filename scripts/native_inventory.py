@@ -1,0 +1,178 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Reconcile the validator stage, exported runtime and final SPDX files."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+
+JPEG = ("libjpeg-turbo-progs", "libjpeg-turbo8")
+QPDF = "opt/secpal/qpdf/"
+OWNERS = {
+    "app/guard-validator": "guard-validator",
+    QPDF + "bin/qpdf": "qpdf",
+    QPDF + "lib/libqpdf.so.30": "qpdf",
+    QPDF + "share/qpdf/COPYING": "qpdf",
+    QPDF + "share/qpdf/NOTICE.md": "qpdf",
+    "app/JPEG-NOTICE": JPEG[0],
+    "usr/bin/djpeg": JPEG[0],
+    "usr/lib/x86_64-linux-gnu/libjpeg.so.8": JPEG[1],
+    **{f"usr/share/doc/{pkg}/copyright": pkg for pkg in JPEG},
+    **{f"var/lib/dpkg/status.d/{pkg}": pkg for pkg in JPEG},
+}
+# The reviewed NuGet package supplies both musl and glibc binaries.
+SODIUM = "libsodium/1.0.20.1"
+CONTENT_HASH = "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+NUPKG_SHA256 = "c1dff3df51516dc6951aba2048d56379f1185a33714c6cd0774e033a56353c51"
+ASSETS = {"libsodium.so": "f874411fe112f303037e97bc8377d7ec565e79fe09c53e85d114b577a81d108b"}
+SODIUM_FILES = {"app/" + path: value for path, value in ASSETS.items()}
+SODIUM_FILES["app/libsodium.LICENSE"] = "43964d976a6db3fb986af689d05f8ca0e9971878bccae709750dac8fdc4a99cf"
+VALIDATOR_FILES = set(OWNERS)
+OWNERS.update(dict.fromkeys(SODIUM_FILES, "libsodium"))
+SECRETS = {"secrets/runtime", "secrets/migration"}
+LICENSES = {"libsodium": "ISC", "guard-validator": "AGPL-3.0-or-later", "qpdf": "Apache-2.0",
+            JPEG[0]: "IJG AND BSD-3-Clause", JPEG[1]: "IJG"}
+SHA = r"[0-9a-f]{64}"
+
+
+def checksums(text):
+    result = {}
+    for entry in text.splitlines():
+        checksum, path = entry.split("  ")
+        if not re.fullmatch(SHA, checksum) or path in result:
+            raise ValueError("Invalid or duplicate file hash")
+        result[path] = checksum
+    if not result:
+        raise ValueError("Empty file list")
+    return result
+
+
+def inspect_runtime(archive, shipped, linux_x64):
+    if set(shipped) != VALIDATOR_FILES | SECRETS:
+        raise ValueError("Incomplete validator payload")
+    with tarfile.open(archive) as image:
+        files = {f.name.removeprefix("./"): f for f in image if not f.isdir()}
+        for name, checksum in (shipped | SODIUM_FILES).items():
+            entry = files.get(name)
+            if (not entry or not entry.isfile() or not entry.size and name not in SECRETS
+                    or name in SECRETS and entry.size
+                    or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
+                raise ValueError(f"Different or missing delivered file {name}")
+        for path, entry in files.items():
+            if path in OWNERS:
+                continue
+            if (path.startswith((QPDF, "usr/include/", "usr/share/dotnet/sdk/", "secrets/")) and path not in SECRETS
+                    or path.startswith(("bin/", "sbin/", "usr/bin/", "usr/sbin/")) and
+                    Path(path).name in {"sh", "ash", "bash", "dash", "busybox", "apt", "apt-get", "dpkg",
+                                        "apk", "gcc", "cc", "g++", "clang", "make", "cjpeg", "perl", "python3"}):
+                raise ValueError(f"Unexpected runtime file {path}")
+            if path.startswith("app/") and (not entry.isfile() or image.extractfile(entry).read(4) == b"\x7fELF"):
+                raise ValueError(f"Unexpected application binary or link {path}")
+        deps = json.load(image.extractfile(files["app/SecPal.deps.json"]))
+        linux_x64(deps, {f[4:] for f in files if f.startswith("app/") and f not in VALIDATOR_FILES})
+
+
+def capture(directory, linux_x64):
+    root = directory / "evidence"
+    shipped = {key.removeprefix("./"): value for key, value in
+               checksums((root / "shipped.sha256").read_text()).items()}
+    inspect_runtime(directory / "runtime.tar", shipped, linux_x64)
+    return {"files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
+            "archives": checksums((root / "packages.sha256").read_text()),
+            "installed": (root / "installed").read_text(),
+            "indexes": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in root.glob("*.InRelease")}}
+
+
+def bindings(build, read):
+    native = build["native"]
+    if set(native["files"]) != set(OWNERS) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
+        raise ValueError("Incomplete native file evidence")
+    recipe = read("scripts/install-validator-dependencies")
+    indexes = {suite + ".InRelease": sha for suite, sha in
+               re.findall(r"^  \[(resolute(?:-updates|-security)?)\]=([0-9a-f]{64})$", recipe, re.M)}
+    if len(indexes) != 3 or native["indexes"] != indexes:
+        raise ValueError("Unexpected Ubuntu release evidence")
+    installed = {}
+    for line in native["installed"].splitlines():
+        name, version, arch = line.split("\t")
+        if arch not in {"amd64", "all"} or name in installed or not version:
+            raise ValueError("Invalid package architecture or version")
+        installed[name] = version
+    validator = build["stages"]["guard-validator"]
+    packages = {c["name"]: c["version"] for c in validator["sbom"]["components"]
+                if c.get("purl", "").startswith("pkg:deb/ubuntu/")}
+    if (installed != packages or installed["linux-libc-dev"] != validator["linux_headers"]["version"]
+            or not re.fullmatch(SHA, validator["linux_headers"]["payload_sha256"])):
+        raise ValueError("Validator inventory does not match installed packages")
+    archives = native["archives"]
+    if not archives or any(not re.fullmatch(SHA, sha) or not path.endswith(".deb")
+                           for path, sha in archives.items()):
+        raise ValueError("Invalid Ubuntu package checksums")
+    sources = {"guard-validator": (build["revision"], build["inputs"]["scripts/guard-validator.c"],
+                                    f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-validator.c')}
+    script = read("scripts/build-guard-pdf-validator")
+    version, = re.findall(r"^version=([0-9.]+)$", script, re.M)
+    digest, = re.findall(r"^digest=([0-9a-f]{64})$", script, re.M)
+    sources["qpdf"] = (version, digest, f"https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v{version}")
+    for pkg in JPEG:
+        archive, = [name for name in archives if Path(name).name == f"{pkg}_{installed[pkg]}_amd64.deb"]
+        sources[pkg] = (installed[pkg], archives[archive], archive)
+    dependency = json.loads(read("src/SecPal/packages.lock.json"))["dependencies"]["net11.0"]["libsodium"]
+    if ("libsodium/" + dependency["resolved"] != SODIUM or dependency["contentHash"] != CONTENT_HASH
+            or any(native["files"][path] != value for path, value in SODIUM_FILES.items())):
+        raise ValueError("Different libsodium package or payload")
+    sources["libsodium"] = (dependency["resolved"], NUPKG_SHA256,
+                            "https://api.nuget.org/v3-flatcontainer/" + SODIUM + "/libsodium." +
+                            dependency["resolved"] + ".nupkg")
+    return sources
+
+
+def spdx_records(build, document, read):
+    sources = bindings(build, read)
+    owners = {}
+    additions = []
+    links = []
+    for name, (version, checksum, location) in sources.items():
+        if name in (*JPEG, "libsodium"):
+            package, = [p for p in document["packages"] if p["name"] == name and p["versionInfo"] == version]
+            identifier = package["SPDXID"]
+        else:
+            identifier = "SPDXRef-SourceBuild-" + name
+            additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=False,
+                                  downloadLocation=location, licenseDeclared=LICENSES[name],
+                                  sourceInfo=f"Source SHA256 {checksum}"))
+            links.append(dict(spdxElementId="SPDXRef-DOCUMENT", relationshipType="DESCRIBES",
+                              relatedSpdxElement=identifier))
+        owners[name] = identifier
+    files = []
+    for path, owner in OWNERS.items():
+        file_id = "SPDXRef-Delivered-" + hashlib.sha256(path.encode()).hexdigest()
+        _, checksum, source = sources[owner]
+        files.append(dict(SPDXID=file_id, fileName="./" + path,
+                          checksums=[dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
+                          licenseConcluded=LICENSES[owner], copyrightText="NOASSERTION",
+                          comment=f"Source {source} SHA256 {checksum}"))
+        links.append(dict(spdxElementId=owners[owner], relationshipType="CONTAINS", relatedSpdxElement=file_id))
+    return {"packages": additions, "files": files, "relationships": links}
+
+
+def verify(build, document, read):
+    for key, records in spdx_records(build, document, read).items():
+        if any(document[key].count(item) != 1 for item in records):
+            raise ValueError(f"Missing or ambiguous native SPDX {key}")
+    names = [entry["fileName"] for entry in document["files"]]
+    if any(names.count("./" + path) != 1 for path in OWNERS):
+        raise ValueError("Unexpected native SPDX file count")
+
+
+if __name__ == "__main__":
+    build = json.loads(Path(sys.argv[1]).read_bytes())
+    document = json.load(sys.stdin)
+    for key, records in spdx_records(build, document, lambda path: Path(path).read_text()).items():
+        document.setdefault(key, []).extend(records)
+    verify(build, document, lambda path: Path(path).read_text())
+    print(json.dumps(document))

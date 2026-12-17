@@ -66,17 +66,25 @@ class ContainerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BUILD["package_scan"](data, identity, "backend", sbom)
 
-    def test_portable(self):
-        target = ".NETCoreApp,Version=v11.0"
-        deps = {"runtimeTarget": {"name": target}, "targets": {target: {}}}
-        paths = {"SecPal.dll"}
-        BUILD["portable"](deps, paths)
+    def test_linux_x64(self):
+        framework = ".NETCoreApp,Version=v11.0"
+        target = framework + "/linux-x64"
+        native = BUILD["NATIVE"]
+        sodium = native["SODIUM"]
+        asset = {"runtimes/linux-x64/native/libsodium.so": {"localPath": "libsodium.so"}}
+        packages = {sodium: {"native": asset}}
+        deps = {"runtimeTarget": {"name": target}, "targets": {framework: {}, target: packages},
+                "libraries": {sodium: {"sha512": "sha512-" + native["CONTENT_HASH"]}}}
+        paths = {"SecPal.dll", "libsodium.so"}
+        BUILD["linux_x64"](deps, paths)
+        with self.assertRaises(ValueError):
+            BUILD["linux_x64"](deps, paths - {"libsodium.so"})
         for extra in ("SecPal", "SecPal.exe", "runtimes/linux-musl-x64/native/tool", "libfoo.so.8"):
             with self.assertRaises(ValueError):
-                BUILD["portable"](deps, paths | {extra})
-        for rid in ("linux-musl-x64", "linux-x64"):
+                BUILD["linux_x64"](deps, paths | {extra})
+        for rid in (framework + "/linux-musl-x64", framework):
             with self.assertRaises(ValueError):
-                BUILD["portable"](deps | {"runtimeTarget": {"name": target + "/" + rid}}, paths)
-        deps["targets"][target]["example"] = {"runtimeTargets": {"foo": {"assetType": "native"}}}
+                BUILD["linux_x64"](deps | {"runtimeTarget": {"name": rid}}, paths)
+        packages["example"] = {"runtimeTargets": {"foo": {"assetType": "native"}}}
         with self.assertRaises(ValueError):
-            BUILD["portable"](deps, paths)
+            BUILD["linux_x64"](deps, paths)

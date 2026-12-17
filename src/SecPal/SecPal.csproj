@@ -11,6 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
     <NuGetAuditMode>all</NuGetAuditMode>
     <OpenApiDocumentsDirectory>$(MSBuildProjectDirectory)/obj</OpenApiDocumentsDirectory>
   </PropertyGroup>
@@ -38,6 +39,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <InternalsVisibleTo Include="SecPal.IdentityFixture" />
     <EmbeddedResource Include="Identity/GlobalSignRootR46.pem" />
     <EmbeddedResource Include="Installation/Migrations/*.sql" />
+    <Content Include="$(NuGetPackageRoot)libsodium/1.0.20.1/LICENSE" Link="libsodium.LICENSE" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../LICENSES/AGPL-3.0-or-later.txt" Link="wwwroot/licenses/AGPL-3.0-or-later.txt" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../web/dist/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

@@ -29,11 +29,11 @@ WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 COPY global.json ./
 COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/
-RUN dotnet restore src/SecPal --locked-mode -p:UseAppHost=false
+RUN dotnet restore src/SecPal --locked-mode -r linux-x64 -p:SelfContained=false -p:UseAppHost=false
 COPY src/SecPal/ src/SecPal/
 COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/
 COPY --from=web /src/web/dist web/dist
-RUN dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out
+RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out
 
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS guard-validator
 COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

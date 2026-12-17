@@ -9,6 +9,9 @@ import json
 from pathlib import Path
 import re
 import sys
+import runpy
+
+NATIVE = runpy.run_path(str(Path(__file__).with_name("native_inventory.py")))
 
 STAGES = ("web", "backend", "guard-validator")
 TARGETS = tuple(f"effective-{stage}" for stage in STAGES)
@@ -69,7 +72,7 @@ a578b14393b6c03b0bfb09fc332d36a9e62b9c37
 e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
 """.split())
 
-EXTRA_INPUTS = {path: "recipe/" + Path(path).name for path in (
+EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
     "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
     "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
     "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
@@ -93,7 +96,7 @@ def validate_bases(revision, bases):
 def recipe(dockerfile, bake, sdk):
     # The reviewed Bake file fixes platform, revision argument, tags and target
     # inheritance. Use an explicit -f to prevent discovery of override files.
-    if hashlib.sha256(bake.encode()).hexdigest() != "fcac00d559aa5b324b6fc4314cc3afd3c62617ca4649948d1ebb8763510e40b5":
+    if hashlib.sha256(bake.encode()).hexdigest() != "eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0":
         raise ValueError("Unreviewed Bake graph")
     version = json.loads(sdk)["sdk"]["version"]
     if (not re.fullmatch(r"11\.0\.\d{3}", version)
@@ -153,8 +156,8 @@ def recipe(dockerfile, bake, sdk):
             ("runtime", "COPY LICENSES/ ./LICENSES/"),
     ] or lines[-3:] != ["USER 1654", "EXPOSE 8080", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'] or any(
             lines.count(required) != 1 for required in (
-                "RUN dotnet restore src/SecPal --locked-mode -p:UseAppHost=false",
-                "RUN dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out")):
+                "RUN dotnet restore src/SecPal --locked-mode -r linux-x64 -p:SelfContained=false -p:UseAppHost=false",
+                "RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out")):
         raise ValueError("Unexpected build graph or publish options")
     return bases
 
@@ -200,29 +203,45 @@ def package_scan(data, identity, stage, sbom=None):
     return resolved_packages(data)
 
 
+def verify_images(build):
+    identities = set()
+    for stage in (*STAGES, "runtime"):
+        entry = build["runtime"] if stage == "runtime" else build["stages"][stage]
+        image = entry["image"]
+        properties = entry["sbom"]["metadata"]["component"]["properties"]
+        identity = image["id"]
+        if (image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, identity)
+                or identity in identities or (stage == "web" and image["user"] != "node")
+                or (stage == "runtime" and image["user"] != "1654")
+                or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
+            raise ValueError(f"Different {stage} image identity, platform or user")
+        identities.add(identity)
+
+
+def verify_current(build, spdx, member):
+    verify_images(build)
+    files = checked_inputs(build["revision"])
+    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
+
+
 def record(directory, revision):
     inputs = {path: digest(Path(path)) for path in (*checked_inputs(revision), PNPM_ARCHIVE)}
     stages = {}
-    for stage in STAGES:
+    for stage in (*STAGES, "runtime"):
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
         image = json.loads((directory / f"{stage}-identity.json").read_bytes())
-        if (image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, image["id"])
-                or (stage == "web" and image["user"].partition(":")[0] in ("", "0", "root"))):
-            raise ValueError(f"Unexpected effective {stage} image identity or user")
-        properties = sbom["metadata"]["component"]["properties"]
-        if [item["value"] for item in properties if item["name"] == "aquasecurity:trivy:ImageID"] != [image["id"]]:
-            raise ValueError(f"The effective {stage} SBOM is not bound to its image")
         stages[stage] = {"image": image, "sbom": sbom}
-        if stage == "guard-validator":
-            headers = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
-            if not headers:
-                raise ValueError("Missing installed Linux header inventory")
-            if headers:
-                version, checksum = headers
-                if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
-                    raise ValueError("Invalid installed Linux header inventory")
-                stages[stage]["linux_headers"] = {"version": version, "payload_sha256": checksum}
-    return {"revision": revision, "inputs": inputs, "bases": recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), "stages": stages}
+    version, checksum = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
+    if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+        raise ValueError("Invalid installed Linux header inventory")
+    stages["guard-validator"]["linux_headers"] = {"version": version, "payload_sha256": checksum}
+    bases = recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json")))
+    runtime = stages.pop("runtime")
+    build = dict(revision=revision, inputs=inputs, bases=bases, stages=stages, runtime=runtime,
+                 native=NATIVE["capture"](directory, linux_x64))
+    verify_images(build)
+    NATIVE["bindings"](build, lambda path: Path(path).read_text())
+    return build
 
 
 def coverage(directory, revision, publication, targets, inventory):
@@ -254,10 +273,17 @@ def coverage(directory, revision, publication, targets, inventory):
         stages[target] = image["id"]
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
+    if published not in THREE_BASES:
+        verify_images(evidence)
+        final = evidence["runtime"]
+        package_scan(json.loads((directory / "secpal.json").read_bytes()), final["image"]["id"], "runtime", final["sbom"])
     if revision == published and not matched:
         raise ValueError("Wrong base image list")
     if matched:
         verify_recipe(published, evidence, lambda path: (directory / path).read_bytes())
+        if published not in THREE_BASES:
+            verify_current(evidence, json.loads((directory / "inputs/spdx.json").read_bytes()),
+                           lambda path: (directory / path).read_bytes())
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
@@ -269,22 +295,33 @@ def coverage(directory, revision, publication, targets, inventory):
             "evidence_sha256": digest(directory / "inputs/effective-build.json")}, installed
 
 
-def portable(deps, paths):
-    target = deps["runtimeTarget"]["name"]
-    if ("/" in target or set(deps["targets"]) != {target}
-            or any(item.get("native") or any(asset.get("assetType") == "native"
-                   for asset in item.get("runtimeTargets", {}).values()) for item in deps["targets"][target].values())
-            or "SecPal.dll" not in paths or any(
-                path in {"SecPal", "SecPal.exe"} or "/native/" in "/" + path
-                or re.search(r"\.(so(\..*)?|dylib|a|node)$", path) for path in paths)):
-        raise ValueError("Expected portable framework-dependent output without native NuGet payload")
+def linux_x64(deps, paths):
+    framework = ".NETCoreApp,Version=v11.0"
+    target = framework + "/linux-x64"
+    sodium = NATIVE["SODIUM"]
+    native = {path for path in paths if "/native/" in "/" + path or re.search(r"\.(so(\..*)?|dylib|a|node)$", path)}
+    if (deps["runtimeTarget"]["name"] != target or set(deps["targets"]) != {framework, target}
+            or deps["targets"][framework] or "SecPal.dll" not in paths or paths & {"SecPal", "SecPal.exe"}
+            or native != set(NATIVE["ASSETS"])
+            or deps["libraries"][sodium]["sha512"] != "sha512-" + NATIVE["CONTENT_HASH"]):
+        raise ValueError("Expected framework-dependent linux-x64 output and the locked libsodium asset")
+    packages = deps["targets"][target]
+    source = "runtimes/linux-x64/native/libsodium.so"
+    if (any(item.get("runtimeTargets") for item in packages.values())
+            or {key for key, item in packages.items() if item.get("native")} != {sodium}
+            or set(packages[sodium]["native"]) != {source}
+            or packages[sodium]["native"][source]["localPath"] != "libsodium.so"):
+        raise ValueError("Unexpected native runtime asset")
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--portable":
+    if sys.argv[1] == "--linux-x64":
         for directory in map(Path, sys.argv[2:]):
-            portable(json.loads((directory / "SecPal.deps.json").read_bytes()),
+            linux_x64(json.loads((directory / "SecPal.deps.json").read_bytes()),
                      {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()})
+            for name, checksum in NATIVE["SODIUM_FILES"].items():
+                if digest(directory / name.removeprefix("app/")) != checksum:
+                    raise ValueError(f"Different NuGet asset {name}")
     elif sys.argv[1] == "--archive":
         from shutil import copyfile
         directory = Path(sys.argv[2])
