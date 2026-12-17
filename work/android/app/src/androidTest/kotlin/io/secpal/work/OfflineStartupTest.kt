@@ -219,6 +219,14 @@ class OfflineStartupTest {
         fun original() = dutyDeclaration(grant, request, end - 1, true).second.getJSONObject("statement")
         assertTrue(runCatching { original() }.isFailure)
         statement.put("reason", "Private reason")
+        val area = grant.rows("duty").single()
+        val draft = dutyNoticeDraft(area, statement, end - 1)
+        assertEquals("Private reason", draft.getString("reason"))
+        assertEquals(target.toString(), draft.getString("target"))
+        assertEquals("1", draft.getString("minutes"))
+        assertFalse(draft.has("confirmed") || draft.has("requestId") || draft.has("revision"))
+        assertTrue(runCatching { dutyNoticeDraft(area, statement, end) }.isFailure)
+        assertTrue(runCatching { dutyNoticeDraft(area, JSONObject(statement.toString()).put("book", "other"), end - 1) }.isFailure)
         assertTrue(runCatching { dutyDeclaration(grant, request, end - 1) }.isFailure)
         assertEquals("Private reason", original().getString("reason"))
         assertTrue(runCatching { dutyDeclaration(grant, request, end, true) }.isFailure)
@@ -519,6 +527,13 @@ class OfflineStartupTest {
                             .put("active", JSONArray().put(previous)).put("observations", observations))
                     }
                     val change = entry(group, "notice", "Shared correction")
+                    val draft = change.getJSONObject("duty").getJSONObject("statement")
+                    first.resumeDuty(a, author, site, draft)
+                    val resumed = first.snapshot(a).getJSONObject("duty").getJSONObject("draft")
+                    assertFalse(resumed.has("requestId") || resumed.has("confirmed"))
+                    assertEquals(previous, resumed.getString("target"))
+                    assertEquals("Private reason", resumed.getString("reason"))
+                    assertFalse(first.snapshot(a).getJSONObject("duty").has("draft"))
                     first.record(a, change) { it() }
                     first.record(a, entry(radio, "withdrawn", null)) { it() }
                     val original = pending(group).getJSONObject("submission").getString("payload")

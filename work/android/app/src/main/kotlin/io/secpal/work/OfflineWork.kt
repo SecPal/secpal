@@ -467,7 +467,9 @@ internal class OfflineWork(
                         if (share) minOf(remaining, grant.deadline(shareUntil).remainingMillis(sample)) else remaining,
                         JSONArray(dutyPending.filter {
                             if (it.getString("decision") in setOf("notice", "withdrawn")) canWrite else canDeclare
-                        }), if (canDeclare) current.dutyDraft else null)
+                        }), current.dutyDraft?.takeIf {
+                            if (it.field("decision") in setOf("notice", "withdrawn")) canWrite else canDeclare
+                        })
                         .put("canDeclare", canDeclare).put("canWriteNotice", canWrite)
                         .put("share", share).put("photos", canDeclare && grant.response.optBoolean("attachments"))
                         .also { projection ->
@@ -685,8 +687,15 @@ internal class OfflineWork(
         val current = active(id)
         val grant = current.attempt.grant.response
         check(current.credential.getString("membership") == membership.toString() && grant.getString("site") == site.toString())
-        check(!current.credential.optBoolean("dutyUnavailable") && dutyWindow(current)?.at(now()) != null)
-        check(grant.rows("duty").single { it.field("book") == draft.field("book") }.field("revision") != null)
+        check(!current.credential.optBoolean("dutyUnavailable"))
+        val notice = draft.field("decision") in setOf("notice", "withdrawn")
+        val capture = checkNotNull(dutyWindow(current, notice)?.at(now()))
+        val area = grant.rows("duty").single { it.field("book") == draft.field("book") }
+        check(!area.isNull("revision"))
+        if (notice) {
+            current.dutyDraft = dutyNoticeDraft(area, draft, capture.latestEpochMillis)
+            return
+        }
         require(draft.getString("note").length <= 2000 && draft.getString("decision") in setOf("", "accepted", "refused"))
         val files = OfflineGuardFiles.prepare(draft.optJSONArray("attachments") ?: JSONArray())
         if (files.originals.length() > 0) {

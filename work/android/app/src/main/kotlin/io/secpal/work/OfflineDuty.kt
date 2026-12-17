@@ -33,6 +33,22 @@ internal fun dutyProjection(
         .put("pending", pending).put("validForMillis", refresh).put("draft", draft)
 }
 
+// An unsent online draft can resume after the same worker signs in.
+// A review or request identity never crosses into a new confirmation.
+internal fun dutyNoticeDraft(area: JSONObject, draft: JSONObject, latest: Long): JSONObject {
+    val action = draft.getString("decision")
+    val target = draft.field("target")
+    val note = draft.getString("note")
+    val reason = draft.field("reason").orEmpty()
+    val minutes = draft.field("minutes").orEmpty()
+    require(action == "notice" || (action == "withdrawn" && target != null && note.isEmpty() && minutes.isEmpty()))
+    require(draft.field("book") == area.field("book") && !area.isNull("revision"))
+    require(note.length <= 500 && reason.length <= 500 && minutes.length <= 32)
+    require(if (target == null) reason.isEmpty() else dutyNotices(area, latest).any { it.getString("id") == target })
+    return JSONObject().put("decision", action).put("book", area.field("book")).put("target", target)
+        .put("note", note).put("reason", reason).put("minutes", minutes)
+}
+
 internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Long, noticeWriter: Boolean = false): Pair<UUID, JSONObject> {
     val statement = request.getJSONObject("statement")
     val id = UUID.fromString(statement.getString("requestId"))

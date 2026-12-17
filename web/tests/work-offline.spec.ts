@@ -3362,6 +3362,17 @@ test("offline notice writing and duty declaration have independent grants", asyn
             prepared: Date.now(),
             canDeclare: !author && !writingOnly,
             canWriteNotice: author || both || writingOnly,
+            draft:
+              author && !submissions.length
+                ? {
+                    book: null,
+                    decision: "notice",
+                    target: "current",
+                    note: "Independent route",
+                    reason: "Private cause",
+                    minutes: "25",
+                  }
+                : undefined,
             areas: [
               {
                 revision: "original",
@@ -3407,12 +3418,23 @@ test("offline notice writing and duty declaration have independent grants", asyn
     page.getByRole("button", { name, exact: true });
   async function enter() {
     await button("Sign in offline").click();
-    await button("Take over duty").click();
+    if (!author) await button("Take over duty").click();
     await expect(
       page.getByText("West gate closed", { exact: true }),
     ).toBeVisible();
   }
   await enter();
+  await expect(page.getByLabel("Shared notice for this duty area")).toHaveValue(
+    "Independent route",
+  );
+  await expect(page.getByLabel("Reason")).toHaveValue("Private cause");
+  await expect(
+    page.getByLabel("Minutes valid from capture", { exact: false }),
+  ).toHaveValue("25");
+  await expect(button("Confirm notice change")).toHaveCount(0);
+  await expect(button("Review notice")).toBeEnabled();
+  await button("Discard draft").click();
+  expect(submissions).toHaveLength(0);
   await expect(page.getByRole("radio")).toHaveCount(0);
   await expect(button("Review declaration")).toHaveCount(0);
   await button("Create notice").click();
@@ -3475,7 +3497,9 @@ test("offline notice writing and duty declaration have independent grants", asyn
   await expect(button("Create notice")).toHaveCount(0);
   await expect(button("Correct notice")).toHaveCount(0);
   await expect(button("Withdraw notice")).toHaveCount(0);
-  await expect(page.getByText(/Private reason/)).toHaveCount(0);
+  await expect(
+    page.getByText(/Private reason|Private cause|Independent route/),
+  ).toHaveCount(0);
   await expect(page.getByText("Independent message")).toBeVisible();
   await expect(page.getByText("Use east gate")).toBeVisible();
   await expect(page.getByText("Withdrawal", { exact: true })).toBeVisible();

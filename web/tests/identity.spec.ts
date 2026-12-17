@@ -5981,8 +5981,8 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       .getByLabel("Shared notice for this duty area")
       .fill("Use gate two");
     await a.page.getByLabel("Minutes valid after confirmation").fill("15");
-    await a.page.getByRole("button", { name: "Review declaration" }).click();
-    await a.page.getByRole("button", { name: "Confirm declaration" }).click();
+    await a.page.getByRole("button", { name: "Review notice" }).click();
+    await a.page.getByRole("button", { name: "Confirm notice change" }).click();
     await expect(
       a.page.getByRole("button", { name: "Correct notice" }),
     ).toBeVisible();

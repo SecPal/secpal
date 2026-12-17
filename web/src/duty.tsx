@@ -76,6 +76,9 @@ export type DutyDraft = {
   book: string | null;
   decision: string;
   note: string;
+  target?: string;
+  reason?: string;
+  minutes?: string;
   checks?: CheckDraft;
   survey?: Survey;
   attachments?: Awaited<ReturnType<typeof encodeGuardDraft>>;
@@ -763,17 +766,18 @@ function DutyForm({
       setBusy(false);
     }
   }
+  const notice = decision === "notice" || decision === "withdrawn";
   if (!ready) {
     if (
       guardDenied(view.error) ||
       guardDenied(error) ||
       !resume ||
-      !(rights & 2)
+      !(rights & (notice ? 4 : 2))
     )
       return null;
     if (busy || (review && error))
       return <Alert role="status">{t("dutyUncertain")}</Alert>;
-    if (target || decision === "notice") return null;
+    if (original || (target && !notice)) return null;
     return (
       <Stack>
         {switchError && <Alert role="alert">{t("dutySwitchFailed")}</Alert>}
@@ -787,14 +791,18 @@ function DutyForm({
               const attachments = files.length
                 ? await encodeGuardDraft(files, transfer!)
                 : undefined;
-              await resume({
-                book,
-                decision,
-                note,
-                attachments,
-                checks,
-                survey,
-              });
+              await resume(
+                notice
+                  ? {
+                      book,
+                      decision,
+                      note,
+                      target: target ?? undefined,
+                      reason,
+                      minutes,
+                    }
+                  : { book, decision, note, attachments, checks, survey },
+              );
             } catch {
               setSwitchError(true);
             } finally {
@@ -819,7 +827,6 @@ function DutyForm({
     Object.keys(checks).length > 0 || Object.keys(survey).length > 0;
   const updating = !current();
   const stale = review && !original && review.revision !== revision;
-  const notice = decision === "notice" || decision === "withdrawn";
   const amend = ["corrected", "supplemented", "cancelled"].includes(decision);
   const hasText = decision !== "withdrawn" && decision !== "cancelled";
   const reference =
@@ -1263,9 +1270,21 @@ function DutyForm({
             <Paper p="md" withBorder>
               <Stack>
                 <Title order={3} ref={focus.title} tabIndex={-1}>
-                  {t("dutySummary")}
+                  {t(notice ? "dutyCheckNotice" : "dutySummary")}
                 </Title>
-                {editing && <Text fw={700}>{t(labels[decision]!)}</Text>}
+                {editing && (
+                  <Text fw={700}>
+                    {t(
+                      notice
+                        ? decision === "withdrawn"
+                          ? "dutyWithdraw"
+                          : target
+                            ? "dutyReplace"
+                            : "dutyNew"
+                        : labels[decision]!,
+                    )}
+                  </Text>
+                )}
                 {reference && (
                   <Text>
                     {t("dutyTarget")} · {reference}
@@ -1324,7 +1343,7 @@ function DutyForm({
                     disabled={updating || (!!stale && !error)}
                     onClick={() => void confirm(review)}
                   >
-                    {t("dutyConfirm")}
+                    {t(notice ? "dutyConfirmNotice" : "dutyConfirm")}
                   </Button>
                   <Button
                     variant="light"
@@ -1490,7 +1509,7 @@ function DutyForm({
                   });
                 }}
               >
-                {t("dutyReview")}
+                {t(notice ? "dutyCheckNotice" : "dutyReview")}
               </Button>
             </>
           )}

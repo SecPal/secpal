@@ -173,9 +173,9 @@ export function OfflineDuty({
   const [selection, select] = useState(data.draft?.book ?? "");
   const [note, setNote] = useState(data.draft?.note ?? "");
   const [shared, setShared] = useState(false);
-  const [target, setTarget] = useState<string>();
-  const [minutes, setMinutes] = useState("");
-  const [reason, setReason] = useState("");
+  const [target, setTarget] = useState(data.draft?.target);
+  const [minutes, setMinutes] = useState(data.draft?.minutes ?? "");
+  const [reason, setReason] = useState(data.draft?.reason ?? "");
   const [decision, decide] = useState(data.draft?.decision ?? "");
   const notice = decision === "notice" || decision === "withdrawn";
   const canWrite =

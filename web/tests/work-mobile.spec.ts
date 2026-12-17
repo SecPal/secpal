@@ -72,6 +72,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
     sources: [],
   };
   let initialNotice = true;
+  let disconnected = false;
+  const transitions: unknown[] = [];
   const expireResponse = deferred();
   const resumeResponse = deferred();
   let resumed = false;
@@ -118,6 +120,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         operation?: string;
         body?: Receipt;
         viewId?: string;
+        dutyDraft?: unknown;
       },
     ) => {
       calls.push({
@@ -131,9 +134,15 @@ test("native WORK discards tenant and site state when the session changes", asyn
           id: binding,
           enrollmentPending: retry,
           fingerprint: "fingerprint",
+          noDefaultNetwork: disconnected,
+          offline: disconnected ? { ready: true } : undefined,
           signedIn: sessionId !== null,
           sessionId,
         };
+      if (method === "signInOffline") {
+        transitions.push(input?.dutyDraft);
+        return { error: "offline_authorization" };
+      }
       if (method === "replaceEndpoint") {
         replacements.push(input?.endpoint ?? "");
         if (!retry) {
@@ -215,7 +224,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
           },
           summary: { customerName: "Synthetic customer" },
           permissions: guardPermissions,
-          dutyPermissions: 3,
+          dutyPermissions: 7,
         };
       }
       if (method === "guard" && input?.operation === "equipment")
@@ -264,7 +273,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         return {
           permissions: guardPermissions,
           companyPermissions: 0,
-          dutyPermissions: 3,
+          dutyPermissions: 7,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],
           templates: [
@@ -300,7 +309,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
         await expireResponse.promise;
         if (resumed) await resumeResponse.promise;
         return {
-          brief,
+          brief: {
+            ...brief,
+            notices: [{ id: "stable", text: "South gate", published: time }],
+          },
           asOf: "2026-12-01T04:05:08Z",
           history: [
             {
@@ -416,6 +428,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
                 "localStatus",
                 "replaceEndpoint",
                 "signIn",
+                "signInOffline",
                 "signOut",
                 "status",
                 "selectTenant",
@@ -494,7 +507,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
   expireResponse.resolve();
   await expect(page.getByText(/information has changed/)).toBeVisible();
   await expect(
-    page.getByText("Current handover notices", { exact: true }),
+    page
+      .getByRole("alert")
+      .filter({ hasText: "information has changed" })
+      .getByText("Current handover notices", { exact: true }),
   ).toBeVisible();
   await expect(button("Confirm declaration")).toBeDisabled();
   await button("Back to editing").click();
@@ -517,6 +533,41 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(page.getByText(/Change gates/)).toBeVisible();
   await prior.click();
   expect(declarations).toHaveLength(0);
+  async function network(lost: boolean) {
+    disconnected = lost;
+    await page.evaluate(() => window.attachmentFixture.foreground(true));
+  }
+  await button("Correct notice").click();
+  const notice = page.getByLabel("Shared notice for this duty area");
+  await notice.fill("Independent route");
+  await page.getByLabel("Minutes valid after confirmation").fill("25");
+  await page
+    .getByLabel("Reason", { exact: false })
+    .first()
+    .fill("Private cause");
+  await button("Review notice").click();
+  await expect(button("Confirm notice change")).toBeEnabled();
+  await network(true);
+  const resumeDraft = button("Sign in offline to continue this draft");
+  await resumeDraft.click();
+  await expect(page.getByText(/Cannot resume this draft/)).toBeVisible();
+  expect(transitions).toEqual([
+    {
+      book: "general",
+      decision: "notice",
+      note: "Independent route",
+      reason: "Private cause",
+      target: "stable",
+      minutes: "25",
+    },
+  ]);
+  await expect(page.getByText(/Private cause|Independent route/)).toHaveCount(
+    0,
+  );
+  await network(false);
+  await button("Back to editing").click();
+  await expect(notice).toHaveValue("Independent route");
+  await button("Discard draft").click();
   const interrupt = async () => {
     failure = "work_unavailable";
     await button("Refresh approval status").click();
@@ -539,6 +590,11 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await interrupt();
   await expect(page.getByText(/Confirmation unavailable/)).toBeVisible();
   await expect(button("Discard draft")).toBeDisabled();
+  await network(true);
+  await expect(page.getByText(/Delivery is uncertain/)).toBeVisible();
+  await expect(resumeDraft).toHaveCount(0);
+  expect(transitions).toHaveLength(1);
+  await network(false);
   await expect(page.getByText("Gate observations")).toBeVisible();
   await button("Confirm declaration").click();
   await expect(
