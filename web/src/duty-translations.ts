@@ -23,6 +23,17 @@ export const dutyTranslations = {
       "Der Auftrag umfasst das Original mit Änderungen, Anhängen und Folgenachweisen. Bei Ausführung werden die Inhalte unwiderruflich gelöscht. Zugehörige Bestandsbewegungen und Wachbucheinträge bleiben bestehen.",
     eraseRequest: "Löschung prüfen",
     eraseConfirm: "Löschung verbindlich beauftragen",
+    photoPeriodHelp:
+      "Fotos können vor dem Beleg gelöscht werden. Ihre Frist darf die Frist der Erklärung nicht überschreiten. Die fest mit dem Beleg verbundenen Nachweise und Folgeverweise bleiben bis zum Ende der längsten zugehörigen Frist erhalten.",
+    photoPeriodConflict:
+      "Die Fotofrist überschreitet die Frist der Erklärung. Verkürze zuerst die Fotofrist oder verlängere die Frist der Erklärung. Prüfe auch geerbte Regeln.",
+    erasePhotosOnly: "Löschumfang · nur Originalfotos",
+    erasePhotoRequest: "Fotolöschung prüfen",
+    erasePhotoConfirm: "Nur Fotos löschen lassen",
+    erasePhotoScope:
+      "Nur die zugehörigen Originalfotos werden unwiderruflich gelöscht. Die Erklärung, das Verzeichnis der ursprünglichen Fotos und die Folgenachweise bleiben erhalten.",
+    dutyPhotosErased: "Originalfotos nach Fristablauf gelöscht",
+
     heldServer: "Vom Server nicht angenommen",
     heldAccepted:
       "Ursprüngliche Entscheidung der Dienstkraft · Dienst übernommen",
@@ -348,6 +359,17 @@ export const dutyTranslations = {
       "This order covers the original, changes, attachments and follow-up receipts. Execution permanently erases the contents. Related stock movements and logbook entries remain.",
     eraseRequest: "Review erasure",
     eraseConfirm: "Request permanent erasure",
+    photoPeriodHelp:
+      "Photos can be erased before the receipt. Their period cannot exceed the declaration period. Evidence and follow-up links bound to a receipt remain until the longest applicable period ends.",
+    photoPeriodConflict:
+      "The photo period exceeds the declaration period. Shorten the photo period or extend the declaration period first. Check inherited rules too.",
+    erasePhotosOnly: "Erasure scope · original photos only",
+    erasePhotoRequest: "Review photo erasure",
+    erasePhotoConfirm: "Request erasure of photos only",
+    erasePhotoScope:
+      "Only the original photos will be permanently erased. The declaration, original photo manifest and follow-up receipts will remain.",
+    dutyPhotosErased: "Original photos erased after their retention period",
+
     heldServer: "Not accepted by the server",
     heldAccepted: "Original worker decision · Accepted duty",
     heldRefused: "Original worker decision · Refused duty",

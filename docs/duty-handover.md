@@ -170,9 +170,23 @@ scripts/verify-guard-evidence authorize-retention "$custody" "$backup_service"
 scripts/verify-guard-evidence maintain "$custody" "$backup_service" "$retention_service" --duty
 ```
 
-The service rechecks the exact deletion assignments, identity and tenant epochs under the tenant lock. The service uses a single decision time taken after acquiring the lock for the business date, grant start and expiry, notice status and retention deadline. A new assignment cannot reactivate an order made under a withdrawn grant. The independent process compares the policy versions, deadlines, applicable purposes and ordered receipt commitments before allowing commit. A durable preparation record permits reconciliation after interruption. The current declaration and dependent corrections, protected captures, photos, hold details, posting links and report receipts are removed as one group. An inventory movement or logbook source has its own lifecycle. A closed position retains the chain commitment and, for offline originals, a one-way retry lookup and payload digest. It contains no worker, book, opening nonce or receipt identifier. Online request IDs expire after 12 hours with up to five minutes of initial clock skew, before the minimum 24-hour retention period ends. An earlier backup with the original must fail independent reconciliation. Historical backups and previously issued exports require their own disposition.
+The service rechecks the exact deletion assignments, identity and tenant epochs under the tenant lock. The service uses a single decision time taken after acquiring the lock for the business date, grant start and expiry, notice status and retention deadline. A new assignment cannot reactivate an order made under a withdrawn grant. The independent process compares the policy versions, deadlines, applicable purposes and ordered receipt commitments before allowing commit. A durable preparation record permits reconciliation after interruption. At final erasure the service removes the declaration, dependent corrections, protected captures, any remaining photos, hold details, posting links and report receipts together. An inventory movement or logbook source has its own lifecycle. A closed position retains the chain commitment and, for offline originals, a one-way retry lookup and payload digest. It contains no worker, book, opening nonce or receipt identifier. Online request IDs expire after 12 hours with up to five minutes of initial clock skew, before the minimum 24-hour retention period ends. An earlier backup with the original must fail independent reconciliation. Historical backups and previously issued exports require their own disposition.
 
-The current implementation uses the latest applicable deadline across a group. It cannot yet dispose of an individual attachment earlier than its associated declaration. Withheld uploads outside the declaration chain and device-local copies need separate lifecycle qualification.
+### Shorter photo periods
+
+Migration 065 distinguishes the encrypted original photos from their signed manifests. Set the declaration period first. A shorter photo period creates a separate opportunity to erase the originals. A longer photo period would require retaining the declaration past its own period. WORK rejects this combination, including conflicts introduced by inheritance or removal of an override. Resolve any existing conflict before ordering erasure. Periods on the inseparable signed record, proof and follow-up links are minimum periods. Final erasure waits for the latest applicable deadline and requires a period for each purpose.
+
+When only the photo period has elapsed, review **Erasure scope · original photos only**. All holds, pending actions and authority checks still apply. The order cannot authorize erasure of the receipt when its deadline arrives. Review that scope separately. After partial erasure, the receipt retains its signed manifest and shows when the photos were erased. No photo bytes can be retrieved. Restore verification checks the closure against the recorded rule, the interval and the absence of the originals.
+
+Version 5 personal exports require the original receipt reference and an independent closure reference. Obtain both for the same authorized receipt from the updated custody state. Release only the two values for that receipt.
+
+```sh
+receipt_digest=$(scripts/verify-guard-evidence duty-reference "$custody" "$site" "$receipt")
+closed=$(scripts/verify-guard-evidence duty-reference "$custody" "$site" "$receipt" --photo-closure)
+scripts/verify-guard-evidence duty secpal.json "$receipt_digest" --photo-closure "$closed"
+```
+
+Withheld uploads outside the declaration chain and device-local copies need separate lifecycle qualification.
 
 ## Verify an isolated restore
 
@@ -188,4 +202,4 @@ Migration 050 permits the personal export to verify its own accepted capture. Ve
 
 ## Qualification boundary
 
-Use synthetic data only. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Independent component erasure, full operational recovery qualification and independent anchoring remain outstanding.
+Use synthetic data only. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Full operational recovery qualification and independent anchoring remain outstanding.

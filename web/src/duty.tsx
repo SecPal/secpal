@@ -908,6 +908,9 @@ function DutyForm({
   }
   function actions(d: DutyDocument) {
     const cancelled = view.data?.cancelled?.includes(d.id);
+    const erased = view.data?.photoClosures?.find(
+      (c) => c.declaration === d.id,
+    );
     const receipts =
       reports?.receipts?.filter((r) => r.declaration === d.id) ?? [];
     return (
@@ -990,7 +993,14 @@ function DutyForm({
               </Stack>
             );
           })}
-        {!!(rights & 32) &&
+        {erased && (
+          <Text>
+            {t("dutyPhotosErased")} ·{" "}
+            <DutyTime iso={erased.erased} zone={d.brief.zone} />
+          </Text>
+        )}
+        {!erased &&
+          !!(rights & 32) &&
           d.photos?.map((photo, index) => (
             <DutyPhoto
               key={photo.id}

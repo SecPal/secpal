@@ -13,10 +13,10 @@ internal sealed record DutyHoldInput(Guid RequestId, Guid? Book, Guid Original, 
 internal sealed record DutyHold(int Ordinal, string Recorded, string? ReviewAt, string? Reason);
 internal sealed record DutyDeadline(string Purpose, DutyPeriod? Period, DateTime? Until);
 internal sealed record DutyErasureInput(Guid RequestId, Guid? Book, Guid Original, string Revision, bool Confirmed);
-internal sealed record DutyDisposal(string? Revision, bool Pending, bool Ordered, bool AuthorityPending);
+internal sealed record DutyDisposal(string? Revision, bool Pending, bool Ordered, bool AuthorityPending, bool PhotosOnly);
 internal sealed record DutyNoticeLife(string State, DateTime? End, DateTime Version, int Count);
 internal sealed record DutyGroup(Guid Original, DateTime Started, DateTime? Latest, DutyDeadline[] Deadlines,
-    DutyHold[] Holds, DutyDisposal? Disposal, DutyNoticeLife? Notice, bool AwaitingReceipt, bool StockPending);
+    DutyHold[] Holds, DutyDisposal? Disposal, DutyNoticeLife? Notice, bool AwaitingReceipt, bool StockPending, DateTime? PhotosErased);
 internal sealed record DutySchedule(bool Company, DutyPeriod[] Periods, DutyGroup[] Groups);
 
 internal sealed partial class TenantWork
@@ -79,6 +79,9 @@ internal sealed partial class TenantWork
         if (!(await EquipmentRows("SELECT secpal.duty_period_compatible($1::uuid,$2,$3::int)", r => r.GetBoolean(0),
             PersonnelInput.Db(location), input.Purpose, (object?)input.Days ?? DBNull.Value)).Single())
             return Results.UnprocessableEntity();
+        if (!(await EquipmentRows("SELECT secpal.duty_photo_compatible($1::uuid,$2,$3::int)", r => r.GetBoolean(0),
+            PersonnelInput.Db(location), input.Purpose, (object?)input.Days ?? DBNull.Value)).Single())
+            return Results.UnprocessableEntity(new TenantDenial("duty_photo_period"));
         var period = new DutyPeriod(input.RequestId, input.Company, input.Purpose, input.Days, input.Previous + 1, now);
         var inserted = await EquipmentRows("""
             INSERT INTO secpal.duty_period(tenant_id,site_id,purpose,ordinal,days,membership_id,request_id,effective)
@@ -140,13 +143,17 @@ internal sealed partial class TenantWork
         if (access.Actions.HasFlag(DutyAction.Delete))
         {
             var decisions = await EquipmentRows("""
-                SELECT original,encode(revision,'hex'),pending,ordered,authority_pending FROM secpal.duty_disposal()
-                """, r => (Id: r.GetGuid(0), Value: new DutyDisposal(Text(r, 1), r.GetBoolean(2), r.GetBoolean(3), r.GetBoolean(4))));
+                SELECT original,encode(revision,'hex'),pending,ordered,authority_pending,
+                    original IN (SELECT * FROM secpal.duty_photo_orders()) FROM secpal.duty_disposal()
+                """, r => (Id: r.GetGuid(0), Value: new DutyDisposal(Text(r, 1), r.GetBoolean(2), r.GetBoolean(3), r.GetBoolean(4), r.GetBoolean(5))));
             disposal = decisions.ToDictionary(d => d.Id, d => d.Value);
         }
         var groups = await EquipmentRows("""
             SELECT original,started,latest,category,photos,reports,movements,notice_state,notice_end,
-                last_version,cardinality(members),awaiting,stock_pending FROM secpal.duty_lifecycle($1)
+                last_version,cardinality(members),awaiting,stock_pending,
+                (SELECT max(c.erased) FROM secpal.duty_photo_closure c
+                    WHERE c.tenant_id=$1 AND c.site_id=$2 AND c.declaration=ANY(g.members))
+            FROM secpal.duty_lifecycle($1) g
             WHERE location=$2 AND area IS NOT DISTINCT FROM $3::uuid ORDER BY started DESC,original
             """, r =>
         {
@@ -161,7 +168,7 @@ internal sealed partial class TenantWork
             return new DutyGroup(r.GetGuid(0), r.GetDateTime(1), latest,
                 purposes.Select(p => Deadline(periods, p, latest)).ToArray(), byId[r.GetGuid(0)].ToArray(), decision,
                 r.IsDBNull(7) ? null : new DutyNoticeLife(r.GetString(7), r.IsDBNull(8) ? null : r.GetDateTime(8),
-                    r.GetDateTime(9), r.GetInt32(10)), r.GetBoolean(11), stock);
+                    r.GetDateTime(9), r.GetInt32(10)), r.GetBoolean(11), stock, r.IsDBNull(13) ? null : r.GetDateTime(13));
         }, tenant, site, PersonnelInput.Db(book));
         return Results.Ok(new DutySchedule(Has(DutyRetention), periods, groups));
     }

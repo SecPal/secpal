@@ -8756,6 +8756,31 @@ test("duty retention protects live notices, pending outcomes and holds", async (
       },
       422,
     );
+    const photoRule = {
+      ...policy,
+      requestId: requestId(),
+      purpose: "photo",
+      days: 11,
+    };
+    const impossible = await tenantPost(
+      b.page.request,
+      periods,
+      photoRule,
+      422,
+    );
+    expect(await impossible.json()).toMatchObject({
+      reason: "duty_photo_period",
+    });
+    expect((await rules()).periods.some((p) => p.purpose === "photo")).toBe(
+      false,
+    );
+    await setPeriod({ ...photoRule, requestId: requestId(), days: 2 });
+    await tenantPost(
+      b.page.request,
+      periods,
+      { ...policy, requestId: requestId(), purpose: "declaration", days: 1 },
+      422,
+    );
     expect((await rules(otherBook)).groups).toEqual([]);
     const item = async () =>
       (await rules()).groups.find((g) => g.original === basis)!;
@@ -9069,7 +9094,14 @@ test("duty retention protects live notices, pending outcomes and holds", async (
     });
     writeFileSync(
       join(process.env.SECPAL_TEST_FIXTURE!, "duty-erasure.json"),
-      JSON.stringify({ site, expired, disposer, basis }),
+      JSON.stringify({
+        site,
+        expired,
+        disposer,
+        basis,
+        book,
+        source: originalNotice.id,
+      }),
     );
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${retention}');
@@ -9086,6 +9118,163 @@ test("duty retention protects live notices, pending outcomes and holds", async (
     }
   }
 });
+
+for (const stage of ["before", "after"]) {
+  test(
+    "duty photo lifetime " + stage + " independent erasure",
+    async ({ browser }, info) => {
+      test.skip(
+        info.project.name !== "desktop" || !fixture,
+        "Uses the synthetic evidence and retention services",
+      );
+      const dir = process.env.SECPAL_TEST_FIXTURE!;
+      const { site, book, source } = JSON.parse(
+        readFileSync(join(dir, "duty-erasure.json"), "utf8"),
+      );
+      const b = await signedInOperationsFixture(
+        browser,
+        "tenant-operations-B-keys",
+      );
+      const work = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+      const member = work.split("/").at(-1)!;
+      const tenant = sql(
+        `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${member}'`,
+      );
+      const role = randomUUID();
+      const root = work + "/sites/" + site + "/guard-log/";
+      const post = async (path: string, body: unknown, status = 200) => {
+        const result = await tenantPost(
+          b.page.request,
+          root + path,
+          body,
+          status,
+        );
+        if (status === 200) return result.json();
+      };
+      const file = join(dir, "photo-erasure.json");
+      const admitted =
+        sql(
+          `SELECT count(*) FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`,
+        ) === "1";
+      try {
+        sql(`SET ROLE secpal_migration;
+        INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}') ON CONFLICT DO NOTHING;
+        INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+          ('${tenant}','${role}','Photo proof ${role}', (97::bigint << 53) + 16777216 + 262144);
+        INSERT INTO secpal.tenant_assignment
+          (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+        SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+        FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+        JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${member}'`);
+        await proveOperationsHardware(b.page);
+        if (stage === "before") {
+          const picture = await b.page.evaluate(() => {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 32;
+            return canvas.toDataURL("image/jpeg").split(",")[1]!;
+          });
+          const capture = run(
+            "dotnet",
+            [fixture, "exercise-duty-photo", source],
+            picture,
+          );
+          expect(capture.status, capture.stderr).toBe(0);
+          const id = capture.stdout.trim();
+          const proof = await post("duty-proof", { id });
+          expect(proof.photos).toEqual([picture]);
+          const receipt = JSON.parse(proof.document);
+          const photo = receipt.photos[0].id;
+          expect(
+            await post("duty-photo", { declaration: id, photo }),
+          ).toMatchObject({ bytes: picture });
+          const list: ApiModels.DutySchedule = await post("duty-schedule", {
+            book,
+          });
+          const group = list.groups.find((g) => g.original === id)!;
+          expect(group.disposal).toMatchObject({
+            photosOnly: true,
+            ordered: false,
+            pending: false,
+          });
+          expect(
+            group.deadlines.find((d) => d.purpose === "photo")?.period?.days,
+          ).toBe(2);
+          expect(
+            group.deadlines.find((d) => d.purpose === "declaration")?.period
+              ?.days,
+          ).toBe(10);
+          const order = {
+            requestId: requestId(),
+            book,
+            original: id,
+            revision: group.disposal!.revision,
+            confirmed: true,
+          };
+          await post("duty-erasure", order);
+          await post("duty-erasure", order);
+          writeFileSync(
+            file,
+            JSON.stringify({ id, photo, document: proof.document }),
+          );
+        } else {
+          const { id, photo, document } = JSON.parse(
+            readFileSync(file, "utf8"),
+          );
+          await post("duty-photo", { declaration: id, photo }, 404);
+          const view: ApiModels.DutyView = await post("duty-view", { book });
+          expect(view.history.find((d) => d.id === id)).toEqual(
+            JSON.parse(document),
+          );
+          const closed = view.photoClosures.find((c) => c.declaration === id)!;
+          const proof = await post("duty-proof", { id });
+          expect(proof).toMatchObject({
+            format: "secpal-duty-proof-v5",
+            document,
+            photos: [],
+          });
+          expect(Date.parse(proof.photosErased)).toBe(
+            Date.parse(closed.erased),
+          );
+          const digest = readFileSync(
+            join(dir, "photo-closure"),
+            "utf8",
+          ).trim();
+          const verify = (value: unknown, extra: string[]) => {
+            const path = join(dir, "photo-proof.json");
+            writeFileSync(path, JSON.stringify(value));
+            return run(resolve("../scripts/verify-guard-evidence"), [
+              "duty",
+              path,
+              dutyLeaf(id),
+              ...extra,
+            ]);
+          };
+          expect(verify(proof, []).status).not.toBe(0);
+          const option = ["--photo-closure", digest];
+          expect(verify(proof, option).status).toBe(0);
+          expect(
+            verify({ ...proof, photos: ["YQ=="] }, option).status,
+          ).not.toBe(0);
+          expect(
+            verify(
+              { ...proof, photosErased: "2026-01-01T00:00:00.000000Z" },
+              option,
+            ).status,
+          ).not.toBe(0);
+        }
+      } finally {
+        sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+        ${admitted ? "" : `DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`}`);
+        const { credentials } = await b.device.connection.send(
+          "WebAuthn.getCredentials",
+          { authenticatorId: b.device.authenticatorId },
+        );
+        saveCredential("tenant-operations-B-keys", credentials);
+        await b.context.close();
+      }
+    },
+  );
+}
 
 test("guard logbook uses scoped WORK, protected recipients and immutable evidence", async ({
   browser,

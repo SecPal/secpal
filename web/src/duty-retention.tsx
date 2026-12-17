@@ -16,7 +16,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DutyGroup, DutyPeriod, DutySchedule } from "./api.schema";
-import { guardStatus, requestId, type GuardRequest } from "./guard-client";
+import {
+  guardReasonMatches,
+  guardStatus,
+  requestId,
+  type GuardRequest,
+} from "./guard-client";
 import { GuardFeedback } from "./guard-admin";
 
 const purposes = [
@@ -132,7 +137,11 @@ export function DutyRetention({
           <Stack gap="sm">
             {error && guardStatus(error) === 422 ? (
               <Alert color="red" role="alert">
-                {t("periodConflict")}
+                {t(
+                  guardReasonMatches(error, "duty_photo_period")
+                    ? "photoPeriodConflict"
+                    : "periodConflict",
+                )}
               </Alert>
             ) : (
               <GuardFeedback error={error} writing />
@@ -154,6 +163,7 @@ export function DutyRetention({
                   <Paper withBorder p="sm">
                     <Stack gap="xs">
                       <Text>{t("periodHelp")}</Text>
+                      <Text>{t("photoPeriodHelp")}</Text>
                       {data.periods.map((p) => (
                         <Text key={p.version}>
                           {version(p)} · {stamp(p.effective)}
@@ -261,6 +271,15 @@ export function DutyRetention({
                               : t("periodMissing")}
                           </Text>
                         ))}
+                        {group.photosErased && (
+                          <Text>
+                            {t("dutyPhotosErased")} ·{" "}
+                            {stamp(group.photosErased)}
+                          </Text>
+                        )}
+                        {group.disposal?.photosOnly && (
+                          <Text fw={700}>{t("erasePhotosOnly")}</Text>
+                        )}
                         {group.holds.map((h) => (
                           <Text key={h.ordinal}>
                             {t(h.reviewAt ? "holdPlaced" : "holdReleased")} ·{" "}
@@ -283,7 +302,13 @@ export function DutyRetention({
                           !selected &&
                           (erase?.original === group.original ? (
                             <>
-                              <Alert color="red">{t("eraseScope")}</Alert>
+                              <Alert color="red">
+                                {t(
+                                  group.disposal.photosOnly
+                                    ? "erasePhotoScope"
+                                    : "eraseScope",
+                                )}
+                              </Alert>
                               <Button
                                 color="red"
                                 disabled={
@@ -300,7 +325,11 @@ export function DutyRetention({
                                   })
                                 }
                               >
-                                {t("eraseConfirm")}
+                                {t(
+                                  group.disposal.photosOnly
+                                    ? "erasePhotoConfirm"
+                                    : "eraseConfirm",
+                                )}
                               </Button>
                               <Button variant="light" onClick={reset}>
                                 {t("dutyCancel")}
@@ -313,7 +342,11 @@ export function DutyRetention({
                               disabled={!!erase}
                               onClick={() => setErase(group)}
                             >
-                              {t("eraseRequest")}
+                              {t(
+                                group.disposal.photosOnly
+                                  ? "erasePhotoRequest"
+                                  : "eraseRequest",
+                              )}
                             </Button>
                           ))}
                         {canHold && !current && !erase && (

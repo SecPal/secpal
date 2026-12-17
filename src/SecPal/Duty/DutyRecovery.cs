@@ -341,6 +341,37 @@ internal sealed partial class TenantWork
                 fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, review }))));
             }
         }
+        // The signed photo manifests remain part of the declaration. Only a
+        // qualified closure can replace the matching set of encrypted files.
+        await using (var closures = db.Command("""
+            SELECT c.site_id,d.membership_id,c.declaration,c.period,c.started,c.erased,
+                p.purpose IN ('all','photo') AND (p.site_id IS NULL OR p.site_id=c.site_id)
+                AND c.started>=d.received AND c.erased>=c.started+p.days*interval '24 hours'
+            FROM secpal.duty_photo_closure c
+            JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(c.tenant_id,c.site_id,c.declaration)
+            JOIN secpal.duty_period p ON (p.tenant_id,p.request_id)=(c.tenant_id,c.period)
+            WHERE c.tenant_id=$1 ORDER BY c.site_id,c.declaration
+            """, org))
+        await using (var rows = await closures.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var site = rows.GetGuid(0);
+                var member = rows.GetGuid(1);
+                var declaration = rows.GetGuid(2);
+                var matched = expected.Keys.Where(k => (k.Site, k.Member, k.Declaration) == (site, member, declaration)).ToArray();
+                RequireDuty(matched.Length > 0 && !rows.IsDBNull(6) && rows.GetBoolean(6));
+                foreach (var key in matched) expected.Remove(key);
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new
+                {
+                    site,
+                    declaration,
+                    period = rows.GetGuid(3),
+                    started = GuardInput.Instant(rows.GetDateTime(4)),
+                    erased = GuardInput.Instant(rows.GetDateTime(5))
+                }))));
+            }
+        }
         var protection = new GuardAttachmentProtection(keys);
         await using (var source = db.Command("""
             SELECT site_id,membership_id,id,declaration,held_request,original,wrapped_key,ciphertext

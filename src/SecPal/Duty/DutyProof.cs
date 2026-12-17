@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.DataProtection;
 using SecPal.GuardLog;
 using static SecPal.Tenants.TenantPermission;
@@ -9,7 +10,8 @@ using static SecPal.Tenants.TenantPermission;
 namespace SecPal.Tenants;
 
 internal sealed record DutyProofTarget(Guid Id);
-internal sealed record DutyProof(string Format, Guid Tenant, Guid Site, string Nonce, string Document, byte[][] Photos, string? Offline);
+internal sealed record DutyProof(string Format, Guid Tenant, Guid Site, string Nonce, string Document, byte[][] Photos, string? Offline,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PhotosErased = null);
 
 internal sealed partial class TenantWork
 {
@@ -32,7 +34,11 @@ internal sealed partial class TenantWork
         if ((disclosed.Tenant, disclosed.Site, disclosed.Membership, disclosed.Id) != (tenant, site, membershipId, id)
             || disclosed.Brief.Stock != null && !await DutyStockAccess(site)) return GuardUnavailable();
         var photos = new List<byte[]>();
-        foreach (var original in disclosed.Photos ?? [])
+        var erased = (await EquipmentRows("""
+            SELECT erased FROM secpal.duty_photo_closure WHERE tenant_id=$1 AND site_id=$2 AND declaration=$3
+            """, r => GuardInput.Instant(r.GetDateTime(0)), tenant, site, id)).SingleOrDefault();
+        if (erased != null && disclosed.Photos is not { Length: > 0 }) return GuardLocked();
+        foreach (var original in erased == null ? disclosed.Photos ?? [] : Array.Empty<GuardAttachmentOriginal>())
         {
             var photo = await ReadDutyPhotoAsync(site, new(id, original.Id), protection);
             if (photo is not IValueHttpResult { Value: GuardAttachmentContent content }) return GuardLocked();
@@ -59,6 +65,7 @@ internal sealed partial class TenantWork
                 return GuardLocked();
             }
         }
-        return Results.Ok(new DutyProof("secpal-duty-proof-v4", tenant, site, row.Nonce, row.Document, [.. photos], offline));
+        return Results.Ok(new DutyProof(erased == null ? "secpal-duty-proof-v4" : "secpal-duty-proof-v5",
+            tenant, site, row.Nonce, row.Document, [.. photos], offline, erased));
     }
 }

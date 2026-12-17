@@ -43,6 +43,8 @@ internal sealed partial class TenantWork
             SELECT d.document,p.original,p.wrapped_key,p.ciphertext FROM secpal.duty_photo p
             JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.membership_id,d.id)=(p.tenant_id,p.site_id,p.membership_id,p.declaration)
             WHERE p.tenant_id=$1 AND p.site_id=$2 AND p.membership_id=$3 AND p.declaration=$4 AND p.id=$5
+                AND NOT EXISTS (SELECT FROM secpal.duty_photo_closure c WHERE
+                    (c.tenant_id,c.site_id,c.declaration)=(p.tenant_id,p.site_id,p.declaration))
             """, r => new
         {
             Document = Decode<DutyDocument>(r.GetString(0)),

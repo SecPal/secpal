@@ -22,7 +22,8 @@ internal sealed record DutyBrief(string Company, string Site, string? Book, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? JournalReady = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyStockReview[] StockReviews, DutyPosting[] Posted, bool StockAccess, bool StockHistory, DutyJournalQueue JournalQueue, DutyReports Reports, bool RouteCompanyReports, Guid[] Cancelled);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyStockReview[] StockReviews, DutyPosting[] Posted, bool StockAccess, bool StockHistory, DutyJournalQueue JournalQueue, DutyReports Reports, bool RouteCompanyReports, Guid[] Cancelled, DutyPhotoClosure[] PhotoClosures);
+internal sealed record DutyPhotoClosure(Guid Declaration, DateTime Erased);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
@@ -249,6 +250,10 @@ internal sealed partial class TenantWork
                     SELECT target FROM secpal.duty_event WHERE tenant_id=$1 AND site_id=$2 AND membership_id=$3
                         AND kind='cancelled' AND target=ANY($4)
                     """, r => r.GetGuid(0), tenant, site, membershipId, ids);
+                var closures = await EquipmentRows("""
+                    SELECT declaration,erased FROM secpal.duty_photo_closure
+                    WHERE tenant_id=$1 AND site_id=$2 AND declaration=ANY($3) ORDER BY declaration
+                    """, r => new DutyPhotoClosure(r.GetGuid(0), r.GetDateTime(1)), tenant, site, ids);
                 var stockHistory = stockAccess && Allows(await GuardPermissionsAsync(site), EquipmentHistory);
                 return Results.Ok(new DutyView(brief, revision, now, history.Take(50).ToArray(),
                     history.Length > 50 ? history[49].Id : null,
@@ -257,7 +262,7 @@ internal sealed partial class TenantWork
                     stockHistory ? await ReviewDutyStock(site, keys, history.Take(50)) : [],
                     await DutyPostings(site, ids, keys), stockAccess, stockHistory, await DutyJournalQueueAsync(site, taskBook),
                     await DutyReportsAsync(site, taskBook, ids, keys),
-                    CompanyActions.HasFlag(DutyAction.RouteReport), cancelled));
+                    CompanyActions.HasFlag(DutyAction.RouteReport), cancelled, closures));
             }
             if (input.Revision != revision) return Changed();
             if (notice && input.Target is Guid prior && !brief.Notices!.Any(n => n.Id == prior)) return Changed();

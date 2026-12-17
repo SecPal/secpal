@@ -272,6 +272,9 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "duty retention protects"
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
 stop_app
 # Race two personal sessions on independent connections, with a fresh rate budget.
@@ -299,6 +302,11 @@ dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-seal-reconciliation
 source tests/guard-logbook-integration
 guard_check_after_work
 stop_app
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/tenant-runtime"
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty photo lifetime after"
+stop_app
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "production WORK rejects"

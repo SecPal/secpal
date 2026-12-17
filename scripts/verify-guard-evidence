@@ -357,7 +357,7 @@ def checkpoint(entry, count, root, previous):
 def check_duty_disclosure(package, doc):
     raw = package.get("offline")
     commitment = (doc.get("capture") or {}).get("attestation")
-    if package["format"] != "secpal-duty-proof-v3" and not (package["format"] == "secpal-duty-proof-v4" and commitment):
+    if package["format"] != "secpal-duty-proof-v3" and not (package["format"] in ("secpal-duty-proof-v4", "secpal-duty-proof-v5") and commitment):
         if raw is not None or commitment is not None:
             raise ValueError("Unexpected offline disclosure")
         return
@@ -393,8 +393,12 @@ def check_duty_document(package, row, leaf, seen):
     check_duty_disclosure(package, doc)
     photos = doc.get("photos", [])
     originals = package.get("photos", [])
+    if package["format"] == "secpal-duty-proof-v5":
+        if not photos or len(photos) > 3 or package.get("photos") != []:
+            raise ValueError("A closed photo manifest requires a receipt without image bytes")
+        photos = []
     if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
-            or (package["format"] not in ("secpal-duty-proof-v3", "secpal-duty-proof-v4")
+            or (package["format"] not in ("secpal-duty-proof-v3", "secpal-duty-proof-v4", "secpal-duty-proof-v5")
                 and bool(photos) != (package["format"] == "secpal-duty-proof-v2"))):
         raise ValueError("Missing or unexpected duty photo")
     for manifest, encoded in zip(photos, originals, strict=True):
@@ -407,10 +411,27 @@ def check_duty_document(package, row, leaf, seen):
         raise ValueError("Duty original differs from the committed bytes")
 
 
-def check_duty(package, reference):
+def photo_head(leaf, status):
+    if status != "live" and parse_instant(status).strftime("%Y-%m-%dT%H:%M:%S.%fZ") != status:
+        raise ValueError("Invalid photo closure")
+    return sha(b"SecPal duty photos v1\0" + digest(leaf) + status.encode()).hex()
+
+
+def photo_handle(key, tenant, site, entry, closed):
+    return authenticate(key, b"SecPal duty photos v1", [tenant, site, entry, closed])
+
+
+def check_duty(package, reference, closure=None):
     """Verify a personal opening or an earlier ordered site proof."""
-    if package["format"] == "secpal-duty-proof-v4":
-        if set(package) - {"format", "tenant", "site", "nonce", "document", "photos", "offline"}:
+    closed = package["format"] == "secpal-duty-proof-v5"
+    if closed:
+        erased = package.get("photosErased")
+        if not erased or erased == "live" or photo_head(reference, erased) != closure:
+            raise ValueError("Independent photo closure required")
+    elif closure is not None or "photosErased" in package:
+        raise ValueError("Unexpected photo closure")
+    if closed or package["format"] == "secpal-duty-proof-v4":
+        if set(package) - {"format", "tenant", "site", "nonce", "document", "photos", "offline", "photosErased"}:
             raise ValueError("Unexpected personal disclosure")
         check_duty_document(package, package, digest(reference), set())
         return
@@ -664,6 +685,11 @@ def duty_streams(rows, tenant, key):
         # Remember the closed position even after the deletion receipt's
         # reconciliation horizon. It can never become an opening again.
         streams[handle] = [authenticate(key, b"SecPal duty closed v1", row) if erased else row["leaf"]]
+        if "photoState" in row:
+            status = row["photoState"]
+            if row.get("photoBound") is not True:
+                raise ValueError("Photo storage differs from the signed manifest")
+            streams[photo_handle(key, tenant, site, entry, status != "live")] = [photo_head(row["leaf"], status)]
     return streams
 
 
@@ -678,10 +704,14 @@ def identify_streams(rows, state, key):
     } | duty_streams(duty, state["tenant"], key)
 
 
-def duty_reference(state, key, site, entry, extension):
+def duty_reference(state, key, site, entry, extension, closure=False):
     if state["pending"]:
         raise ValueError("Pending custody reconciliation")
     handle = duty_handle(key, state["tenant"], site, entry)
+    if closure:
+        if extension:
+            raise ValueError("Use the receipt digest for external verification")
+        handle = photo_handle(key, state["tenant"], site, entry, True)
     head = state["heads"].get(handle)
     if not head:
         raise ValueError("Receipt unavailable in independent custody")
@@ -1002,15 +1032,16 @@ def duty_targets(snapshot, approved, decided, batch):
         raise ValueError("Duty policy requires independent approval")
     periods = [(site, None if purpose == "all" else purpose, days)
                for site, purpose, days, _ in approved if days is not None]
-    live = {(row["site"], row["id"]): row["leaf"] for row in snapshot["duty"] if not row.get("erased")}
+    live = {(row["site"], row["id"]): row for row in snapshot["duty"] if not row.get("erased")}
     targets = []
     remaining = batch
     for order in sorted(snapshot["dutyOrders"], key=lambda item: (item["site"], item["original"])):
         site = order["site"]
         purposes = set(order["purposes"])
-        if (order["original"] not in order["members"] or "proof" not in purposes
-                or len(purposes & {"declaration", "notice"}) != 1
-                or not purposes <= {"declaration", "notice", "photo", "report", "movement", "proof"}):
+        only_photos = purposes == {"photo"}
+        if (order["original"] not in order["members"] or not only_photos and (
+                "proof" not in purposes or len(purposes & {"declaration", "notice"}) != 1
+                or not purposes <= {"declaration", "notice", "photo", "report", "movement", "proof"})):
             raise ValueError("Invalid duty deletion scope")
         if order["held"] is not False or order["pending"] is not False:
             continue
@@ -1018,8 +1049,15 @@ def duty_targets(snapshot, approved, decided, batch):
         periods_due = [effective_days(periods, site, purpose) for purpose in purposes]
         if any(days is None or start + datetime.timedelta(days=days) > decided for days in periods_due):
             continue
-        for member in sorted(order["members"]):
-            targets.append({"checkpoint": live.pop((site, member))})
+        rows = [live.pop((site, member)) for member in sorted(order["members"])]
+        photos = [row for row in rows if "photoState" in row]
+        if ("photo" in purposes) != any(row["photoState"] == "live" for row in photos):
+            raise ValueError("Duty photo scope differs from the order")
+        for row in photos:
+            if not only_photos or row["photoState"] == "live":
+                targets.append({"checkpoint": photo_head(row["leaf"], row["photoState"])})
+        if not only_photos:
+            targets.extend({"checkpoint": row["leaf"]} for row in rows)
         remaining -= 1
         if not remaining:
             break
@@ -1211,12 +1249,14 @@ def main():
     duty = modes.add_parser("duty")
     duty.add_argument("package", type=Path)
     duty.add_argument("trusted_digest", help="Independent receipt digest or legacy site checkpoint")
+    duty.add_argument("--photo-closure", help="Independent digest for a receipt after photo erasure")
     duty.add_argument("--extension", type=Path)
     duty.add_argument("--bitcoin-datadir", type=Path)
     receipt = modes.add_parser("duty-reference")
     receipt.add_argument("custody", type=Path)
     receipt.add_argument("site", type=uuid.UUID)
     receipt.add_argument("entry", type=uuid.UUID)
+    receipt.add_argument("--photo-closure", action="store_true")
     receipt.add_argument("--extension", type=Path, help="Require a calendar proof and save its opening separately")
     equipment = modes.add_parser("equipment")
     equipment.add_argument("package", type=Path)
@@ -1260,14 +1300,16 @@ def main():
     try:
         if args.mode == "duty":
             package = read(args.package)
-            check_duty(package, args.trusted_digest)
+            check_duty(package, args.trusted_digest, args.photo_closure)
             if args.extension or args.bitcoin_datadir:
-                if not args.extension or not args.bitcoin_datadir or package["format"] != "secpal-duty-proof-v4":
+                if not args.extension or not args.bitcoin_datadir or package["format"] not in ("secpal-duty-proof-v4", "secpal-duty-proof-v5"):
                     raise ValueError("External verification requires a personal export, opening and local Bitcoin Core")
                 from guard_opentimestamps import Bitcoin, verify_extension
 
                 verify_extension(read(args.extension), args.trusted_digest, Bitcoin(args.bitcoin_datadir))
                 print("Independent external proof verified against Bitcoin Core.")
+            if args.photo_closure:
+                print("Photo erasure verified. The historical manifest remains. No photo bytes were supplied.")
             print("Duty evidence matches the independent reference.")
             return
         if args.mode == "equipment":
@@ -1313,7 +1355,7 @@ def main():
             state = read(reference)
             validate_state(state, key)
             if args.mode == "duty-reference":
-                duty_reference(state, key, str(args.site), str(args.entry), args.extension)
+                duty_reference(state, key, str(args.site), str(args.entry), args.extension, args.photo_closure)
             elif args.mode == "anchor-synthetic":
                 anchor_batch(args.custody, state, key, args)
             elif args.mode == "anchor-status":

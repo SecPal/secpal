@@ -469,6 +469,7 @@ export type DutyDisposal = {
   pending: boolean;
   ordered: boolean;
   authorityPending: boolean;
+  photosOnly: boolean;
 };
 
 export type DutyReading = {
@@ -603,6 +604,8 @@ export type DutyGroup = {
   notice: null | DutyNoticeLife;
   awaitingReceipt: boolean;
   stockPending: boolean;
+  /** @nullable */
+  photosErased: string | null;
 };
 
 export type DutyResolution = {
@@ -680,6 +683,11 @@ export type DutyPeriodInput = {
   previous: number | string;
 };
 
+export type DutyPhotoClosure = {
+  declaration: string;
+  erased: string;
+};
+
 export type GuardAttachmentInput = {
   source: string;
   bytes: string;
@@ -728,6 +736,8 @@ export type DutyProof = {
   photos: string[];
   /** @nullable */
   offline: string | null;
+  /** @nullable */
+  photosErased?: string | null;
 };
 
 export type DutyProofTarget = {
@@ -809,6 +819,7 @@ export type DutyView = {
   reports: DutyReports;
   routeCompanyReports: boolean;
   cancelled: string[];
+  photoClosures: DutyPhotoClosure[];
 };
 
 export type PersonnelScope = {

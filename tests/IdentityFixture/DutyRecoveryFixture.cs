@@ -73,7 +73,7 @@ internal static class DutyRecoveryFixture
 
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false, bool photo = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -96,7 +96,7 @@ internal static class DutyRecoveryFixture
         var checkpoint = row.GetFieldValue<byte[]>(1);
         await row.CloseAsync();
         // The authorized stock snapshot cannot predate the stock it contains.
-        var now = aged ? DateTime.UtcNow.AddDays(-20) : DateTime.UtcNow;
+        var now = DateTime.UtcNow.AddDays(aged ? -20 : photo ? -5 : 0);
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
         if (pending || notice)
         {
@@ -118,7 +118,7 @@ internal static class DutyRecoveryFixture
         var fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
         var brief = basis.Brief with { Notices = [], Sources = [], Stock = null, JournalReady = null };
-        if (aged) brief = brief with { Plan = null };
+        if (aged || photo) brief = brief with { Plan = null };
         var prior = Guid.NewGuid();
         if (pending)
             brief = brief with { Notices = [new DutyNotice(prior, "Prepared gate notice", DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, null)] };
@@ -173,6 +173,7 @@ internal static class DutyRecoveryFixture
         }
         var encoded = (await Console.In.ReadToEndAsync()).Trim();
         var bytes = Convert.FromBase64String(encoded);
+        if (photo && bytes.Length == 0) throw new InvalidOperationException("Expected a synthetic photograph");
         GuardAttachmentInput[]? uploads = null;
         OfflineGuardOriginal[]? originals = null;
         if (bytes.Length != 0)
