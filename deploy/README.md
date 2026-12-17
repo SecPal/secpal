@@ -93,9 +93,55 @@ The [Ubuntu amd64 package](https://archive.ubuntu.com/ubuntu/pool/main/l/linux/l
 | [CVE-2026-143507](https://cveawg.mitre.org/api/cve/CVE-2026-143507) | 54, AlmaLinux HIGH | iSCSI target session negotiation in `drivers/target/iscsi/iscsi_target_nego.c` |
 | [CVE-2026-68103](https://cveawg.mitre.org/api/cve/CVE-2026-68103) | 1, ratings unchanged | GPU queue mapping in `drivers/gpu/drm/amd/amdgpu/amdgpu_userq.c` |
 
-New assessments use only `advisories` in the [review table](../scripts/linux-header-dispositions.json). For archived evidence and baseline selection the dispatcher verifies the successful automatic main attempt, trigger, archive digest, attested inventories, raw findings and alert delta. Only the verified run's exact source revision selects an `archive_replay` entry. Each pair replaces its current fingerprint with the previous full fingerprint during replay only. A missing or changed current approval invalidates the pair. Recheck or remove affected pairs when revising a review. Legacy summary hashes cannot use them. The dispatcher runs local code throughout.
+New assessments use only `advisories` in the [review table](../scripts/linux-header-dispositions.json). For archived evidence and baseline selection the dispatcher verifies the successful automatic main attempt, trigger, archive digest, attested inventories, raw findings and alert delta. Only the verified run's exact source revision selects matching `archive_replay` groups. Each pair replaces its current fingerprint with the previous full fingerprint during replay only. A missing or changed current approval invalidates the pair. Recheck or remove affected pairs when revising a review. Legacy summary hashes cannot use them. The dispatcher runs local code throughout.
 
 Replay must retain zero actionable findings for the App attempt and six for the scheduled attempt. The latter supplies six identities for the next automatic comparison. [Attempt 49732177655/1](https://github.com/SecPal/secpal/actions/runs/49732177655/attempts/1) still fails the raw evidence check and cannot supply a baseline.
+
+#### Validator header review on 17 December 2026
+
+[Automatic assessment 49935924771/1](https://github.com/SecPal/secpal/actions/runs/49935924771/attempts/1) and [PR assessment 50015091590/1](https://github.com/SecPal/secpal/actions/runs/50015091590/attempts/1) used the same [published validator evidence](https://github.com/SecPal/secpal/actions/runs/49931064840/attempts/2) for `da73ed204f890d7cf9301ae6df05f1f3ecf64112`. Verify the GitHub ZIP digests `62686d3396cc688836089628e715c8c51edf9d15ac2b858f1c954904ec5674f4` and `61e40ae213f471dca0ed1499059f65b800feb7e3193f14d407d34e319a280b72` respectively. The PR used a different checkout. Its report provides updated raw records for the existing publication. It cannot qualify a future image.
+
+Of the 443 previously reviewed records, 33 changed references and 16 of those also changed vendor ratings. The package UID and layer match the inventory and the layer matches the attested component. All 33 remain Ubuntu `affected` with no recorded fix and absent from both KEV catalogs. Four are CRITICAL and 29 HIGH. The table counts added and removed reference URLs. Vendor changes are new HIGH ratings unless indicated otherwise.
+
+The [signed Resolute security release file](https://security.ubuntu.com/ubuntu/dists/resolute-security/InRelease) dated 17 December 2026 04:05:02 UTC authenticates `main/binary-amd64/Packages.xz` (SHA-256 `3156faa6f694bb6f0a3f876994e15253efaadd0abfa597d25570c9d3afb6fdc5`). The index identifies the same [Ubuntu package](https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-libc-dev_7.0.0-48.48_amd64.deb) and payload verified above. The 1,039 headers and two documentation files reproduce the attested payload digest. Each Linux CNA description matches its raw record and all 205 upstream reference entries are present. The Git and release ranges concern the kernel. All 50 distinct affected paths are absent. For CVE-2026-143160, the exported `/usr/include/linux/smc.h` defines the Netlink interface. The socket internals in `net/smc/smc.h` are absent.
+
+| Linux CNA record | Severity | URLs +/− | Rating changes | Kernel implementation and affected paths absent from the package |
+| --- | --- | --- | --- | --- |
+| [CVE-2026-139131](https://cveawg.mitre.org/api/cve/CVE-2026-139131) | HIGH | +64/−5 | — | Task lifetime during fork in `kernel/fork.c` |
+| [CVE-2026-139149](https://cveawg.mitre.org/api/cve/CVE-2026-139149) | HIGH | +20/−49 | — | NVMe target queue installation in `drivers/nvme/target/fabrics-cmd.c` |
+| [CVE-2026-139159](https://cveawg.mitre.org/api/cve/CVE-2026-139159) | CRITICAL | +25/−0 | AlmaLinux | NVMe target metadata cleanup in `drivers/nvme/target/core.c` |
+| [CVE-2026-139281](https://cveawg.mitre.org/api/cve/CVE-2026-139281) | CRITICAL | +2/−85 | — | IPv6 connection tracking and reassembly in `net/ipv6/netfilter/nf_conntrack_reasm.c` |
+| [CVE-2026-139348](https://cveawg.mitre.org/api/cve/CVE-2026-139348) | HIGH | +63/−74 | Rocky Linux CRITICAL to HIGH | SMC network device references in `net/smc/smc_pnet.c` |
+| [CVE-2026-139739](https://cveawg.mitre.org/api/cve/CVE-2026-139739) | HIGH | +25/−0 | AlmaLinux | ath11k receive queue locking in `drivers/net/wireless/ath/ath11k/dp_rx.c` |
+| [CVE-2026-139786](https://cveawg.mitre.org/api/cve/CVE-2026-139786) | HIGH | +20/−49 | — | VMA locking, internal headers, tests and documentation in `Documentation/mm/process_addrs.rst`, `include/linux/mm_types.h`, `include/linux/mmap_lock.h`, `mm/mmap_lock.c`, `tools/testing/vma/include/dup.h`, `tools/testing/vma/shared.c` |
+| [CVE-2026-139788](https://cveawg.mitre.org/api/cve/CVE-2026-139788) | HIGH | +33/−52 | — | CIPSO socket option updates and security labels in `include/net/cipso_ipv4.h`, `include/net/netlabel.h`, `net/ipv4/cipso_ipv4.c`, `net/netlabel/netlabel_kapi.c`, `security/selinux/netlabel.c`, `security/smack/smack_lsm.c` |
+| [CVE-2026-142910](https://cveawg.mitre.org/api/cve/CVE-2026-142910) | HIGH | +35/−0 | AlmaLinux | ALSA PCM forward and rewind synchronization in `sound/core/pcm_native.c` |
+| [CVE-2026-142913](https://cveawg.mitre.org/api/cve/CVE-2026-142913) | HIGH | +35/−0 | AlmaLinux | ALSA PCM buffer release in `sound/core/pcm_native.c` |
+| [CVE-2026-143063](https://cveawg.mitre.org/api/cve/CVE-2026-143063) | HIGH | +27/−0 | AlmaLinux, Oracle OVAL | mac80211 disconnect handling in `net/mac80211/mlme.c` |
+| [CVE-2026-143069](https://cveawg.mitre.org/api/cve/CVE-2026-143069) | HIGH | +27/−0 | AlmaLinux, Oracle OVAL | mac80211 link rollback in `net/mac80211/link.c` |
+| [CVE-2026-143070](https://cveawg.mitre.org/api/cve/CVE-2026-143070) | HIGH | +27/−0 | AlmaLinux, Oracle OVAL | cfg80211 mesh frame lengths in `net/wireless/util.c` |
+| [CVE-2026-143099](https://cveawg.mitre.org/api/cve/CVE-2026-143099) | CRITICAL | +60/−49 | — | SUNRPC transport selection in `net/sunrpc/xprtsock.c` |
+| [CVE-2026-143150](https://cveawg.mitre.org/api/cve/CVE-2026-143150) | HIGH | +69/−12 | — | TCP Fast Open accept in `net/ipv4/inet_connection_sock.c` |
+| [CVE-2026-143159](https://cveawg.mitre.org/api/cve/CVE-2026-143159) | HIGH | +69/−12 | — | SMC handshake teardown in `net/smc/af_smc.c`, `net/smc/smc_core.c`, `net/smc/smc_core.h` |
+| [CVE-2026-143160](https://cveawg.mitre.org/api/cve/CVE-2026-143160) | HIGH | +38/−17 | — | SMC diagnostic readers and link lifetime in `net/smc/af_smc.c`, `net/smc/smc.h`, `net/smc/smc_close.c`, `net/smc/smc_core.c`, `net/smc/smc_diag.c` |
+| [CVE-2026-143254](https://cveawg.mitre.org/api/cve/CVE-2026-143254) | HIGH | +34/−36 | — | CALIPSO socket option accounting in `net/ipv6/calipso.c`, `net/ipv6/exthdrs.c` |
+| [CVE-2026-143273](https://cveawg.mitre.org/api/cve/CVE-2026-143273) | HIGH | +35/−0 | AlmaLinux | Realtek receive interrupt handling in `drivers/net/ethernet/realtek/8139cp.c` |
+| [CVE-2026-143284](https://cveawg.mitre.org/api/cve/CVE-2026-143284) | HIGH | +27/−0 | AlmaLinux, Oracle OVAL | NVMe TCP connection scheduling in `drivers/nvme/target/tcp.c` |
+| [CVE-2026-143483](https://cveawg.mitre.org/api/cve/CVE-2026-143483) | HIGH | +35/−0 | AlmaLinux | ALSA timer locking in `sound/core/timer.c` |
+| [CVE-2026-143507](https://cveawg.mitre.org/api/cve/CVE-2026-143507) | HIGH | +22/−49 | Oracle OVAL | iSCSI session negotiation in `drivers/target/iscsi/iscsi_target_nego.c` |
+| [CVE-2026-143514](https://cveawg.mitre.org/api/cve/CVE-2026-143514) | HIGH | +35/−0 | AlmaLinux | NVMe TCP inline data handling in `drivers/nvme/target/tcp.c` |
+| [CVE-2026-143528](https://cveawg.mitre.org/api/cve/CVE-2026-143528) | HIGH | +35/−0 | AlmaLinux | XArray iteration and tests in `lib/test_xarray.c`, `lib/xarray.c` |
+| [CVE-2026-143532](https://cveawg.mitre.org/api/cve/CVE-2026-143532) | HIGH | +27/−0 | AlmaLinux, Oracle OVAL | TCP bind cache in `include/net/inet_hashtables.h`, `net/ipv4/inet_connection_sock.c` |
+| [CVE-2026-68103](https://cveawg.mitre.org/api/cve/CVE-2026-68103) | HIGH | +24/−21 | — | AMDGPU queue mapping in `drivers/gpu/drm/amd/amdgpu/amdgpu_userq.c` |
+| [CVE-2026-74578](https://cveawg.mitre.org/api/cve/CVE-2026-74578) | HIGH | +69/−12 | — | Kernel socket cipher processing in `crypto/algif_skcipher.c` |
+| [CVE-2026-99590](https://cveawg.mitre.org/api/cve/CVE-2026-99590) | CRITICAL | +24/−36 | — | Ceph inline data handling in `fs/ceph/addr.c` |
+| [CVE-2026-99659](https://cveawg.mitre.org/api/cve/CVE-2026-99659) | HIGH | +38/−77 | Rocky Linux CRITICAL to HIGH | Internal TLB flush range calculation in `include/asm-generic/tlb.h` |
+| [CVE-2026-99661](https://cveawg.mitre.org/api/cve/CVE-2026-99661) | HIGH | +24/−17 | — | Page pinning range calculation in `mm/gup.c` |
+| [CVE-2026-99677](https://cveawg.mitre.org/api/cve/CVE-2026-99677) | HIGH | +18/−37 | — | XFS pNFS layout range in `fs/xfs/xfs_pnfs.c` |
+| [CVE-2026-99679](https://cveawg.mitre.org/api/cve/CVE-2026-99679) | HIGH | +18/−37 | — | XFS pNFS layout commit in `fs/xfs/xfs_file.c`, `fs/xfs/xfs_ioend.c`, `fs/xfs/xfs_iomap.c`, `fs/xfs/xfs_iomap.h`, `fs/xfs/xfs_pnfs.c` |
+| [CVE-2026-99707](https://cveawg.mitre.org/api/cve/CVE-2026-99707) | HIGH | +35/−39 | — | Huge page deferred unmapping in `mm/khugepaged.c` |
+
+Keep `linux_headers.py` and its review table at the same revision when updating the dispatcher. Archive replay reverses the listed reviews in order, newest first, only for the exact revisions named in each group. [Assessment 49928272104/1](https://github.com/SecPal/secpal/actions/runs/49928272104/attempts/1) (ZIP SHA-256 `f4a061a8b949a9b75eb02df3a3036c5c9c40e01ac60b5081e85129696df28545`) at `a578b14393b6c03b0bfb09fc332d36a9e62b9c37` and 49935924771/1 at `da73ed204f890d7cf9301ae6df05f1f3ecf64112` share the same 443 prior fingerprints. Undoing the 33 changes restores zero actionable findings for each. For the two earlier attempts at `e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7`, also undo the six changes above. Five records overlap. Each intermediate fingerprint must match the next pair before it can be replaced. The earlier attempts retain zero and six actionable findings respectively. New assessments use only the current fingerprints.
 
 ### Historical PostgreSQL helper review
 
