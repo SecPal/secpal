@@ -35,7 +35,7 @@ VALIDATOR_FILES = set(OWNERS)
 OWNERS.update(dict.fromkeys(SODIUM_FILES, "libsodium"))
 SECRETS = {"secrets/runtime", "secrets/migration"}
 LICENSES = {"libsodium": "ISC", "guard-validator": "AGPL-3.0-or-later", "qpdf": "Apache-2.0",
-            JPEG[0]: "IJG AND BSD-3-Clause", JPEG[1]: "IJG"}
+            JPEG[0]: "IJG AND BSD-3-Clause AND Zlib", JPEG[1]: "IJG AND BSD-3-Clause AND Zlib"}
 SHA = r"[0-9a-f]{64}"
 
 
@@ -54,6 +54,7 @@ def checksums(text):
 def inspect_runtime(archive, shipped, linux_x64):
     if set(shipped) != VALIDATOR_FILES | SECRETS:
         raise ValueError("Incomplete validator payload")
+    sha1 = {}
     with tarfile.open(archive) as image:
         files = {f.name.removeprefix("./"): f for f in image if not f.isdir()}
         for name, checksum in (shipped | SODIUM_FILES).items():
@@ -62,6 +63,9 @@ def inspect_runtime(archive, shipped, linux_x64):
                     or name in SECRETS and entry.size
                     or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
                 raise ValueError(f"Different or missing delivered file {name}")
+            # SPDX 2.3 requires SHA1 in addition to the verified SHA256.
+            if name in OWNERS:
+                sha1[name] = hashlib.file_digest(image.extractfile(entry), lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()
         for path, entry in files.items():
             if path in OWNERS:
                 continue
@@ -74,24 +78,36 @@ def inspect_runtime(archive, shipped, linux_x64):
                 raise ValueError(f"Unexpected application binary or link {path}")
         deps = json.load(image.extractfile(files["app/SecPal.deps.json"]))
         linux_x64(deps, {f[4:] for f in files if f.startswith("app/") and f not in VALIDATOR_FILES})
+    return sha1
 
 
 def capture(directory, linux_x64):
     root = directory / "evidence"
     shipped = {key.removeprefix("./"): value for key, value in
                checksums((root / "shipped.sha256").read_text()).items()}
-    inspect_runtime(directory / "runtime.tar", shipped, linux_x64)
-    return {"files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
+    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64)
+    return {"sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
             "archives": checksums((root / "packages.sha256").read_text()),
             "installed": (root / "installed").read_text(),
             "indexes": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in root.glob("*.InRelease")}}
+
+
+def verify_snapshot(native, recipe):
+    archives = "".join(sorted(f"{value}  {path}\n" for path, value in native["archives"].items()))
+    for key, payload in (("installed", native["installed"]), ("archives", archives)):
+        expected, = re.findall(rf"^{key}_sha256=([0-9a-f]{{64}})$", recipe, re.M)
+        if hashlib.sha256(payload.encode()).hexdigest() != expected:
+            raise ValueError(f"Different validator {key} inventory")
 
 
 def bindings(build, read):
     native = build["native"]
     if set(native["files"]) != set(OWNERS) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
         raise ValueError("Incomplete native file evidence")
+    if set(native["sha1"]) != set(OWNERS) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
+        raise ValueError("Missing SPDX file checksum")
     recipe = read("scripts/install-validator-dependencies")
+    verify_snapshot(native, recipe)
     indexes = {suite + ".InRelease": sha for suite, sha in
                re.findall(r"^  \[(resolute(?:-updates|-security)?)\]=([0-9a-f]{64})$", recipe, re.M)}
     if len(indexes) != 3 or native["indexes"] != indexes:
@@ -153,8 +169,10 @@ def spdx_records(build, document, read):
         file_id = "SPDXRef-Delivered-" + hashlib.sha256(path.encode()).hexdigest()
         _, checksum, source = sources[owner]
         files.append(dict(SPDXID=file_id, fileName="./" + path,
-                          checksums=[dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
-                          licenseConcluded=LICENSES[owner], copyrightText="NOASSERTION",
+                          checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
+                                     dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
+                          licenseConcluded=LICENSES[owner],
+                          copyrightText="2026 SecPal Contributors" if owner == "guard-validator" else "NOASSERTION",
                           comment=f"Source {source} SHA256 {checksum}"))
         links.append(dict(spdxElementId=owners[owner], relationshipType="CONTAINS", relatedSpdxElement=file_id))
     return {"packages": additions, "files": files, "relationships": links}

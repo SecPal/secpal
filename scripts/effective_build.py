@@ -7,6 +7,7 @@
 import hashlib
 import json
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import re
 import sys
 import runpy
@@ -93,6 +94,13 @@ def validate_bases(revision, bases):
         raise ValueError("Unexpected external base inventory")
 
 
+def fresh_snapshot(script, now):
+    stamp, = re.findall(r"^snapshot=(\d{8}T\d{6}Z)$", script, re.M)
+    snapshot = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    if not timedelta(0) <= now - snapshot <= timedelta(days=7):
+        raise ValueError("Renew the validator snapshot before building")
+
+
 def recipe(dockerfile, bake, sdk):
     # The reviewed Bake file fixes platform, revision argument, tags and target
     # inheritance. Use an explicit -f to prevent discovery of override files.
@@ -114,6 +122,8 @@ def recipe(dockerfile, bake, sdk):
     lines = []
     for line in dockerfile.replace("\\\n", " ").splitlines():
         line = line.strip()
+        if re.match(r"#\s*(?:syntax|escape)\s*=", line, re.I):
+            raise ValueError("Unexpected Dockerfile parser directive")
         if not line or line.startswith("#"):
             continue
         op = line.split()[0]
@@ -134,6 +144,10 @@ def recipe(dockerfile, bake, sdk):
             raise ValueError("Unexpected build mount or runtime command")
         lines.append(line)
     validate_bases(None, bases)
+    if ([line for line in lines if line.startswith("WORKDIR")] !=
+            ["WORKDIR /src/web", "WORKDIR /src", "WORKDIR /app"]
+            or [line for line in lines if line.startswith("USER")] != ["USER node", "USER 1654"]):
+        raise ValueError("Unexpected build user or copy destination")
     if edges != [
             ("web", "COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm"),
             ("web", "COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./"),
@@ -198,7 +212,11 @@ def package_scan(data, identity, stage, sbom=None):
         expected = {(c["name"].lower(), c["version"]) for c in sbom["components"]
                     if c.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/"))}
         actual = {(name, version) for _, name, version in resolved_packages(data)}
-        if os["Family"] != family or not expected or not expected <= actual:
+        required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
+                    "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
+                    "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]
+        if (os["Family"] != family or not required <= {name for name, _ in expected}
+                or not expected <= actual):
             raise ValueError(f"Incomplete {stage} inventory")
     return resolved_packages(data)
 
@@ -328,7 +346,23 @@ if __name__ == "__main__":
         for source, name in checked_inputs(sys.argv[3]).items():
             (directory / name).parent.mkdir(exist_ok=True, parents=True)
             copyfile(source, directory / name)
+    elif sys.argv[1] == "--bases":
+        dockerfile = Path(sys.argv[3])
+        if sys.argv[2] in THREE_BASES:
+            sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
+                       if line.startswith("FROM ")]
+            if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
+                                                ["AS", "guard-validator"], []]
+                    or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
+                raise ValueError("Unexpected historical graph")
+            bases = [row[0] for row in sources[:3]]
+            validate_bases(sys.argv[2], bases)
+        else:
+            bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
+                           dockerfile.with_name("global.json").read_text())
+        print(*bases, sep="\n")
     elif sys.argv[1] == "--check":
+        fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
         print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
     else:
         print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))

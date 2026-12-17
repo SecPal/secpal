@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+from datetime import datetime, timezone
 from pathlib import Path
 import runpy
 import unittest
@@ -57,8 +58,8 @@ class ContainerTests(unittest.TestCase):
     def test_inventory_cannot_omit_packages(self):
         identity = "sha256:" + "1" * 64
         sbom = {"components": [{"name": "musl", "version": "1", "purl": "pkg:apk/alpine/musl@1"},
-                               {"name": "zlib", "version": "2", "purl": "pkg:apk/alpine/zlib@2"}]}
-        packages = [{"Name": "musl", "Version": "1"}, {"Name": "zlib", "Version": "2"}]
+                               {"name": "Npgsql", "version": "2", "purl": "pkg:nuget/Npgsql@2"}]}
+        packages = [{"Name": "musl", "Version": "1"}, {"Name": "Npgsql", "Version": "2"}]
         data = {"Metadata": {"ImageID": identity, "OS": {"Family": "alpine"}},
                 "Results": [{"Class": "os-pkgs", "Type": "alpine", "Packages": packages}]}
         BUILD["package_scan"](data, identity, "backend", sbom)
@@ -88,3 +89,36 @@ class ContainerTests(unittest.TestCase):
         packages["example"] = {"runtimeTargets": {"foo": {"assetType": "native"}}}
         with self.assertRaises(ValueError):
             BUILD["linux_x64"](deps, paths)
+
+    def test_snapshot_window(self):
+        now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        BUILD["fresh_snapshot"]("snapshot=20261216T080000Z", now)
+        for stamp in ("20261218T080000Z", "20261209T080000Z", "latest"):
+            with self.assertRaises(ValueError):
+                BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
+
+    def test_reject_omitted_validator_file(self):
+        native = BUILD["NATIVE"]
+        files = native["VALIDATOR_FILES"] | native["SECRETS"]
+        for path in files:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
+                native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
+
+    def test_current_contract_never_uses_archived_stage_count(self):
+        from hashlib import sha256
+        revision = "f" * 40
+        bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        paths = BUILD["checked_inputs"](revision)
+        contents = {"inputs/" + name: (ROOT / source).read_bytes() for source, name in paths.items()}
+        inputs = {source: sha256(contents["inputs/" + name]).hexdigest() for source, name in paths.items()}
+        inputs[BUILD["PNPM_ARCHIVE"]] = "a" * 64
+        contents["inputs/effective-build-pnpm.sha256"] = b"a" * 64
+        evidence = {"bases": bases, "inputs": inputs}
+        BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
+        for key in inputs:
+            reduced = {name: value for name, value in inputs.items() if name != key}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                BUILD["verify_recipe"](revision, evidence | {"inputs": reduced}, contents.__getitem__)
+        for wrong in (bases[:3], bases[::-1], bases + bases[:1]):
+            with self.assertRaises(ValueError):
+                BUILD["verify_recipe"](revision, evidence | {"bases": wrong}, contents.__getitem__)
