@@ -649,7 +649,7 @@ export function OfflineDuty({
                       disabled={
                         !decision ||
                         !readyChecks(area.brief, answers) ||
-                        !readyReadings(area.brief.stock, readings)
+                        !readyReadings(area.brief.stock, readings, survey)
                       }
                       onClick={() => {
                         if (!area.revision || performance.now() >= until)

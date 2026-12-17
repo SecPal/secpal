@@ -40,6 +40,29 @@ The Android workflow checks the merged release manifest and runs debug instrumen
 
 ## Disconnected duty declaration candidate
 
+The earlier online qualification covers its recorded build and scope only. Use synthetic workers on an approved isolated deployment. Before any handset change, follow the signing and installation preflight below. Match the candidate source revision, APK digest, code and approved signing identity. Check for pending originals on the existing registration first.
+
+### Current checks
+
+Build code `2026121710` keeps individual observations in the [same open declaration](../../docs/duty-handover.md#recheck-a-changed-expectation). Prepare a radio F07 in cabinet A and one material at cabinets A and B. Repeat the following sequence online and disconnected.
+
+1. In **Take over duty**, record the identity, condition and function of F07. Count the material separately at both cabinets. Keep the declaration unconfirmed. Verify that inspection alone made no movement.
+2. Open the separate movement. Require a signature, check the missing evidence block and cancel. Issue the radio on personal assignment with a touchscreen signature. Interrupt the reply and retry the unchanged request. Compare the original movement ID and verify one issue.
+3. Return to inspection. Compare the proposed values, the changed storage scope and any count that no longer applies. Verify that review is blocked until the affected observation is rechecked or discarded. Recheck without booking anything.
+4. Receive F07 into cabinet B. Change the material balance at A only. Recheck the radio and the affected count separately. Verify that B retains its own count. Check one observation for the returned device, one issue and one return. Repeat with a discarded declaration and compare the independent movement receipts.
+
+Build code `2026121709` accompanies separate [photo erasure](../../docs/duty-handover.md#shorter-photo-periods). Verify the unchanged receipt, removal of photo access and the independent closure on the authorized server. Previously issued exports, withheld material and device-local copies need their own checks.
+
+For notice and receipt changes through `2026121708`, prepare different expiry times for writing notices and declaring duty. Check each separately. Resume a private draft after a short outage under the same worker. Correct and withdraw a notice with a private reason. On a second worker's offline sign-in, verify the provisional status, competing changes and expiry without disclosing reasons or drafts. Verify distinct UTC offsets across the repeated local hour. Compare the worker's decision, capture interval and later server status. Repeat with refusal and a withheld original.
+
+### Test boundaries
+
+The packaged browser test **offline F07** drives the equipment and duty forms with a simulated bridge. The online integration case uses a real database and a synthetic signature. Record each result separately. Native instrumentation includes `OfflineStartupTest.dutyWriterAndDeclarantReviewTheSamePendingChangesAfterRestart` and `OfflineStartupTest.persistentDutyTransferCarriesNoPersonalState`. A separate test package with a simulated receiver can establish restart and retry behaviour for that package. Physical product acceptance requires the exact candidate, real network disconnection, independent sign-ins, camera, label readers, touchscreen and a verified server receipt.
+
+Check process termination and reboot separately. Restore the network while signed out and keep the app closed. Allow for Android job scheduling. Verify receipt under the original author and no renewed session. Repeat after changing registrations and verify separate delivery for the earlier binding. Record any fall back to foreground reconciliation as a distinct result.
+
+### Earlier candidate coverage
+
 Build code `2026121614` adds pending logbook actions for configured discrepancies. Prepare a new grant, disconnect, confirm a new observation, and verify pending status. After the worker leaves and the original synchronizes, use a separately authorized handler to review and record it exactly once. Confirm that the queue excludes the worker’s note and photos.
 
 Build code `2026121613` adds checklist references for previously reported matters. Prepare a linked open matter with two synthetic workers. On the second sign-in verify the title and individual observation requirement. Check that the first worker's private notes are absent. Repeat after closure and reopening with fresh snapshots.

@@ -20,11 +20,12 @@ import type {
   DutyStockReview,
   DutyUnit,
 } from "./api.schema";
+import styles from "./main.module.css";
 import { useLanguage } from "./equipment";
 import { EquipmentScan, type EquipmentNfc } from "./equipment-scan";
 import type { View } from "./equipment";
 
-type DraftRow = { basis: DutyUnit; reading: DutyReading };
+type DraftRow = { basis: DutyUnit; reading: DutyReading; recheck?: boolean };
 export type Survey = Record<string, DraftRow>;
 export type StockReader = {
   view: View;
@@ -33,6 +34,10 @@ export type StockReader = {
 };
 const rowKey = (row: DutyUnit | DutyReading) =>
   row.item + "/" + (row.place ?? "");
+// An identified item moves with its observation. A quantity belongs to
+// exactly one material and location. Receipts still bind both item and place.
+const draftKey = (unit: DutyUnit) =>
+  unit.kind === "material" ? rowKey(unit) : unit.item;
 const title = (unit: DutyUnit) =>
   [unit.name, unit.inventory, unit.mark].filter(Boolean).join(" · ");
 function same(a: DutyUnit, b: DutyUnit) {
@@ -49,8 +54,8 @@ export function currentReadings(
   draft: Survey,
 ) {
   return (stock?.units ?? []).flatMap((u) => {
-    const row = draft[rowKey(u)];
-    return row && same(row.basis, u) ? [row.reading] : [];
+    const row = draft[draftKey(u)];
+    return row && !row.recheck && same(row.basis, u) ? [row.reading] : [];
   });
 }
 function amount(text: string) {
@@ -75,7 +80,9 @@ function invalidCount(u: DutyUnit, r: DutyReading) {
 export function readyReadings(
   stock: DutyInventory | null | undefined,
   readings: DutyReading[],
+  draft: Survey,
 ) {
+  if (Object.keys(draft).length !== readings.length) return false;
   return readings.every((r) => {
     const u = stock?.units.find((x) => rowKey(x) === rowKey(r));
     return (
@@ -260,24 +267,48 @@ export function DutyInventoryPanel({
     "Eigene Bestandsbeobachtungen",
     "My stock observations",
   );
+  const currentUnits = new Map(units.map((u) => [draftKey(u), u]));
   const changed =
     edit &&
-    Object.values(edit.draft).filter((r) => !byKey.has(rowKey(r.basis)));
+    Object.values(edit.draft).filter(({ basis }) => {
+      const current = currentUnits.get(draftKey(basis));
+      return !current || !byKey.has(rowKey(current));
+    });
+  function discard(key: string) {
+    if (!edit) return;
+    const next = { ...edit.draft };
+    delete next[key];
+    edit.change(next);
+  }
   // An issue changes the custody slot. Keep the independent movement
   // form and its result mounted while the declaration refreshes.
-  const selected =
-    units.find((u) => rowKey(u) === chosen) ??
-    units.find((u) => u.kind !== "material" && u.item === moving);
+  const selected = currentUnits.get(chosen);
   function choose(value: string) {
-    select(value);
-    move("");
+    const unit = units.find((u) => rowKey(u) === value);
+    select(unit ? draftKey(unit) : "");
+    if (!unit || unit.item !== moving) move("");
   }
   function row(u: DutyUnit) {
     const key = rowKey(u);
-    const r: DutyReading = byKey.get(key) ?? { item: u.item, place: u.place };
+    const id = draftKey(u);
+    const saved = edit?.draft[id];
+    const pending = saved && !byKey.has(key);
     const material = u.kind === "material";
     const unit = !material && u.kind !== "place";
-    function update(patch: Partial<DutyReading>) {
+    const countable =
+      material ||
+      (!u.parent && u.status === "stored" && checks.includes("quantity"));
+    const previous = saved?.reading;
+    const omitCount = !countable && !!previous?.quantity;
+    const omitLocation = !!previous?.found && !name(previous.found);
+    const r: DutyReading = byKey.get(key) ?? {
+      ...previous,
+      item: u.item,
+      place: u.place,
+      ...(omitCount && { quantity: null }),
+      ...(omitLocation && { found: null }),
+    };
+    function update(patch: Partial<DutyReading>, reassessed = false) {
       if (!edit) return;
       const reading = { ...r, ...patch };
       const next = { ...edit.draft };
@@ -286,8 +317,15 @@ export function DutyInventoryPanel({
           ([field, value]) => field !== "item" && field !== "place" && !!value,
         )
       )
-        next[key] = { basis: u, reading };
-      else delete next[key];
+        next[id] =
+          pending && !reassessed
+            ? {
+                basis: saved.basis,
+                reading: { ...saved.reading, ...patch },
+                recheck: true,
+              }
+            : { basis: u, reading };
+      else delete next[id];
       edit.change(next);
     }
     function field(
@@ -328,9 +366,6 @@ export function DutyInventoryPanel({
       );
     }
     const number = l("Vorgefundene Plombennummer", "Observed seal number");
-    const countable =
-      material ||
-      (!u.parent && u.status === "stored" && checks.includes("quantity"));
     const quantity =
       l("Gezählte Menge", "Counted amount") +
       " · " +
@@ -493,9 +528,62 @@ export function DutyInventoryPanel({
           ) : (
             <Text>{r.note}</Text>
           )}
+          {pending && (
+            <Alert>
+              <Stack gap="xs">
+                <Text>
+                  {l("Bisheriges Soll", "Previous expectation")} ·{" "}
+                  {[
+                    display(saved.basis.status),
+                    locate(saved.basis),
+                    saved.basis.balance,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+                <Text>
+                  {l(
+                    "Eingaben sind vorläufig. Bitte am neuen Soll prüfen.",
+                    "These entries are provisional. Check them against the new expectation.",
+                  )}
+                </Text>
+                {omitCount && (
+                  <Text>
+                    {l("Menge entfällt", "Count no longer applicable")} ·{" "}
+                    {previous.quantity}
+                  </Text>
+                )}
+                {omitLocation && (
+                  <Text>
+                    {l(
+                      "Bisheriger Fundort entfällt",
+                      "Previous location no longer available",
+                    )}
+                  </Text>
+                )}
+                <Button
+                  className={styles.wrappingButton}
+                  onClick={() => update({}, true)}
+                >
+                  {l(
+                    "Beobachtung erneut geprüft",
+                    "Confirm rechecked observation",
+                  )}
+                </Button>
+                <Button
+                  className={styles.wrappingButton}
+                  variant="subtle"
+                  onClick={() => discard(id)}
+                >
+                  {l("Beobachtung verwerfen", "Discard observation")}
+                </Button>
+              </Stack>
+            </Alert>
+          )}
           {edit && action && !u.parent && unit && (
             <>
               <Button
+                className={styles.wrappingButton}
                 variant="light"
                 onClick={() => move(moving ? "" : u.item)}
               >
@@ -612,7 +700,36 @@ export function DutyInventoryPanel({
       {changed && changed.length > 0 && (
         <Alert>
           {l("Soll geändert. Erneut prüfen", "Expectation changed. Recheck")} ·{" "}
-          {changed.map((x) => title(x.basis)).join(", ")}
+          {changed.map(({ basis }) => {
+            const id = draftKey(basis);
+            const current = currentUnits.get(id);
+            const label = [title(basis), locate(basis)]
+              .filter(Boolean)
+              .join(" · ");
+            return current ? (
+              <Button
+                key={id}
+                className={styles.wrappingButton}
+                variant="subtle"
+                onClick={() => choose(rowKey(current))}
+              >
+                {label}
+              </Button>
+            ) : (
+              <Button
+                key={id}
+                className={styles.wrappingButton}
+                variant="subtle"
+                onClick={() => discard(id)}
+              >
+                {l(
+                  "Nicht mehr im Soll. Beobachtung verwerfen",
+                  "No longer listed. Discard observation",
+                )}{" "}
+                · {label}
+              </Button>
+            );
+          })}
         </Alert>
       )}
       <Text>

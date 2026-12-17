@@ -6890,6 +6890,25 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       await choose(radio, left);
       await expect(scope.first()).not.toContainText("Function");
       await expect(scope.nth(1)).toContainText("Function · Open 0 / 1");
+      // The next inspection, personal assignment and return all take place
+      // in one unconfirmed draft. The prior receipt must stay unchanged.
+      const identity = a.page.getByLabel("Individual identity", {
+        exact: true,
+      });
+      const condition = a.page.getByLabel("Condition", { exact: true });
+      const operation = a.page.getByLabel("Function", { exact: true });
+      const inspect = a.page.getByLabel("Inspect stock", { exact: true });
+      const recheck = a.page.getByText(/Expectation changed. Recheck/);
+      const reviewObservation = button("Confirm rechecked observation");
+      await identity.selectOption("seen");
+      await condition.selectOption("good");
+      await operation.selectOption("working");
+      await a.page.getByRole("radio", { name: /I take operational/ }).check();
+      await button("Review declaration").click();
+      await expect(observations.first()).toContainText("Function · Working");
+      await button("Back to editing").click();
+      await choose(radio, left);
+      expect(movementCount()).toBe(beforeFunction);
       await button("Open separate stock movement").click();
       const booking = a.page.getByRole("region", {
         name: "Separate stock movement",
@@ -6958,6 +6977,23 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         (await stock()).items.find((i) => i.id === radio)!.current,
       ).toMatchObject({ personal: true, loan: submitted[0] });
       await button("Back to inspection").click();
+      const checkRadio = async (place: string) => {
+        await expect(recheck).toBeVisible();
+        await expect(button("Review declaration")).toBeDisabled();
+        await choose(radio, place);
+        await expect(inspect).toHaveValue(radio + "/" + place);
+        await expect(identity).toHaveValue("seen");
+        await expect(condition).toHaveValue("good");
+        await expect(operation).toHaveValue("working");
+        await operation.selectOption("failed");
+        await operation.selectOption("working");
+        await expect(button("Review declaration")).toBeDisabled();
+        await reviewObservation.click();
+        await expect(recheck).toHaveCount(0);
+        await expect(button("Review declaration")).toBeEnabled();
+      };
+      await checkRadio("");
+      expect(movementCount()).toBe(String(Number(beforeLoan) + 1));
       await expect(scope.first()).toContainText(
         "No applicable required checks",
       );
@@ -6972,8 +7008,10 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       );
       const batteries = view.items.find((i) => i.details.kind === "material")!;
       const other = view.places[1]!.id;
-      await choose(batteries.id, other);
+      await choose(batteries.id, left);
       const count = a.page.getByLabel("Counted amount · pcs");
+      await count.fill("17");
+      await choose(batteries.id, other);
       await count.fill("1");
       // Two online declarations did not know about the late consumption.
       // A sealed local declaration used the same predecessor for A only.
@@ -6997,16 +7035,40 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       ).toBeVisible();
       await choose(batteries.id, other);
       await expect(count).toHaveValue("1");
+      await expect(reviewObservation).toHaveCount(0);
+      await expect(recheck).toContainText("Batteries · Cabinet A");
+      await choose(batteries.id, left);
+      await expect(count).toHaveValue("17");
+      await count.fill("16");
+      await reviewObservation.click();
+      await expect(recheck).toHaveCount(0);
       const history = (await scoped(a.page, workA)).history;
       expect(history[0]).toEqual(functional);
       expect(history[2]).toEqual(inspection);
       await moveUnit(radio, "return", {
-        place: left,
+        place: other,
         condition: "good",
         usable: true,
         identity: true,
       });
-      await moveUnit(radio, "retire", { source: left });
+      await a.page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+      await expect(scope.first()).toContainText(
+        "Individual identity · Open 1 / 1 · F07",
+      );
+      await checkRadio(other);
+      await expect(scope.first()).toContainText(
+        "Individual identity · Open 0 / 1",
+      );
+      await choose(batteries.id, left);
+      await expect(count).toHaveValue("16");
+      await choose(batteries.id, other);
+      await expect(count).toHaveValue("1");
+      await button("Review declaration").click();
+      await expect(observations.first()).toContainText("Function · Working");
+      await expect(observations.first()).toContainText("Stored · Cabinet B");
+      await button("Discard draft").click();
+      expect(movementCount()).toBe(String(Number(beforeLoan) + 3));
+      await moveUnit(radio, "retire", { source: other });
       await configureStock({
         action: "standard",
         policy: {

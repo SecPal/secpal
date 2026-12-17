@@ -3562,3 +3562,254 @@ test("offline notice writing and duty declaration have independent grants", asyn
   await expect(page.getByRole("radio")).toHaveCount(0);
   expect(submissions).toHaveLength(4);
 });
+
+test("offline F07 observations follow custody while material counts stay at their places", async ({
+  page,
+  context,
+}) => {
+  let signed = false;
+  if (page.viewportSize()!.width < 600)
+    await page.setViewportSize({ width: 320, height: 720 });
+  const declarations: unknown[] = [];
+  const movements: Movement[] = [];
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { duty?: unknown; movement?: Movement } },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: signed ? { sessionId: "worker" } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        signed = true;
+        return { sessionId: "worker" };
+      }
+      if (method === "recordOfflineGuardEntry") {
+        if (input.record?.movement) movements.push(input.record.movement);
+        else declarations.push(input.record!.duty);
+        return { state: "pending" };
+      }
+      const phase = movements.length;
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Gate",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+          now: 1800000000000,
+          validForMillis: 60000,
+          zone: "Europe/Berlin",
+          revision: "site-rev",
+          movementBytes: 62000,
+          policy: { receipt: "required", checks: ["identity"] },
+          parties: [{ id: "employee", name: "Employee", kind: "employee" }],
+          places: ["A", "B"].map((id) => ({ id, name: "Cabinet " + id })),
+          items: [
+            {
+              id: "radio",
+              revision: "radio-rev",
+              details: { kind: "radio", name: "F07" },
+              rules: { mode: "any", allowed: [] },
+              current: {
+                status: phase === 1 ? "issued" : "stored",
+                usable: true,
+                condition: "good",
+                last: movements.at(-1)?.id ?? "original",
+                ...(phase === 1
+                  ? { personal: true, loan: movements[0]!.id }
+                  : { place: phase ? "B" : "A" }),
+              },
+            },
+          ],
+        },
+        duty: {
+          validForMillis: 60000,
+          prepared: Date.now(),
+          stockRevision: "stock-" + phase,
+          canDeclare: true,
+          areas: [
+            {
+              revision: "area",
+              brief: {
+                company: "Test",
+                site: "Gate",
+                zone: "Europe/Berlin",
+                sources: [],
+                notices: [],
+                stock: {
+                  policy: "policy",
+                  checks: ["identity", "quantity", "condition"],
+                  places: ["A", "B"].map((id) => ({
+                    id,
+                    name: "Cabinet " + id,
+                    control: "shared",
+                  })),
+                  units: [
+                    {
+                      item: "radio",
+                      kind: "radio",
+                      name: "F07",
+                      last: movements.at(-1)?.id ?? "original",
+                      status: phase === 1 ? "personal" : "stored",
+                      place: ["A", null, "B"][phase],
+                    },
+                    ...["A", "B"].map((place) => ({
+                      item: "paper",
+                      kind: "material",
+                      status: "material",
+                      name: "Paper",
+                      unit: "kg",
+                      place,
+                      basis: phase === 2 ? "new" : "old",
+                      balance: place === "B" ? "5" : phase === 2 ? "11" : "12",
+                      last:
+                        place === "A" && phase === 2 ? "consume" : "initial",
+                    })),
+                  ],
+                },
+              },
+            },
+          ],
+          pending: [],
+        },
+      };
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  const choose = (key: string) => field("Inspect stock").selectOption(key);
+  const amount = field("Counted amount · kg");
+  const scope = page.getByRole("region", {
+    name: "Required checks in storage",
+  });
+  const changed = page.getByText(/Expectation changed. Recheck/);
+  const review = button("Review declaration");
+  const check = button("Confirm rechecked observation");
+  const move = async (issue: boolean) => {
+    await button("Open separate stock movement").click();
+    const booking = page.getByRole("region", {
+      name: "Separate stock movement",
+    });
+    const press = (name: string) =>
+      booking.getByRole("button", { name, exact: true });
+    await press(issue ? "Issue" : "Receive").click();
+    if (issue) {
+      await booking.getByLabel("Personal assignment").check();
+      await booking
+        .getByLabel("Recipient", { exact: true })
+        .selectOption("employee");
+    } else await booking.getByLabel("Actual storage").selectOption("B");
+    await booking.getByLabel("Individual identity verified in person").check();
+    if (issue) {
+      await expect(press("Record")).toBeDisabled();
+      await signReceipt(page);
+    }
+    await booking
+      .getByLabel("I confirm the actual action or observation.")
+      .check();
+    await press("Record").click();
+    await expect(changed).toBeVisible();
+    await button("Back to inspection").click();
+    await expect(review).toBeDisabled();
+  };
+  await button("Sign in offline").click();
+  await button("Take over duty").click();
+  await page.getByRole("radio", { name: /I take operational/ }).check();
+  await field("My observations and discrepancies").fill("Keep this draft");
+  await choose("paper/A");
+  await amount.fill("12.5");
+  await choose("paper/B");
+  await amount.fill("5");
+  await choose("radio/A");
+  await field("Individual identity").selectOption("seen");
+  await field("Condition").selectOption("good");
+  await field("Function").selectOption("working");
+  await field("Counted amount · pieces").fill("1");
+  await expect(review).toBeEnabled();
+  for (const key of ["radio/", "radio/B"]) {
+    await move(key === "radio/");
+    const phase = movements.length;
+    await expect(field("Inspect stock")).toHaveValue(key);
+    await expect(field("Individual identity")).toHaveValue("seen");
+    await expect(field("Condition")).toHaveValue("good");
+    await expect(field("Function")).toHaveValue("working");
+    if (phase === 1) {
+      await expect(scope).not.toContainText("F07");
+      await expect(
+        page.getByText("Count no longer applicable · 1"),
+      ).toBeVisible();
+    } else {
+      await expect(scope).toContainText(
+        "Individual identity · Open 1 / 1 · F07",
+      );
+      await expect(field("Counted amount · pieces")).toHaveValue("");
+    }
+    await field("Function").selectOption("failed");
+    await field("Function").selectOption("working");
+    await expect(review).toBeDisabled();
+    await check.click();
+    if (phase === 2) {
+      await expect(changed).not.toContainText("F07");
+      await expect(changed).toContainText("Paper · Cabinet A");
+      await expect(scope).toContainText("Individual identity · Open 0 / 1");
+      await expect(review).toBeDisabled();
+      await choose("paper/B");
+      await expect(amount).toHaveValue("5");
+      await expect(check).toHaveCount(0);
+      await choose("paper/A");
+      await expect(amount).toHaveValue("12.5");
+      await amount.fill("11");
+      await check.click();
+    }
+    await expect(changed).toHaveCount(0);
+    await expect(review).toBeEnabled();
+  }
+  expect(declarations).toHaveLength(0);
+  await review.click();
+  await button("Confirm declaration").click();
+  await expect.poll(() => declarations.length).toBe(1);
+  expect(declarations[0]).toMatchObject({
+    stockRevision: "stock-2",
+    statement: {
+      note: "Keep this draft",
+      readings: [
+        {
+          item: "radio",
+          place: "B",
+          identity: "seen",
+          condition: "good",
+          function: "working",
+        },
+        { item: "paper", place: "A", quantity: "11" },
+        { item: "paper", place: "B", quantity: "5" },
+      ],
+    },
+  });
+  expect(movements).toMatchObject([
+    {
+      item: "radio",
+      kind: "issue",
+      personal: true,
+      previous: "original",
+      person: "employee",
+      identity: true,
+    },
+    {
+      item: "radio",
+      kind: "return",
+      place: "B",
+      previous: movements[0]!.id,
+      identity: true,
+    },
+  ]);
+});
