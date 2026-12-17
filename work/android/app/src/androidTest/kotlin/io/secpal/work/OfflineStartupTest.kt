@@ -3,6 +3,7 @@
 
 package io.secpal.work
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -1242,6 +1243,9 @@ class OfflineStartupTest {
         selection.include(declaration, scoped().put("duty", JSONObject().put("checks", JSONArray()
             .put(check).put(JSONObject().put("movement", unrelated.toString())))))
         selection.include(child, movement(child).put("movementAfter", JSONArray(listOf(line, foreign, hidden).map { it.toString() })))
+        // An unreadable parent group can own the secondary line. Hold both
+        // dependants until the index can be completed.
+        assertTrue(selection.selected(incomplete = true).isEmpty())
         selection.include(parent, batch)
         selection.include(unrelated, movement(unrelated))
         selection.include(foreign, movement(foreign).put("site", "other"))
@@ -1254,10 +1258,105 @@ class OfflineStartupTest {
         // A separate booking survives abandoning the declaration.
         val standalone = DutyTransfers(endpoint)
         standalone.include(child, movement(child).put("dutyRevision", "prepared").put("sealAfter", line.toString()))
+        assertTrue(standalone.selected(incomplete = true).isEmpty())
+        assertEquals(setOf(child), standalone.selected().keys)
         standalone.include(parent, batch)
         standalone.include(unrelated, movement(unrelated))
         val chain = standalone.selected()
         assertEquals(listOf(parent, child), causalOrder(chain.keys.sorted(), chain))
+        assertEquals(chain, standalone.selected(incomplete = true))
+    }
+
+    @Test
+    fun dutyJobRefusalWaitsForAnotherOpportunityAndSurvivesRestart() {
+        val attempts = mutableListOf<Boolean>()
+        val plan = DutyJobPlan { capture ->
+            attempts.add(capture)
+            when (attempts.size) {
+                1 -> JobScheduler.RESULT_FAILURE
+                2 -> throw IllegalStateException("Scheduler unavailable")
+                else -> JobScheduler.RESULT_SUCCESS
+            }
+        }
+        plan.beforeCapture()
+        assertEquals(listOf(true), attempts)
+        plan.resume { true }
+        assertEquals(listOf(true, false), attempts)
+        plan.resume { true }
+        plan.resume { error("Already scheduled") }
+        assertEquals(listOf(true, false, false), attempts)
+
+        // No process flag or personal session is required to recover a refusal.
+        val refused = DutyJobPlan { JobScheduler.RESULT_FAILURE }
+        refused.beforeCapture()
+        val restart = DutyJobPlan { capture ->
+            attempts.add(capture)
+            JobScheduler.RESULT_SUCCESS
+        }
+        restart.resume { true }
+        restart.resume { true }
+        assertEquals(listOf(true, false, false, false), attempts)
+        val empty = DutyJobPlan {
+            attempts.add(it)
+            JobScheduler.RESULT_SUCCESS
+        }
+        empty.resume { false }
+        assertEquals(4, attempts.size)
+        val unreadable = DutyJobPlan {
+            attempts.add(it)
+            JobScheduler.RESULT_SUCCESS
+        }
+        unreadable.resume { throw IOException("Listing unavailable") }
+        assertEquals(5, attempts.size)
+        assertFalse(attempts.last())
+    }
+
+    @Test
+    fun dutyReadFailureRetriesWithoutDisplacingReadableOriginals() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            val store = OfflineWorkStore(context, endpoint)
+            fun append(id: UUID) {
+                val item = JSONObject().put("endpoint", endpoint.toString()).put("installation", "app")
+                    .put("tenant", "org").put("site", "site").put("duty", JSONObject())
+                    .put("submission", JSONObject().put("ticket", id.toString()))
+                store.append(id, item.toString().toByteArray(), shared = false)
+            }
+            val sent = mutableListOf<UUID>()
+            var loseReply = true
+            fun attempt() = OfflineWork(context, endpoint, key, { false }) { _, method, data ->
+                assertEquals("POST", method)
+                val id = UUID.fromString(checkNotNull(data).getString("ticket"))
+                sent.add(id)
+                if (id == request && loseReply) {
+                    loseReply = false
+                    throw IOException("Lost confirmation")
+                }
+                JSONObject().put("state", "accepted").put("entryId", id.toString()).put("version", id.toString())
+            }.sendDuty { false }
+
+            append(request)
+            val original = store.readPending(request)
+            // Keep the encrypted bytes intact while the listed path cannot be read.
+            val path = File(context.noBackupFilesDir, "work-offline-$endpoint/pending-$request")
+            val parked = File(path.parentFile, "fixture-unavailable")
+            check(path.renameTo(parked) && path.mkdir())
+            assertTrue(OfflineWorkStore.hasPending(context, endpoint))
+            assertTrue(attempt())
+            assertTrue(sent.isEmpty())
+            val other = UUID.randomUUID()
+            append(other)
+            assertTrue(attempt())
+            assertEquals(listOf(other), sent)
+            assertEquals(listOf(request), store.pendingRequests())
+            check(path.delete() && parked.renameTo(path))
+            assertTrue(attempt())
+            assertArrayEquals(original, store.readPending(request))
+            assertFalse(attempt())
+            assertFalse(attempt())
+            assertEquals(listOf(other, request, request), sent)
+            assertFalse(OfflineWorkStore.hasPending(context, endpoint))
+        }
     }
 
     @Test
@@ -1297,6 +1396,8 @@ class OfflineStartupTest {
                     val received = if (recovered.size == 1) linked else duty
                     JSONObject().put("state", "accepted").put("entryId", received.toString()).put("version", received.toString())
                 }
+                assertTrue(OfflineWorkStore.hasPending(context, endpoint))
+                assertFalse(OfflineWorkStore.hasPending(context, replacement))
                 assertTrue(sendDuty(true))
                 assertFalse(sendDuty(false))
                 assertEquals(listOf("linked movement", "sealed duty"), recovered)

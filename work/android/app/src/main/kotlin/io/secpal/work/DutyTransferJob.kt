@@ -11,6 +11,27 @@ import android.content.ComponentName
 import android.content.Context
 import java.util.concurrent.Executors
 
+// Confined to the transport executor. The outboxes are the durable retry
+// signal. A new plugin must check them even if the last process was killed.
+internal class DutyJobPlan(private val schedule: (Boolean) -> Int) {
+    private var needsCheck = true
+
+    fun beforeCapture() {
+        // A running job may already have passed this binding.
+        needsCheck = !request(newCapture = true)
+    }
+
+    fun resume(hasPending: () -> Boolean) {
+        if (!needsCheck) return
+        // If even the listing is temporarily unavailable, let the job retry.
+        needsCheck = runCatching(hasPending).getOrDefault(true) && !request(newCapture = false)
+    }
+
+    private fun request(newCapture: Boolean): Boolean = runCatching {
+        schedule(newCapture) == JobScheduler.RESULT_SUCCESS
+    }.getOrDefault(false)
+}
+
 // No Activity, personal sign-in, grant replacement or bridge notification.
 // The job carries no extras. Resolve the current registration on the same
 // serialized queue as endpoint replacement and foreground reconciliation.
@@ -61,12 +82,11 @@ class DutyTransferJob : JobService() {
                 .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .build()
 
-        fun schedule(context: Context) {
-            // Foreground reconciliation is still available if the OS refuses a job.
-            runCatching {
-                val scheduler = checkNotNull(context.getSystemService(JobScheduler::class.java))
-                scheduler.schedule(info(context))
-            }
+        fun schedule(context: Context, newCapture: Boolean): Int {
+            val scheduler = checkNotNull(context.getSystemService(JobScheduler::class.java))
+            // A lifecycle check must not stop an existing job or reset its backoff.
+            if (!newCapture && scheduler.getPendingJob(JOB) != null) return JobScheduler.RESULT_SUCCESS
+            return scheduler.schedule(info(context))
         }
     }
 }

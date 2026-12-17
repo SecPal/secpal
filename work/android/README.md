@@ -44,6 +44,14 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121726` adds [transfer recovery](../../docs/duty-handover.md#photos-sharing-and-transfer). Keep the registered application intact. Use a separate test application with its own storage, keys and synthetic receiver. Run these checks in `OfflineStartupTest`.
+
+- `dutyJobRefusalWaitsForAnotherOpportunityAndSurvivesRestart` covers refusal, scheduler failure, a later opportunity and a fresh planner. Check local status and recovery at stop, resume, connected preparation and restart without replacing a pending job.
+- `dutyReadFailureRetriesWithoutDisplacingReadableOriginals` exercises a listed but unreadable encrypted file, another readable original and a lost reply. Run `dutyTransferFollowsOnlyTheBoundMovementChain` and `replacementUsesOnlyOriginalKeysAndOutboxesForBothKindsOfCustody` for dependencies and prior registrations.
+- Repeat `dutyOriginalStaysPrivateAcrossRestartAndLostReceipt` with its simulated receiver. Separately let the test receiver commit the original and photo durably and end before replying. Repeat under the second worker and signed out after regular expiry. Compare the signed payload, photo digest, receipt and independent count of accepted records and follow-up actions. Check process death and reboot separately. A reboot must not restore personal access.
+
+Record job acceptance, pending and stop reasons where available, power saving and device idle states, actual run times and server confirmation separately. Allow Android to control execution without exemptions or forced jobs. A refused job cannot wake a stopped process. A scheduled job has no delivery deadline. JVM checks and simulated receivers cannot qualify device scheduling or end-to-end acceptance.
+
 Build code `2026121725` adds a [private report summary](../../docs/duty-handover.md#android-offline-declarations). Run `OfflineStartupTest.dutyReportReceiptUsesOnlyTheOriginalOrders`. On the isolated handset, refuse duty offline with two new discrepancies. Leave the suggested report unchecked and require an urgent report for the other. Check for one report and the immediate action reminder on the receipt and after personal sign-in again. Verify that a different worker sees neither. Check blocked uploads and custody separately. Older custody receipts without a summary stay unchanged. The packaged browser tests simulate the bridge. Verify delivery and explicit acknowledgement separately in the authorized inbox.
 
 Build code `2026121724` includes the shared equipment history display. Repeat the checks for `2026121723`. In the authorized [online equipment history](../../docs/key-equipment.md), compare a withheld initial inspection with a server-confirmed finding. Verify the site time and the selected record after loading older records. The ordinary WORK handset view has no additional history or proof access.

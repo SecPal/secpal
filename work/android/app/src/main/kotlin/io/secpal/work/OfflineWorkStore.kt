@@ -235,13 +235,20 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         }
     }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val CIPHER = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-        const val TAG_BYTES = 16
-        const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
-        const val PENDING_BUDGET = 64L * 1024 * 1024
-        const val PENDING_PREFIX = "pending-"
+    internal companion object {
+        // Check names only. Constructing a historical store here could clean up
+        // temporary files while the recovery executor is writing a receipt.
+        fun hasPending(context: Context, endpoint: UUID): Boolean {
+            val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
+            return directory.exists() && checkNotNull(directory.list()).any { it.startsWith(PENDING_PREFIX) }
+        }
+
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val CIPHER = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val TAG_BYTES = 16
+        private const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
+        private const val PENDING_BUDGET = 64L * 1024 * 1024
+        private const val PENDING_PREFIX = "pending-"
     }
 }

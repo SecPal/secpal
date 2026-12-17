@@ -40,7 +40,7 @@ internal class DutyTransfers(private val endpoint: UUID) {
         }
     }
 
-    fun selected(): Map<UUID, List<UUID>> {
+    fun selected(incomplete: Boolean = false): Map<UUID, List<UUID>> {
         val result = mutableMapOf<UUID, List<UUID>>()
         val pending = ArrayDeque(roots)
         while (pending.isNotEmpty()) {
@@ -49,6 +49,13 @@ internal class DutyTransfers(private val endpoint: UUID) {
             val parents = dependencies[id].orEmpty().mapNotNull { owners[it] }.distinct()
             result[id] = parents
             pending.addAll(parents)
+        }
+        if (incomplete) {
+            // An unreadable group can own a referenced secondary line. A
+            // missing owner is only evidence of prior delivery after a full scan.
+            for (id in causalOrder(result.keys.toList(), result)) {
+                if (dependencies[id].orEmpty().any { owners[it] !in result }) result.remove(id)
+            }
         }
         return result
     }

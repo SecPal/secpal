@@ -213,16 +213,21 @@ class WorkPlugin : Plugin() {
         )
     }
 
+    private val dutyJob = DutyJobPlan { newCapture ->
+        DutyTransferJob.schedule(context.applicationContext, newCapture)
+    }
+
+    private fun resumeDutyJob() {
+        dutyJob.resume {
+            val app = context.applicationContext
+            enrollment.active()?.let { OfflineWorkStore.hasPending(app, it.id) } == true ||
+                enrollment.history().any { OfflineWorkStore.hasPending(app, it.id) }
+        }
+    }
+
     override fun load() {
         super.load()
-        // Also cover originals saved before the persistent job was available.
-        val app = context.applicationContext
-        executor.execute {
-            runCatching {
-                val binding = enrollment.active() ?: return@runCatching
-                if (OfflineWorkStore(app, binding.id).pendingRequests().isNotEmpty()) DutyTransferJob.schedule(app)
-            }
-        }
+        executor.execute { resumeDutyJob() }
     }
 
     @PluginMethod
@@ -334,6 +339,7 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!destroyed && !enrolling && !offlineSigningIn)
+        resumeDutyJob()
         // Historical work never runs on the interactive queue or returns a
         // status, count or completion signal to the current session.
         val history = enrollment.history()
@@ -431,7 +437,7 @@ class WorkPlugin : Plugin() {
         val input = checkNotNull(call.getObject("record"))
         // Queue before the durable append. The job runs on this same executor.
         if (input.has("duty") || input.has("movement") && !input.isNull("dutyRevision"))
-            DutyTransferJob.schedule(context.applicationContext)
+            dutyJob.beforeCapture()
         offline().record(id, input) { persist ->
             synchronized(offlineTransition) {
                 check(id == offlineSession && !offlineDocumentOpen)
@@ -640,11 +646,13 @@ class WorkPlugin : Plugin() {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
         }
         if (!picking) closeOfflineSession()
+        executor.execute { resumeDutyJob() }
         super.handleOnStop()
     }
 
     override fun handleOnResume() {
         super.handleOnResume()
+        if (stopped) executor.execute { resumeDutyJob() }
         stopped = false
         // A task switch back to WORK without a picker result ends this excursion.
         // The returned URI must then be discarded even if Android delivers it later.

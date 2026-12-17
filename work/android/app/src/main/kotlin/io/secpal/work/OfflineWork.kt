@@ -1119,15 +1119,17 @@ internal class OfflineWork(
     // bookings from that workflow and the movements needed by those records.
     internal fun sendDuty(historical: Boolean = false, stopped: () -> Boolean): Boolean {
         val transfers = DutyTransfers(endpoint)
+        var incomplete = false
         for (request in store.pendingRequests()) {
             if (stopped()) return true
-            val item = runCatching { readPending(request) }.getOrNull() ?: continue
-            transfers.include(request, item)
+            val item = runCatching { readPending(request) }.getOrNull()
+            if (item == null) incomplete = true else transfers.include(request, item)
         }
-        val candidates = transfers.selected()
-        if (candidates.isEmpty()) return false
+        val candidates = transfers.selected(incomplete)
+        if (candidates.isEmpty()) return incomplete
         reconcile(null, false, selected = candidates, stopped = stopped, historical = historical)
-        return store.pendingRequests().any {
+        // Retry through JobScheduler backoff, never spin on a damaged file.
+        return incomplete || store.pendingRequests().any {
             it in candidates && readPending(it).optString("state", "pending") == "pending"
         }
     }
