@@ -6926,7 +6926,15 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
       await choose(batteries.id, other);
       const count = a.page.getByLabel("Counted amount · pcs");
       await count.fill("1");
+      // Two online declarations did not know about the late consumption.
+      // A sealed local declaration used the same predecessor for A only.
+      const material = batteries.id;
+      const historical = await scoped(a.page, workA);
+      const pending = historical.history[1]!.id;
       await moveUnit(batteries.id, "consume", {
+        late: true,
+        occurred: Date.parse(inspection.received) - 1000,
+        reason: "Delayed consumption",
         stock: {
           material: batteries.id,
           place: left,
@@ -6958,6 +6966,59 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
           receipt: "none",
         },
       });
+      const reassessed = await scoped(a.page, workA);
+      expect(reassessed.history).toEqual(historical.history);
+      expect(reassessed.linkedStock).toEqual([]);
+      expect(
+        reassessed.stockReviews.filter((r) => r.declaration === inspection.id),
+      ).toEqual([
+        {
+          declaration: inspection.id,
+          item: material,
+          place: left,
+          reason: "earlier",
+        },
+      ]);
+      expect(
+        reassessed.stockReviews.filter(
+          (r) => r.declaration === pending && r.item === material,
+        ),
+      ).toEqual([
+        {
+          declaration: pending,
+          item: material,
+          place: left,
+          reason: "competing",
+        },
+      ]);
+      expect(
+        reassessed.brief.stock!.units.find(
+          (u) => u.item === material && u.place === left,
+        )?.balance,
+      ).toBe("16");
+      await a.page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+      await expect(
+        a.page.getByText(
+          "Batteries · Cabinet A · Earlier movement recorded later",
+          { exact: true },
+        ),
+      ).toHaveCount(2);
+      await expect(
+        a.page.getByText(
+          "Batteries · Cabinet A · Competing movement from the same starting point",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        a.page.getByText(/Movement sequence unresolved/),
+      ).toBeVisible();
+      expect((await scoped(b.page, workB)).stockReviews).toEqual([]);
+      sql(
+        `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions & ~(1::bigint << 49) WHERE id='${inventoryRole}'`,
+      );
+      const noHistory = await scoped(a.page, workA);
+      expect(noHistory.history).toEqual(historical.history);
+      expect(noHistory.stockReviews).toEqual([]);
       return;
     }
     await configureStock({
@@ -7145,6 +7206,7 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
     const later = await scoped(a.page, workA);
     expect(later.brief.stock?.units.some((u) => u.kind === "key")).toBe(false);
     expect(later.history[0]).toEqual(inspection);
+    expect(later.stockReviews).toEqual([]);
     const original = run("dotnet", [
       fixture,
       "exercise-duty-pending",

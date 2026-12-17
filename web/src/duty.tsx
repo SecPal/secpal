@@ -23,6 +23,7 @@ import type {
   DutyInput,
   DutyPlanInput,
   DutyReportStatus,
+  DutyStockReview,
   DutyView,
   GuardSetup,
 } from "./api.schema";
@@ -327,9 +328,11 @@ function RecordedTime({ local, zone }: { local: string; zone: string }) {
 function Receipt({
   document,
   linked,
+  reviews,
 }: {
   document: DutyDocument;
   linked?: boolean;
+  reviews?: DutyStockReview[];
 }) {
   const { t, i18n } = useTranslation();
   const interval = (iso: string) =>
@@ -394,6 +397,7 @@ function Receipt({
       {!document.origin && (
         <DutyInventoryPanel
           linked={linked}
+          reviews={reviews?.filter((v) => v.declaration === document.id)}
           stock={document.brief.stock}
           plan={document.brief.plan}
           readings={document.statement.readings}
@@ -968,7 +972,11 @@ function DutyForm({
           aria-label={t("dutySaved")}
           title={t("dutySaved")}
         >
-          <Receipt document={receipt} />
+          <Receipt
+            document={receipt}
+            reviews={view.data?.stockReviews}
+            linked={view.data?.linkedStock?.includes(receipt.id)}
+          />
           {actions(receipt)}
         </Alert>
       )}
@@ -1115,7 +1123,11 @@ function DutyForm({
         {original ? (
           <Stack gap="xs">
             <Title order={3}>{t("dutyOriginal")}</Title>
-            <Receipt document={original} />
+            <Receipt
+              document={original}
+              reviews={view.data?.stockReviews}
+              linked={view.data?.linkedStock?.includes(original.id)}
+            />
           </Stack>
         ) : updating ? (
           <Alert role="status">{t("dutyUpdating")}</Alert>
@@ -1465,6 +1477,7 @@ function DutyForm({
           <Stack key={d.id} gap="xs">
             <Receipt
               document={d}
+              reviews={view.data?.stockReviews}
               linked={view.data?.linkedStock?.includes(d.id)}
             />
             {actions(d)}

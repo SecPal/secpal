@@ -17,6 +17,7 @@ import type {
   DutyInventory,
   DutyPlan,
   DutyReading,
+  DutyStockReview,
   DutyUnit,
 } from "./api.schema";
 import { useLanguage } from "./equipment";
@@ -94,6 +95,7 @@ export function DutyInventoryPanel({
   reader,
   action,
   linked,
+  reviews,
 }: {
   stock?: DutyInventory | null;
   plan?: DutyPlan | null;
@@ -102,6 +104,7 @@ export function DutyInventoryPanel({
   reader?: StockReader;
   action?: (item: string) => ReactNode;
   linked?: boolean;
+  reviews?: DutyStockReview[];
 }) {
   const l = useLanguage();
   const [chosen, select] = useState("");
@@ -148,6 +151,25 @@ export function DutyInventoryPanel({
     shared: l("Gemeinsam", "Shared"),
     exclusive: l("Exklusiv", "Exclusive"),
     partial: l("Teilzugriff", "Partial access"),
+  };
+  const reasons: Record<string, string> = {
+    earlier: l(
+      "Frühere Bewegung nachträglich erfasst",
+      "Earlier movement recorded later",
+    ),
+    overlap: l(
+      "Zeitliche Reihenfolge unklar",
+      "Movement and declaration times overlap",
+    ),
+    competing: l(
+      "Konkurrierende Bewegung zur selben Ausgangslage",
+      "Competing movement from the same starting point",
+    ),
+    unresolved: l("Bewegung noch in Klärung", "Movement still under review"),
+    corrected: l(
+      "Bewegungsbeleg nachträglich berichtigt",
+      "Movement receipt corrected later",
+    ),
   };
   const display = (key: string) => labels[key] ?? key;
   const name = (id?: string | null) => places.find((p) => p.id === id)?.name;
@@ -491,6 +513,30 @@ export function DutyInventoryPanel({
       <Title order={3}>
         {l("Soll und Ist", "Expected and observed stock")}
       </Title>
+      {reviews && reviews.length > 0 && (
+        <Alert title={l("Bestand neu bewerten", "Reassess stock")}>
+          <Text>
+            {l(
+              "Der ursprüngliche Sollstand bleibt im Beleg erhalten. Prüfen Sie die später eingegangenen Angaben im Bestand.",
+              "The receipt retains the original expectation. Review later information in equipment history.",
+            )}
+          </Text>
+          {reviews.map((v) => {
+            const u = units.find(
+              (row) => row.item === v.item && row.place === v.place,
+            );
+            return (
+              u && (
+                <Text key={[v.item, v.place, v.reason].join("/")} fw={600}>
+                  {[title(u), locate(u), reasons[v.reason]]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              )
+            );
+          })}
+        </Alert>
+      )}
       {uncertain.length > 0 && (
         <Alert title={l("Unsicherer Sollstand", "Uncertain expected stock")}>
           {uncertain

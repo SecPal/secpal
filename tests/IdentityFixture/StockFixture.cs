@@ -98,6 +98,15 @@ internal static class StockFixture
             Check(!await Linked(receipt));
             await Book(second, delayed.Proof);
             Check(!await Linked(receipt));
+            // An independent declaration excludes the local movement references.
+            // Its confirmed inventory remains the same across all assessments.
+            var independent = receipt with { Brief = brief with { Stock = inventory } };
+            async Task<bool> Review(DutyDocument document, string reason) =>
+                (await work.ReviewDutyStock(site, keys, [document])).Where(r => r.Item == material)
+                    .SequenceEqual([new DutyStockReview(id, material, a, reason)]);
+            Check(await Review(independent, "overlap"));
+            Check(await Review(independent with { Capture = null }, "earlier"));
+            Check(!(await work.ReviewDutyStock(site, keys, [receipt])).Any(r => r.Item == material));
             await Book(first, early.Proof);
             Check(await Linked(receipt));
             Check(Level(a).Balance == "12" && Level(b).Balance == "1");
@@ -111,6 +120,8 @@ internal static class StockFixture
             await Book(first, early.Proof);
             await Book(second, delayed.Proof with { WithholdingReason = "authority-changed" }, "withheld");
             Check(!await Linked(receipt) && Level(b).Balance == "1");
+            Check((await work.ReviewDutyStock(site, keys, [independent])).Any(r =>
+                r == new DutyStockReview(id, material, a, "unresolved")));
             await tx.RollbackAsync("original");
             current = baseline;
             var book = Guid.NewGuid();

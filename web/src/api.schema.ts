@@ -778,6 +778,14 @@ export type DutySchedule = {
   groups: DutyGroup[];
 };
 
+export type DutyStockReview = {
+  declaration: string;
+  item: string;
+  /** @nullable */
+  place: string | null;
+  reason: string;
+};
+
 export type DutyView = {
   brief: DutyBrief;
   revision: string;
@@ -787,6 +795,7 @@ export type DutyView = {
   next: string | null;
   plans: null | DutyPlans;
   linkedStock: string[];
+  stockReviews: DutyStockReview[];
   posted: DutyPosting[];
   stockAccess: boolean;
   journalQueue: DutyJournalQueue;

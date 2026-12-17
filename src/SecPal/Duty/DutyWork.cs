@@ -22,7 +22,7 @@ internal sealed record DutyBrief(string Company, string Site, string? Book, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyPlan? Plan = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyInventory? Stock = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? JournalReady = null);
-internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyPosting[] Posted, bool StockAccess, DutyJournalQueue JournalQueue, DutyReports Reports, bool RouteCompanyReports, Guid[] Cancelled);
+internal sealed record DutyView(DutyBrief Brief, string Revision, DateTime AsOf, DutyDocument[] History, Guid? Next, DutyPlans? Plans, Guid[] LinkedStock, DutyStockReview[] StockReviews, DutyPosting[] Posted, bool StockAccess, DutyJournalQueue JournalQueue, DutyReports Reports, bool RouteCompanyReports, Guid[] Cancelled);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record DutyInput(Guid RequestId, Guid? Book, string Revision, string Decision, string? Note, bool Confirmed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Target = null,
@@ -250,6 +250,8 @@ internal sealed partial class TenantWork
                     history.Length > 50 ? history[49].Id : null,
                     await CanChangeSiteAsync(site, ManageDuty) ? plans : null,
                     stockAccess ? await LinkedDutyStock(site, keys, history.Take(50)) : [],
+                    stockAccess && Allows(await GuardPermissionsAsync(site), EquipmentHistory)
+                        ? await ReviewDutyStock(site, keys, history.Take(50)) : [],
                     await DutyPostings(site, ids, keys), stockAccess, await DutyJournalQueueAsync(site, taskBook),
                     await DutyReportsAsync(site, taskBook, ids, keys),
                     CompanyActions.HasFlag(DutyAction.RouteReport), cancelled));

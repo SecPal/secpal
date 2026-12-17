@@ -95,7 +95,17 @@ internal static class DutyRecoveryFixture
         var position = row.GetInt64(0);
         var checkpoint = row.GetFieldValue<byte[]>(1);
         await row.CloseAsync();
+        // The authorized stock snapshot cannot predate the stock it contains.
         var now = aged ? DateTime.UtcNow.AddDays(-20) : DateTime.UtcNow;
+        var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
+        if (pending)
+        {
+            if (!GuardInput.Timestamp(basis.Received, out var prepared)) throw new InvalidOperationException();
+            start = prepared.ToUnixTimeMilliseconds() + 1;
+            var until = DateTimeOffset.FromUnixTimeMilliseconds(start + 6006) - DateTimeOffset.UtcNow;
+            if (until > TimeSpan.Zero) await Task.Delay(until);
+            now = DateTime.UtcNow;
+        }
         var endpoint = Guid.NewGuid();
         var work = new TenantWork(db, tenant, membership, basis.Account, now, default, false, [], default)
         {
@@ -106,7 +116,6 @@ internal static class DutyRecoveryFixture
         var policy = Guid.NewGuid();
         var installation = Guid.NewGuid();
         var fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
         string Stamp(long age) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(start + age).UtcDateTime);
         var brief = basis.Brief with { Notices = [], Sources = [], Stock = null, JournalReady = null };
         if (aged) brief = brief with { Plan = null };
