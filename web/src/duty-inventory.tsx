@@ -94,6 +94,81 @@ export function readyReadings(
   });
 }
 
+export function inventoryReview(
+  stock: DutyInventory,
+  plan?: DutyPlan | null,
+  readings?: DutyReading[] | null,
+) {
+  const { units, checks } = stock;
+  const byKey = new Map((readings ?? []).map((r) => [rowKey(r), r]));
+  const expectedCount = (u: DutyUnit) =>
+    u.kind === "material"
+      ? u.balance
+      : String(units.filter((member) => member.parent === u.item).length || 1);
+  const discrepancies = (u: DutyUnit, r?: DutyReading) =>
+    r &&
+    (r.identity === "different" ||
+      r.identity === "missing" ||
+      (r.found && r.found !== u.place && !u.parent) ||
+      r.condition === "damaged" ||
+      r.condition === "defective" ||
+      r.function === "failed" ||
+      r.usability === "no" ||
+      r.access === "no" ||
+      r.integrity === "broken" ||
+      r.integrity === "missing" ||
+      (r.number && r.number !== u.seal) ||
+      (r.quantity &&
+        !invalidCount(u, r) &&
+        amount(r.quantity) !== amount(expectedCount(u)!)));
+  const open = units.filter(
+    (u) =>
+      u.uncertain ||
+      u.case ||
+      u.sealCase ||
+      u.incomplete ||
+      u.status === "missing" ||
+      u.condition === "defective" ||
+      u.condition === "damaged" ||
+      discrepancies(u, byKey.get(rowKey(u))),
+  );
+  // The custody unit is the set. A member can have a separate seal but
+  // is never a second unit in the same quantity or identity requirement.
+  const functions = plan?.functionKinds ?? [];
+  const scope = [...checks, ...(functions.length ? ["function"] : [])]
+    .map((check) => {
+      const targets = units.filter((u) => {
+        if (check === "integrity" || check === "number") {
+          const owner = u.parent ? units.find((p) => p.item === u.parent) : u;
+          return (
+            !!u.seal && (owner?.kind === "place" || owner?.status === "stored")
+          );
+        }
+        if (u.kind === "material") return check === "quantity";
+        return (
+          !u.parent &&
+          u.kind !== "place" &&
+          u.status === "stored" &&
+          (check === "function"
+            ? functions.includes(u.kind)
+            : ["identity", "quantity", "condition"].includes(check))
+        );
+      });
+      const missing = targets.filter((u) => {
+        const reading = byKey.get(rowKey(u));
+        if (!reading) return true;
+        if (check === "quantity")
+          return !reading.quantity || invalidCount(u, reading);
+        if (check === "number")
+          return !reading.number && reading.integrity !== "missing";
+        return !reading[check as keyof DutyReading];
+      });
+      return { check, targets, missing };
+    })
+    .filter((group) => group.targets.length);
+  return { byKey, expectedCount, discrepancies, open, functions, scope };
+}
+
 export function DutyInventoryPanel({
   stock,
   plan,
@@ -186,72 +261,8 @@ export function DutyInventoryPanel({
   const name = (id?: string | null) => places.find((p) => p.id === id)?.name;
   const locate = (u: DutyUnit) =>
     u.parent ? units.find((p) => p.item === u.parent)?.name : name(u.place);
-  const byKey = new Map((readings ?? []).map((r) => [rowKey(r), r]));
-  const expectedCount = (u: DutyUnit) =>
-    u.kind === "material"
-      ? u.balance
-      : String(units.filter((member) => member.parent === u.item).length || 1);
-  const discrepancies = (u: DutyUnit, r?: DutyReading) =>
-    r &&
-    (r.identity === "different" ||
-      r.identity === "missing" ||
-      (r.found && r.found !== u.place && !u.parent) ||
-      r.condition === "damaged" ||
-      r.condition === "defective" ||
-      r.function === "failed" ||
-      r.usability === "no" ||
-      r.access === "no" ||
-      r.integrity === "broken" ||
-      r.integrity === "missing" ||
-      (r.number && r.number !== u.seal) ||
-      (r.quantity &&
-        !invalidCount(u, r) &&
-        amount(r.quantity) !== amount(expectedCount(u)!)));
-  const open = units.filter(
-    (u) =>
-      u.uncertain ||
-      u.case ||
-      u.sealCase ||
-      u.incomplete ||
-      u.status === "missing" ||
-      u.condition === "defective" ||
-      u.condition === "damaged" ||
-      discrepancies(u, byKey.get(rowKey(u))),
-  );
-  // The custody unit is the set. A member can have a separate seal but
-  // is never a second unit in the same quantity or identity requirement.
-  const functions = plan?.functionKinds ?? [];
-  const scope = [...checks, ...(functions.length ? ["function"] : [])]
-    .map((check) => {
-      const targets = units.filter((u) => {
-        if (check === "integrity" || check === "number") {
-          const owner = u.parent ? units.find((p) => p.item === u.parent) : u;
-          return (
-            !!u.seal && (owner?.kind === "place" || owner?.status === "stored")
-          );
-        }
-        if (u.kind === "material") return check === "quantity";
-        return (
-          !u.parent &&
-          u.kind !== "place" &&
-          u.status === "stored" &&
-          (check === "function"
-            ? functions.includes(u.kind)
-            : ["identity", "quantity", "condition"].includes(check))
-        );
-      });
-      const missing = targets.filter((u) => {
-        const reading = byKey.get(rowKey(u));
-        if (!reading) return true;
-        if (check === "quantity")
-          return !reading.quantity || invalidCount(u, reading);
-        if (check === "number")
-          return !reading.number && reading.integrity !== "missing";
-        return !reading[check as keyof DutyReading];
-      });
-      return { check, targets, missing };
-    })
-    .filter((group) => group.targets.length);
+  const { byKey, expectedCount, discrepancies, open, functions, scope } =
+    inventoryReview(stock, plan, readings);
   const external = units.filter(
     (u) => !u.parent && ["issued", "personal"].includes(u.status),
   );

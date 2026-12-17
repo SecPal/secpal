@@ -3133,6 +3133,23 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(proposal).not.toBeChecked();
   await proposal.check();
   await button("Review declaration").click();
+  const overview = page.getByRole("region", { name: "Declaration overview" });
+  await expect(overview).toContainText("I refuse to take over duty.");
+  await expect(overview).toContainText("Approved site · Gate");
+  await expect(overview).toContainText(
+    "Server confirmation requires synchronization",
+  );
+  await expect(overview).toContainText(
+    "Checks 3 · Incomplete 0 · Discrepancies 2",
+  );
+  await expect(overview).toContainText(
+    "Required checks open 7 / 9 · My observations 2 · Rows needing review 2",
+  );
+  await expect(overview).toContainText(
+    "New entries 0 · New matters 1 · Reports 1",
+  );
+  await expect(overview).toContainText("Time-critical");
+  await expect(overview).toContainText("Personal observations");
   await expect(page.getByText(/Report pending offline/)).toBeVisible();
   const summary = page.getByRole("heading", { name: "Declaration summary" });
   await expect(summary).toBeFocused();

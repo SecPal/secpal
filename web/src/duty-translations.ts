@@ -135,6 +135,17 @@ export const dutyTranslations = {
     reportCreatedAt: "Meldung angelegt",
     reportCurrent: "Aktueller Meldestand",
     dutySummary: "Prüfzusammenfassung",
+    dutyOverview: "Überblick zur Erklärung",
+    dutyImmediate: "Zeitkritisch. Jetzt den betrieblichen Sofortweg nutzen.",
+    dutyAreaSummary: "Bereich",
+    dutyAwaitSync:
+      "Beim Bestätigen zunächst nur auf diesem Gerät gespeichert. Serverbestätigung erst nach Abgleich.",
+    dutyCheckSummary:
+      "Prüfpunkte {{total}} · Unvollständig {{missing}} · Abweichungen {{defects}}",
+    dutyStockSummary:
+      "Bestand · Pflichtprüfungen offen {{missing}} / {{total}} · Eigene Beobachtungen {{observations}} · Positionen mit Klärungsbedarf {{open}}",
+    dutyFollowSummary:
+      "Vorgesehen · Neue Einträge {{entries}} · Neue Sachverhalte {{matters}} · Meldungen {{reports}}",
     journalUncovered:
       "Für eine ausstehende Nachbuchung in diesem Dienstbereich fehlt eine berechtigte zuständige Person.",
     journalUnstaffed:
@@ -471,6 +482,17 @@ export const dutyTranslations = {
     reportCreatedAt: "Report created",
     reportCurrent: "Current report status",
     dutySummary: "Declaration summary",
+    dutyOverview: "Declaration overview",
+    dutyImmediate: "Time-critical. Use the designated immediate channel now.",
+    dutyAreaSummary: "Area",
+    dutyAwaitSync:
+      "Confirmation saves this on the device. Server confirmation requires synchronization.",
+    dutyCheckSummary:
+      "Checks {{total}} · Incomplete {{missing}} · Discrepancies {{defects}}",
+    dutyStockSummary:
+      "Stock · Required checks open {{missing}} / {{total}} · My observations {{observations}} · Rows needing review {{open}}",
+    dutyFollowSummary:
+      "Planned · New entries {{entries}} · New matters {{matters}} · Reports {{reports}}",
     journalUncovered:
       "No assigned handler has the required permissions for a pending logbook action in this duty area.",
     journalUnstaffed:

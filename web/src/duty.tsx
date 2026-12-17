@@ -45,6 +45,7 @@ import {
   DutyChecks,
   PlanEditor,
   currentChecks,
+  incompleteChecks,
   readyChecks,
   remapPhotos,
   type CheckDraft,
@@ -55,6 +56,7 @@ import { DutyChanges } from "./duty-change";
 import {
   DutyInventoryPanel,
   currentReadings,
+  inventoryReview,
   readyReadings,
   type Survey,
 } from "./duty-inventory";
@@ -208,12 +210,84 @@ function DutyPanel({
   );
 }
 
-function Area({ brief }: { brief: DutyBrief }) {
+function Area({ brief, overview }: { brief: DutyBrief; overview?: boolean }) {
   const { t } = useTranslation();
   return (
     <Text fw={700}>
+      {overview && t("dutyAreaSummary") + " · "}
       {[brief.company, brief.site, brief.book ?? t("dutySiteWide")].join(" · ")}
     </Text>
+  );
+}
+
+export function DeclarationOverview({
+  brief,
+  statement,
+  offline = false,
+}: {
+  brief: DutyBrief;
+  statement: DutyInput;
+  offline?: boolean;
+}) {
+  const { t } = useTranslation();
+  const answers = statement.checks ?? [];
+  const stock =
+    brief.stock && inventoryReview(brief.stock, brief.plan, statement.readings);
+  const journals = answers.filter((a) => a.journal);
+  const reports = answers.filter((a) => a.report);
+  const urgent = answers.some(
+    (a, i) =>
+      a.state === "exception" &&
+      !a.source &&
+      brief.plan?.points[i]?.report?.urgent,
+  );
+  return (
+    <Stack gap="xs" role="region" aria-label={t("dutyOverview")}>
+      <Text fw={700}>
+        {t(statement.decision === "accepted" ? "dutyAccept" : "dutyRefuse")}
+      </Text>
+      <Area brief={brief} overview />
+      {offline && <Text fw={600}>{t("dutyAwaitSync")}</Text>}
+      {answers.length > 0 && (
+        <Text>
+          {t("dutyCheckSummary", {
+            total: answers.length,
+            missing: incompleteChecks(brief.plan?.points ?? [], answers).length,
+            defects: answers.filter((a) => a.state === "exception").length,
+          })}
+        </Text>
+      )}
+      {stock &&
+        (stock.scope.length > 0 ||
+          stock.open.length > 0 ||
+          !!statement.readings?.length) && (
+          <Text>
+            {t("dutyStockSummary", {
+              missing: stock.scope.reduce(
+                (n, group) => n + group.missing.length,
+                0,
+              ),
+              total: stock.scope.reduce(
+                (n, group) => n + group.targets.length,
+                0,
+              ),
+              observations: statement.readings?.length ?? 0,
+              open: stock.open.length,
+            })}
+          </Text>
+        )}
+      {(journals.length > 0 || reports.length > 0) && (
+        <Text>
+          {t("dutyFollowSummary", {
+            entries: journals.filter((a) => a.journal === "entry").length,
+            matters: journals.filter((a) => a.journal === "matter").length,
+            reports: reports.length,
+          })}
+        </Text>
+      )}
+      {urgent && <Text fw={700}>{t("dutyImmediate")}</Text>}
+      {statement.note && <Text>{statement.note}</Text>}
+    </Stack>
   );
 }
 
@@ -1300,6 +1374,9 @@ function DutyForm({
                     {t("dutyTarget")} · {reference}
                   </Text>
                 )}
+                {!editing && !stale && (
+                  <DeclarationOverview brief={brief} statement={review} />
+                )}
                 {!editing && !stale && review.checks && (
                   <DutyChecks
                     brief={brief}
@@ -1314,7 +1391,7 @@ function DutyForm({
                     readings={review.readings}
                   />
                 )}
-                <Text>{review.note}</Text>
+                {(editing || stale) && <Text>{review.note}</Text>}
                 {files.map(({ file, source }, i) =>
                   source === "captured" ? (
                     <CapturedGuardPhoto
@@ -1337,13 +1414,15 @@ function DutyForm({
                 )}
                 {!editing && (
                   <>
-                    <Text fw={700}>
-                      {t(
-                        review.decision === "accepted"
-                          ? "dutyAccept"
-                          : "dutyRefuse",
-                      )}
-                    </Text>
+                    {stale && (
+                      <Text fw={700}>
+                        {t(
+                          review.decision === "accepted"
+                            ? "dutyAccept"
+                            : "dutyRefuse",
+                        )}
+                      </Text>
+                    )}
                     <Text>{t("dutyScope")}</Text>
                   </>
                 )}

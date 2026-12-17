@@ -6496,6 +6496,13 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       a.page.getByLabel("Observation or reason for Gate"),
     ).toHaveValue("Hinge cracked");
     await button("Review declaration").click();
+    const overview = a.page.getByRole("region", {
+      name: "Declaration overview",
+    });
+    await expect(overview).toContainText(
+      "Checks 4 · Incomplete 2 · Discrepancies 1",
+    );
+    await expect(overview).not.toContainText("Planned");
     await expect(a.page.getByText(/Required photo missing/)).toBeVisible();
     await expect(a.page.getByText("Inspection incomplete")).toBeVisible();
     const submitted = a.page.waitForResponse(
@@ -7883,6 +7890,19 @@ test("duty known matters follow the check across independent declarations", asyn
           .filter({ has: a.page.locator("time") })
           .first(),
       ).toContainText("UTC+02:00 · Europe/Berlin");
+      const overview = a.page.getByRole("region", {
+        name: "Declaration overview",
+      });
+      await expect(overview).toContainText("Warehouse");
+      await expect(overview).toContainText("I refuse to take over duty.");
+      await expect(overview).toContainText(
+        "Checks 1 · Incomplete 0 · Discrepancies 1",
+      );
+      await expect(overview).toContainText(
+        "New entries 0 · New matters 1 · Reports 1",
+      );
+      await expect(overview).toContainText("Private while reloading");
+      await expect(overview).toContainText("Time-critical");
       await expect(a.page.getByText(/Recorded on confirmation/)).toBeVisible();
       await expect(a.page.getByText(/No assigned handler/)).toHaveCount(0);
       await expect(

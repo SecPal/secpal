@@ -154,6 +154,17 @@ export function remapPhotos(
   );
 }
 
+export function incompleteChecks(points: DutyPoint[], answers: DutyCheck[]) {
+  return points.filter((p, i) => {
+    const a = answers[i];
+    return (
+      !a ||
+      (p.required && ["pending", "skipped"].includes(a.state)) ||
+      (p.photo && a.state === "exception" && !a.photo)
+    );
+  });
+}
+
 export function DutyChecks({
   brief,
   answers,
@@ -188,14 +199,7 @@ export function DutyChecks({
       answers[i]?.state === "pending" &&
       !known(p).length,
   );
-  const missing = points.filter((p, i) => {
-    const a = answers[i];
-    return (
-      !a ||
-      (p.required && ["pending", "skipped"].includes(a.state)) ||
-      (p.photo && a.state === "exception" && !a.photo)
-    );
-  });
+  const missing = incompleteChecks(points, answers);
   const defects = answers.filter((a) => a.state === "exception");
   function confirmGroup() {
     const next = { ...draft };

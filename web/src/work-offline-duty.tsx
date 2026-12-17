@@ -38,7 +38,13 @@ import {
   type StockReader,
   type Survey,
 } from "./duty-inventory";
-import { Brief, DutyTime, useReviewFocus, type DutyDraft } from "./duty";
+import {
+  Brief,
+  DeclarationOverview,
+  DutyTime,
+  useReviewFocus,
+  type DutyDraft,
+} from "./duty";
 
 export type LocalDeclaration = {
   stockRevision?: string;
@@ -451,6 +457,13 @@ export function OfflineDuty({
                   <Title order={4} ref={focus.title} tabIndex={-1}>
                     {t(notice ? "dutyCheckNotice" : "dutySummary")}
                   </Title>
+                  {!notice && !stale && (
+                    <DeclarationOverview
+                      offline
+                      brief={area.brief}
+                      statement={review.statement}
+                    />
+                  )}
                   {!stale && review.statement.checks && (
                     <DutyChecks
                       offline
@@ -465,7 +478,7 @@ export function OfflineDuty({
                       readings={review.statement.readings}
                     />
                   )}
-                  <Text>{review.statement.note}</Text>
+                  {(notice || stale) && <Text>{review.statement.note}</Text>}
                   {review.statement.reason && (
                     <Text>
                       {t("dutyReason")} · {review.statement.reason}
@@ -484,15 +497,17 @@ export function OfflineDuty({
                       authority={upload}
                     />
                   ))}
-                  <Text fw={700}>
-                    {t(
-                      notice
-                        ? title
-                        : decision === "accepted"
-                          ? "dutyAccept"
-                          : "dutyRefuse",
-                    )}
-                  </Text>
+                  {(notice || stale) && (
+                    <Text fw={700}>
+                      {t(
+                        notice
+                          ? title
+                          : decision === "accepted"
+                            ? "dutyAccept"
+                            : "dutyRefuse",
+                      )}
+                    </Text>
+                  )}
                   {!notice && <Text>{t("dutyScope")}</Text>}
                   <Group>
                     <Button
