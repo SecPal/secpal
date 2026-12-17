@@ -90,13 +90,19 @@ function HeldCase({
         </Text>
         <Text>
           {t(
-            item.decision === "notice"
-              ? "dutyNoticeStored"
-              : item.decision === "withdrawn"
-                ? "dutyWithdrawalStored"
-                : item.decision === "accepted"
-                  ? "heldAccepted"
-                  : "heldRefused",
+            item.decision === "corrected"
+              ? "dutyCorrect"
+              : item.decision === "supplemented"
+                ? "dutySupplement"
+                : item.decision === "cancelled"
+                  ? "dutyCancelRecord"
+                  : item.decision === "notice"
+                    ? "dutyNoticeStored"
+                    : item.decision === "withdrawn"
+                      ? "dutyWithdrawalStored"
+                      : item.decision === "accepted"
+                        ? "heldAccepted"
+                        : "heldRefused",
           )}
         </Text>
         <Text>

@@ -76,7 +76,7 @@ internal static class DutyRecoveryFixture
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
     internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false,
-        bool photo = false, string? movementFile = null, bool deliver = false)
+        bool photo = false, string? movementFile = null, bool deliver = false, bool amend = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -85,7 +85,8 @@ internal static class DutyRecoveryFixture
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync();
         await using var lookup = db.Command("SELECT document FROM secpal.duty_event WHERE id=$1", receipt);
-        var basis = JsonSerializer.Deserialize<DutyDocument>((string)(await lookup.ExecuteScalarAsync())!, GuardInput.Json)!;
+        var raw = (string)(await lookup.ExecuteScalarAsync())!;
+        var basis = JsonSerializer.Deserialize<DutyDocument>(raw, GuardInput.Json)!;
         var tenant = basis.Tenant;
         var site = basis.Site;
         var membership = basis.Membership;
@@ -101,7 +102,7 @@ internal static class DutyRecoveryFixture
         // The authorized stock snapshot cannot predate the stock it contains.
         var now = DateTime.UtcNow.AddDays(aged ? -20 : photo ? -5 : 0);
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
-        if (pending || notice)
+        if (pending || notice || amend)
         {
             if (!GuardInput.Timestamp(basis.Received, out var prepared)) throw new InvalidOperationException();
             start = prepared.ToUnixTimeMilliseconds() + 1;
@@ -188,6 +189,22 @@ internal static class DutyRecoveryFixture
             var writer = new OfflineDutyAuthority("", 0, [statement.Revision], NoticeRevision: "synthetic", NoticeUntil: start + 8000);
             if (!duty.Valid(writer, id, start + 6006)) throw new InvalidOperationException("Notice window mismatch");
         }
+        if (amend)
+        {
+            var change = DutyChange.From(basis, raw, receipt);
+            brief = DutyChange.Context(basis.Brief);
+            statement = new DutyInput(id, book, basis.Statement.Revision, "supplemented", "Private later reading", true,
+                receipt, "Second count");
+            duty = new OfflineDutyInput(statement, brief, [], Change: change);
+            var authority = new OfflineDutyAuthority("synthetic", start + 8000, [OfflineDutyArea.Digest(book, brief)], Change: change);
+            bool Valid(DutyInput input) => (duty with { Statement = input }).Valid(authority, id, start + 6006);
+            if (!Valid(statement) || !Valid(statement with { Decision = "corrected" })
+                || !Valid(statement with { Decision = "cancelled", Note = null })
+                || Valid(statement with { Reason = null }) || Valid(statement with { Target = Guid.NewGuid() })
+                || duty.Valid(authority with { Change = null }, id, start + 6006)
+                || duty.Valid(authority, id, start + 8000))
+                throw new InvalidOperationException("Personal amendment scope or validity mismatch");
+        }
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         if (movementFile != null)
         {
@@ -253,7 +270,7 @@ internal static class DutyRecoveryFixture
         var protection = new GuardAttachmentProtection(keys);
         var storage = new GuardAttachmentStorage(config);
         var result = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
-            (position, checkpoint, null, false));
+            (position, checkpoint, null, false), amend ? basis : null);
         if (result is not IValueHttpResult { Value: GuardReceipt receiptState } || receiptState.State != (held ? "withheld" : "accepted"))
             throw new InvalidOperationException($"Duty fixture acceptance failed with HTTP {(result as IStatusCodeHttpResult)?.StatusCode}.");
         var repeated = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,

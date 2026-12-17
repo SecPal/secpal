@@ -588,7 +588,7 @@ function RecordedTime({ local, zone }: { local: string; zone: string }) {
     </>
   );
 }
-function Receipt({
+export function Receipt({
   document,
   linked,
   reviews,

@@ -23,7 +23,7 @@ guard_check_after_work() {
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
   guard_duty_movement secpal > "$scratch/linked-movement"
   [[ $(wc -l < "$scratch/linked-movement") == 1 ]]
-  grep -Eq '^Verified [1-9][0-9]* duty events, 10 offline originals and 4 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 11 offline originals and 4 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   local movement movement_digest
   movement=$(<"$scratch/movement-id")
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
@@ -157,7 +157,7 @@ SQL
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
   guard_duty_movement secpal | cmp "$scratch/linked-movement" -
-  grep -Eq '^Verified [1-9][0-9]* duty events, 9 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 10 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$proposal' AND hold AND offline_review='declined'") == 1 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$released_proposal'") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '$released_proposal'") == 0 ]]

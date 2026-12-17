@@ -413,6 +413,22 @@ export type DutyObservation = {
   until?: string | null;
 };
 
+export type DutyOrigin = {
+  decision: string;
+  localTime: string;
+};
+
+export type DutyChange = {
+  original: string;
+  head: string;
+  digest: string;
+  /** @nullable */
+  book: string | null;
+  revision: string;
+  stock: boolean;
+  origin: DutyOrigin;
+};
+
 export type DutyCapture = {
   earliest: string;
   latest: string;
@@ -424,6 +440,7 @@ export type DutyCapture = {
   /** @nullable */
   attestation?: string | null;
   outdatedNotices?: boolean;
+  change?: null | DutyChange;
 };
 
 export type DutyCheck = {
@@ -534,11 +551,6 @@ export type DutyInput = {
   checks?: DutyCheck[] | null;
   /** @nullable */
   readings?: DutyReading[] | null;
-};
-
-export type DutyOrigin = {
-  decision: string;
-  localTime: string;
 };
 
 export type GuardAttachmentOriginal = {

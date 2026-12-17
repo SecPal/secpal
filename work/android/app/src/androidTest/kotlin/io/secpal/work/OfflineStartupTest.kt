@@ -981,6 +981,47 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun dutyHistoryRequiresOwnGrantAndThePreparedChangeHead() {
+        val member = JSONObject("""{"membership":"A","canRead":true}""")
+        val response = JSONObject("""{"tenant":"company","site":"east","issuedAt":100000,"expiresAt":200000}""")
+            .put("id", UUID.randomUUID().toString()).put("credentials", JSONArray().put(member))
+        val grant = OfflineWork.Grant(response, WorkBootTime(1, 0), WorkBootTime(1, 100))
+        val history = JSONObject("""{"until":180000,"stockUntil":150000,"truncated":false}""")
+        member.put("dutyHistory", history)
+        val row = JSONObject("""{"document":{"membership":"A","tenant":"company","site":"east","id":"source",
+            "brief":{"company":"C","site":"E","zone":"UTC"}},"ticket":"protected","amendUntil":130000,
+            "photos":0,"cancelled":false,"change":{"original":"source","head":"last","revision":"prepared"}}""")
+        history.put("rows", JSONArray().put(row))
+        fun at(age: Long, markers: Set<String> = emptySet()) =
+            OfflineDutyHistory(grant, member, WorkBootTime(1, age), markers)
+        val privateView = checkNotNull(at(200).projection(emptyList()))
+        assertFalse(privateView.toString().contains("protected"))
+        assertEquals("last", privateView.rows("rows").single().field("head"))
+        assertTrue(checkNotNull(at(29000).projection(emptyList())).rows("rows").single().isNull("head"))
+        assertEquals(null, at(79000).projection(emptyList()))
+        val input = JSONObject("""{"target":"source","decision":"corrected","confirmed":true,
+            "revision":"prepared","reason":"Second count","note":"Private update"}""")
+            .put("requestId", UUID.randomUUID().toString())
+        val request = JSONObject().put("statement", input).put("head", "last")
+        for (action in dutyChanges) {
+            input.put("decision", action).put("note", if (action == "cancelled") null else "Private update")
+            val duty = privateDutyChange(at(200).target(request), request).second
+            assertEquals("source", duty.getJSONObject("statement").getString("target"))
+            assertFalse(duty.optBoolean("shared"))
+            assertTrue(runCatching { privateDutyChange(row, request.apply { input.put("reason", " ") }) }.isFailure)
+            input.put("reason", "Second count")
+        }
+        assertTrue(runCatching { at(200, setOf("target/A/source")).target(request) }.isFailure)
+        assertTrue(runCatching { at(200).target(request.put("head", "prior")) }.isFailure)
+        row.getJSONObject("document").getJSONObject("brief").put("stock", JSONObject())
+        assertTrue(checkNotNull(at(49000).projection(emptyList())).rows("rows").isEmpty())
+        member.put("membership", "B")
+        assertTrue(checkNotNull(at(200).projection(emptyList())).rows("rows").isEmpty())
+        member.put("canRead", false)
+        assertEquals(null, at(200).projection(emptyList()))
+    }
+
+    @Test
     fun dutyCustodyReceiptRetainsTheOriginalScopeAndRetryBinding() {
         val request = UUID.randomUUID()
         val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"company","policy":"v1","site":"gate",

@@ -49,6 +49,12 @@ Before the first transfer attempt, another worker with a valid personal grant fo
 
 Use **Amend receipt** on a personal declaration to add a correction, supplement or cancellation. Review the original area, decision, time and observations. An amendment refers to the original receipt ID, logbook (or entire site) and original briefing revision. This also applies after archival or creation of the first logbook. Both times are displayed in the original business zone. The reason and the original stay available in the history. A cancellation does not reverse a separate stock movement.
 
+### Private receipts in disconnected Android WORK
+
+Migration 069 prepares **My recent declarations** separately for each eligible credential. A personal sign-in and current site, logbook and duty read access are required. The device shows up to 50 own receipts within a fixed share of the encrypted preparation. A partial extract is labelled. Stock receipts additionally require equipment read access. The preparation time applies to the extract. Use the connected history for paging, original photos, updated processing status and proof export. The protected browser has no disconnected history.
+
+The separate amendment permission enables **Correction**, **Supplement** and **Cancellation** without authorizing declarations, notices or movements. Select the original, give a reason and enter the new text for a correction or supplement. Review before confirming. The device signs the original receipt digest, original area and revision, latest known amendment and new statement under the personal grant. A second pending change to the same receipt is blocked. A missing, cancelled or concurrently amended target goes to protected review. An amendment creates no new operational action. Current hardware verification remains required for evidence, review and retention administration.
+
 ## Checklists
 
 Open **Configure checklist** under **Take over duty** while connected. The rule permission on the site allows a direct version for the selected duty area. Changing the company default also requires the company-wide rule permission. A direct version replaces the default for this area until a manager restores inheritance. An explicit empty version disables checks. A site-wide version belongs to the area without a logbook. Creating a book does not assign that version to the new book.

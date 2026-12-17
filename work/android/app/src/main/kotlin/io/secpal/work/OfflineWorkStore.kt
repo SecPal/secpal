@@ -63,20 +63,30 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         }
     }
 
-    // Only the active preparation can name a visible area. Store no text,
-    // sender, outcome or request ID. The next grant rotates this key.
+    // The active preparation bounds both area and private refresh markers.
+    // No original, text or transfer result. The next grant rotates this key.
     fun markNoticeTransfer(item: JSONObject) {
         val statement = item.optJSONObject("duty") ?: return
-        if (statement.field("decision") !in setOf("notice", "withdrawn")) return
+        val notice = statement.field("decision") in setOf("notice", "withdrawn")
         val encoded = readAuthority() ?: return
         try {
             val grant = JSONObject(encoded.toString(Charsets.UTF_8)).getJSONObject("grant")
             if (listOf("installation", "endpoint", "tenant", "site").any { item.field(it) != grant.field(it) }) return
             val book = statement.field("book")
-            if (grant.isNull("duty") || grant.rows("duty").none { !it.isNull("revision") && it.field("book") == book }) return
             val affected = outdatedNotices()
-            if (book.orEmpty() in affected) return
-            val bytes = JSONArray(affected + book.orEmpty()).toString().toByteArray()
+            val updated = affected.toMutableSet()
+            if (notice && !grant.isNull("duty") && grant.rows("duty").any { !it.isNull("revision") && it.field("book") == book })
+                updated.add(book.orEmpty())
+            val member = item.field("membership")
+            if (member != null && !grant.isNull("credentials") && grant.rows("credentials").any {
+                    it.field("membership") == member && !it.isNull("dutyHistory")
+                }) {
+                updated.add("history/$member")
+                if (statement.field("decision") in dutyChanges)
+                    updated.add("target/$member/" + statement.getString("target"))
+            }
+            if (updated == affected) return
+            val bytes = JSONArray(updated).toString().toByteArray()
             try {
                 write(dutyRefresh, bytes, checkNotNull(key(authorityKey)))
             } finally {

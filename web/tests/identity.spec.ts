@@ -9765,6 +9765,22 @@ test("duty movement posting keeps the exact source across retry and restore", as
          WHERE tenant_id='${tenant}' AND site_id='${site}' AND id='${book}'`);
     try {
       await read(one, 404);
+      const journalBeforeChange = count();
+      const change = run("dotnet", [
+        fixture,
+        "exercise-duty-change",
+        declaration,
+      ]);
+      expect(change.status, change.stderr).toBe(0);
+      const amendment = change.stdout.trim();
+      expect(
+        sql(`SELECT count(*) FROM secpal.duty_event d JOIN secpal.duty_event a
+        ON (d.tenant_id,d.site_id,d.membership_id,d.book_id,d.target)=(a.tenant_id,a.site_id,a.membership_id,a.book_id,a.id)
+        WHERE d.id='${amendment}' AND a.id='${declaration}' AND d.kind='supplemented'
+          AND d.document::jsonb->'brief'=a.document::jsonb->'brief'
+          AND d.document::jsonb#>>'{capture,change,head}'=a.id::text`),
+      ).toBe("1");
+      expect(count()).toBe(journalBeforeChange);
     } finally {
       sql(`SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=NULL
         WHERE tenant_id='${tenant}' AND site_id='${site}' AND id='${book}'`);

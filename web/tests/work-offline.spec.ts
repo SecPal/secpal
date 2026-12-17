@@ -3980,3 +3980,141 @@ test("offline F07 observations follow custody while material counts stay at thei
     },
   ]);
 });
+
+test("offline private history binds reason, original and amendment without declaration authority", async ({
+  page,
+  context,
+}) => {
+  let signed = false;
+  let member = "A";
+  const sent: {
+    statement: {
+      decision: string;
+      requestId: string;
+      note?: string;
+      reason: string;
+      target: string;
+    };
+    head: string;
+  }[] = [];
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: { duty: (typeof sent)[number] } }) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: signed ? { sessionId: member } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        signed = true;
+        return { sessionId: member };
+      }
+      if (method === "signOutOffline") {
+        signed = false;
+        member = "B";
+        return {};
+      }
+      if (method === "recordOfflineGuardEntry") {
+        sent.push(input.record!.duty);
+        return { state: "pending" };
+      }
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          personalDuty:
+            member === "A"
+              ? {
+                  prepared: Date.now(),
+                  truncated: true,
+                  validForMillis: 60000,
+                  rows: ["A1", "A2", "A3"].map((id, i) => ({
+                    document: {
+                      id,
+                      brief: {
+                        company: "Test",
+                        site: "Gate",
+                        book: "Archive",
+                        zone: "Europe/Berlin",
+                        sources: [],
+                        notices: [],
+                      },
+                      statement: {
+                        requestId: id,
+                        decision: i === 1 ? "refused" : "accepted",
+                        note: "Only A " + id,
+                        book: "archive",
+                        revision: "original-" + id,
+                      },
+                      localTime: "2026-10-25T02:25:00+02:00",
+                    },
+                    head: "latest-" + id,
+                    photos: 0,
+                    pending: sent
+                      .filter((s) => s.statement.target === id)
+                      .map((s) => ({
+                        decision: s.statement.decision,
+                        requestId: s.statement.requestId,
+                        state: "pending",
+                      })),
+                  })),
+                }
+              : undefined,
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Sign in offline").click();
+  await page.getByText("My recent declarations", { exact: true }).click();
+  await expect(page.getByText("Only A A1")).toBeVisible();
+  await expect(page.getByText(/Only part of your history/)).toBeVisible();
+  await expect(button("Take over duty")).toHaveCount(0);
+  for (const [index, name] of [
+    "Supplement",
+    "Correction",
+    "Cancellation",
+  ].entries()) {
+    const target = "A" + (index + 1);
+    await button(name).first().click();
+    await expect(button("Review declaration")).toBeDisabled();
+    await page.getByLabel("Reason").fill("Private cause " + target);
+    if (index !== 2)
+      await page
+        .getByLabel("My observations and discrepancies")
+        .fill("Private text " + target);
+    await button("Review declaration").click();
+    await expect(
+      page.getByRole("heading", { name: "Review declaration · " + name }),
+    ).toBeFocused();
+    await button("Confirm amendment").click();
+    await expect.poll(() => sent.length).toBe(index + 1);
+    expect(sent[index]).toMatchObject({
+      head: "latest-" + target,
+      shared: false,
+      statement: {
+        book: "archive",
+        revision: "original-" + target,
+        target,
+        decision: ["supplemented", "corrected", "cancelled"][index],
+        reason: "Private cause " + target,
+        note: index === 2 ? null : "Private text " + target,
+      },
+    });
+    await expect(page.getByText(/Stored privately on this device/)).toHaveCount(
+      index + 1,
+    );
+  }
+  await button("Sign out").click();
+  await button("Sign in offline").click();
+  await expect(
+    page.getByText(/Only A|Private cause|Private text|My recent declarations/),
+  ).toHaveCount(0);
+});

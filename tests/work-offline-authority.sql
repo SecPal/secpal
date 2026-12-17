@@ -116,6 +116,75 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT personal_history;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+    proof bytea := sha256('original'::bytea);
+    original uuid := gen_random_uuid();
+    stock uuid := gen_random_uuid();
+BEGIN
+    INSERT INTO secpal.duty_event(tenant_id,site_id,id,membership_id,request_id,received,kind,
+        position,nonce,fingerprint,predecessor,checkpoint,document)
+    VALUES(org,site,original,member,original,now(),'accepted',1,proof,proof,proof,proof,'{"brief":{"site":"East"}}'),
+          (org,site,stock,member,stock,now(),'refused',2,proof,proof,proof,proof,'{"brief":{"stock":{}}}');
+    UPDATE secpal.tenant_role SET permissions=permissions | (1::bigint << 53) WHERE tenant_id=org;
+    IF NOT EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,false,false,false,'history') WHERE permissions=1)
+        OR EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,false,false,false,'amend'))
+        THEN RAISE EXCEPTION 'Reading duty is independent of amendments'; END IF;
+    UPDATE secpal.tenant_role SET permissions=permissions | (1::bigint << 57) WHERE tenant_id=org;
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+    proof bytea := sha256('amendment'::bytea);
+    fingerprint text;
+    source record;
+    digest text;
+    amended uuid := gen_random_uuid();
+BEGIN
+    SELECT encode(sha256(credential_id),'hex') INTO STRICT fingerprint
+        FROM secpal.work_offline_duty_people(origin,cert,false,false,false,'amend')
+        WHERE membership_id=member AND permissions=17;
+    IF EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert))
+        OR EXISTS (SELECT FROM secpal.work_offline_duty_people(origin,cert,false,true,false,'amend'))
+        OR EXISTS (SELECT FROM secpal.offline_duty_history('unassigned'))
+        THEN RAISE EXCEPTION 'Amendment scope'; END IF;
+    SELECT * INTO STRICT source FROM secpal.offline_duty_history(fingerprint);
+    IF source.cancelled OR source.document::jsonb#>>'{brief,site}' IS DISTINCT FROM 'East'
+        THEN RAISE EXCEPTION 'Private history scope'; END IF;
+    digest := upper(encode(sha256(convert_to(source.document,'UTF8')),'hex'));
+    PERFORM set_config('secpal.offline_member',member::text,true),
+        set_config('secpal.offline_custody_site',location::text,true),
+        set_config('secpal.offline_custodian_author',member::text,true),
+        set_config('secpal.offline_custody_recovery','',true);
+    IF EXISTS (SELECT FROM secpal.offline_duty_history(fingerprint))
+        OR secpal.offline_duty_change_source(NULL,source.head,source.head,digest,false) IS DISTINCT FROM source.document
+        OR secpal.offline_duty_change_source(gen_random_uuid(),source.head,source.head,digest,false) IS NOT NULL
+        THEN RAISE EXCEPTION 'Private change source'; END IF;
+    INSERT INTO secpal.duty_event(tenant_id,site_id,id,membership_id,request_id,received,kind,
+        position,nonce,fingerprint,predecessor,checkpoint,document,target)
+    VALUES(org,location,amended,member,amended,now(),'corrected',3,proof,proof,proof,proof,
+        jsonb_build_object('brief',source.document::jsonb->'brief','statement',jsonb_build_object('target',source.head),
+            'capture',jsonb_build_object('change',jsonb_build_object('head',source.head,'digest',digest,'stock',false)))::text,
+        source.head) ON CONFLICT DO NOTHING;
+    IF secpal.offline_duty_change_source(NULL,source.head,source.head,digest,false) IS NOT NULL
+        OR secpal.offline_duty_change_source(NULL,source.head,amended,digest,false) IS DISTINCT FROM source.document
+        THEN RAISE EXCEPTION 'Intervening amendment not detected'; END IF;
+END;
+$$;
+ROLLBACK TO personal_history;
+
 SAVEPOINT duty;
 -- A withheld entry, a cancelled entry and a late delivery of
 -- an older event must not displace the ordinary event in a prepared area.

@@ -226,7 +226,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -376,12 +376,17 @@ internal class OfflineWork(
         val matters = if (read) OfflineMatters(grant.response) { entry ->
             actions(current, entry).also { supplement = supplement || "supplemented" in it }
         } else null
+        val personalPending = mutableListOf<Pair<UUID, JSONObject>>()
         val bases = mutableSetOf<PendingBase>()
         for (request in store.pendingRequests()) {
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
             if (item.has("duty")) {
+                if (item.getJSONObject("duty").field("decision") in dutyChanges) {
+                    if (item.field("membership") == memberId) personalPending.add(request to item)
+                    continue
+                }
                 if (item.has("sharedGrant") && (dutyWindow(current) != null || dutyWindow(current, true) != null)) {
                     dutyObservation(item, grant.response, memberId, store.canShowPending(request))?.let {
                         observations.getOrPut(item.getJSONObject("duty").field("book")) { mutableListOf() }.add(it)
@@ -454,6 +459,7 @@ internal class OfflineWork(
         val writingNotices = dutyWindow(current, true)?.takeIf { it.at(sample) != null }
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("equipment", inventory)
+            .put("personalDuty", OfflineDutyHistory(grant, current.credential, sample, store.outdatedNotices()).projection(personalPending))
             .put("duty", listOfNotNull(declaring, writingNotices).minByOrNull { it.remainingMillis(sample) }?.let { window ->
                 window.at(sample)?.let { capture ->
                     val canDeclare = declaring != null
@@ -710,8 +716,53 @@ internal class OfflineWork(
             .put("book", draft.field("book")).put("checks", draft.optJSONObject("checks"))
     }
 
+    private fun recordDutyChange(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
+        val grant = current.attempt.grant
+        val member = current.credential.getString("membership")
+        fun target() = OfflineDutyHistory(grant, current.credential, now(), store.outdatedNotices()).target(request)
+        val row = target()
+        val capture = checkNotNull(grant.deadline(row.getLong("amendUntil")).at(now()))
+        check(capture.ageMillis >= current.proofTime.ageMillis)
+        val (id, duty) = privateDutyChange(row, request)
+        val instant = java.time.Instant.ofEpochMilli(capture.earliestEpochMillis).toString()
+        val record = JSONObject().put("requestId", id.toString()).put("capturedAt", instant)
+            .put("occurredAt", instant).put("confidential", false)
+        val submission = seal(envelope(current, capture, record).put("duty", duty), row)
+        val statement = duty.getJSONObject("statement")
+        val item = JSONObject().put("membership", member).put("duty", statement).put("submission", submission)
+            .put("head", request.getString("head"))
+        for (field in dutyScope) item.put(field, grant.response.getString(field))
+        val stored = item.toString().toByteArray(Charsets.UTF_8)
+        var disposition = "pending"
+        try {
+            persist {
+                active(current.id)
+                check(target() === row)
+                val existing = store.pendingRequests()
+                if (id in existing) {
+                    val prior = readPending(id)
+                    val bound = if (prior.has("dutyReceipt")) prior.getString("retry") else dutyRetryDigest(prior)
+                    check(bound == dutyRetryDigest(item))
+                    disposition = prior.optString("state", "pending")
+                } else {
+                    check(existing.none {
+                        val prior = readPending(it)
+                        prior.field("membership") == member && dutyScope.all { field -> prior.field(field) == item.field(field) } &&
+                            prior.optJSONObject("duty")?.field("target") == statement.getString("target")
+                    })
+                    store.append(id, stored, shared = false)
+                }
+            }
+        } finally {
+            stored.fill(0)
+        }
+        return JSONObject().put("requestId", id.toString()).put("state", disposition)
+    }
+
     private fun recordDuty(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val grant = current.attempt.grant.response
+        if (request.getJSONObject("statement").field("decision") in dutyChanges)
+            return recordDutyChange(current, request, persist)
         check(!current.credential.optBoolean("dutyUnavailable"))
         val notice = request.getJSONObject("statement").getString("decision") in setOf("notice", "withdrawn")
         val window = checkNotNull(dutyWindow(current, notice))
@@ -1109,9 +1160,8 @@ internal class OfflineWork(
                 }
                 when (state) {
                     "accepted", "declined", "purged" -> {
-                        // A grant fetched before submission still contains the
-                        // prior notice. Refresh after an accepted notice change.
-                        if (item.optJSONObject("duty")?.field("decision") in setOf("notice", "withdrawn")) changed = true
+                        // The prepared history and notices predate this submission.
+                        if (item.has("duty")) changed = true
                         if (movement != null && acknowledged != null) {
                             acknowledged[request] = emptyList()
                             changed = true

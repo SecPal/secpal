@@ -4,17 +4,30 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.DataProtection;
 using SecPal.GuardLog;
 
 namespace SecPal.Tenants;
 
+// A private change is bound to the exact original and last seen amendment.
+// The signed upload contains the reference, not a second copy of the receipt.
+internal sealed record DutyChange(Guid Original, Guid Head, string Digest, Guid? Book, string Revision, bool Stock, DutyOrigin Origin)
+{
+    internal static DutyBrief Context(DutyBrief b) => new(b.Company, b.Site, b.Book, b.Zone, [], []);
+
+    internal static DutyChange From(DutyDocument d, string raw, Guid head) =>
+        new(d.Id, head, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))), d.Statement.Book,
+            d.Statement.Revision, d.Brief.Stock != null, new(d.Statement.Decision, d.LocalTime));
+}
+
 internal sealed record OfflineDutyStock(string Revision, long ExpiresAt, string Digest);
 internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas, long? ShareUntil = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     OfflineDutyStock? Stock = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? NoticeRevision = null, long? NoticeUntil = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? NoticeRevision = null, long? NoticeUntil = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyChange? Change = null);
 
 internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revision)
 {
@@ -32,8 +45,9 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
 
 internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null,
     DutyInventory? Stock = null, DutyUnit[]? Changes = null, DutyMovement[]? Movements = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool OutdatedNotices = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool OutdatedNotices = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyChange? Change = null)
 {
     internal bool IsNotice => Statement.Decision is "notice" or "withdrawn";
 
@@ -47,12 +61,26 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
 
     internal bool Valid(OfflineDutyAuthority authority, Guid id, long latest) =>
         Statement is { Confirmed: true } && id.Version == 4 && Statement.RequestId == id
-        && Brief is { Notices: not null, Stock: null } && Active != null && authority.Areas.Contains(Statement.Revision)
-        && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
+        && Brief is { Notices: not null, Stock: null } && Active != null
+        && (Change != null || authority.Change != null
+            ? Change != null && authority.Change == Change && authority.ExpiresAt > latest && ValidChange()
+                && authority.Areas.Contains(OfflineDutyArea.Digest(Statement.Book, Brief))
+            : authority.Areas.Contains(Statement.Revision) && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
         && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
             .Select(n => n.Id))
         && (IsNotice ? authority is { NoticeRevision: not null } && authority.NoticeUntil > latest && ValidNotice()
-            : authority.ExpiresAt > latest && ValidDecision(authority, id, latest));
+            : authority.ExpiresAt > latest && ValidDecision(authority, id, latest)));
+
+    internal bool ValidChange() =>
+        Change is { } source && source.Origin is { Decision: "accepted" or "refused" }
+        && Statement is { Confirmed: true, Checks: null, Readings: null, Minutes: null }
+        && Statement.Target == source.Original && Statement.Book == source.Book && Statement.Revision == source.Revision
+        && GuardInput.Text(Statement.Reason, 500, true)
+        && (Statement.Decision == "cancelled" ? Statement.Note == null :
+            Statement.Decision is "corrected" or "supplemented" && GuardInput.Text(Statement.Note, 2000, true))
+        && Brief is { Sources.Length: 0, Notices.Length: 0, Stock: null, Plan: null, JournalReady: null }
+        && Stock == null && Changes == null && Movements == null && Provisional == null && Active is { Length: 0 }
+        && !Shared && !OutdatedNotices;
 
     internal bool ValidNotice() =>
         Statement is { Confirmed: true, Checks: null, Readings: null }
@@ -147,8 +175,18 @@ internal sealed partial class TenantWork
                 """, r => r.GetBoolean(0), PersonnelInput.Db(input.Book), PersonnelInput.Db(input.Target),
                 provenance.Authority!.IssuedAt, provenance.CaptureLatest)).Single())
             provenance = provenance with { WithholdingReason = "target-changed" };
+        DutyDocument? source = null;
+        if (prior.Digest == null && declaration.Change is { } change && provenance.WithholdingReason == null)
+        {
+            var raw = (await EquipmentRows("""
+                SELECT secpal.offline_duty_change_source($1,$2,$3,$4,$5)
+                """, r => Text(r, 0), PersonnelInput.Db(change.Book), change.Original, change.Head, change.Digest, change.Stock)).Single();
+            if (raw != null) source = Decode<DutyDocument>(raw);
+            if (source == null || DutyChange.From(source, raw!, change.Head) != change)
+                provenance = provenance with { WithholdingReason = "target-changed" };
+        }
         return await StoreVerifiedDuty(site, declaration, keys, protection, storage, uploads, originals, provenance,
-            (prior.Position, prior.Hash, prior.Digest, prior.Accepted));
+            (prior.Position, prior.Hash, prior.Digest, prior.Accepted), source);
     }
 #endif
 
@@ -157,7 +195,7 @@ internal sealed partial class TenantWork
     internal async Task<IResult> StoreVerifiedDuty(Guid site, OfflineDutyInput declaration, IDataProtectionProvider keys,
         GuardAttachmentProtection protection, GuardAttachmentStorage storage, GuardAttachmentInput[]? uploads,
         OfflineGuardOriginal[]? originals, OfflineGuardProvenance provenance,
-        (long Position, byte[]? Hash, byte[]? Digest, bool Accepted) prior)
+        (long Position, byte[]? Hash, byte[]? Digest, bool Accepted) prior, DutyDocument? source = null)
     {
         var input = declaration.Statement;
         var id = input.RequestId;
@@ -169,6 +207,7 @@ internal sealed partial class TenantWork
             || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
             return prior.Digest == null ? Results.BadRequest() : Changed();
         if (declaration.IsNotice && (files.Length != 0 || !declaration.ValidNotice())) return Results.BadRequest();
+        if (declaration.Change != null && (files.Length != 0 || !declaration.ValidChange())) return Results.BadRequest();
         if (!DutyCheck.Valid(declaration.EffectiveBrief(), input.Checks, files.Length)
             || !DutyReading.Valid(declaration.Stock?.WithPending(declaration.Changes, declaration.Movements), input.Readings)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
@@ -180,11 +219,14 @@ internal sealed partial class TenantWork
         var commitment = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evidence)));
         if (accepted)
         {
-            var brief = declaration.EffectiveBrief();
+            if (declaration.Change is { } change && (source == null ||
+                (source.Tenant, source.Site, source.Membership, source.Id) != (tenant, site, membershipId, change.Original) ||
+                Encode(DutyChange.Context(source.Brief)) != Encode(declaration.Brief))) return Changed();
+            var brief = source?.Brief ?? declaration.EffectiveBrief();
             var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
             var capture = CaptureReceipt(provenance, commitment, declaration);
             var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint, id,
-                GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Capture: capture,
+                GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, Origin: declaration.Change?.Origin, Capture: capture,
                 Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());
             if (!await AppendDuty(document, GuardRequestDocument(input, files), (prior.Position, prior.Hash)))
                 return Changed();

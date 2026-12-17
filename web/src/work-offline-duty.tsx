@@ -16,7 +16,12 @@ import {
 } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DutyBrief, DutyInput, DutyObservation } from "./api.schema";
+import type {
+  DutyBrief,
+  DutyDocument,
+  DutyInput,
+  DutyObservation,
+} from "./api.schema";
 import {
   CapturedGuardPhoto,
   DutyPhotoPicker,
@@ -42,11 +47,13 @@ import {
   Brief,
   DeclarationOverview,
   DutyTime,
+  Receipt,
   useReviewFocus,
   type DutyDraft,
 } from "./duty";
 
 export type LocalDeclaration = {
+  head?: string;
   stockRevision?: string;
   statement: DutyInput;
   active: string[];
@@ -101,13 +108,19 @@ function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
     <Stack gap="xs">
       <Text fw={700}>
         {t(
-          item.decision === "notice"
-            ? "dutyNoticeStored"
-            : item.decision === "withdrawn"
-              ? "dutyWithdrawalStored"
-              : item.decision === "accepted"
-                ? "dutyTakenOver"
-                : "dutyTakeoverRefused",
+          item.decision === "corrected"
+            ? "dutyCorrect"
+            : item.decision === "supplemented"
+              ? "dutySupplement"
+              : item.decision === "cancelled"
+                ? "dutyCancelRecord"
+                : item.decision === "notice"
+                  ? "dutyNoticeStored"
+                  : item.decision === "withdrawn"
+                    ? "dutyWithdrawalStored"
+                    : item.decision === "accepted"
+                      ? "dutyTakenOver"
+                      : "dutyTakeoverRefused",
         )}
       </Text>
       <Text>{t(status)}</Text>
@@ -715,6 +728,229 @@ export function OfflineDuty({
               )}
             </>
           )}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+export type PersonalDuty = {
+  prepared: number;
+  validForMillis: number;
+  outdated: boolean;
+  truncated: boolean;
+  rows: {
+    document: DutyDocument;
+    head?: string;
+    pending: DutySnapshot["pending"];
+    cancelled: boolean;
+    photos: number;
+    closed?: string;
+  }[];
+};
+
+type PersonalProps = {
+  until: number;
+  refresh: () => Promise<unknown>;
+  save: (value: LocalDeclaration) => Promise<unknown>;
+};
+
+export function OfflineDutyHistory({
+  data,
+  ...actions
+}: PersonalProps & { data: PersonalDuty }) {
+  const { t } = useTranslation();
+  if (performance.now() >= actions.until) return null;
+  return (
+    <details>
+      <summary>{t("dutyHistory")}</summary>
+      <Stack mt="sm">
+        <Text>{t("dutyPrivateSnapshot")}</Text>
+        {data.rows[0] && (
+          <Text>
+            {t("dutyPrepared")} ·{" "}
+            <DutyTime
+              iso={new Date(data.prepared).toISOString()}
+              zone={data.rows[0].document.brief.zone}
+            />
+          </Text>
+        )}
+        {data.truncated && <Alert>{t("dutyPrivateTruncated")}</Alert>}
+        {data.outdated && <Alert>{t("dutyPrivateStale")}</Alert>}
+        {data.rows.map((row) => (
+          <Stack key={row.document.id} gap="xs">
+            <Receipt document={row.document} />
+            {row.cancelled && <Text>{t("dutyPrivateChanged")}</Text>}
+            {row.photos > 0 && (
+              <Text>
+                {t("dutyPhotos")} · {row.photos}
+              </Text>
+            )}
+            {row.closed && (
+              <Text>
+                {t("dutyPhotosErased")} ·{" "}
+                <DutyTime iso={row.closed} zone={row.document.brief.zone} />
+              </Text>
+            )}
+            {row.pending.map((item) => (
+              <Alert key={item.requestId} title={t("dutyQueue")}>
+                <LocalReceipt item={item} />
+              </Alert>
+            ))}
+            {row.head && !row.cancelled && !row.pending.length && (
+              <PrivateChange
+                key={row.head}
+                source={row.document}
+                head={row.head}
+                {...actions}
+              />
+            )}
+          </Stack>
+        ))}
+      </Stack>
+    </details>
+  );
+}
+
+const changes = {
+  supplemented: "dutySupplement",
+  corrected: "dutyCorrect",
+  cancelled: "dutyCancelRecord",
+} as const;
+
+function PrivateChange({
+  source,
+  head,
+  until,
+  refresh,
+  save,
+}: PersonalProps & { source: DutyDocument; head: string }) {
+  const { t } = useTranslation();
+  const [action, choose] = useState<keyof typeof changes>();
+  const [reason, explain] = useState("");
+  const [note, write] = useState("");
+  const [review, check] = useState<DutyInput>();
+  const [failed, fail] = useState(false);
+  const [busy, wait] = useState(false);
+  const [saved, receipt] = useState(false);
+  const focus = useReviewFocus(!!review);
+  const sending = useRef(false);
+  async function submit() {
+    if (!review || sending.current || performance.now() >= until) return;
+    sending.current = true;
+    wait(true);
+    try {
+      await save({
+        head,
+        statement: review,
+        active: [],
+        observations: [],
+        shared: false,
+      });
+      receipt(true);
+    } catch {
+      fail(true);
+    } finally {
+      await refresh();
+      sending.current = false;
+      wait(false);
+    }
+  }
+  if (saved) return <Text role="status">{t("dutyStored")}</Text>;
+  if (review)
+    return (
+      <Stack>
+        <Title order={4} ref={focus.title} tabIndex={-1}>
+          {t("dutyReview")} · {t(changes[action!])}
+        </Title>
+        <Text>
+          {t("dutyReason")} · {review.reason}
+        </Text>
+        {review.note && (
+          <Text>
+            {t("dutyNote")} · {review.note}
+          </Text>
+        )}
+        {failed && <Alert role="alert">{t("dutyPrivateRetry")}</Alert>}
+        <Button loading={busy} onClick={submit}>
+          {t("dutyPrivateConfirm")}
+        </Button>
+        {!failed && (
+          <Button
+            variant="default"
+            disabled={busy}
+            onClick={() => {
+              focus.returning.current = true;
+              check(undefined);
+            }}
+          >
+            {t("dutyEdit")}
+          </Button>
+        )}
+      </Stack>
+    );
+  return (
+    <Stack>
+      <Group>
+        {(Object.keys(changes) as (keyof typeof changes)[]).map((kind) => (
+          <Button
+            key={kind}
+            aria-pressed={kind === action}
+            variant={kind === action ? "filled" : "light"}
+            onClick={() => choose(kind)}
+          >
+            {t(changes[kind])}
+          </Button>
+        ))}
+      </Group>
+      {action && (
+        <>
+          <Textarea
+            required
+            label={t("dutyReason")}
+            value={reason}
+            maxLength={500}
+            onChange={(e) => explain(e.currentTarget.value)}
+          />
+          {action !== "cancelled" && (
+            <Textarea
+              required
+              label={t("dutyNote")}
+              value={note}
+              maxLength={2000}
+              onChange={(e) => write(e.currentTarget.value)}
+            />
+          )}
+          <Button
+            ref={focus.trigger}
+            disabled={
+              !reason.trim() || (action !== "cancelled" && !note.trim())
+            }
+            onClick={() =>
+              check({
+                requestId: crypto.randomUUID(),
+                target: source.id,
+                decision: action,
+                book: source.statement.book,
+                revision: source.statement.revision,
+                reason: reason.trim(),
+                note: action === "cancelled" ? null : note.trim(),
+                confirmed: true,
+              })
+            }
+          >
+            {t("dutyReview")}
+          </Button>
+          <Button
+            variant="default"
+            onClick={() => {
+              choose(undefined);
+              explain("");
+              write("");
+            }}
+          >
+            {t("dutyCancel")}
+          </Button>
         </>
       )}
     </Stack>

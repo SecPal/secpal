@@ -36,7 +36,7 @@ internal sealed partial class TenantWork
 
     internal static DutyCapture CaptureReceipt(OfflineGuardProvenance provenance, string commitment, OfflineDutyInput declaration) =>
         new(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment,
-            declaration.Shared, declaration.Provisional, DutyHash(Disclosure(provenance)), declaration.OutdatedNotices);
+            declaration.Shared, declaration.Provisional, DutyHash(Disclosure(provenance)), declaration.OutdatedNotices, declaration.Change);
 
     private static void RequireDuty(bool valid)
     {
@@ -84,7 +84,8 @@ internal sealed partial class TenantWork
                 signed.ProofEarliest, signed.ProofLatest, signed.CaptureEarliest, signed.CaptureLatest)
             && input.ValidObservations(id, signed.CaptureLatest)
             && (!input.IsNotice || input.ValidNotice() && signed.Originals == null)
-            && input.Statement.Revision == OfflineDutyArea.Digest(input.Statement.Book, input.Brief)
+            && (input.Change != null ? input.ValidChange() && signed.Originals == null
+                : input.Statement.Revision == OfflineDutyArea.Digest(input.Statement.Book, input.Brief))
             && (input.Stock == null ? input.Changes == null && input.Movements == null : input.Stock.Accepts(input.Changes, input.Movements))
             && input.Active.SequenceEqual(input.Brief.Notices!.Where(n => n.Until == null ||
                 new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > signed.CaptureLatest).Select(n => n.Id)));
@@ -104,7 +105,8 @@ internal sealed partial class TenantWork
             RequireDuty((document.Tenant, document.Site, document.Membership, document.Id, document.Endpoint)
                 == (org, site, member, id, endpoint) && origin.WithholdingReason == null && origin.WithheldAt == null && origin.AcceptedAt == document.Received
                 && (!received.HasValue || origin.AcceptedAt == GuardInput.Instant(received.Value))
-                && Encode(capture) == Encode(document.Capture) && Encode(brief) == Encode(document.Brief)
+                && Encode(capture) == Encode(document.Capture) && input.Change?.Origin == document.Origin
+                && Encode(brief) == Encode(input.Change == null ? document.Brief : DutyChange.Context(document.Brief))
                 && Encode(input.Statement) == Encode(document.Statement) && photos.Length == originals.Length
                 && photos.Select((photo, i) => originals[i].Matches(photo)).All(ok => ok));
         }
@@ -139,6 +141,7 @@ internal sealed partial class TenantWork
         await using (var rows = await events.ExecuteReaderAsync())
         {
             Guid? current = null;
+            var originalsById = new Dictionary<Guid, (string Digest, Guid Head, string Brief, Guid Author, Guid? Book, string Revision, DutyOrigin Origin)>();
             long ordinal = 0;
             var prior = GuardIntegrity.Genesis;
             while (await rows.ReadAsync())
@@ -147,6 +150,7 @@ internal sealed partial class TenantWork
                 if (current != site)
                 {
                     current = site;
+                    originalsById.Clear();
                     ordinal = 0;
                     prior = GuardIntegrity.Genesis;
                 }
@@ -178,6 +182,20 @@ internal sealed partial class TenantWork
                 if (statement.Decision is "accepted" or "refused")
                     RequireDuty(DutyCheck.Valid(document.Brief, statement.Checks, document.Photos?.Length ?? 0)
                         && DutyReading.Valid(document.Brief.Stock, statement.Readings));
+                if (statement.Decision is "accepted" or "refused")
+                    originalsById.Add(document.Id, (DutyHash(raw), document.Id, DutyHash(Encode(document.Brief)),
+                        document.Membership, statement.Book, statement.Revision, new(statement.Decision, document.LocalTime)));
+                if (statement.Decision is "corrected" or "supplemented" or "cancelled")
+                {
+                    if (statement.Target is not Guid target || !originalsById.TryGetValue(target, out var source))
+                        throw new CryptographicException("Missing original declaration");
+                    if (document.Capture != null)
+                        RequireDuty(document.Capture.Change == new DutyChange(target, source.Head, source.Digest, source.Book,
+                            source.Revision, document.Brief.Stock != null, source.Origin) && source.Author == document.Membership
+                            && source.Brief == DutyHash(Encode(document.Brief)) && source.Origin == document.Origin);
+                    if (statement.Decision == "cancelled") originalsById.Remove(target);
+                    else originalsById[target] = source with { Head = document.Id };
+                }
                 var automatic = 0;
                 foreach (var check in statement.Checks ?? [])
                 {

@@ -44,7 +44,8 @@ internal sealed record DutyCapture(string Earliest, string Latest, string Prepar
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Attestation = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutdatedNotices = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutdatedNotices = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyChange? Change = null);
 internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,

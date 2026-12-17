@@ -305,7 +305,7 @@ export const dutyTranslations = {
       "Berechtigte sehen die Änderung auf diesem Gerät vorläufig. Sie wird nach Serverprüfung wirksam. Die Gültigkeit läuft ab der frühesten möglichen Erfassung. Der Grund bleibt persönlich.",
     dutyNoticeStored: "Hinweis erfasst",
     dutyWithdrawalStored: "Rücknahme erfasst",
-    dutyTargetChanged: "Bereich oder Hinweis inzwischen geändert",
+    dutyTargetChanged: "Bereich, Beleg oder Hinweis inzwischen geändert",
     dutyReplace: "Hinweis berichtigen",
     dutyWithdraw: "Hinweis zurücknehmen",
     dutyNotice: "Hinweis",
@@ -362,6 +362,15 @@ export const dutyTranslations = {
     dutyConfirm: "Verbindlich bestätigen",
     dutyEdit: "Zurück zur Bearbeitung",
     dutyCancel: "Entwurf verwerfen",
+    dutyPrivateSnapshot:
+      "Persönlicher Auszug. Vollständige Historie, Fotos und aktueller Bearbeitungsstand sind online abrufbar.",
+    dutyPrivateTruncated: "Der Auszug ist aus Platzgründen unvollständig.",
+    dutyPrivateStale:
+      "Seit der Vorbereitung wurde eine Übermittlung versucht. Den aktuellen Stand bei Verbindung neu laden.",
+    dutyPrivateChanged: "Dieser Beleg wurde storniert.",
+    dutyPrivateRetry:
+      "Speicherung unklar. Dieselbe Änderung erneut senden oder den persönlichen Status prüfen.",
+    dutyPrivateConfirm: "Änderung verbindlich bestätigen",
     dutyHistory: "Meine letzten Erklärungen",
     dutySaved: "Server bestätigt",
     dutyChanged: "Der Stand hat sich geändert. Bitte erneut prüfen.",
@@ -668,7 +677,7 @@ export const dutyTranslations = {
       "Authorized workers can see this provisional change on this device. It takes effect after server review. Validity starts at the earliest possible capture. The reason stays private.",
     dutyNoticeStored: "Notice recorded",
     dutyWithdrawalStored: "Withdrawal recorded",
-    dutyTargetChanged: "Area or notice has changed",
+    dutyTargetChanged: "Area, receipt or notice has changed",
     dutyReplace: "Correct notice",
     dutyWithdraw: "Withdraw notice",
     dutyNotice: "Notice",
@@ -724,6 +733,15 @@ export const dutyTranslations = {
     dutyConfirm: "Confirm declaration",
     dutyEdit: "Back to editing",
     dutyCancel: "Discard draft",
+    dutyPrivateSnapshot:
+      "Personal extract. Go online for the full history, photos and current processing status.",
+    dutyPrivateTruncated: "Only part of your history fits on this device.",
+    dutyPrivateStale:
+      "A transfer was attempted after preparation. Refresh when connected for the latest status.",
+    dutyPrivateChanged: "This declaration has been cancelled.",
+    dutyPrivateRetry:
+      "Storage uncertain. Retry this same change or check your personal status.",
+    dutyPrivateConfirm: "Confirm amendment",
     dutyHistory: "My recent declarations",
     dutySaved: "Confirmed by server",
     dutyChanged: "The information has changed. Please review it again.",

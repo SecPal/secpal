@@ -123,7 +123,7 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
     return id to JSONObject().put("statement", exact).put("brief", area.getJSONObject("brief")).put("active", JSONArray(active))
 }
 
-private val dutyScope = listOf("installation", "tenant", "policy", "endpoint", "site")
+internal val dutyScope = listOf("installation", "tenant", "policy", "endpoint", "site")
 
 // Only the statement and its review inputs participate in a local retry.
 // The second capture can have a different proof and sampling interval.
@@ -133,6 +133,7 @@ internal fun dutyRetryDigest(item: JSONObject): String {
         input.put(item.opt(field) ?: JSONObject.NULL)
     input.put(item.optJSONArray("photos") ?: JSONArray())
     if (item.optBoolean("outdatedNotices")) input.put(true)
+    item.field("head")?.let { input.put(it) }
     val bytes = input.toString().toByteArray(Charsets.UTF_8)
     return try {
         Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -149,7 +150,8 @@ internal fun withheldDutyReceipt(request: UUID, item: JSONObject): JSONObject {
     val receipt = dutyReceiptDetails(request, item).put("state", "withheld")
     val retained = JSONObject().put("state", "withheld").put("retry", dutyRetryDigest(item))
         .put("dutyReceipt", receipt).put("duty", JSONObject()
-            .put("decision", original.getString("decision")).put("book", original.field("book")))
+            .put("decision", original.getString("decision")).put("book", original.field("book"))
+            .put("target", original.field("target")?.takeIf { original.field("decision") in dutyChanges }))
     for (field in dutyScope + "membership") retained.put(field, item.getString(field))
     return retained
 }
@@ -157,10 +159,12 @@ internal fun withheldDutyReceipt(request: UUID, item: JSONObject): JSONObject {
 // Derive a personal receipt from the original in the encrypted queue. A
 // replacement grant cannot turn it into a shared observation or reveal an
 // area no longer in scope. Never forward the signed envelope to the WebView.
-internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObject, viewer: String): JSONObject? {
+internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObject, viewer: String, personal: String? = null): JSONObject? {
     if (item.field("membership") != viewer || dutyScope.any { item.getString(it) != grant.getString(it) }) return null
     val statement = item.getJSONObject("duty")
-    if (grant.rows("duty").none { it.field("book") == statement.field("book") }) return null
+    if (statement.field("decision") in dutyChanges) {
+        if (personal == null || personal != statement.field("target")) return null
+    } else if (personal != null || grant.rows("duty").none { it.field("book") == statement.field("book") }) return null
     item.optJSONObject("dutyReceipt")?.let { receipt ->
         check(item.getString("state") == "withheld" && receipt.getString("state") == "withheld" &&
             receipt.getString("requestId") == request.toString() && receipt.getString("decision") == statement.getString("decision"))

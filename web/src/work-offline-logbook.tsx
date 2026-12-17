@@ -27,6 +27,8 @@ import { guardLabel, type Answers } from "./guard-client";
 import {
   OfflineDuty,
   type DutySnapshot,
+  OfflineDutyHistory,
+  type PersonalDuty,
   type LocalDeclaration,
 } from "./work-offline-duty";
 import { Stock, type View } from "./equipment";
@@ -64,6 +66,7 @@ type Matter = MatterEvent & {
 };
 export type OfflineSnapshot = {
   duty?: DutySnapshot;
+  personalDuty?: PersonalDuty;
   equipment?: View;
   matters?: Matter[];
   manageMattersForMillis?: number;
@@ -351,6 +354,9 @@ export function OfflineLogbook({
           : started + current.changesForMillis;
       return {
         ...current,
+        personalUntil: current.personalDuty
+          ? started + current.personalDuty.validForMillis
+          : 0,
         dutyUntil: started + (current.duty?.validForMillis ?? 0),
         stockUntil,
         nextStockRead,
@@ -370,6 +376,34 @@ export function OfflineLogbook({
   }>();
   const [sending, setSending] = useState(false);
   const client = useQueryClient();
+  const personalUntil = snapshot.data?.personalUntil;
+  useEffect(() => {
+    const key = ["offline-logbook", sessionId];
+    if (!personalUntil) {
+      const resume = () => {
+        if (!document.hidden) void client.invalidateQueries({ queryKey: key });
+      };
+      document.addEventListener("visibilitychange", resume);
+      return () => document.removeEventListener("visibilitychange", resume);
+    }
+    const renew = () => {
+      client.setQueryData<typeof snapshot.data>(key, (current) =>
+        current?.personalUntil === personalUntil
+          ? { ...current, personalDuty: undefined, personalUntil: 0 }
+          : current,
+      );
+      if (!document.hidden) void client.invalidateQueries({ queryKey: key });
+    };
+    const timer = window.setTimeout(
+      renew,
+      Math.max(0, personalUntil - performance.now()),
+    );
+    document.addEventListener("visibilitychange", renew);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", renew);
+    };
+  }, [client, personalUntil, sessionId]);
   const stockUntil = snapshot.data?.stockUntil;
   const nextStockRead = snapshot.data?.nextStockRead;
   useEffect(() => {
@@ -629,6 +663,25 @@ export function OfflineLogbook({
               />
             </div>
           )}
+          {snapshot.data.personalDuty &&
+            !personal &&
+            !confidential &&
+            !edit && (
+              <OfflineDutyHistory
+                data={snapshot.data.personalDuty}
+                until={snapshot.data.personalUntil}
+                refresh={snapshot.refetch}
+                save={(duty) =>
+                  record({
+                    duty,
+                    bookId: "",
+                    templateVersion: "",
+                    title: "",
+                    notes: "",
+                  })
+                }
+              />
+            )}
           {snapshot.data.equipment && !personal && !confidential && !edit && (
             <Stock
               view={snapshot.data.equipment}
