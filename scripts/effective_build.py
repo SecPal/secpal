@@ -35,20 +35,8 @@ def digest(path):
 
 # Only first-parent protected publications from the introduction of Bake
 # through the last three-base build. Unknown revisions always use today's rules.
-OLD_SUMMARIES = frozenset("""
-61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
-77eaaef69a7336158207f60f78f3ef9480aec657
-6c9ded5988fa153620e65efe32c8c1f5d401a8b2
-12bbbe6a40e6a700edff4d49c9231717d1d4d029
-5357757c0d0aa412cd9532fbfaee47abe7e53b3a
-167b28e981656680b2a4d27265fd067d7ca8910d
-5eb099becf7d54f30798d69b8292629f2240ee06
-8188b53c8ee70eaa218421af5d946ca7ba752750
-66fab038394bbb59ec35eb29aae23e1544e8eabe
-8ea14f760d5959835cabc37f0084397ff00c8714
-95b062a2790b7718e025a7605c81f88cd9650bc8
-8e8b263f5fc886b97855970cad05b599a02809ba
-852d07c62450e74cbddf9bba635ceb00e5917a52
+# These workflows only emitted trigger.json on authenticated repository dispatches.
+FALLBACK_ONLY = frozenset("""
 561838400000b284279d055d030aa7df22f40d7d
 b0020aa894346f302d40bd167329345a4eab45f8
 231bc33dc0ca9629d3c1078cc6f62f7805716ab3
@@ -65,6 +53,21 @@ f9eefc057ab79480a3951256ee84af44344a15db
 d30f5a571addb5967635401b5de4596dd4ed6320
 37f987c3e574b164cbadd7c9e6044e104fd7f2d3
 4f1eb6877b5500b20e7714776df3518489771df4
+""".split())
+OLD_SUMMARIES = FALLBACK_ONLY | frozenset("""
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
+77eaaef69a7336158207f60f78f3ef9480aec657
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+12bbbe6a40e6a700edff4d49c9231717d1d4d029
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
+167b28e981656680b2a4d27265fd067d7ca8910d
+5eb099becf7d54f30798d69b8292629f2240ee06
+8188b53c8ee70eaa218421af5d946ca7ba752750
+66fab038394bbb59ec35eb29aae23e1544e8eabe
+8ea14f760d5959835cabc37f0084397ff00c8714
+95b062a2790b7718e025a7605c81f88cd9650bc8
+8e8b263f5fc886b97855970cad05b599a02809ba
+852d07c62450e74cbddf9bba635ceb00e5917a52
 """.split())
 THREE_BASES = OLD_SUMMARIES | frozenset("""
 71a58e3d7edc940b277ae13ceb50a3ea872bf363
@@ -118,8 +121,7 @@ def recipe(dockerfile, bake, sdk):
     )
     stages = (*STAGES, "runtime")
     bases = []
-    edges = []
-    lines = []
+    instructions = []
     for line in dockerfile.replace("\\\n", " ").splitlines():
         line = line.strip()
         if re.match(r"#\s*(?:syntax|escape)\s*=", line, re.I):
@@ -138,41 +140,60 @@ def recipe(dockerfile, bake, sdk):
             bases.append(match[1])
         elif not bases or op not in {"COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
             raise ValueError("Unexpected Dockerfile instruction")
-        elif op == "COPY":
-            edges.append((stages[len(bases)-1], line))
-        elif op == "RUN" and ("--mount" in line or "<<" in line or len(bases) == 4):
-            raise ValueError("Unexpected build mount or runtime command")
-        lines.append(line)
+        else:
+            instructions.append((stages[len(bases)-1], line))
     validate_bases(None, bases)
-    if ([line for line in lines if line.startswith("WORKDIR")] !=
-            ["WORKDIR /src/web", "WORKDIR /src", "WORKDIR /app"]
-            or [line for line in lines if line.startswith("USER")] != ["USER node", "USER 1654"]):
-        raise ValueError("Unexpected build user or copy destination")
-    if edges != [
-            ("web", "COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm"),
-            ("web", "COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./"),
-            ("web", "COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz /tmp/pnpm-linux-x64-musl.tar.gz"),
-            ("web", "COPY web/index.html web/tsconfig.json web/vite.config.ts ./"),
-            ("web", "COPY LICENSES/Apache-2.0.txt /src/LICENSES/"),
-            ("web", "COPY web/src/ ./src/"),
-            ("web", "COPY web/public/brand/ ./public/brand/"),
-            ("backend", "COPY global.json ./"),
-            ("backend", "COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/"),
-            ("backend", "COPY src/SecPal/ src/SecPal/"),
-            ("backend", "COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/"),
-            ("backend", "COPY --from=web /src/web/dist web/dist"),
-            ("guard-validator", "COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt"),
-            ("guard-validator", "COPY scripts/install-validator-dependencies /usr/local/src/"),
-            ("guard-validator", "COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/"),
-            ("runtime", "COPY --from=backend /out ./"),
-            ("runtime", "COPY --from=guard-validator /ship/ /"),
-            ("runtime", "COPY LICENSE ./"),
-            ("runtime", "COPY LICENSES/ ./LICENSES/"),
-    ] or lines[-3:] != ["USER 1654", "EXPOSE 8080", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'] or any(
-            lines.count(required) != 1 for required in (
-                "RUN dotnet restore src/SecPal --locked-mode -r linux-x64 -p:SelfContained=false -p:UseAppHost=false",
-                "RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out")):
-        raise ValueError("Unexpected build graph or publish options")
+    # The order matters: a user switch, working directory or COPY can change the next RUN.
+    if instructions != [
+            ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
+                    '      && rm -rf /usr/local/lib/node_modules/npm'
+                    '      && for tool in npm npx; do ! command -v "$tool" || exit 1; done'
+                    '      && test ! -e /usr/local/lib/node_modules/npm'
+                    '      && find /usr/bin /usr/sbin /bin /sbin -xdev -type f -perm /6000 -exec chmod a-s {} +'
+                    '      && install -d -o node -g node /src/web'),
+            ("web", 'USER node'),
+            ("web", 'WORKDIR /src/web'),
+            ("web", 'COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm'),
+            ("web", 'COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./'),
+            ("web", 'COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz /tmp/pnpm-linux-x64-musl.tar.gz'),
+            ("web", 'RUN SECPAL_PNPM_LIBC=musl SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64-musl.tar.gz install-web-pnpm package.json /home/node/.local/pnpm'
+                    '      && rm -- /tmp/pnpm-linux-x64-musl.tar.gz'),
+            ("web", 'ENV PATH=/home/node/.local/pnpm:$PATH'),
+            ("web", 'RUN pnpm install --frozen-lockfile --ignore-scripts'),
+            ("web", 'COPY web/index.html web/tsconfig.json web/vite.config.ts ./'),
+            ("web", 'COPY LICENSES/Apache-2.0.txt /src/LICENSES/'),
+            ("web", 'COPY web/src/ ./src/'),
+            ("web", 'COPY web/public/brand/ ./public/brand/'),
+            ("web", 'RUN --network=none pnpm run build'),
+            ("backend", 'WORKDIR /src'),
+            ("backend", 'ENV DOTNET_CLI_TELEMETRY_OPTOUT=1'),
+            ("backend", 'COPY global.json ./'),
+            ("backend", 'COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/'),
+            ("backend", 'RUN dotnet restore src/SecPal --locked-mode -r linux-x64 -p:SelfContained=false -p:UseAppHost=false'),
+            ("backend", 'COPY src/SecPal/ src/SecPal/'),
+            ("backend", 'COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/'),
+            ("backend", 'COPY --from=web /src/web/dist web/dist'),
+            ("backend", 'RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out'),
+            ("guard-validator", 'COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
+            ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
+            ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
+            ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
+            ("guard-validator", 'RUN bash /usr/local/src/stage-validator'),
+            ("runtime", 'WORKDIR /app'),
+            ("runtime", 'ARG REVISION'),
+            ("runtime", 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
+                        '      org.opencontainers.image.revision="${REVISION}"  '
+                        '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
+            ("runtime", 'ENV ASPNETCORE_HTTP_PORTS=8080'),
+            ("runtime", 'COPY --from=backend /out ./'),
+            ("runtime", 'COPY --from=guard-validator /ship/ /'),
+            ("runtime", 'COPY LICENSE ./'),
+            ("runtime", 'COPY LICENSES/ ./LICENSES/'),
+            ("runtime", 'USER 1654'),
+            ("runtime", 'EXPOSE 8080'),
+            ("runtime", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+    ]:
+        raise ValueError("Unexpected build instructions or stage order")
     return bases
 
 
@@ -209,15 +230,28 @@ def package_scan(data, identity, stage, sbom=None):
         raise ValueError("Missing effective frontend language inventory")
     if sbom is not None:
         family = "ubuntu" if stage in ("guard-validator", "runtime") else "alpine"
-        expected = {(c["name"].lower(), c["version"]) for c in sbom["components"]
-                    if c.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/"))}
-        actual = {(name, version) for _, name, version in resolved_packages(data)}
+        expected = set()
+        for component in sbom["components"]:
+            if not component.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/")):
+                continue
+            kind, = [prop["value"] for prop in component["properties"]
+                     if prop["name"] == "aquasecurity:trivy:PkgType"]
+            expected.add((kind, component["name"].lower(), component["version"], component["purl"]))
+        actual = set()
+        for row in data["Results"]:
+            for pkg in row.get("Packages") or []:
+                epoch = pkg.get("Epoch", 0)
+                if type(epoch) is not int or epoch < 0:
+                    raise ValueError("Invalid package epoch")
+                version = f"{epoch}:{pkg['Version']}" if epoch else pkg["Version"]
+                actual.add((row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]))
         required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
                     "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
                     "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]
-        if (os["Family"] != family or not required <= {name for name, _ in expected}
-                or not expected <= actual):
+        if (os["Family"] != family or not required <= {name for _, name, _, _ in expected}
+                or expected != actual):
             raise ValueError(f"Incomplete {stage} inventory")
+        return {(kind, name, version) for kind, name, version, _ in actual}
     return resolved_packages(data)
 
 
@@ -293,8 +327,12 @@ def coverage(directory, revision, publication, targets, inventory):
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
         verify_images(evidence)
+        inventory["spdx"]["native"] = NATIVE["inventory"](
+            json.loads((directory / "inputs/spdx.json").read_bytes()),
+            json.loads((directory / "spdx.json").read_bytes()))
         final = evidence["runtime"]
-        package_scan(json.loads((directory / "secpal.json").read_bytes()), final["image"]["id"], "runtime", final["sbom"])
+        runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
+                                        final["image"]["id"], "runtime", final["sbom"])
     if revision == published and not matched:
         raise ValueError("Wrong base image list")
     if matched:
@@ -306,7 +344,7 @@ def coverage(directory, revision, publication, targets, inventory):
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
             raise ValueError("Missing exact effective runtime inventory")
-        installed.update(resolved_packages(runtime))
+        installed.update(resolved_packages(runtime) if published in THREE_BASES else runtime_packages)
     return {"revision": evidence["revision"], "image": publication["image"], "stages": stages,
             "matched_upstream_inputs": matched,
             "linux_headers": evidence["stages"]["guard-validator"].get("linux_headers"),

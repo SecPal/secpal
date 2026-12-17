@@ -21,6 +21,10 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(len(set(bases)), 4)
         for old, new in (
                 ("AS guard-validator", "AS other"),
+                ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
+                ("RUN bash /usr/local/src/stage-validator", "RUN true"),
+                ("--network=none ", ""),
+                ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
                 ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
                 ("--from=backend /etc", "--from=runtime /etc"),
                 ("--from=guard-validator /ship/", "--from=web /ship/"),
@@ -57,15 +61,29 @@ class ContainerTests(unittest.TestCase):
 
     def test_inventory_cannot_omit_packages(self):
         identity = "sha256:" + "1" * 64
-        sbom = {"components": [{"name": "musl", "version": "1", "purl": "pkg:apk/alpine/musl@1"},
-                               {"name": "Npgsql", "version": "2", "purl": "pkg:nuget/Npgsql@2"}]}
-        packages = [{"Name": "musl", "Version": "1"}, {"Name": "Npgsql", "Version": "2"}]
-        data = {"Metadata": {"ImageID": identity, "OS": {"Family": "alpine"}},
-                "Results": [{"Class": "os-pkgs", "Type": "alpine", "Packages": packages}]}
-        BUILD["package_scan"](data, identity, "backend", sbom)
-        packages.pop()
-        with self.assertRaises(ValueError):
-            BUILD["package_scan"](data, identity, "backend", sbom)
+        sbom = {"components": []}
+        data = {"Metadata": {"ImageID": identity, "OS": {"Family": "alpine"}}, "Results": []}
+        for kind, name, purl, epoch in [
+                ("alpine", "musl", "pkg:apk/alpine/musl@1", 0),
+                ("nuget", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                ("ubuntu", "g++", "pkg:deb/ubuntu/g%2B%2B@1?epoch=4", 4)]:
+            sbom["components"].append(dict(name=name, version="4:1" if epoch else "1", purl=purl,
+                                           properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+            package = dict(Name=name, Version="1", Identifier=dict(PURL=purl), Epoch=epoch)
+            data["Results"].append({"Class": "os-pkgs" if kind == "alpine" else "lang-pkgs",
+                                    "Type": kind, "Packages": [package]})
+        check = lambda: BUILD["package_scan"](data, identity, "backend", sbom)
+        self.assertIn(("ubuntu", "g++", "4:1"), check())
+        for index in range(len(data["Results"])):
+            row = data["Results"].pop(index)
+            with self.assertRaises(ValueError):
+                check()
+            data["Results"].insert(index, row)
+        for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1"}}):
+            data["Results"][-1]["Packages"] = [package | override]
+            with self.assertRaises(ValueError):
+                check()
 
     def test_linux_x64(self):
         framework = ".NETCoreApp,Version=v11.0"
@@ -122,3 +140,48 @@ class ContainerTests(unittest.TestCase):
         for wrong in (bases[:3], bases[::-1], bases + bases[:1]):
             with self.assertRaises(ValueError):
                 BUILD["verify_recipe"](revision, evidence | {"bases": wrong}, contents.__getitem__)
+
+    def test_jpeg_file_origin_and_license(self):
+        native = BUILD["NATIVE"]
+        build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64}}
+        source = ("1", "3" * 64, "jpeg.deb")
+        notice = native["file_origin"](build, "app/JPEG-NOTICE", source)
+        self.assertIn("scripts/stage-validator", notice)
+        self.assertIn("2" * 64, notice)
+        self.assertNotIn("jpeg.deb", notice)
+        self.assertIn("jpeg.deb", native["file_origin"](build, "usr/bin/djpeg", source))
+        self.assertIn("NTP", native["FILE_LICENSES"]["usr/bin/djpeg"])
+
+    def test_native_spdx_coverage_includes_source_builds_and_requires_package_scans(self):
+        native = BUILD["NATIVE"]
+        document = {"packages": [], "relationships": [], "files": []}
+        packages = []
+        scan = {"Results": [{"Packages": packages}]}
+        for name in sorted(set(native["OWNERS"].values())):
+            purl = f"pkg:generic/{name}@1"
+            if name in native["JPEG"]:
+                purl = f"pkg:deb/ubuntu/{name}@1?arch=amd64&distro=ubuntu-26.04"
+            if name == "libsodium":
+                purl = "pkg:nuget/libsodium@1"
+            if name in (*native["JPEG"], "libsodium"):
+                packages.append(dict(Name=name, Version="1"))
+            document["packages"].append(dict(name=name, SPDXID=name, versionInfo="1",
+                                              externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+        for index, (path, owner) in enumerate(native["OWNERS"].items()):
+            file_id = f"SPDXRef-File-{index}"
+            document["files"].append(dict(SPDXID=file_id, fileName="./" + path,
+                                          checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
+            document["relationships"].append(dict(spdxElementId=owner, relationshipType="CONTAINS",
+                                                  relatedSpdxElement=file_id))
+        result = native["inventory"](document, scan)
+        self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
+        self.assertFalse(result["qpdf"]["in_scanner_inventory"])
+        self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])
+        for index in range(len(packages)):
+            with self.assertRaises(ValueError):
+                native["inventory"](document, {"Results": [{"Packages": packages[:index] + packages[index+1:]}]})
+        for key in document:
+            for index in range(len(document[key])):
+                short = document[key][:index] + document[key][index+1:]
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    native["inventory"](document | {key: short}, scan)
