@@ -1398,17 +1398,17 @@ internal class OfflineWork(
     private fun now() = checkNotNull(WorkBootTime.read(context))
 
     companion object {
-        // No grant fetch, status callback, UI projection or personal session.
-        // Each old certificate can only probe receipts or request custody.
-        internal fun recoverDuty(context: Context, binding: EndpointBinding, noNetwork: () -> Boolean,
+        // Both scheduled paths use the same job network. Each binding still
+        // supplies its own certificate and outbox. No foreground grant request.
+        internal fun sendBoundDuty(context: Context, binding: EndpointBinding, route: DutyJobNetwork<*>, historical: Boolean,
             send: (KeyStore.PrivateKeyEntry, String, JSONObject?) -> JSONObject = { entry, path, body ->
-                WorkTransport(entry).request(path, "POST", body)
+                WorkTransport(entry, route).request(path, "POST", body)
             }): Boolean {
             val entry = binding.entry()
-            return OfflineWork(context, binding.id, entry, noNetwork) { path, method, body ->
-                check(method == "POST")
-                send(entry, recoveryPath(path), body)
-            }.sendDuty(historical = true, stopped = noNetwork)
+            return OfflineWork(context, binding.id, entry, route::unavailable) { path, method, body ->
+                check(method == "POST" && path == "${WorkTransport.API}/offline/submit")
+                send(entry, if (historical) recoveryPath(path) else path, body)
+            }.sendDuty(historical) { route.stopped }
         }
 
         internal fun recover(context: Context, binding: EndpointBinding,

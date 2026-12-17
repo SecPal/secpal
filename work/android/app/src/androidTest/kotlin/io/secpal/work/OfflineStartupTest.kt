@@ -5,20 +5,26 @@ package io.secpal.work
 
 import android.app.job.JobScheduler
 import android.content.Context
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.URL
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.cert.Certificate
 import java.util.Base64
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -1359,6 +1365,119 @@ class OfflineStartupTest {
         }
     }
 
+    private class JobReply(url: URL, val receipt: JSONObject, val received: () -> Unit) : HttpsURLConnection(url) {
+        var afterWrite: () -> Unit = {}
+        val sent = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                super.write(bytes, offset, length)
+                afterWrite()
+            }
+        }
+        var closed = false
+        override fun connect() = error("No real network in this test")
+        override fun disconnect() { closed = true }
+        override fun usingProxy() = false
+        override fun getCipherSuite() = "synthetic"
+        override fun getServerCertificates() = emptyArray<Certificate>()
+        override fun getLocalCertificates() = emptyArray<Certificate>()
+        override fun getOutputStream() = sent
+        override fun getResponseCode(): Int {
+            received()
+            return 200
+        }
+        override fun getInputStream() = receipt.toString().byteInputStream()
+    }
+
+    @Test
+    fun dutyJobNeverFallsBackFromAssignedNetwork() = fixture { _, _, key, _ ->
+        val address = Uri.parse("${WorkTransport.ORIGIN}${WorkTransport.API}/offline/submit")
+        var active: String? = "vpn"
+        val opened = mutableListOf<String>()
+        fun route(assigned: String?) = DutyJobNetwork(assigned, { active }) { network, url ->
+            opened.add(network)
+            assertEquals(address.toString(), url.toString())
+            JobReply(url, JSONObject()) {}
+        }
+        val missing = route(null)
+        val physical = route("wifi")
+        assertThrows(IOException::class.java) { WorkTransport(key, missing).connection(address) }
+        assertThrows(IOException::class.java) { WorkTransport(key, physical).connection(address) }
+        val job = route("vpn")
+        val client = WorkTransport(key, job)
+        assertThrows(IllegalArgumentException::class.java) { client.connection(Uri.parse("https://other.invalid/api/work/android/offline/submit")) }
+        assertThrows(IllegalArgumentException::class.java) { client.connection(Uri.parse("http://${WorkTransport.HOST}/api/work/android/offline/submit")) }
+        assertTrue(opened.isEmpty())
+        job.changed("vpn")
+        val connection = client.connection(address)
+        assertFalse(connection.instanceFollowRedirects)
+        assertFalse(connection.useCaches)
+        assertTrue(connection.sslSocketFactory !== HttpsURLConnection.getDefaultSSLSocketFactory())
+        connection.disconnect()
+        active = null
+        assertThrows(IOException::class.java) { client.connection(address) }
+        active = "vpn"
+        assertThrows(IOException::class.java) { client.connection(address) }
+        val changed = route("vpn")
+        changed.changed("wifi")
+        assertThrows(IOException::class.java) { WorkTransport(key, changed).connection(address) }
+        val stopped = route("vpn")
+        stopped.stop()
+        assertThrows(IOException::class.java) { WorkTransport(key, stopped).connection(address) }
+        assertEquals(listOf("vpn"), opened)
+
+        lateinit var upload: JobReply
+        val interrupted = DutyJobNetwork("vpn", { active }) { _, url ->
+            upload = JobReply(url, JSONObject()) { error("Incomplete upload") }
+            upload.afterWrite = { active = "wifi" }
+            upload
+        }
+        assertThrows(IOException::class.java) {
+            WorkTransport(key, interrupted).request("${WorkTransport.API}/offline/submit", "POST",
+                JSONObject().put("payload", "x".repeat(90_000)))
+        }
+        assertTrue(upload.closed && upload.sent.size() in 1 until 90_000)
+    }
+
+    @Test
+    fun dutyJobReplaysOnFreshAssignmentForBothBindings() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        for (historical in listOf(false, true)) fixture { context, endpoint, key, request ->
+            val binding = EndpointBinding(endpoint, endpoint, endpointFingerprint(key))
+            val store = OfflineWorkStore(context, endpoint)
+            val item = JSONObject().put("endpoint", endpoint.toString()).put("installation", "app")
+                .put("tenant", "org").put("site", "site").put("duty", JSONObject())
+                .put("submission", JSONObject().put("ticket", "original").put("payload", "x".repeat(90_000)))
+            val original = item.toString().toByteArray()
+            store.append(request, original, shared = false)
+            val receipt = JSONObject().put("entryId", request.toString()).put("version", request.toString())
+                .put("state", "accepted")
+            val replies = mutableListOf<JobReply>()
+            var active: String? = "vpn"
+            fun attempt(assigned: String?): Boolean {
+                val route = DutyJobNetwork(assigned, { active }) { network, url ->
+                    assertEquals(active, network)
+                    val path = "${WorkTransport.API}/offline/submit" + if (historical) "?custody=true" else ""
+                    assertEquals(WorkTransport.ORIGIN + path, url.toString())
+                    JobReply(url, receipt) { if (replies.size == 1) active = null }.also(replies::add)
+                }
+                return OfflineWork.sendBoundDuty(context, binding, route, historical)
+            }
+            assertTrue(attempt(null))
+            assertTrue(attempt("wifi"))
+            assertTrue(replies.isEmpty())
+            assertTrue(attempt("vpn"))
+            assertTrue(replies.single().closed)
+            assertArrayEquals(original, store.readPending(request))
+            active = "new-vpn"
+            assertFalse(attempt("new-vpn"))
+            assertFalse(attempt("new-vpn"))
+            assertEquals(2, replies.size)
+            assertTrue(replies.all { it.closed && it.sent.size() > 90_000 })
+            assertArrayEquals(replies.first().sent.toByteArray(), replies.last().sent.toByteArray())
+            assertTrue(store.pendingRequests().isEmpty())
+        }
+    }
+
     @Test
     fun persistentDutyTransferCarriesNoPersonalState() {
         val info = DutyTransferJob.info(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -1389,12 +1508,15 @@ class OfflineStartupTest {
                     .put("submission", JSONObject().put("ticket", "linked movement"))
                 old.append(linked, booking.toString().toByteArray(), shared = false)
                 val recovered = mutableListOf<String>()
-                fun sendDuty(offline: Boolean) = OfflineWork.recoverDuty(context, prior, { offline }) { presented, path, data ->
-                    assertEquals(key.certificate, presented.certificate)
-                    assertTrue(path.endsWith("/submit?custody=true"))
-                    recovered.add(checkNotNull(data).getString("ticket"))
-                    val received = if (recovered.size == 1) linked else duty
-                    JSONObject().put("state", "accepted").put("entryId", received.toString()).put("version", received.toString())
+                fun sendDuty(offline: Boolean): Boolean {
+                    val route = DutyJobNetwork("vpn", { if (offline) null else "vpn" }) { _, _ -> error("Unexpected connection") }
+                    return OfflineWork.sendBoundDuty(context, prior, route, historical = true) { presented, path, data ->
+                        assertEquals(key.certificate, presented.certificate)
+                        assertTrue(path.endsWith("/submit?custody=true"))
+                        recovered.add(checkNotNull(data).getString("ticket"))
+                        val received = if (recovered.size == 1) linked else duty
+                        JSONObject().put("state", "accepted").put("entryId", received.toString()).put("version", received.toString())
+                    }
                 }
                 assertTrue(OfflineWorkStore.hasPending(context, endpoint))
                 assertFalse(OfflineWorkStore.hasPending(context, replacement))

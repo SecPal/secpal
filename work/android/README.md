@@ -44,6 +44,11 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121727` binds scheduled submissions to the [job network](../../docs/duty-handover.md#photos-sharing-and-transfer). Repeat the recovery checks below in the separate test package.
+
+- Run `OfflineStartupTest.dutyJobNeverFallsBackFromAssignedNetwork` for missing, blocked, mismatched and replaced assignments, job stop, host checks and an interrupted upload. Run `dutyJobReplaysOnFreshAssignmentForBothBindings` on the test handset for the current and historical paths. The synthetic connection checks request bytes and receipt handling. It cannot verify system routing or a live TLS handshake.
+- In an independently approved device run, distinguish a job waiting for connectivity from an executing job. Check that the assigned network matches the network available to the app under its normal VPN and system policies. Leave those policies in force. Observe loss during transfer, a later eligible run and one stable server receipt per original. Check that historical recovery retains the original certificate and uses only the custody route. Do not infer the cause of scheduler delays from the transport test.
+
 Build code `2026121726` adds [transfer recovery](../../docs/duty-handover.md#photos-sharing-and-transfer). Keep the registered application intact. Use a separate test application with its own storage, keys and synthetic receiver. Run these checks in `OfflineStartupTest`.
 
 - `dutyJobRefusalWaitsForAnotherOpportunityAndSurvivesRestart` covers refusal, scheduler failure, a later opportunity and a fresh planner. Check local status and recovery at stop, resume, connected preparation and restart without replacing a pending job.
