@@ -27,23 +27,31 @@ internal static class StockFixture
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync();
         await TenantStore.LockAsync(db, "tenant", tenant.ToByteArray(bigEndian: true), default);
-        var work = new TenantWork(db, tenant, member, Guid.NewGuid(), DateTime.UtcNow, default, false, [], default)
+        var received = DateTimeOffset.UtcNow;
+        var work = new TenantWork(db, tenant, member, Guid.NewGuid(), received.UtcDateTime, default, false, [], default)
         {
             WorkEndpoint = Guid.NewGuid()
         };
         var baseline = original.Items.Single(i => i.Id == material);
         var current = baseline;
-        var view = original with { Policy = original.Policy! with { Journal = false } };
+        var view = original with { Now = received.ToUnixTimeMilliseconds(), Policy = original.Policy! with { Journal = false } };
         static void Check(bool ok)
         {
             if (!ok) throw new InvalidOperationException("Stock reconciliation failed");
         }
         StockLevel Level(Guid place) => current.Current.Levels!.Single(x => x.Place == place);
         static string At(long ms) => GuardInput.Instant(DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime);
+        // The browser fetched this snapshot after committing both supplies.
+        // Place the synthetic events between that preparation and fixture entry.
+        var preparedAt = original.Now;
+        var step = (view.Now - preparedAt) / 6;
+        Check(step > 0);
+        var earliest = At(preparedAt + step);
+        var latest = At(preparedAt + 2 * step);
         var capture = new OfflineGuardProvenance(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "fixture",
-            "fixture", At(view.Now - 500), At(view.Now - 400), At(view.Now - 300), "fixture", "", "", "", "")
+            "fixture", earliest, latest, At(preparedAt + 3 * step), "fixture", "", "", "", "")
         {
-            Authority = new(Guid.NewGuid(), Guid.NewGuid(), "fixture", At(view.Now - 1000), At(view.Now - 100))
+            Authority = new(Guid.NewGuid(), Guid.NewGuid(), "fixture", At(preparedAt), At(preparedAt + 5 * step))
         };
         Movement Move(string kind, string amount, Guid? source = null, Guid? destination = null)
         {
@@ -93,9 +101,10 @@ internal static class StockFixture
             var id = Guid.NewGuid();
             var receipt = new DutyDocument("secpal-duty-v1", tenant, site, member, Guid.NewGuid(), work.WorkEndpoint, id,
                 At(view.Now), At(view.Now), brief, new(id, null, "fixture", "accepted", null, true),
-                Capture: new(At(view.Now - 500), At(view.Now - 400), At(view.Now - 1000), "fixture"));
+                Capture: new(earliest, latest, At(preparedAt), "fixture"));
             async Task<bool> Linked(DutyDocument document) => (await work.LinkedDutyStock(site, keys, [document])).SequenceEqual([id]);
             Check(!await Linked(receipt));
+            Check(!(await work.ReviewDutyStock(site, keys, [receipt])).Any(r => r.Item == material));
             await Book(second, delayed.Proof);
             Check(!await Linked(receipt));
             // An independent declaration excludes the local movement references.
@@ -124,8 +133,8 @@ internal static class StockFixture
                 r == new DutyStockReview(id, material, a, "unresolved")));
             await tx.RollbackAsync("original");
             current = baseline;
-            var prior = independent with { Capture = null, Received = At(view.Now - 50) };
-            var backdated = Move("consume", "1") with { Occurred = view.Now - 200, Late = true, Reason = "Earlier use" };
+            var prior = independent with { Capture = null, Received = At(preparedAt + 4 * step) };
+            var backdated = Move("consume", "1") with { Occurred = preparedAt + 3 * step, Late = true, Reason = "Earlier use" };
             await Book(backdated);
             Check(await Review(prior, "earlier"));
             await using (var age = db.Command("""
