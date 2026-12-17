@@ -27,8 +27,11 @@ RUN --network=none pnpm run build
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS backend
 # Both .NET bases include Ubuntu's standalone Pebble binary. Build and runtime invoke dotnet directly.
 # Retire these build-stage pins when the pinned Microsoft SDK base includes the fixes.
-RUN glibc=2.43-2ubuntu2.8 \
+RUN glibc=2.43-2ubuntu2.8 shadow=1:4.17.4-2ubuntu3.2 perl=5.40.1-7ubuntu0.6 \
     && set -- "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
+        'dpkg=1.23.7ubuntu1.1' 'libzstd1=1.5.7+dfsg-3ubuntu0.1' 'tar=1.35+dfsg-4ubuntu0.5' \
+        "login.defs=$shadow" "passwd=$shadow" "perl-base=$perl" \
+        "libperl5.40=$perl" "perl=$perl" "perl-modules-5.40=$perl" \
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
     && for pin do \
@@ -48,15 +51,14 @@ RUN dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 AS runtime
 # Retire these Ubuntu security pins as the pinned Microsoft base carries the fixes.
-RUN glibc=2.43-2ubuntu2.8 shadow=1:4.17.4-2ubuntu3.1 \
-    && set -- 'libzstd1=1.5.7+dfsg-3ubuntu0.1' "login.defs=$shadow" "passwd=$shadow" \
-        'perl-base=5.40.1-7ubuntu0.5' 'tar=1.35+dfsg-4ubuntu0.5' \
+RUN glibc=2.43-2ubuntu2.8 shadow=1:4.17.4-2ubuntu3.2 perl=5.40.1-7ubuntu0.6 \
+    && set -- "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
+        'dpkg=1.23.7ubuntu1.1' 'libzstd1=1.5.7+dfsg-3ubuntu0.1' 'tar=1.35+dfsg-4ubuntu0.5' \
+        "login.defs=$shadow" "passwd=$shadow" "perl-base=$perl" \
     && apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends --no-remove --only-upgrade \
-        "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" \
     && apt-get install -y --no-install-recommends --no-remove --only-upgrade "$@" \
     && apt-get install -y --no-install-recommends libjpeg-turbo-progs util-linux \
-    && for pin in "libc6=$glibc" "libc-bin=$glibc" "libc-gconv-modules-extra=$glibc" "$@"; do \
+    && for pin do \
         test "$(dpkg-query -W -f='${Status} ${Version}' "${pin%%=*}")" = "install ok installed ${pin#*=}" || exit 1; \
     done \
     && rm -- /usr/bin/pebble \
