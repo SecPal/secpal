@@ -128,7 +128,7 @@ internal sealed partial class TenantWork
         var notices = await EquipmentRows("""
             SELECT n.id,n.document::jsonb->'statement'->>'note',n.received,expiry.until_at
             FROM secpal.duty_event n CROSS JOIN LATERAL (
-                SELECT n.received + (n.document::jsonb->'statement'->>'minutes')::int * interval '1 minute' AS until_at
+                SELECT secpal.duty_notice_until(n.document,n.received) AS until_at
             ) expiry
             WHERE n.tenant_id=$1 AND n.site_id=$2 AND n.book_id IS NOT DISTINCT FROM $3::uuid AND n.kind='notice'
                 AND (expiry.until_at IS NULL OR expiry.until_at>$4) AND NOT EXISTS (

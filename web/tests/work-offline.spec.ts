@@ -3304,3 +3304,151 @@ for (const language of ["de", "en"]) {
     }
   });
 }
+
+test("offline notice writing and duty declaration have independent grants", async ({
+  page,
+  context,
+}) => {
+  let signed = false;
+  let author = true;
+  const submissions: {
+    statement: { decision: string; requestId: string; reason?: string };
+  }[] = [];
+  await page.exposeFunction(
+    "offlineFixture",
+    (
+      method: string,
+      input: { record?: { duty: (typeof submissions)[number] } },
+    ) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: signed
+            ? { sessionId: author ? "writer" : "worker" }
+            : { ready: true },
+        };
+      if (method === "signInOffline") {
+        signed = true;
+        return { sessionId: author ? "writer" : "worker" };
+      }
+      if (method === "signOutOffline") {
+        signed = false;
+        author = false;
+        return {};
+      }
+      if (method === "recordOfflineGuardEntry") {
+        submissions.push(input.record!.duty);
+        return { state: "pending" };
+      }
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          duty: {
+            validForMillis: 60000,
+            prepared: Date.now(),
+            canDeclare: !author,
+            canWriteNotice: author,
+            areas: [
+              {
+                revision: "original",
+                brief: {
+                  company: "Test",
+                  site: "Gate",
+                  zone: "Europe/Berlin",
+                  sources: [],
+                  notices: [{ id: "current", text: "West gate closed" }],
+                },
+              },
+            ],
+            pending: author
+              ? submissions.map(({ statement: s }) => ({
+                  requestId: s.requestId,
+                  decision: s.decision,
+                  state: "pending",
+                }))
+              : [],
+          },
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  await context.setOffline(true);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  async function enter() {
+    await button("Sign in offline").click();
+    await button("Take over duty").click();
+    await expect(
+      page.getByText("West gate closed", { exact: true }),
+    ).toBeVisible();
+  }
+  await enter();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(button("Review declaration")).toHaveCount(0);
+  await button("Create notice").click();
+  await page
+    .getByLabel("Shared notice for this duty area")
+    .fill("Independent message");
+  await expect(page.getByLabel("Reason")).toHaveCount(0);
+  const minutes = page.getByLabel("Minutes valid from capture", {
+    exact: false,
+  });
+  await minutes.fill("0");
+  await expect(button("Review notice")).toBeDisabled();
+  await minutes.fill("1");
+  await button("Review notice").click();
+  await button("Confirm notice change").click();
+  await expect(
+    page.getByText("Notice recorded", { exact: true }),
+  ).toBeVisible();
+  expect(submissions[0]).toMatchObject({
+    statement: {
+      decision: "notice",
+      note: "Independent message",
+      minutes: "1",
+    },
+    shared: false,
+    observations: [],
+  });
+  for (const action of ["Correct notice", "Withdraw notice"]) {
+    await button(action).click();
+    if (action === "Correct notice")
+      await page
+        .getByLabel("Shared notice for this duty area")
+        .fill("Use east gate");
+    await expect(button("Review notice")).toBeDisabled();
+    await page.getByLabel("Reason").fill("Private reason");
+    await button("Review notice").click();
+    await expect(page.getByText("Reason · Private reason")).toBeVisible();
+    if (action === "Correct notice") {
+      await button("Confirm notice change").click();
+      await expect(button("Create notice")).toBeVisible();
+    } else {
+      await button("Discard draft").click();
+    }
+  }
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1]).toMatchObject({
+    statement: {
+      decision: "notice",
+      target: "current",
+      note: "Use east gate",
+      reason: "Private reason",
+    },
+  });
+  await button("Sign out").click();
+  await enter();
+  await expect(button("Create notice")).toHaveCount(0);
+  await expect(button("Correct notice")).toHaveCount(0);
+  await expect(button("Withdraw notice")).toHaveCount(0);
+  await expect(
+    page.getByText(/Private reason|Independent message|Use east gate/),
+  ).toHaveCount(0);
+  await expect(page.getByRole("radio")).toHaveCount(2);
+});

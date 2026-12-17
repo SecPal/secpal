@@ -33,11 +33,13 @@ internal fun dutyProjection(
         .put("pending", pending).put("validForMillis", refresh).put("draft", draft)
 }
 
-internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Long): Pair<UUID, JSONObject> {
+internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Long, noticeWriter: Boolean = false): Pair<UUID, JSONObject> {
     val statement = request.getJSONObject("statement")
     val id = UUID.fromString(statement.getString("requestId"))
     require(id.version() == 4 && id.toString() == statement.getString("requestId"))
-    require(statement.getBoolean("confirmed") && statement.getString("decision") in setOf("accepted", "refused"))
+    val decision = statement.getString("decision")
+    require(statement.getBoolean("confirmed") && decision in
+        if (noticeWriter) setOf("notice", "withdrawn") else setOf("accepted", "refused"))
     val note = statement.field("note").orEmpty()
     require(note.length <= 2000 && '\u0000' !in note)
     val area = grant.rows("duty").single { it.field("book") == statement.field("book") }
@@ -48,6 +50,20 @@ internal fun dutyDeclaration(grant: JSONObject, request: JSONObject, latest: Lon
         .put("confirmed", true).put("book", area.field("book")).put("revision", area.getString("revision"))
         .put("note", statement.field("note"))
     val brief = area.getJSONObject("brief")
+    if (noticeWriter) {
+        val target = statement.field("target")
+        val reason = statement.field("reason")
+        val minutes = statement.field("minutes")
+        require(if (target == null) reason == null else target in active && !reason.isNullOrBlank() &&
+            reason.length <= 500 && '\u0000' !in reason)
+        require(if (decision == "withdrawn") target != null && statement.isNull("note") && minutes == null
+            else note.isNotBlank() && note.length <= 500 && (minutes == null ||
+                minutes.all { it in '0'..'9' } && (minutes.toIntOrNull() ?: 0) in 1..525600))
+        require(statement.isNull("checks") && statement.isNull("readings") && request.isNull("stockRevision") &&
+            !request.optBoolean("shared") && request.ids("observations").orEmpty().isEmpty() && request.isNull("attachments"))
+        exact.put("target", target).put("reason", reason).put("minutes", minutes)
+        return id to JSONObject().put("statement", exact).put("brief", brief).put("active", JSONArray(active))
+    }
     val points = brief.optJSONObject("plan")?.rows("points").orEmpty()
     val answers = if (statement.isNull("checks")) emptyList() else statement.rows("checks")
     require(points.size == answers.size)

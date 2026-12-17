@@ -79,15 +79,25 @@ function HeldCase({
         <Text fw={700}>
           {t("heldServer")} ·{" "}
           {t(
-            item.cause === "capture-time"
-              ? "heldClock"
-              : item.cause === "expired"
-                ? "heldExpired"
-                : "heldAuthority",
+            item.cause === "target-changed"
+              ? "dutyTargetChanged"
+              : item.cause === "capture-time"
+                ? "heldClock"
+                : item.cause === "expired"
+                  ? "heldExpired"
+                  : "heldAuthority",
           )}
         </Text>
         <Text>
-          {t(item.decision === "accepted" ? "heldAccepted" : "heldRefused")}
+          {t(
+            item.decision === "notice"
+              ? "dutyNoticeStored"
+              : item.decision === "withdrawn"
+                ? "dutyWithdrawalStored"
+                : item.decision === "accepted"
+                  ? "heldAccepted"
+                  : "heldRefused",
+          )}
         </Text>
         <Text>
           {t("dutyCapture")} · {item.zone}

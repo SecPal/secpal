@@ -11,6 +11,7 @@ import {
   Stack,
   Text,
   Textarea,
+  TextInput,
   Title,
 } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
@@ -48,6 +49,8 @@ export type LocalDeclaration = {
   attachments?: DutyDraft["attachments"];
 };
 export type DutySnapshot = {
+  canDeclare?: boolean;
+  canWriteNotice?: boolean;
   stockRevision?: string;
   photos?: boolean;
   share?: boolean;
@@ -90,9 +93,13 @@ function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
     <Stack gap="xs">
       <Text fw={700}>
         {t(
-          item.decision === "accepted"
-            ? "dutyTakenOver"
-            : "dutyTakeoverRefused",
+          item.decision === "notice"
+            ? "dutyNoticeStored"
+            : item.decision === "withdrawn"
+              ? "dutyWithdrawalStored"
+              : item.decision === "accepted"
+                ? "dutyTakenOver"
+                : "dutyTakeoverRefused",
         )}
       </Text>
       <Text>{t(status)}</Text>
@@ -166,7 +173,25 @@ export function OfflineDuty({
   const [selection, select] = useState(data.draft?.book ?? "");
   const [note, setNote] = useState(data.draft?.note ?? "");
   const [shared, setShared] = useState(false);
+  const [target, setTarget] = useState<string>();
+  const [minutes, setMinutes] = useState("");
+  const [reason, setReason] = useState("");
   const [decision, decide] = useState(data.draft?.decision ?? "");
+  const notice = decision === "notice" || decision === "withdrawn";
+  const canWrite =
+    !!data.canWriteNotice &&
+    !decision &&
+    !note &&
+    !files.length &&
+    !Object.keys(survey).length &&
+    !Object.keys(checks).length;
+  function changeNotice(action: string, id?: string, text = "") {
+    reset();
+    setSaved(undefined);
+    decide(action);
+    setTarget(id);
+    setNote(text);
+  }
   const [review, setReview] = useState<LocalDeclaration>();
   const focus = useReviewFocus(!!review);
   const [saved, setSaved] = useState<{ requestId: string; decision: string }>();
@@ -228,11 +253,24 @@ export function OfflineDuty({
   const answers = currentChecks(area?.brief, checks);
   const readings = currentReadings(area?.brief.stock, survey);
   const active = area?.brief.notices?.map((n) => n.id) ?? [];
-  const observations = area?.provisional?.map((o) => o.request) ?? [];
+  const observations = notice
+    ? []
+    : (area?.provisional?.map((o) => o.request) ?? []);
+  const targetNotice = area?.brief.notices?.find((n) => n.id === target);
+  const title =
+    decision === "withdrawn"
+      ? "dutyWithdraw"
+      : target
+        ? "dutyReplace"
+        : "dutyNew";
+  const blocked = notice
+    ? !data.canWriteNotice || (!!target && !targetNotice)
+    : data.canDeclare === false;
   const canShare = !!data.share && !!note.trim() && note.length <= 500;
   const stale =
     review &&
-    (review.stockRevision !== data.stockRevision ||
+    (blocked ||
+      (!notice && review.stockRevision !== data.stockRevision) ||
       review.statement.revision !== area?.revision ||
       review.active.join() !== active.join() ||
       review.observations.join() !== observations.join() ||
@@ -241,6 +279,9 @@ export function OfflineDuty({
   function reset() {
     resetPicker((value) => value + 1);
     decide("");
+    setTarget(undefined);
+    setMinutes("");
+    setReason("");
     setShared(false);
     setNote("");
     setChecks({});
@@ -352,14 +393,35 @@ export function OfflineDuty({
                   ))}
                 </Alert>
               ) : null}
-              <Brief brief={area.brief} />
+              <Brief
+                brief={area.brief}
+                change={canWrite ? changeNotice : undefined}
+              />
+              {canWrite && (
+                <Button variant="light" onClick={() => changeNotice("notice")}>
+                  {t("dutyNew")}
+                </Button>
+              )}
+              {notice && (
+                <Alert title={t(title)}>
+                  {t("dutyOfflineNotice")}
+                  {targetNotice && (
+                    <Text>
+                      {t("dutyTarget")} · {targetNotice.text}
+                    </Text>
+                  )}
+                </Alert>
+              )}
+              {blocked && !!decision && (
+                <Alert role="alert">{t("dutyChanged")}</Alert>
+              )}
               {stale && review && (
                 <Alert role="alert">
                   <Text>{t("dutyChanged")}</Text>
                   {review.active.join() !== active.join() && (
                     <Text>{t("dutyActive")}</Text>
                   )}
-                  {review.stockRevision !== data.stockRevision && (
+                  {!notice && review.stockRevision !== data.stockRevision && (
                     <Text>{t("dutyStockChanges")}</Text>
                   )}
                   {review.statement.revision !== area.revision && (
@@ -375,7 +437,7 @@ export function OfflineDuty({
               {review ? (
                 <Stack>
                   <Title order={4} ref={focus.title} tabIndex={-1}>
-                    {t("dutySummary")}
+                    {t(notice ? "dutyCheckNotice" : "dutySummary")}
                   </Title>
                   {!stale && review.statement.checks && (
                     <DutyChecks
@@ -384,7 +446,7 @@ export function OfflineDuty({
                       answers={review.statement.checks}
                     />
                   )}
-                  {!stale && (
+                  {!notice && !stale && (
                     <DutyInventoryPanel
                       stock={area.brief.stock}
                       plan={area.brief.plan}
@@ -392,6 +454,16 @@ export function OfflineDuty({
                     />
                   )}
                   <Text>{review.statement.note}</Text>
+                  {review.statement.reason && (
+                    <Text>
+                      {t("dutyReason")} · {review.statement.reason}
+                    </Text>
+                  )}
+                  {review.statement.minutes && (
+                    <Text>
+                      {t("dutyOfflineMinutes")} · {review.statement.minutes}
+                    </Text>
+                  )}
                   {review.shared && <Alert>{t("dutyShare")}</Alert>}
                   {files.map(({ file }, i) => (
                     <CapturedGuardPhoto
@@ -401,16 +473,22 @@ export function OfflineDuty({
                     />
                   ))}
                   <Text fw={700}>
-                    {t(decision === "accepted" ? "dutyAccept" : "dutyRefuse")}
+                    {t(
+                      notice
+                        ? title
+                        : decision === "accepted"
+                          ? "dutyAccept"
+                          : "dutyRefuse",
+                    )}
                   </Text>
-                  <Text>{t("dutyScope")}</Text>
+                  {!notice && <Text>{t("dutyScope")}</Text>}
                   <Group>
                     <Button
                       loading={busy}
                       disabled={!!stale}
                       onClick={() => void confirm(review)}
                     >
-                      {t("dutyConfirm")}
+                      {t(notice ? "dutyConfirmNotice" : "dutyConfirm")}
                     </Button>
                     <Button
                       variant="light"
@@ -425,104 +503,178 @@ export function OfflineDuty({
                     </Button>
                   </Group>
                 </Stack>
-              ) : (
-                <>
-                  <DutyChecks
-                    offline
-                    brief={area.brief}
-                    answers={answers}
-                    draft={checks}
-                    change={setChecks}
-                    files={files}
-                  />
-                  <DutyInventoryPanel
-                    stock={area.brief.stock}
-                    plan={area.brief.plan}
-                    readings={readings}
-                    reader={reader}
-                    action={action}
-                    edit={{ draft: survey, change: setSurvey }}
-                  />
-                  <Textarea
-                    label={t("dutyNote")}
-                    value={note}
-                    maxLength={2000}
-                    onChange={(event) => {
-                      setShared(false);
-                      setNote(event.currentTarget.value);
-                    }}
-                  />
-                  {data.share && (
-                    <Checkbox
-                      label={t("dutyShare")}
-                      disabled={!canShare}
-                      checked={shared && canShare}
-                      onChange={(event) =>
-                        setShared(event.currentTarget.checked)
-                      }
+              ) : notice ? (
+                <Stack>
+                  {decision === "notice" && (
+                    <>
+                      <Textarea
+                        required
+                        label={t("dutyNoticeText")}
+                        maxLength={500}
+                        value={note}
+                        onChange={(e) => setNote(e.currentTarget.value)}
+                      />
+                      <TextInput
+                        label={t("dutyOfflineMinutes")}
+                        type="number"
+                        min={1}
+                        max={525600}
+                        value={minutes}
+                        onChange={(e) => setMinutes(e.currentTarget.value)}
+                      />
+                    </>
+                  )}
+                  {target && (
+                    <Textarea
+                      required
+                      label={t("dutyReason")}
+                      value={reason}
+                      maxLength={500}
+                      onChange={(e) => setReason(e.currentTarget.value)}
                     />
                   )}
-                  {data.photos && (
-                    <DutyPhotoPicker
-                      key={pickerEpoch}
-                      photoMode="offline"
-                      files={files}
-                      onChange={(next) => {
-                        setChecks(remapPhotos(checks, files, next));
-                        setFiles(next);
-                      }}
-                    />
-                  )}
-                  <Radio.Group
-                    label={t("dutyStart")}
-                    required
-                    value={decision}
-                    onChange={decide}
-                  >
-                    <Stack mt="xs">
-                      <Radio value="accepted" label={t("dutyAccept")} />
-                      <Radio value="refused" label={t("dutyRefuse")} />
-                    </Stack>
-                  </Radio.Group>
                   <Button
                     ref={focus.trigger}
                     disabled={
-                      !decision ||
-                      !readyChecks(area.brief, answers) ||
-                      !readyReadings(area.brief.stock, readings)
+                      blocked ||
+                      (!!target && !reason.trim()) ||
+                      (decision === "notice" && !note.trim()) ||
+                      (!!minutes &&
+                        (!/^\d+$/.test(minutes) ||
+                          Number(minutes) < 1 ||
+                          Number(minutes) > 525600))
                     }
                     onClick={() => {
-                      if (!area.revision || performance.now() >= until) return;
-                      setSaved(undefined);
+                      if (
+                        !area.revision ||
+                        performance.now() >= until ||
+                        blocked
+                      )
+                        return;
                       setReview({
                         statement: {
                           requestId: crypto.randomUUID(),
                           book: area.book ?? null,
                           revision: area.revision,
-                          note: note || null,
                           decision,
                           confirmed: true,
-                          ...(answers.length ? { checks: answers } : {}),
-                          ...(readings.length ? { readings } : {}),
+                          note: decision === "notice" ? note : null,
+                          target,
+                          reason: target ? reason : undefined,
+                          minutes: minutes || undefined,
                         },
-                        stockRevision: data.stockRevision,
+                        shared: false,
                         active,
-                        observations,
-                        shared: shared && canShare,
+                        observations: [],
                       });
                     }}
                   >
-                    {t("dutyReview")}
+                    {t("dutyCheckNotice")}
                   </Button>
-                </>
+                </Stack>
+              ) : (
+                data.canDeclare !== false && (
+                  <>
+                    <DutyChecks
+                      offline
+                      brief={area.brief}
+                      answers={answers}
+                      draft={checks}
+                      change={setChecks}
+                      files={files}
+                    />
+                    <DutyInventoryPanel
+                      stock={area.brief.stock}
+                      plan={area.brief.plan}
+                      readings={readings}
+                      reader={reader}
+                      action={action}
+                      edit={{ draft: survey, change: setSurvey }}
+                    />
+                    <Textarea
+                      label={t("dutyNote")}
+                      value={note}
+                      maxLength={2000}
+                      onChange={(event) => {
+                        setShared(false);
+                        setNote(event.currentTarget.value);
+                      }}
+                    />
+                    {data.share && (
+                      <Checkbox
+                        label={t("dutyShare")}
+                        disabled={!canShare}
+                        checked={shared && canShare}
+                        onChange={(event) =>
+                          setShared(event.currentTarget.checked)
+                        }
+                      />
+                    )}
+                    {data.photos && (
+                      <DutyPhotoPicker
+                        key={pickerEpoch}
+                        photoMode="offline"
+                        files={files}
+                        onChange={(next) => {
+                          setChecks(remapPhotos(checks, files, next));
+                          setFiles(next);
+                        }}
+                      />
+                    )}
+                    <Radio.Group
+                      label={t("dutyStart")}
+                      required
+                      value={decision}
+                      onChange={decide}
+                    >
+                      <Stack mt="xs">
+                        <Radio value="accepted" label={t("dutyAccept")} />
+                        <Radio value="refused" label={t("dutyRefuse")} />
+                      </Stack>
+                    </Radio.Group>
+                    <Button
+                      ref={focus.trigger}
+                      disabled={
+                        !decision ||
+                        !readyChecks(area.brief, answers) ||
+                        !readyReadings(area.brief.stock, readings)
+                      }
+                      onClick={() => {
+                        if (!area.revision || performance.now() >= until)
+                          return;
+                        setSaved(undefined);
+                        setReview({
+                          statement: {
+                            requestId: crypto.randomUUID(),
+                            book: area.book ?? null,
+                            revision: area.revision,
+                            note: note || null,
+                            decision,
+                            confirmed: true,
+                            ...(answers.length ? { checks: answers } : {}),
+                            ...(readings.length ? { readings } : {}),
+                          },
+                          stockRevision: data.stockRevision,
+                          active,
+                          observations,
+                          shared: shared && canShare,
+                        });
+                      }}
+                    >
+                      {t("dutyReview")}
+                    </Button>
+                  </>
+                )
               )}
-              <Button
-                variant="subtle"
-                disabled={busy || failed}
-                onClick={reset}
-              >
-                {t("dutyCancel")}
-              </Button>
+              {(data.canDeclare !== false || notice) && (
+                <Button
+                  variant="subtle"
+                  disabled={busy || failed}
+                  onClick={reset}
+                >
+                  {t("dutyCancel")}
+                </Button>
+              )}
             </>
           )}
         </>

@@ -12,7 +12,9 @@ namespace SecPal.Tenants;
 internal sealed record OfflineDutyStock(string Revision, long ExpiresAt, string Digest);
 internal sealed record OfflineDutyAuthority(string Revision, long ExpiresAt, string[] Areas, long? ShareUntil = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    OfflineDutyStock? Stock = null);
+    OfflineDutyStock? Stock = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? NoticeRevision = null, long? NoticeUntil = null);
 
 internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revision)
 {
@@ -31,25 +33,44 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
 internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null,
     DutyInventory? Stock = null, DutyUnit[]? Changes = null, DutyMovement[]? Movements = null)
 {
-    internal DutyBrief EffectiveBrief() => Brief with
-    {
-        Stock = Stock?.WithPending(Changes, Movements).ForBook(Statement.Book),
-        Notices = Brief.Notices!.Where(n => Active.Contains(n.Id)).ToArray()
-    };
+    internal bool IsNotice => Statement.Decision is "notice" or "withdrawn";
+
+    internal DutyBrief EffectiveBrief() => IsNotice
+        ? Brief with { Sources = [], Notices = [], Plan = null, Stock = null, JournalReady = null }
+        : Brief with
+        {
+            Stock = Stock?.WithPending(Changes, Movements).ForBook(Statement.Book),
+            Notices = Brief.Notices!.Where(n => Active.Contains(n.Id)).ToArray()
+        };
 
     internal bool Valid(OfflineDutyAuthority authority, Guid id, long latest) =>
-        Statement is { Confirmed: true, Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null }
-        && id.Version == 4 && Statement.RequestId == id && GuardInput.Text(Statement.Note, 2000, false)
+        Statement is { Confirmed: true } && id.Version == 4 && Statement.RequestId == id
+        && Brief is { Notices: not null, Stock: null } && Active != null && authority.Areas.Contains(Statement.Revision)
+        && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
+        && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
+            .Select(n => n.Id))
+        && (IsNotice ? authority is { NoticeRevision: not null } && authority.NoticeUntil > latest && ValidNotice()
+            : authority.ExpiresAt > latest && ValidDecision(authority, id, latest));
+
+    internal bool ValidNotice() =>
+        Statement is { Confirmed: true, Checks: null, Readings: null }
+        && Stock == null && Changes == null && Movements == null && Provisional == null && !Shared
+        && (Statement.Target is Guid target ? Active.Contains(target) && GuardInput.Text(Statement.Reason, 500, true)
+            : Statement.Reason == null)
+        && (Statement.Decision == "withdrawn"
+            ? Statement is { Target: not null, Note: null, Minutes: null }
+            : Statement.Decision == "notice" && GuardInput.Text(Statement.Note, 500, true)
+                && (Statement.Minutes == null || int.TryParse(Statement.Minutes, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var minutes) && minutes is >= 1 and <= 525600));
+
+    private bool ValidDecision(OfflineDutyAuthority authority, Guid id, long latest) =>
+        Statement is { Decision: "accepted" or "refused", Target: null, Reason: null, Minutes: null } && GuardInput.Text(Statement.Note, 2000, false)
         && (!Shared || authority.ShareUntil > latest && GuardInput.Text(Statement.Note, 500, true))
         && (Provisional == null || Provisional.Length <= 32
             && Provisional.All(o => o != null && o.Request.Version == 4 && o.Request != id && GuardInput.Text(o.Text, 500, true))
             && Provisional.Select(o => o.Request).Distinct().Count() == Provisional.Length)
         && (Stock == null ? Changes == null && Movements == null && !(authority.Stock?.ExpiresAt > latest)
-            : authority.Stock is { } grant && grant.ExpiresAt > latest && grant.Digest == Stock.Digest() && Stock.Accepts(Changes, Movements))
-        && Brief is { Notices: not null, Stock: null } && Active != null && authority.Areas.Contains(Statement.Revision)
-        && Statement.Revision == OfflineDutyArea.Digest(Statement.Book, Brief)
-        && Active.SequenceEqual(Brief.Notices.Where(n => n.Until == null || new DateTimeOffset(n.Until.Value).ToUnixTimeMilliseconds() > latest)
-            .Select(n => n.Id));
+            : authority.Stock is { } grant && grant.ExpiresAt > latest && grant.Digest == Stock.Digest() && Stock.Accepts(Changes, Movements));
 }
 
 internal sealed partial class TenantWork
@@ -99,6 +120,10 @@ internal sealed partial class TenantWork
             Accepted = row.GetBoolean(3)
         }, id);
         if (receipts is not [var prior]) return GuardUnavailable();
+        if (prior.Digest == null && declaration.IsNotice && provenance.WithholdingReason == null
+            && !(await EquipmentRows("SELECT secpal.offline_notice_current($1::uuid,$2::uuid)", r => r.GetBoolean(0),
+                PersonnelInput.Db(input.Book), PersonnelInput.Db(input.Target))).Single())
+            provenance = provenance with { WithholdingReason = "target-changed" };
         return await StoreVerifiedDuty(site, declaration, keys, protection, storage, uploads, originals, provenance,
             (prior.Position, prior.Hash, prior.Digest, prior.Accepted));
     }
@@ -120,6 +145,7 @@ internal sealed partial class TenantWork
         if (files == null || files.Length != (originals?.Length ?? 0)
             || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
             return prior.Digest == null ? Results.BadRequest() : Changed();
+        if (declaration.IsNotice && (files.Length != 0 || !declaration.ValidNotice())) return Results.BadRequest();
         if (!DutyCheck.Valid(declaration.EffectiveBrief(), input.Checks, files.Length)
             || !DutyReading.Valid(declaration.Stock?.WithPending(declaration.Changes, declaration.Movements), input.Readings)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);

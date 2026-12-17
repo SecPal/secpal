@@ -387,7 +387,8 @@ internal class OfflineWork(
                         observations.getOrPut(item.getJSONObject("duty").field("book")) { mutableListOf() }.add(it)
                     }
                 }
-                if (current.credential.optLong("dutyUntil") > 0L) {
+                val writing = item.getJSONObject("duty").getString("decision") in setOf("notice", "withdrawn")
+                if (dutyWindow(current, writing)?.at(now()) != null) {
                     dutyPendingReceipt(request, item, grant.response, memberId)?.let { dutyPending.put(it) }
                 }
                 continue
@@ -448,18 +449,24 @@ internal class OfflineWork(
         val inventory = stock(current, references = if (stockUntil > 0) sources else null)
         return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
             .put("equipment", inventory)
-            .put("duty", dutyWindow(current)?.let { window ->
+            .put("duty", listOfNotNull(dutyWindow(current), dutyWindow(current, true)).let { windows ->
+                val valid = windows.filter { it.at(now()) != null }
+                valid.minByOrNull { it.remainingMillis(now()) }
+            }?.let { window ->
                 val sample = now()
                 window.at(sample)?.let { capture ->
+                    val canDeclare = dutyWindow(current)?.at(sample) != null
+                    val canWrite = dutyWindow(current, true)?.at(sample) != null
                     val shareUntil = current.credential.optLong("shareUntil")
                     val share = shareUntil > capture.latestEpochMillis
-                    val inspecting = stockUntil > capture.latestEpochMillis
+                    val inspecting = canDeclare && stockUntil > capture.latestEpochMillis
                     val remaining = if (inspecting) minOf(window.remainingMillis(sample),
                         grant.deadline(stockUntil).remainingMillis(sample)) else window.remainingMillis(sample)
                     dutyProjection(grant.response, capture.latestEpochMillis,
                         if (share) minOf(remaining, grant.deadline(shareUntil).remainingMillis(sample)) else remaining,
-                        dutyPending, current.dutyDraft)
-                        .put("share", share).put("photos", grant.response.optBoolean("attachments"))
+                        dutyPending, if (canDeclare) current.dutyDraft else null)
+                        .put("canDeclare", canDeclare).put("canWriteNotice", canWrite)
+                        .put("share", canDeclare && share).put("photos", grant.response.optBoolean("attachments"))
                         .also { projection ->
                             if (current.credential.optBoolean("dutyUnavailable")) projection.put("areas", JSONArray())
                             if (inspecting) {
@@ -666,8 +673,8 @@ internal class OfflineWork(
         return JSONObject().put("requestId", id.toString()).put("state", "pending")
     }
 
-    private fun dutyWindow(current: PersonalSession): OfflineGrantWindow? {
-        val until = current.credential.optLong("dutyUntil", 0L)
+    private fun dutyWindow(current: PersonalSession, notice: Boolean = false): OfflineGrantWindow? {
+        val until = current.credential.optLong(if (notice) "noticeUntil" else "dutyUntil", 0L)
         if (until <= 0L || !current.credential.getBoolean("canRead")) return null
         return current.attempt.grant.deadline(until)
     }
@@ -693,13 +700,14 @@ internal class OfflineWork(
     private fun recordDuty(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
         val grant = current.attempt.grant.response
         check(!current.credential.optBoolean("dutyUnavailable"))
-        val window = checkNotNull(dutyWindow(current))
+        val notice = request.getJSONObject("statement").getString("decision") in setOf("notice", "withdrawn")
+        val window = checkNotNull(dutyWindow(current, notice))
         val capture = checkNotNull(window.at(now()))
         check(capture.ageMillis >= current.proofTime.ageMillis)
-        val (id, duty) = dutyDeclaration(grant, request, capture.latestEpochMillis)
+        val (id, duty) = dutyDeclaration(grant, request, capture.latestEpochMillis, notice)
         val statement = duty.getJSONObject("statement")
         val stockUntil = current.credential.optLong("dutyStockUntil")
-        val inspecting = stockUntil > capture.latestEpochMillis
+        val inspecting = !notice && stockUntil > capture.latestEpochMillis
         if (inspecting) {
             val sources = mutableListOf<JSONObject>()
             val view = checkNotNull(stock(current, references = sources))
@@ -720,7 +728,7 @@ internal class OfflineWork(
             require(statement.getString("note").let { it.isNotBlank() && it.length <= 500 })
             duty.put("shared", true)
         }
-        val visible = store.pendingRequests().mapNotNull { source ->
+        val visible = if (notice) emptyList() else store.pendingRequests().mapNotNull { source ->
             val item = readPending(source)
             if (!item.has("sharedGrant") || item.getJSONObject("duty").field("book") != statement.field("book")) null
             else dutyObservation(item, grant, current.credential.getString("membership"), store.canShowPending(source))

@@ -207,6 +207,33 @@ class OfflineStartupTest {
     fun consumablesSurviveRestartHandoverAndLostReceipt() = sharedStock(true)
 
     @Test
+    fun noticeWriterRequiresAReasonForTheExactCurrentSourceWithoutDeclaringDuty() {
+        val id = UUID.randomUUID()
+        val target = UUID.randomUUID()
+        val grant = JSONObject("""{"duty":[{"revision":"prepared","brief":{"notices":[
+            {"id":"$target","until":"2026-10-25T01:25:00Z"}]}}]}""")
+        val end = java.time.Instant.parse("2026-10-25T01:25:00Z").toEpochMilli()
+        val statement = JSONObject("""{"confirmed":true,"requestId":"$id","revision":"prepared",
+            "decision":"notice","note":"Use east gate","minutes":"1","target":"$target"}""")
+        val request = JSONObject().put("statement", statement).put("active", JSONArray().put(target.toString()))
+        fun original() = dutyDeclaration(grant, request, end - 1, true).second.getJSONObject("statement")
+        assertTrue(runCatching { original() }.isFailure)
+        statement.put("reason", "Private reason")
+        assertTrue(runCatching { dutyDeclaration(grant, request, end - 1) }.isFailure)
+        assertEquals("Private reason", original().getString("reason"))
+        assertTrue(runCatching { dutyDeclaration(grant, request, end, true) }.isFailure)
+        statement.put("decision", "withdrawn")
+        statement.remove("note")
+        statement.remove("minutes")
+        assertEquals("Private reason", original().getString("reason"))
+        statement.remove("reason")
+        assertTrue(runCatching { original() }.isFailure)
+        statement.put("decision", "accepted")
+        statement.remove("target")
+        assertTrue(runCatching { original() }.isFailure)
+    }
+
+    @Test
     fun dutyUsesTheActiveSubsetAndNeverRenewsExpiredNotices() {
         val area = JSONObject("""{"book":"gate","revision":"prepared","brief":{"notices":[
             {"id":"first","until":"2026-12-01T04:05:08Z"},{"id":"second","until":null}]}}""")
