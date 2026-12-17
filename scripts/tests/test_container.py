@@ -258,8 +258,21 @@ class ContainerTests(unittest.TestCase):
         records = native["spdx_records"]
         with patch.dict(records.__globals__, bindings=lambda *_: sources):
             result = records(build, {"packages": packages}, None)
+            info = {item["fileName"]: item["licenseInfoInFiles"] for item in result["files"]}
+            self.assertEqual(info["./app/guard-validator"], ["NONE"])
+            self.assertEqual(info["./opt/secpal/qpdf/bin/qpdf"], ["NONE"])
+            self.assertEqual(info["./opt/secpal/qpdf/lib/libqpdf.so.30"], ["Apache-2.0", "Artistic-2.0"])
+            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/COPYING"], ["Apache-2.0"])
+            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/NOTICE.md"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+            self.assertEqual(info["./app/libsodium.LICENSE"], ["ISC"])
             for package in result["packages"]:
                 self.assertTrue(package["filesAnalyzed"])
+                if package["name"] == "qpdf":
+                    self.assertEqual(package["licenseConcluded"], "Apache-2.0")
+                    self.assertEqual(package["licenseInfoFromFiles"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+                else:
+                    self.assertEqual(package["licenseConcluded"], "AGPL-3.0-or-later")
+                    self.assertEqual(package["licenseInfoFromFiles"], ["NONE"])
                 digests = sorted(sha1[path] for path, owner in files.items() if owner == package["name"])
                 code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
                 self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
@@ -271,6 +284,15 @@ class ContainerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     records(build, {"packages": packages}, None)
                 package["filesAnalyzed"] = False
+
+    def test_changed_binary_notices_require_review(self):
+        check = BUILD["NATIVE"]["check_binary_notices"]
+        for path in ("app/guard-validator", "opt/secpal/qpdf/bin/qpdf"):
+            check(path, b"binary")
+            with self.assertRaises(ValueError):
+                check(path, b"new license")
+        with self.assertRaises(ValueError):
+            check("opt/secpal/qpdf/lib/libqpdf.so.30", b"Apache License, Version 2.0")
 
     def test_jpeg_file_origin_and_license(self):
         native = BUILD["NATIVE"]

@@ -44,6 +44,20 @@ FILE_LICENSES = {
     **{f"usr/share/doc/{pkg}/copyright": "NOASSERTION" for pkg in JPEG},
     **{f"var/lib/dpkg/status.d/{pkg}": "NOASSERTION" for pkg in JPEG},
 }
+# License notices observed in the delivered bytes, independent of the selected
+# redistribution license. The other upstream files have no per-file assertion.
+FILE_NOTICES = {
+    "app/guard-validator": ["NONE"],
+    QPDF + "bin/qpdf": ["NONE"],
+    QPDF + "lib/libqpdf.so.30": ["Apache-2.0", "Artistic-2.0"],
+    QPDF + "share/qpdf/COPYING": ["Apache-2.0"],
+    QPDF + "share/qpdf/NOTICE.md": ["Apache-2.0", "Artistic-2.0", "MIT"],
+    "app/libsodium.LICENSE": ["ISC"],
+}
+QPDF_NOTICES = {
+    QPDF + "share/qpdf/COPYING": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    QPDF + "share/qpdf/NOTICE.md": "b207f65a9e5491195ded63b2941199b19a4d30148871f2742c88eae7bfc513a6",
+}
 SHA = r"[0-9a-f]{64}"
 
 
@@ -59,6 +73,21 @@ def checksums(text):
     return result
 
 
+def check_binary_notices(path, content):
+    if path == QPDF + "lib/libqpdf.so.30":
+        if (b"Apache License, Version 2.0" not in content or b"version 2.0 of the Artistic License" not in content):
+            raise ValueError("Review changed QPDF library notices")
+    elif FILE_NOTICES.get(path) == ["NONE"] and re.search(
+            rb"license|copyright|permission is hereby granted|SPDX-License-Identifier", content, re.I):
+        raise ValueError(f"Review new license information in {path}")
+
+
+def package_notices(owner):
+    found = {license_id for path, name in OWNERS.items() if name == owner
+             for license_id in FILE_NOTICES[path] if license_id != "NONE"}
+    return sorted(found) or ["NONE"]
+
+
 def inspect_runtime(archive, shipped, linux_x64):
     if set(shipped) != VALIDATOR_FILES | SECRETS:
         raise ValueError("Incomplete validator payload")
@@ -71,6 +100,8 @@ def inspect_runtime(archive, shipped, linux_x64):
                     or name in SECRETS and entry.size
                     or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
                 raise ValueError(f"Different or missing delivered file {name}")
+            if name in FILE_NOTICES and name not in QPDF_NOTICES and name not in SODIUM_FILES:
+                check_binary_notices(name, image.extractfile(entry).read())
             # SPDX 2.3 requires SHA1 in addition to the verified SHA256.
             if name in OWNERS:
                 sha1[name] = hashlib.file_digest(image.extractfile(entry), lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()
@@ -114,6 +145,8 @@ def bindings(build, read):
         raise ValueError("Incomplete native file evidence")
     if set(native["sha1"]) != set(OWNERS) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
         raise ValueError("Missing SPDX file checksum")
+    if any(native["files"][path] != value for path, value in QPDF_NOTICES.items()):
+        raise ValueError("Review changed QPDF license or notice text")
     recipe = read("scripts/install-validator-dependencies")
     verify_snapshot(native, recipe)
     indexes = {suite + ".InRelease": sha for suite, sha in
@@ -201,7 +234,7 @@ def spdx_records(build, document, read):
             code = verification_code(build["native"]["sha1"][path] for path, owner in OWNERS.items() if owner == name)
             additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=True,
                                   packageVerificationCode=dict(packageVerificationCodeValue=code),
-                                  licenseInfoFromFiles=[LICENSES[name]], licenseConcluded=LICENSES[name],
+                                  licenseInfoFromFiles=package_notices(name), licenseConcluded=LICENSES[name],
                                   copyrightText="2026 SecPal Contributors" if name == "guard-validator" else "NOASSERTION",
                                   downloadLocation=location, licenseDeclared=LICENSES[name],
                                   sourceInfo=f"Source SHA256 {checksum}",
@@ -216,7 +249,7 @@ def spdx_records(build, document, read):
         files.append(dict(SPDXID=file_id, fileName="./" + path,
                           checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
                                      dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
-                          licenseInfoInFiles=[LICENSES[owner]] if owner in ("guard-validator", "qpdf") else ["NOASSERTION"],
+                          licenseInfoInFiles=FILE_NOTICES.get(path, ["NOASSERTION"]),
                           licenseConcluded=FILE_LICENSES.get(path, LICENSES[owner]),
                           copyrightText="2026 SecPal Contributors" if owner == "guard-validator" else "NOASSERTION",
                           comment=file_origin(build, path, sources[owner])))
