@@ -29,17 +29,138 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def base_images(dockerfile):
-    sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
-               if line.split() and line.split()[0].upper() == "FROM"]
-    if (len(sources) != 5 or [parts[1:] for parts in sources] !=
-            [["AS", "web"], ["AS", "backend"], ["AS", "runtime"], ["AS", "guard-validator"], []]
-            or [parts[0] for parts in sources[3:]] != ["runtime", "runtime"]):
-        raise ValueError("The effective scan does not cover this Dockerfile stage graph")
-    bases = [parts[0] for parts in sources[:3]]
-    if any(not re.fullmatch(r"[^@\s]+@" + DIGEST, base) for base in bases):
-        raise ValueError("An effective build base lacks an immutable digest")
+# Only first-parent protected publications from the introduction of Bake
+# through the last three-base build. Unknown revisions always use today's rules.
+OLD_SUMMARIES = frozenset("""
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
+77eaaef69a7336158207f60f78f3ef9480aec657
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+12bbbe6a40e6a700edff4d49c9231717d1d4d029
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
+167b28e981656680b2a4d27265fd067d7ca8910d
+5eb099becf7d54f30798d69b8292629f2240ee06
+8188b53c8ee70eaa218421af5d946ca7ba752750
+66fab038394bbb59ec35eb29aae23e1544e8eabe
+8ea14f760d5959835cabc37f0084397ff00c8714
+95b062a2790b7718e025a7605c81f88cd9650bc8
+8e8b263f5fc886b97855970cad05b599a02809ba
+852d07c62450e74cbddf9bba635ceb00e5917a52
+561838400000b284279d055d030aa7df22f40d7d
+b0020aa894346f302d40bd167329345a4eab45f8
+231bc33dc0ca9629d3c1078cc6f62f7805716ab3
+9ef9138714b68862c6794a29b40779b2a554259a
+061cf621ac71e36fac759b7bf7f5781985704716
+5a92cf6b3172453307a41c6cb6f56531fb50128c
+9da9d483d536065cba7496251bf793713a4a2287
+f4a80e7d08e20d40877a4b5a328de81c077fe96d
+cdd984d716b1fa108ecb78a18cadefe71e45ddb7
+585045c598042443ad1c6818f7de0ca3de5c6560
+025f815cb783b392bc890fda7fa5a458a95aa942
+b2c241b70f60eb90a69de417a5be0d15a86a21a6
+f9eefc057ab79480a3951256ee84af44344a15db
+d30f5a571addb5967635401b5de4596dd4ed6320
+37f987c3e574b164cbadd7c9e6044e104fd7f2d3
+4f1eb6877b5500b20e7714776df3518489771df4
+""".split())
+THREE_BASES = OLD_SUMMARIES | frozenset("""
+71a58e3d7edc940b277ae13ceb50a3ea872bf363
+da73ed204f890d7cf9301ae6df05f1f3ecf64112
+a578b14393b6c03b0bfb09fc332d36a9e62b9c37
+e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
+""".split())
+
+EXTRA_INPUTS = {path: "recipe/" + Path(path).name for path in (
+    "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
+    "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
+    "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
+)}
+
+
+def checked_inputs(revision):
+    return CHECKED_INPUTS if revision in THREE_BASES else CHECKED_INPUTS | EXTRA_INPUTS
+
+
+def base_count(revision):
+    return 3 if revision in THREE_BASES else 4
+
+
+def validate_bases(revision, bases):
+    if (not isinstance(bases, list) or len(bases) != base_count(revision)
+            or len(set(bases)) != len(bases) or any(not re.fullmatch(r"[^@\s]+@" + DIGEST, b) for b in bases)):
+        raise ValueError("Unexpected external base inventory")
+
+
+def recipe(dockerfile, bake, sdk):
+    # The reviewed Bake file fixes platform, revision argument, tags and target
+    # inheritance. Use an explicit -f to prevent discovery of override files.
+    if hashlib.sha256(bake.encode()).hexdigest() != "fcac00d559aa5b324b6fc4314cc3afd3c62617ca4649948d1ebb8763510e40b5":
+        raise ValueError("Unreviewed Bake graph")
+    version = json.loads(sdk)["sdk"]["version"]
+    if (not re.fullmatch(r"11\.0\.\d{3}", version)
+            or json.loads(sdk) != {"sdk": {"version": version, "rollForward": "disable", "allowPrerelease": False}}):
+        raise ValueError("Expected an exact stable .NET SDK")
+    patterns = (
+        r"docker\.io/library/node:26\.\d+\.\d+-alpine3\.25",
+        "mcr.microsoft.com/dotnet/sdk:" + version + "-alpine3.25",
+        "docker.io/library/ubuntu:26.04",
+        r"mcr\.microsoft\.com/dotnet/aspnet:11\.0\.\d+-resolute-chiseled-extra",
+    )
+    stages = (*STAGES, "runtime")
+    bases = []
+    edges = []
+    lines = []
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        op = line.split()[0]
+        if op == "FROM":
+            index = len(bases)
+            if index >= len(stages):
+                raise ValueError("Additional stage")
+            pattern = patterns[index] if index in (0, 3) else re.escape(patterns[index])
+            match = re.fullmatch(f"FROM ({pattern}@{DIGEST}) AS {stages[index]}", line)
+            if not match:
+                raise ValueError("Unexpected stage or unpinned base")
+            bases.append(match[1])
+        elif not bases or op not in {"COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
+            raise ValueError("Unexpected Dockerfile instruction")
+        elif op == "COPY" and line.split()[1].startswith("--"):
+            edges.append((stages[len(bases)-1], line))
+        elif op == "RUN" and ("--mount" in line or "<<" in line or len(bases) == 4):
+            raise ValueError("Unexpected build mount or runtime command")
+        lines.append(line)
+    validate_bases(None, bases)
+    if edges != [
+            ("web", f"COPY --chown=node:node {PNPM_ARCHIVE} /tmp/pnpm-linux-x64-musl.tar.gz"),
+            ("backend", "COPY --from=web /src/web/dist web/dist"),
+            ("guard-validator", "COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt"),
+            ("runtime", "COPY --from=backend /out ./"),
+            ("runtime", "COPY --from=guard-validator /ship/ /"),
+    ] or lines[-3:] != ["USER 1654", "EXPOSE 8080", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'] or any(
+            lines.count(required) != 1 for required in (
+                "RUN dotnet restore src/SecPal --locked-mode -p:UseAppHost=false",
+                "RUN dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out")):
+        raise ValueError("Unexpected build graph or publish options")
     return bases
+
+
+def verify_recipe(revision, build, member):
+    validate_bases(revision, build["bases"])
+    files = checked_inputs(revision)
+    inputs = build["inputs"]
+    if set(inputs) != {*files, PNPM_ARCHIVE}:
+        raise ValueError("Unexpected effective build inputs")
+    for source, name in files.items():
+        if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
+            raise ValueError("Effective-stage inputs differ from the assessed source")
+    if revision not in THREE_BASES:
+        if recipe(*(member("inputs/" + files[path]).decode() for path in
+                    ("Dockerfile", "docker-bake.hcl", "global.json"))) != build["bases"]:
+            raise ValueError("Attested bases differ from the recipe")
+    checksum = member("inputs/effective-build-pnpm.sha256").decode("ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", checksum) or checksum != inputs[PNPM_ARCHIVE]:
+        raise ValueError("The acquired pnpm archive differs from the attested build input")
 
 
 def resolved_packages(data):
@@ -47,7 +168,7 @@ def resolved_packages(data):
             for row in data["Results"] for package in row.get("Packages") or []}
 
 
-def package_scan(data, identity, stage):
+def package_scan(data, identity, stage, sbom=None):
     metadata = data["Metadata"]
     os = metadata.get("OS") or {}
     if (metadata.get("ImageID") != identity or not os.get("Family") or os.get("EOSL") or os.get("Eosl")
@@ -55,11 +176,18 @@ def package_scan(data, identity, stage):
         raise ValueError(f"Missing effective {stage} image identity or OS inventory")
     if stage == "web" and not any(row.get("Type") == "node-pkg" and row.get("Packages") for row in data["Results"]):
         raise ValueError("Missing effective frontend language inventory")
+    if sbom is not None:
+        family = "ubuntu" if stage in ("guard-validator", "runtime") else "alpine"
+        expected = {(c["name"].lower(), c["version"]) for c in sbom["components"]
+                    if c.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/"))}
+        actual = {(name, version) for _, name, version in resolved_packages(data)}
+        if os["Family"] != family or not expected or not expected <= actual:
+            raise ValueError(f"Incomplete {stage} inventory")
     return resolved_packages(data)
 
 
 def record(directory, revision):
-    inputs = {path: digest(Path(path)) for path in INPUTS}
+    inputs = {path: digest(Path(path)) for path in (*checked_inputs(revision), PNPM_ARCHIVE)}
     stages = {}
     for stage in STAGES:
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
@@ -73,21 +201,28 @@ def record(directory, revision):
         stages[stage] = {"image": image, "sbom": sbom}
         if stage == "guard-validator":
             headers = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
+            if not headers:
+                raise ValueError("Missing installed Linux header inventory")
             if headers:
                 version, checksum = headers
                 if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
                     raise ValueError("Invalid installed Linux header inventory")
                 stages[stage]["linux_headers"] = {"version": version, "payload_sha256": checksum}
-    return {"revision": revision, "inputs": inputs, "bases": base_images(Path("Dockerfile")), "stages": stages}
+    return {"revision": revision, "inputs": inputs, "bases": recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), "stages": stages}
 
 
 def coverage(directory, revision, publication, targets, inventory):
     evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
-    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != set(INPUTS)
+    published = publication["revision"]
+    validate_bases(published, evidence["bases"])
+    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
             or evidence["revision"] != publication["revision"]):
         raise ValueError("Invalid attested effective-stage inputs")
-    if any(target not in targets for target in TARGETS):
+    if (len(set(targets)) != len(targets)
+            or {t for t in targets if t.startswith("effective-")} != set(TARGETS)
+            or {t for t in targets if t.startswith("base-image-")} !=
+            {f"base-image-{n+1}" for n in range(base_count(revision))}):
         raise ValueError("Incomplete effective-stage scan")
     installed = set()
     stages = {}
@@ -96,17 +231,19 @@ def coverage(directory, revision, publication, targets, inventory):
         scan = json.loads((directory / f"{target}.json").read_bytes())
         if image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, image["id"]):
             raise ValueError(f"Invalid effective {stage} image")
-        installed.update(package_scan(scan, image["id"], stage))
+        sbom = None
+        if published not in THREE_BASES:
+            sbom = evidence["stages"][stage]["sbom"]
+            if json.loads((directory / f"inputs/{target}-sbom.json").read_bytes()) != sbom:
+                raise ValueError("Different attested stage inventory")
+        installed.update(package_scan(scan, image["id"], stage, sbom))
         stages[target] = image["id"]
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
-    if matched and any(digest(directory / "inputs" / archived) != evidence["inputs"][source]
-                       for source, archived in CHECKED_INPUTS.items()):
-        raise ValueError("Effective-stage inputs differ from the assessed source")
+    if revision == published and not matched:
+        raise ValueError("Wrong base image list")
     if matched:
-        checked_archive = (directory / "inputs/effective-build-pnpm.sha256").read_text().strip()
-        if checked_archive != evidence["inputs"][PNPM_ARCHIVE]:
-            raise ValueError("The acquired pnpm archive differs from the attested build input")
+        verify_recipe(published, evidence, lambda path: (directory / path).read_bytes())
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
@@ -119,4 +256,13 @@ def coverage(directory, revision, publication, targets, inventory):
 
 
 if __name__ == "__main__":
-    print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))
+    if sys.argv[1] == "--archive":
+        from shutil import copyfile
+        directory = Path(sys.argv[2])
+        for source, name in checked_inputs(sys.argv[3]).items():
+            (directory / name).parent.mkdir(exist_ok=True, parents=True)
+            copyfile(source, directory / name)
+    elif sys.argv[1] == "--check":
+        print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
+    else:
+        print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))

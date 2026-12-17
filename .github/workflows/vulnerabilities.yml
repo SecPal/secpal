@@ -33,6 +33,14 @@ on:
       - 'scripts/dependabot-automerge'
       - 'scripts/tests/test_vulnerability_*.py'
       - 'Dockerfile'
+      - '.dockerignore'
+      - 'global.json'
+      - 'src/SecPal/SecPal.csproj'
+      - 'scripts/tests/test_container.py'
+      - 'scripts/guard-validator.c'
+      - 'scripts/build-guard-pdf-validator'
+      - 'scripts/install-validator-dependencies'
+      - 'scripts/stage-validator'
       - 'deploy/quadlet/secpal-db.container'
       - 'deploy/guard-opentimestamps-requirements.txt'
       - 'src/SecPal/packages.lock.json'
@@ -280,7 +288,7 @@ jobs:
           effective=()
           if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
             effective=(effective-web effective-backend effective-guard-validator)
-            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
+            python3 "$(dirname "$ASSESSMENT")/effective_build.py" --archive "$REPORT/inputs" "$(git rev-parse HEAD)"
           fi
           revision="$(git rev-parse HEAD)"
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$revision" == "$GITHUB_SHA" ]]
@@ -336,6 +344,7 @@ jobs:
             ${{ env.REPORT }}/inputs/*.json
             ${{ env.REPORT }}/inputs/Dockerfile
             ${{ env.REPORT }}/inputs/docker-bake.hcl
+            ${{ env.REPORT }}/inputs/recipe/
             ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/guard-opentimestamps-requirements.txt

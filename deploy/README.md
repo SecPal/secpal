@@ -174,7 +174,7 @@ Queued or running work defers dispatch for up to one hour. For a retry, use the 
 From the administrative environment, install these files from the reviewed revision after the receiver and first successful publication with the new step are available on protected `main`. Re-authorize the reviewed Product workflow definition independently before any subsequent activation. Verify the existing `codex` credential for `SecPal/secpal` with a read-only API call before enabling the timer. Keep that credential in its current custody.
 
 ```sh
-install -o root -g root -m 0644 scripts/{vulnerability-report.py,linux_headers.py,linux-header-dispositions.json} /usr/local/libexec/secpal-development/
+install -o root -g root -m 0644 scripts/{vulnerability-report.py,effective_build.py,linux_headers.py,linux-header-dispositions.json} /usr/local/libexec/secpal-development/
 install -o root -g root -m 0755 scripts/vulnerability-dispatch /usr/local/libexec/secpal-development/vulnerability-dispatch
 install -o root -g root -m 0644 deploy/systemd/secpal-vulnerability-dispatch.service deploy/systemd/secpal-vulnerability-dispatch.timer /etc/systemd/system/
 systemctl daemon-reload

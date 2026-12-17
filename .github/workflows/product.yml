@@ -98,7 +98,9 @@ jobs:
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference
-          docker buildx bake --load
+          python3 -B -m unittest discover -s scripts/tests -p test_container.py
+          python3 scripts/effective_build.py --check
+          docker buildx bake -f docker-bake.hcl --load
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
             sed -n 's/^qpdf version //p')
