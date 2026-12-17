@@ -3,8 +3,10 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import runpy
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = runpy.run_path(str(ROOT / "scripts/effective_build.py"))
@@ -19,6 +21,11 @@ class ContainerTests(unittest.TestCase):
     def test_graph(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         self.assertEqual(len(set(bases)), 4)
+        version = json.loads(self.sdk)["sdk"]["version"]
+        patch_number = int(version.rsplit(".", 1)[1])
+        other = f"11.0.{patch_number + 1 if patch_number < 999 else 100}"
+        changed = self.dockerfile.replace(f"sdk:{version}-", f"sdk:{other}-")
+        BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
         for old, new in (
                 ("AS guard-validator", "AS other"),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
@@ -32,7 +39,7 @@ class ContainerTests(unittest.TestCase):
                 ("--from=backend /out", "--from=0 /out"),
                 ("--locked-mode", ""), ("UseAppHost=false", "UseAppHost=true"),
                 ("USER 1654", "USER root"), ("alpine3.25", "alpine3.24"),
-                ("@sha256:", "@md5:"), ("11.0.101-", "11.0.102-")):
+                ("@sha256:", "@md5:"), (f"sdk:{version}-", f"sdk:{other}-")):
             with self.subTest(old=old):
                 self.assertIn(old, self.dockerfile)
                 with self.assertRaises(ValueError):
@@ -83,6 +90,14 @@ class ContainerTests(unittest.TestCase):
                 data["Results"].append({"Class": "os-pkgs" if kind == family else "lang-pkgs",
                                         "Type": kind, "Packages": [package]})
 
+            if stage == "backend":
+                sbom["dependencies"] = []
+                for i, row in enumerate(data["Results"]):
+                    row["Target"] = f"tool-{i}/SecPal.deps.json"
+                    if i:
+                        sbom["components"].append({"name": row["Target"], "type": "application", "bom-ref": f"app{i}"})
+                        sbom["dependencies"].append({"ref": f"app{i}", "dependsOn": [str(i + 1)]})
+
             def check():
                 return BUILD["package_scan"](data, identity, stage, sbom)
 
@@ -93,8 +108,12 @@ class ContainerTests(unittest.TestCase):
                     check()
                 data["Results"].insert(index, row)
             if stage == "backend":
-                for i, row in enumerate(data["Results"]):
-                    row["Target"] = f"tool-{i}/SecPal.deps.json"
+                moved = data["Results"].pop()
+                data["Results"][-1]["Packages"].extend(moved["Packages"])
+                with self.assertRaises(ValueError):
+                    check()
+                data["Results"][-1]["Packages"].pop()
+                data["Results"].append(moved)
                 data["Results"][-1]["Packages"][0]["Identifier"]["BOMRef"] = "3"
                 with self.assertRaises(ValueError):
                     check()
@@ -121,6 +140,13 @@ class ContainerTests(unittest.TestCase):
                 package.update(Epoch=1, Release="3")
             data["Results"].append({"Class": "os-pkgs" if deb else "lang-pkgs",
                                     "Type": kind, "Packages": [package]})
+        sbom["dependencies"] = []
+        for i, row in enumerate(data["Results"]):
+            row["Target"] = f"group-{i}"
+            sbom["components"][i]["bom-ref"] = str(i)
+            if row["Class"] == "lang-pkgs":
+                sbom["components"].append({"name": row["Target"], "type": "application", "bom-ref": f"app{i}"})
+                sbom["dependencies"].append({"ref": f"app{i}", "dependsOn": [str(i)]})
         actual = BUILD["package_scan"](data, identity, "runtime", sbom)
         self.assertIn(("ubuntu", "libc6", "1:2-3"), actual)
         original = data["Results"][0]["Packages"][0]
@@ -129,7 +155,8 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["package_scan"](data, identity, "runtime", sbom)
         data["Results"][0]["Packages"] = [original]
-        self.assertIn(("ubuntu", "libc6", "2"), BUILD["resolved_packages"](data))
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), BUILD["resolved_packages"](data))
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), BUILD["package_scan"](data, identity, "runtime"))
 
     def test_linux_x64(self):
         framework = ".NETCoreApp,Version=v11.0"
@@ -190,18 +217,60 @@ class ContainerTests(unittest.TestCase):
 
     def test_runtime_packages_must_reach_spdx_and_scanner(self):
         verify = BUILD["NATIVE"]["verify_runtime_packages"]
-        purls = ["pkg:nuget/Fido2@4.3.3", "pkg:deb/ubuntu/libc6@2.43", "pkg:deb/ubuntu/libicu78@78.2"]
-        sbom = {"components": [dict(purl=purl) for purl in purls]}
-        packages = [dict(name=purl, externalRefs=[dict(referenceType="purl", referenceLocator=purl)]) for purl in purls]
-        scan = [dict(Type="ubuntu", Packages=[dict(Name=purl, Version="1", Identifier=dict(PURL=purl))])
-                for purl in purls]
+        sbom = {"components": []}
+        packages, scan = [], []
+        for kind, name, version, purl in [
+                ("dotnet-core", "Fido2", "4.3.3", "pkg:nuget/Fido2@4.3.3"),
+                ("ubuntu", "libc6", "2.43", "pkg:deb/ubuntu/libc6@2.43"),
+                ("ubuntu", "libicu78", "78.2", "pkg:deb/ubuntu/libicu78@78.2")]:
+            sbom["components"].append(dict(name=name, version=version, purl=purl,
+                                           properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+            packages.append(dict(name=name, versionInfo=version,
+                                 externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+            scan.append(dict(Type=kind, Packages=[dict(Name=name, Version=version, Identifier=dict(PURL=purl))]))
         verify(sbom, {"packages": packages}, {"Results": scan})
-        for i in range(len(purls)):
+        for field in ("versionInfo", "name"):
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": [packages[0] | {field: "wrong"}, *packages[1:]]})
+        for field in ("Name", "Version"):
+            first = scan[0] | {"Packages": [scan[0]["Packages"][0] | {field: "wrong"}]}
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages}, {"Results": [first, *scan[1:]]})
+        with self.assertRaises(ValueError):
+            verify(sbom, {"packages": packages}, {"Results": [scan[0] | {"Type": "wrong"}, *scan[1:]]})
+        for i in range(len(packages)):
             short = {"Results": scan[:i] + scan[i+1:]}
             with self.assertRaises(ValueError):
                 verify(sbom, {"packages": packages[:i] + packages[i+1:]}, short)
             with self.assertRaises(ValueError):
                 verify(sbom, {"packages": packages}, short)
+
+    def test_source_build_verification_codes_and_archive_origins(self):
+        import hashlib
+        native = BUILD["NATIVE"]
+        files = native["OWNERS"]
+        sources = {owner: ("1", "f" * 64, "archive") for owner in set(files.values())}
+        sha1 = {path: hashlib.sha1(path.encode(), usedforsecurity=False).hexdigest() for path in files}
+        build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64},
+                 "native": {"sha1": sha1, "files": dict.fromkeys(files, "3" * 64)}}
+        packages = [dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False)
+                    for name in (*native["JPEG"], "libsodium")]
+        records = native["spdx_records"]
+        with patch.dict(records.__globals__, bindings=lambda *_: sources):
+            result = records(build, {"packages": packages}, None)
+            for package in result["packages"]:
+                self.assertTrue(package["filesAnalyzed"])
+                digests = sorted(sha1[path] for path, owner in files.items() if owner == package["name"])
+                code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
+                self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
+            contains = [link for link in result["relationships"] if link["relationshipType"] == "CONTAINS"]
+            self.assertEqual(len(contains), 5)
+            self.assertTrue(all(link["spdxElementId"].startswith("SPDXRef-SourceBuild-") for link in contains))
+            for package in packages:
+                package["filesAnalyzed"] = True
+                with self.assertRaises(ValueError):
+                    records(build, {"packages": packages}, None)
+                package["filesAnalyzed"] = False
 
     def test_jpeg_file_origin_and_license(self):
         native = BUILD["NATIVE"]
@@ -234,8 +303,7 @@ class ContainerTests(unittest.TestCase):
             file_id = f"SPDXRef-File-{index}"
             document["files"].append(dict(SPDXID=file_id, fileName="./" + path,
                                           checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
-            document["relationships"].append(dict(spdxElementId=owner, relationshipType="CONTAINS",
-                                                  relatedSpdxElement=file_id))
+            document["relationships"].append(native["file_relationship"](path, owner, file_id))
         result = native["inventory"](document, scan)
         self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
         self.assertFalse(result["qpdf"]["in_scanner_inventory"])

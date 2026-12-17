@@ -166,6 +166,25 @@ def file_origin(build, path, source):
     return origin
 
 
+def verification_code(hashes):
+    # SPDX 2.3 section 7.9 uses the sorted SHA1 values of the delivered files.
+    return hashlib.sha1("".join(sorted(hashes)).encode("ascii"), usedforsecurity=False).hexdigest()
+
+
+def file_relationship(path, package, file_id):
+    # Only the two source builds are completely represented here. The other
+    # packages are the origin of a subset of files selected from their archives.
+    if OWNERS[path] in ("guard-validator", "qpdf"):
+        return dict(spdxElementId=package, relationshipType="CONTAINS", relatedSpdxElement=file_id)
+    if path == "app/JPEG-NOTICE":
+        kind = "DOCUMENTATION_OF"
+    elif path.startswith("var/lib/dpkg/status.d/"):
+        kind = "GENERATED_FROM"
+    else:
+        kind = "EXPANDED_FROM_ARCHIVE"
+    return dict(spdxElementId=file_id, relationshipType=kind, relatedSpdxElement=package)
+
+
 def spdx_records(build, document, read):
     sources = bindings(build, read)
     owners = {}
@@ -174,10 +193,16 @@ def spdx_records(build, document, read):
     for name, (version, checksum, location) in sources.items():
         if name in (*JPEG, "libsodium"):
             package, = [p for p in document["packages"] if p["name"] == name and p["versionInfo"] == version]
+            if package.get("filesAnalyzed") is not False or "packageVerificationCode" in package:
+                raise ValueError("Unexpected file analysis for an upstream archive")
             identifier = package["SPDXID"]
         else:
             identifier = "SPDXRef-SourceBuild-" + name
-            additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=False,
+            code = verification_code(build["native"]["sha1"][path] for path, owner in OWNERS.items() if owner == name)
+            additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=True,
+                                  packageVerificationCode=dict(packageVerificationCodeValue=code),
+                                  licenseInfoFromFiles=[LICENSES[name]], licenseConcluded=LICENSES[name],
+                                  copyrightText="2026 SecPal Contributors" if name == "guard-validator" else "NOASSERTION",
                                   downloadLocation=location, licenseDeclared=LICENSES[name],
                                   sourceInfo=f"Source SHA256 {checksum}",
                                   externalRefs=[dict(referenceCategory="PACKAGE-MANAGER", referenceType="purl",
@@ -191,27 +216,30 @@ def spdx_records(build, document, read):
         files.append(dict(SPDXID=file_id, fileName="./" + path,
                           checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
                                      dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
+                          licenseInfoInFiles=[LICENSES[owner]] if owner in ("guard-validator", "qpdf") else ["NOASSERTION"],
                           licenseConcluded=FILE_LICENSES.get(path, LICENSES[owner]),
                           copyrightText="2026 SecPal Contributors" if owner == "guard-validator" else "NOASSERTION",
                           comment=file_origin(build, path, sources[owner])))
-        links.append(dict(spdxElementId=owners[owner], relationshipType="CONTAINS", relatedSpdxElement=file_id))
+        links.append(file_relationship(path, owners[owner], file_id))
     return {"packages": additions, "files": files, "relationships": links}
 
 
-def package_identities(scan, *, references=False):
+def package_version(pkg):
     """Trivy splits the Debian revision in direct image scans and joins it in SBOM scans."""
+    epoch = pkg.get("Epoch", 0)
+    release = pkg.get("Release", "")
+    if type(epoch) is not int or epoch < 0 or not isinstance(release, str):
+        raise ValueError("Invalid package epoch or release")
+    version = pkg["Version"]
+    if release:
+        version += "-" + release
+    return f"{epoch}:{version}" if epoch else version
+
+
+def package_identities(scan, *, references=False):
     for row in scan["Results"]:
         for pkg in row.get("Packages") or []:
-            epoch = pkg.get("Epoch", 0)
-            release = pkg.get("Release", "")
-            if type(epoch) is not int or epoch < 0 or not isinstance(release, str):
-                raise ValueError("Invalid package epoch or release")
-            version = pkg["Version"]
-            if release:
-                version += "-" + release
-            if epoch:
-                version = f"{epoch}:{version}"
-            identity = row["Type"], pkg["Name"].lower(), version, pkg["Identifier"]["PURL"]
+            identity = row["Type"], pkg["Name"], package_version(pkg), pkg["Identifier"]["PURL"]
             yield (*identity, pkg["Identifier"]["BOMRef"]) if references else identity
 
 
@@ -239,8 +267,7 @@ def inventory(document, scan):
             if name != owner:
                 continue
             entry, = [f for f in document["files"] if f["fileName"] == "./" + path]
-            link = dict(spdxElementId=package["SPDXID"], relationshipType="CONTAINS",
-                        relatedSpdxElement=entry["SPDXID"])
+            link = file_relationship(path, package["SPDXID"], entry["SPDXID"])
             digest, = [c["checksumValue"] for c in entry["checksums"] if c["algorithm"] == "SHA256"]
             if document["relationships"].count(link) != 1 or not re.fullmatch(SHA, digest):
                 raise ValueError("Missing SPDX file binding")
@@ -249,23 +276,46 @@ def inventory(document, scan):
     return result
 
 
+def component_identity(component):
+    kind, = [prop["value"] for prop in component["properties"] if prop["name"] == "aquasecurity:trivy:PkgType"]
+    return kind, component["name"], component["version"], component["purl"]
+
+
 def verify_runtime_packages(sbom, document, scan=None):
-    expected = Counter(c["purl"] for c in sbom["components"] if c.get("purl"))
-    source_builds = {f'pkg:generic/{p["name"]}@{p["versionInfo"]}' for p in document["packages"]
-                     if p["name"] in ("guard-validator", "qpdf")}
-    actual = Counter(ref["referenceLocator"] for p in document["packages"]
-                     for ref in p.get("externalRefs", []) if ref["referenceType"] == "purl")
-    if not expected or actual != expected + Counter(source_builds):
+    identities = [component_identity(c) for c in sbom["components"] if c.get("purl")]
+    expected = Counter(item[1:] for item in identities)
+    source_builds = set()
+    actual = Counter()
+    for package in document["packages"]:
+        name = package["name"]
+        for ref in package.get("externalRefs", []):
+            if ref["referenceType"] != "purl":
+                continue
+            version, purl = package["versionInfo"], ref["referenceLocator"]
+            if name in ("guard-validator", "qpdf"):
+                if purl != f"pkg:generic/{name}@{version}":
+                    raise ValueError("Unexpected source build identifier")
+                source_builds.add(purl)
+            else:
+                actual[name, version, purl] += 1
+    if not expected or actual != expected:
         raise ValueError("Runtime and SPDX package inventories differ")
     if scan is not None:
-        scanned = Counter(purl for _, _, _, purl in package_identities(scan) if purl not in source_builds)
-        if scanned != expected:
+        scanned = Counter(item for item in package_identities(scan) if item[-1] not in source_builds)
+        if scanned != Counter(identities):
             raise ValueError("Incomplete SPDX scanner inventory")
 
 
 def verify(build, document, read):
     verify_runtime_packages(build["runtime"]["sbom"], document)
-    for key, records in spdx_records(build, document, read).items():
+    records_by_type = spdx_records(build, document, read)
+    delivered = {entry["SPDXID"] for entry in records_by_type["files"]}
+    for link in document["relationships"]:
+        if (link["relationshipType"] in {"CONTAINS", "CONTAINED_BY"}
+                and delivered.intersection((link["spdxElementId"], link["relatedSpdxElement"]))
+                and link not in records_by_type["relationships"]):
+            raise ValueError("Contradictory delivered file membership")
+    for key, records in records_by_type.items():
         if any(document[key].count(item) != 1 for item in records):
             raise ValueError(f"Missing or ambiguous native SPDX {key}")
     names = [entry["fileName"] for entry in document["files"]]

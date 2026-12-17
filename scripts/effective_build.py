@@ -240,8 +240,37 @@ def verify_recipe(revision, build, member):
 
 
 def resolved_packages(data):
-    return {(row["Type"], package["Name"].lower(), package["Version"])
+    return {(row["Type"], package["Name"].lower(), NATIVE["package_version"](package))
             for row in data["Results"] for package in row.get("Packages") or []}
+
+
+def verify_manifests(sbom, scan, stage):
+    applications = [c for c in sbom["components"] if c.get("type") == "application"]
+    if not applications:
+        if stage in ("backend", "runtime"):
+            raise ValueError("Missing .NET manifests")
+        return
+    graph = {edge["ref"]: edge.get("dependsOn", []) for edge in sbom["dependencies"]}
+    packages = {c["bom-ref"]: c for c in sbom["components"] if c.get("purl")}
+    for application in applications:
+        pending = set(graph[application["bom-ref"]])
+        reached = set()
+        while pending:
+            ref = pending.pop()
+            if ref not in reached:
+                reached.add(ref)
+                pending.update(graph.get(ref, []))
+        refs = reached.intersection(packages)
+        target, = [row for row in scan["Results"] if row["Target"] == application["name"] and row.get("Packages")]
+        if stage == "runtime":
+            # A direct image scan has no CycloneDX references.
+            expected = Counter(packages[ref]["purl"] for ref in refs)
+            actual = Counter(pkg["Identifier"]["PURL"] for pkg in target["Packages"])
+        else:
+            expected = Counter(refs)
+            actual = Counter(pkg["Identifier"]["BOMRef"] for pkg in target["Packages"])
+        if not refs or actual != expected:
+            raise ValueError("Incomplete manifest package inventory")
 
 
 def package_scan(data, identity, stage, sbom=None):
@@ -261,18 +290,17 @@ def package_scan(data, identity, stage, sbom=None):
                 if component.get("type") not in {"operating-system", "application"} or component.get("purl"):
                     raise ValueError("Unsupported or unidentified package in stage inventory")
                 continue
-            kind, = [prop["value"] for prop in component["properties"]
-                     if prop["name"] == "aquasecurity:trivy:PkgType"]
-            identity = (kind, component["name"].lower(), component["version"], component["purl"])
+            identity = NATIVE["component_identity"](component)
             expected[identity if stage == "runtime" else (*identity, component["bom-ref"])] += 1
         actual = Counter(NATIVE["package_identities"](data, references=stage != "runtime"))
+        verify_manifests(sbom, data, stage)
         required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
                     "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
                     "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]
-        if (os["Family"] != family or not required <= {item[1] for item in expected}
+        if (os["Family"] != family or not required <= {item[1].lower() for item in expected}
                 or expected != actual):
             raise ValueError(f"Incomplete {stage} inventory")
-        return {item[:3] for item in actual}
+        return {(item[0], item[1].lower(), item[2]) for item in actual}
     return resolved_packages(data)
 
 
