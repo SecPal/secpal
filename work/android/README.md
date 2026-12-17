@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121722` adds [camera stability checks](../../docs/key-equipment.md#identify-an-item). With synthetic labels, test a single QR, Code 128, EAN-8 and EAN-13, two identical QR symbols and a QR beside a Code 128. Keep both symbols in the frame from startup. Vary focus, movement, orientation and frame rate. Include sustained blur on the adjacent barcode and a frozen stream. Check manual selection after a failed scan and compare each candidate with the physical item. Repeat for the duty selector and a seal. Verify that conflicting reads clear the choice, cancellation stops the camera and a scan alone never confirms an observation or books a movement. Record the visible area and the timing of any unexpected selection without retaining camera images. Synthetic browser streams exercise the packaged decoder. Physical camera and autofocus qualification remain separate.
+
 Build code `2026121721` adds these checks to the qualification of `2026121720`. Use a matching reviewed server build and a fresh preparation for the optional personal assessment. Test an older preparation without that result as well.
 
 1. With the same employee, compare an optional touchscreen receipt with a required item override. Complete the other checks. For the required receipt, neither a missing nor a refused signature enables ordinary issue. Sign and confirm the actual handover separately.

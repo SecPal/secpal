@@ -1605,9 +1605,18 @@ test("equipment authority expires independently of the offline journal", async (
   await expect(page.getByText("Test site", { exact: true })).toBeVisible();
 });
 
-test("equipment packaged camera rejects two codes and NFC cannot overtake manual choice", async ({
-  page,
-}) => {
+const cameraLabels = {
+  qr: ["QRCode", "00071234", "qr", "key"],
+  bars: ["Code128", "00071235", "barcode", "radio"],
+  seal: ["Code128", "00071236", "barcode", null],
+  short: ["EAN8", "96385074", "ean8", "key"],
+  long: ["EAN13", "4006381333931", "ean13", "radio"],
+  sameText: ["Code128", "00071234", "barcode", "radio"],
+  otherQr: ["QRCode", "00071237", "qr", "radio"],
+} as const;
+type CameraSymbol = keyof typeof cameraLabels;
+
+async function openEquipmentCamera(page: Page, duty = false) {
   prepareZXingModule({
     overrides: {
       wasmBinary: new Uint8Array(
@@ -1615,19 +1624,17 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
       ).buffer,
     },
   });
-  const symbols = await Promise.all(
-    (["QRCode", "Code128", "Code128"] as const).map(async (format, i) => {
-      const image = (
-        await writeBarcode(String(71234 + i).padStart(8, "0"), {
-          format,
-          scale: 5,
-        })
-      ).image!;
-      return (
-        "data:image/png;base64," +
-        Buffer.from(await image.arrayBuffer()).toString("base64")
-      );
-    }),
+  const symbols = Object.fromEntries(
+    await Promise.all(
+      Object.entries(cameraLabels).map(async ([name, [format, value]]) => {
+        const image = (await writeBarcode(value, { format, scale: 5 })).image!;
+        return [
+          name,
+          "data:image/png;base64," +
+            Buffer.from(await image.arrayBuffer()).toString("base64"),
+        ] as const;
+      }),
+    ),
   );
   const items = ["key", "radio"].map((id) => ({
     id,
@@ -1636,15 +1643,24 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
     rules: { mode: "any", allowed: [] },
     current: { status: "stored", condition: "good", usable: true },
   }));
-  const labels = ["qr", "barcode", "nfc"].map((kind, i) => ({
-    id: "a" + i,
-    kind,
-    starts: 100,
-    item: i === 1 ? "radio" : "key",
-    digest: createHash("sha256")
-      .update("site/" + kind + "/" + ["00071234", "00071235", "00010203"][i])
-      .digest("hex"),
-  }));
+  function label(id: string, kind: string, value: string, item: string) {
+    return {
+      id,
+      kind,
+      starts: 100,
+      item,
+      digest: createHash("sha256")
+        .update("site/" + kind + "/" + value)
+        .digest("hex"),
+    };
+  }
+  const tag = label("a2", "nfc", "00010203", "key");
+  const labels = [
+    tag,
+    ...Object.entries(cameraLabels).flatMap(([id, [, value, kind, item]]) =>
+      item ? [label(id, kind, value, item)] : [],
+    ),
+  ];
   let late: ((value: unknown) => void) | undefined;
   let calls = 0;
   let saved: unknown;
@@ -1658,9 +1674,9 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
           return new Promise((resolve) => {
             late = resolve;
           });
-        return { digest: labels[2]!.digest };
+        return { digest: tag.digest };
       }
-      if (method === "recordOfflineGuardEntry") saved = input.record?.movement;
+      if (method === "recordOfflineGuardEntry") saved = input.record;
       if (method === "offlineLogbook")
         return {
           siteName: "Site",
@@ -1669,6 +1685,39 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
           templates: [],
           entries: [],
           pending: [],
+          duty: duty
+            ? {
+                canDeclare: true,
+                prepared: Date.now(),
+                validForMillis: 60000,
+                stockRevision: "stock",
+                pending: [],
+                areas: [
+                  {
+                    revision: "area",
+                    brief: {
+                      company: "Test",
+                      site: "Gate",
+                      zone: "Europe/Berlin",
+                      sources: [],
+                      notices: [],
+                      stock: {
+                        policy: "policy",
+                        checks: [],
+                        places: [{ id: "A", name: "Gate", control: "shared" }],
+                        units: items.map(({ id, current }) => ({
+                          ...current,
+                          kind: id,
+                          item: id,
+                          name: id,
+                          place: "A",
+                        })),
+                      },
+                    },
+                  },
+                ],
+              }
+            : undefined,
           equipment: {
             permissions: 2 ** 41 + 2 ** 42 + 2 ** 44,
             now: 1800000000000,
@@ -1692,25 +1741,115 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
       external.push(new URL(r.url()).origin);
   });
   await openWorkPage(page);
-  await page.evaluate((images) => {
-    let index = 0;
-    navigator.mediaDevices.getUserMedia = async () => {
-      const frame = document.createElement("canvas");
-      frame.width = 800;
-      frame.height = 500;
-      const ctx = frame.getContext("2d")!;
-      ctx.fillStyle = "white";
-      ctx.fillRect(0, 0, 800, 500);
-      const n = index++;
-      for (const i of n === 0 ? [0, 1] : [n - 1]) {
-        const img = new Image();
-        img.src = images[i]!;
-        await img.decode();
-        ctx.drawImage(img, i ? 300 : 40, 100);
-      }
-      return frame.captureStream(10);
-    };
-  }, symbols);
+  return {
+    symbols,
+    external,
+    lateRead: () => late,
+    tag,
+    recorded: () => saved,
+  };
+}
+
+// Use a real video stream, canvas and the packaged WASM decoder. Only the
+// source is synthetic. Each scene is held for several source frames.
+type Scene = {
+  left?: CameraSymbol;
+  right?: CameraSymbol;
+  freeze?: boolean;
+  interval?: number;
+  wide?: boolean;
+  rotated?: boolean;
+  caption?: string;
+  blurLeft?: number;
+  blurRight?: number;
+  offset?: number;
+};
+async function cameraFeed(
+  page: Page,
+  symbols: Record<string, string>,
+  scenes: Scene[][],
+) {
+  await page.evaluate(
+    async ({ symbols, scenes }) => {
+      const images = Object.fromEntries(
+        await Promise.all(
+          Object.entries(symbols).map(async ([name, src]) => {
+            const img = new Image();
+            img.src = src;
+            await img.decode();
+            return [name, img] as const;
+          }),
+        ),
+      );
+      navigator.mediaDevices.getUserMedia = async () => {
+        const sequence = scenes.shift()!;
+        const frame = document.createElement("canvas");
+        frame.width = sequence[0]?.wide ? 1280 : 1000;
+        frame.height = sequence[0]?.wide ? 720 : 500;
+        const rotated = sequence[0]?.rotated;
+        if (rotated) [frame.width, frame.height] = [frame.height, frame.width];
+        const ctx = frame.getContext("2d")!;
+        const stream = frame.captureStream(0);
+        const track =
+          stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+        let tick = 0;
+        function paint() {
+          if (!stream.active) return;
+          const scene =
+            sequence[Math.min(sequence.length - 1, Math.floor(tick++ / 4))]!;
+          ctx.filter = "none";
+          ctx.fillStyle = "white";
+          ctx.fillRect(0, 0, frame.width, frame.height);
+          ctx.save();
+          if (rotated) {
+            ctx.translate(frame.width, 0);
+            ctx.rotate(Math.PI / 2);
+          }
+          if (scene.caption) {
+            ctx.font = "36px sans-serif";
+            ctx.fillStyle = "black";
+            ctx.fillText(scene.caption, 640, 360);
+          }
+          for (const side of ["left", "right"] as const) {
+            const index = scene[side];
+            if (index == null) continue;
+            const blur = side === "left" ? scene.blurLeft : scene.blurRight;
+            ctx.filter = blur ? "blur(" + blur + "px)" : "none";
+            if (scene.wide) {
+              if (side === "left")
+                ctx.drawImage(images[index]!, 80, 130, 460, 460);
+              else ctx.drawImage(images[index]!, 640, 220, 555, 280);
+              continue;
+            }
+            ctx.drawImage(
+              images[index]!,
+              (side === "left" ? 40 : 310) + (scene.offset ?? 0),
+              100,
+            );
+          }
+          ctx.restore();
+          track.requestFrame();
+          if (!scene.freeze) setTimeout(paint, scene.interval ?? 70);
+        }
+        paint();
+        return stream;
+      };
+    },
+    { symbols, scenes },
+  );
+}
+
+test("equipment packaged camera rejects two codes and NFC cannot overtake manual choice", async ({
+  page,
+}) => {
+  const { symbols, external, lateRead, tag, recorded } =
+    await openEquipmentCamera(page);
+  await cameraFeed(page, symbols, [
+    [{ left: "qr", right: "bars" }],
+    [{ left: "qr" }],
+    [{ right: "bars" }],
+    [{ right: "seal" }],
+  ]);
   const choice = page.getByLabel("Individual item");
   const camera = page.getByRole("button", { name: "Scan QR / barcode" });
   await choice.selectOption("radio");
@@ -1775,21 +1914,178 @@ test("equipment packaged camera rejects two codes and NFC cannot overtake manual
   await expect.poll(attached).toEqual([false, false, false]);
   const nfc = page.getByRole("button", { name: "Read NFC" });
   await nfc.click();
-  await expect.poll(() => !!late).toBe(true);
+  await expect.poll(() => !!lateRead()).toBe(true);
   await page.getByRole("button", { name: "Cancel scan" }).click();
   await choice.selectOption("radio");
-  late!({ digest: labels[2]!.digest });
+  lateRead()!({ digest: tag.digest });
   await expect(choice).toHaveValue("radio");
   await nfc.click();
   await expect(choice).toHaveValue("key");
-  expect(saved).toBeUndefined();
+  expect(recorded()).toBeUndefined();
   await page.getByRole("button", { name: "Record finding" }).click();
   await page.getByLabel("Actual storage").selectOption("A");
   await page.getByLabel("I confirm the actual action or observation.").check();
   await page.getByRole("button", { name: "Record", exact: true }).click();
   await expect
-    .poll(() => saved)
-    .toMatchObject({ kind: "found", item: "key", label: "a2" });
+    .poll(recorded)
+    .toMatchObject({ movement: { kind: "found", item: "key", label: "a2" } });
+});
+
+test("equipment camera rejects changing focus, movement and conflicting frames before selection", async ({
+  page,
+}) => {
+  const { symbols, recorded } = await openEquipmentCamera(page);
+  const both: Scene = { left: "qr", right: "bars" };
+  const sequences: [string, Scene[]][] = [
+    ["double QR", [{ left: "qr", right: "qr" }]],
+    ["QR sharp first", [{ ...both, blurRight: 6 }, both]],
+    ["barcode sharp first", [{ ...both, blurLeft: 6 }, both]],
+    [
+      "alternate focus",
+      [
+        { ...both, blurRight: 6 },
+        { ...both, blurLeft: 6 },
+      ],
+    ],
+    ["movement across the frame", [{ ...both, offset: -176 }, both]],
+    ["focus lost between candidates", [{ left: "qr" }, {}, { right: "bars" }]],
+    ["same text in two formats", [{ left: "qr" }, { right: "sameText" }]],
+    ["same format with different text", [{ left: "qr" }, { left: "otherQr" }]],
+    ["mixed contrast", [{ ...both, blurRight: 3 }]],
+  ];
+  await cameraFeed(
+    page,
+    symbols,
+    sequences.map(([, scenes]) => scenes),
+  );
+  const choice = page.getByLabel("Individual item");
+  const camera = page.getByRole("button", { name: "Scan QR / barcode" });
+  for (const [name] of sequences) {
+    await test.step(name, async () => {
+      await camera.click();
+      await expect(camera).toBeVisible();
+      await expect(choice).toHaveValue("");
+      await expect(page.getByText(/Label unreadable/)).toBeVisible();
+    });
+  }
+  expect(recorded()).toBeUndefined();
+});
+
+test("equipment camera keeps a soft adjacent barcode from selecting a sharp QR and accepts slow single frames", async ({
+  page,
+}) => {
+  const { symbols, recorded } = await openEquipmentCamera(page);
+  const mixed: Scene[] = [0, 1, 2, 3, 4, 5, 6, 7].map((blurRight) => ({
+    wide: true,
+    left: "qr",
+    right: "bars",
+    blurRight,
+  }));
+  mixed.push({ ...mixed[7], rotated: true });
+  await cameraFeed(page, symbols, [
+    ...mixed.map((scene) => [scene]),
+    [
+      {
+        wide: true,
+        left: "qr",
+        interval: 750,
+        caption: "Equipment 0123456789",
+      },
+    ],
+    [{ wide: true, right: "bars", interval: 750 }],
+  ]);
+  const choice = page.getByLabel("Individual item");
+  const camera = page.getByRole("button", { name: "Scan QR / barcode" });
+  for (const { blurRight, rotated } of mixed) {
+    await test.step(
+      "Persistent barcode blur " + blurRight + (rotated ? " rotated" : ""),
+      async () => {
+        await camera.click();
+        await expect(camera).toBeVisible();
+        await expect(choice).toHaveValue("");
+        await expect(page.getByText(/Label unreadable/)).toBeVisible();
+      },
+    );
+  }
+  await expect(
+    page.getByText(/Cover other labels and striped surfaces/),
+  ).toBeVisible();
+  await choice.selectOption("radio");
+  await expect(choice).toHaveValue("radio");
+  for (const expected of ["key", "radio"]) {
+    await camera.click();
+    await expect(choice).toHaveValue(expected, { timeout: 8000 });
+  }
+  expect(recorded()).toBeUndefined();
+});
+
+test("equipment camera accepts stable single labels after start and cancels an incomplete reading", async ({
+  page,
+}) => {
+  const { symbols, recorded } = await openEquipmentCamera(page);
+  await cameraFeed(page, symbols, [
+    [{}, { left: "qr", blurLeft: 6 }, { left: "qr" }],
+    [{ right: "bars", offset: -50 }, { right: "bars" }],
+    [{ left: "short" }],
+    [{ left: "long" }],
+    [{ left: "qr", freeze: true }],
+    [{ right: "bars" }],
+  ]);
+  const choice = page.getByLabel("Individual item");
+  const camera = page.getByRole("button", { name: "Scan QR / barcode" });
+  for (const expected of ["key", "radio", "key", "radio"]) {
+    await camera.click();
+    await expect(choice).toHaveValue(expected);
+  }
+  await camera.click();
+  await expect(page.locator("video:visible")).toHaveJSProperty(
+    "videoWidth",
+    1000,
+  );
+  // A single frozen frame stays on screen beyond the stability interval.
+  await page.waitForTimeout(850);
+  await expect(choice).toHaveValue("");
+  await page.getByRole("button", { name: "Cancel scan" }).click();
+  await expect(choice).toHaveValue("");
+  await camera.click();
+  await expect(choice).toHaveValue("radio");
+  expect(recorded()).toBeUndefined();
+});
+
+test("equipment camera clears an ambiguous duty choice and never confirms an observation", async ({
+  page,
+}) => {
+  const { symbols, recorded } = await openEquipmentCamera(page, true);
+  const pair = { left: "qr", right: "bars" } as const;
+  await cameraFeed(page, symbols, [
+    [{ ...pair, blurRight: 6 }, pair],
+    [{ left: "qr" }],
+    [{ right: "bars", freeze: true }],
+  ]);
+  await page
+    .getByRole("button", { name: "Take over duty", exact: true })
+    .click();
+  const panel = page.getByRole("region", { name: "My stock observations" });
+  const scan = panel.getByRole("button", { name: "Scan QR / barcode" });
+  const choice = panel.getByLabel("Inspect stock", { exact: true });
+  await choice.selectOption("radio/A");
+  await scan.click();
+  await expect(panel.getByText(/Label unreadable/)).toBeVisible();
+  await expect(choice).toHaveValue("");
+  await scan.click();
+  await expect(choice).toHaveValue("key/A");
+  await expect(
+    panel.getByLabel("Individual identity", { exact: true }),
+  ).toHaveValue("");
+  await scan.click();
+  await expect(panel.locator("video:visible")).toHaveJSProperty(
+    "videoWidth",
+    1000,
+  );
+  await choice.selectOption("key/A");
+  await expect(scan).toBeVisible();
+  await expect(choice).toHaveValue("key/A");
+  expect(recorded()).toBeUndefined();
 });
 
 test("equipment key set binds the scanned unit, combined rules, receipt and incomplete intake", async ({
