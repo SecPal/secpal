@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
@@ -201,6 +202,7 @@ internal class OfflineWork(
         // independent of the person currently using the phone.
         val acknowledged = mutableMapOf<UUID, List<String>>()
         val changed = reconcile(refreshed, withdrawn, acknowledged)
+        if (refreshed != null && !noDefaultNetwork()) clearDutyReceipts(refreshed.response)
         // The pre-transfer snapshot predates this batch. Only a live, approved
         // endpoint can replace it. A receipt never supplies a new grant.
         if (changed && refreshed != null && !noDefaultNetwork()) {
@@ -1257,6 +1259,38 @@ internal class OfflineWork(
             store.markHeld(request, retained)
         } finally {
             retained.fill(0)
+        }
+    }
+
+    // A held status contains no upload. Only the same active installation,
+    // device, tenant and site can release it after actual server erasure.
+    private fun clearDutyReceipts(grant: JSONObject) {
+        val scope = listOf("installation", "endpoint", "tenant", "site")
+        val references = mutableMapOf<String, UUID>()
+        for (request in store.pendingRequests()) {
+            val item = runCatching { readPending(request) }.getOrNull() ?: continue
+            val receipt = item.optJSONObject("dutyReceipt") ?: continue
+            if (item.has("submission") || item.field("state") != "withheld" || receipt.field("state") != "withheld" ||
+                receipt.field("requestId") != request.toString() || scope.any { item.field(it) != grant.field(it) }) continue
+            val member = runCatching { UUID.fromString(item.getString("membership")) }.getOrNull() ?: continue
+            val bytes = ByteBuffer.allocate(48)
+            for (id in listOf(member, endpoint, request)) bytes.putLong(id.mostSignificantBits).putLong(id.leastSignificantBits)
+            val reference = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes.array()))
+            references[reference] = request
+        }
+        for (batch in references.keys.chunked(128)) {
+            if (noDefaultNetwork()) return
+            val challenge = UUID.randomUUID().toString()
+            val probe = JSONObject().put("challenge", challenge).put("references", JSONArray(batch))
+            val response = try {
+                sendRequest("${WorkTransport.API}/offline/duty-closures", "POST", probe)
+            } catch (_: IOException) {
+                return
+            }
+            if (response.field("challenge") != challenge || scope.any { response.field(it) != grant.field(it) }) return
+            val cleared = runCatching { response.ids("cleared") }.getOrNull() ?: return
+            if (!batch.containsAll(cleared) || cleared.distinct().size != cleared.size) return
+            for (reference in cleared) store.removeAccepted(references.getValue(reference))
         }
     }
 

@@ -24,6 +24,7 @@ BEGIN
         ON d.original=e.declaration AND d.revision=e.revision AND d.ordered
     WHERE 'declaration'=ANY(d.purposes) ORDER BY e.recorded DESC LIMIT 1;
     DELETE FROM secpal.duty_erasure;
+    DELETE FROM secpal.duty_custody_control WHERE revision IS NOT NULL;
     UPDATE secpal.duty_event SET received=statement_timestamp()-interval '5 days',
         document=jsonb_set(document::jsonb,'{photos}','[{}]')::text
     WHERE tenant_id=org AND site_id=site AND id=root RETURNING document INTO STRICT body;

@@ -126,6 +126,8 @@ internal sealed partial class TenantWork
         fingerprint.AppendData(org.ToByteArray(bigEndian: true));
         var expected = new Dictionary<(Guid Site, Guid Member, Guid Declaration, Guid Photo), GuardAttachmentOriginal>();
         var held = new Dictionary<(Guid Site, Guid Member, Guid Request), List<OfflineGuardOriginal>>();
+        var custody = new Dictionary<(Guid Site, Guid Member, Guid Request), (DutyHeld Item, DateTime Received)>();
+        var decisions = new Dictionary<(Guid Site, Guid Member, Guid Request), DateTime>();
         var heldBindings = new Dictionary<(Guid Site, Guid Member, Guid Request), (Guid? Book, string Digest, string Commitment)>();
         var reports = new HashSet<(Guid Site, Guid Declaration, Guid Point)>();
         var movementLinks = new Dictionary<(Guid Site, Guid Declaration, Guid Point), Guid>();
@@ -343,6 +345,7 @@ internal sealed partial class TenantWork
                 {
                     fingerprint.AppendData(Encoding.UTF8.GetBytes(verified.Held!.Received));
                     held.Add(key, [.. verified.Originals]);
+                    custody.Add(key, (verified.Held, rows.GetDateTime(8)));
                     heldBindings.Add(key, (verified.Held!.Book, verified.Held.Digest, verified.Commitment));
                 }
                 else RequireDuty(rows.GetGuid(6) == key.Item3 && captures.Remove(key));
@@ -364,7 +367,80 @@ internal sealed partial class TenantWork
                     rows.GetDateTime(5), rows.GetString(6));
                 RequireDuty(heldBindings.Remove((site, review.Author, review.Original), out var expectedHold)
                     && expectedHold == (review.Input.Book, review.Input.Digest, review.Commitment));
+                var key = (site, review.Author, review.Original);
+                RequireDuty(custody[key].Received <= rows.GetDateTime(5) && review.Input.Outcome is "excluded" or "recheck"
+                    && GuardInput.Text(review.Input.Reason, 500, true));
+                decisions.Add(key, rows.GetDateTime(5));
                 fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, review }))));
+            }
+        }
+        var holdVersions = new Dictionary<(Guid Site, Guid Member, Guid Request), int>();
+        var custodyOrders = new HashSet<(Guid Site, Guid Member, Guid Request)>();
+        await using (var controls = db.Command("""
+            SELECT site_id,author,original,membership_id,request_id,recorded,category,ordinal,review_at,proof,
+                revision,mandate FROM secpal.duty_custody_control WHERE tenant_id=$1 ORDER BY sequence
+            """, org))
+        await using (var rows = await controls.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var key = (rows.GetGuid(0), rows.GetGuid(1), rows.GetGuid(2));
+                if (!custody.TryGetValue(key, out var item)) throw new CryptographicException("Missing custody original");
+                RequireDuty(rows.GetString(6) == (item.Item.Decision is "notice" or "withdrawn" ? "notice" : "declaration"));
+                var at = rows.GetDateTime(5);
+                var version = holdVersions.GetValueOrDefault(key);
+                for (var index = 0; index < 5; index++) fingerprint.AppendData(rows.GetGuid(index).ToByteArray(bigEndian: true));
+                fingerprint.AppendData(Encoding.UTF8.GetBytes(GuardInput.Instant(at)));
+                if (rows.IsDBNull(7))
+                {
+                    RequireDuty(version % 2 == 0 && decisions.TryGetValue(key, out var reviewed) && at >= reviewed);
+                    custodyOrders.Add(key);
+                    fingerprint.AppendData(rows.GetFieldValue<byte[]>(10));
+                    fingerprint.AppendData(rows.GetFieldValue<byte[]>(11));
+                }
+                else
+                {
+                    var proof = VerifyHold(keys, org, key.Item1, rows.GetGuid(3), rows.GetGuid(4), CustodyHandle(item.Item.Digest),
+                        item.Item.Book, rows.GetInt32(7), at, rows.IsDBNull(8) ? null : rows.GetDateTime(8), rows.GetString(9));
+                    RequireDuty(proof.Input.Withheld && proof.Input.Previous == version && proof.Input.ReviewDays.HasValue == (version % 2 == 0));
+                    holdVersions[key] = version + 1;
+                    fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(proof))));
+                }
+            }
+        }
+        await using (var closed = db.Command("""
+            SELECT c.site_id,c.author,c.original,c.period,c.started,c.erased,
+                p.purpose IN ('all','photo') AND (p.site_id IS NULL OR p.site_id=c.site_id)
+                AND c.erased>=c.started+p.days*interval '24 hours'
+            FROM secpal.duty_custody_closure c
+            JOIN secpal.duty_period p ON (p.tenant_id,p.request_id)=(c.tenant_id,c.period)
+            WHERE c.tenant_id=$1 ORDER BY c.site_id,c.author,c.original
+            """, org))
+        await using (var rows = await closed.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var key = (rows.GetGuid(0), rows.GetGuid(1), rows.GetGuid(2));
+                RequireDuty(custodyOrders.Contains(key) && decisions[key] == rows.GetDateTime(4) && rows.GetBoolean(6)
+                    && held[key].Count > 0);
+                held[key].Clear();
+                for (var i = 0; i < 4; i++) fingerprint.AppendData(rows.GetGuid(i).ToByteArray(bigEndian: true));
+                for (var i = 4; i < 6; i++) fingerprint.AppendData(Encoding.UTF8.GetBytes(GuardInput.Instant(rows.GetDateTime(i))));
+            }
+        }
+        await using (var gaps = db.Command("""
+            SELECT g.site_id,g.retry,g.digest,g.device_binding,NOT EXISTS (SELECT FROM secpal.duty_capture c
+                WHERE (c.tenant_id,c.site_id)=(g.tenant_id,g.site_id)
+                    AND sha256(uuid_send(c.membership_id)||uuid_send(c.endpoint_id)||uuid_send(c.request_id))=g.retry)
+            FROM secpal.duty_custody_gap g WHERE g.tenant_id=$1 ORDER BY g.site_id,g.retry
+            """, org))
+        await using (var rows = await gaps.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                RequireDuty(rows.GetBoolean(4));
+                fingerprint.AppendData(rows.GetGuid(0).ToByteArray(bigEndian: true));
+                for (var index = 1; index <= 3; index++) fingerprint.AppendData(rows.GetFieldValue<byte[]>(index));
             }
         }
         // The signed photo manifests remain part of the declaration. Only a

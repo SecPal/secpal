@@ -3,6 +3,14 @@
 
 export const dutyTranslations = {
   de: {
+    lifeCustody: "Zurückgehaltenes Original",
+    lifeReviewed: "Die Aufbewahrungsfrist läuft ab der dokumentierten Klärung.",
+    lifeReviewPending:
+      "Klärung ausstehend. Die Frist hat noch nicht begonnen. Löschung gesperrt.",
+    eraseCustody:
+      "Das zurückgehaltene Original, seine Fotos und die Klärungsunterlagen werden endgültig gelöscht. Die Erklärung bleibt von der Annahme ausgeschlossen.",
+    holdCustody:
+      "Die Sperre schützt das zurückgehaltene Original mit Fotos und Klärungsunterlagen bis zur ausdrücklichen Aufhebung.",
     lifeVersion: "Letzter Stand · Fassung {{number}}",
     life_active: "Wirksamer Hinweis. Löschung gesperrt bis mindestens",
     life_indefinite:
@@ -383,6 +391,14 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    lifeCustody: "Withheld original",
+    lifeReviewed: "Retention starts at the documented review decision.",
+    lifeReviewPending:
+      "Awaiting review. Retention has not started. Erasure is blocked.",
+    eraseCustody:
+      "Permanently erase the withheld original, its photos and review records. The declaration remains excluded from acceptance.",
+    holdCustody:
+      "The hold protects the withheld original, its photos and review records until explicitly released.",
     lifeVersion: "Latest change · Version {{number}}",
     life_active: "Active notice. Erasure blocked at least until",
     life_indefinite:

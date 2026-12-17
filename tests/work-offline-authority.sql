@@ -348,6 +348,42 @@ BEGIN
         THEN RAISE EXCEPTION 'Unprotected or missing duty original'; END IF;
 END;
 $$;
+-- Terminal cleanup requires the exact approval and one-way reference.
+-- A retired retry retains its withheld receipt and cannot become accepted.
+SET LOCAL ROLE secpal_migration;
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    location uuid := current_setting('secpal.test_site')::uuid;
+    member uuid := current_setting('secpal.test_member')::uuid;
+    endpoint uuid := current_setting('secpal.test_endpoint')::uuid;
+    request uuid := gen_random_uuid();
+    ref bytea := sha256(uuid_send(member)||uuid_send(endpoint)||uuid_send(request));
+    other bytea := sha256(uuid_send(gen_random_uuid()));
+BEGIN
+    PERFORM set_config('secpal.test_retired',request::text,true),set_config('secpal.test_other_ref',encode(other,'hex'),true);
+    INSERT INTO secpal.duty_custody_gap VALUES
+        (org,location,ref,sha256('expired withheld'::bytea),sha256(uuid_send(endpoint)||ref)),
+        (org,location,other,sha256('other binding'::bytea),sha256(uuid_send(gen_random_uuid())||other));
+END;
+$$;
+SET LOCAL ROLE secpal_runtime;
+DO $$
+DECLARE
+    request uuid := current_setting('secpal.test_retired')::uuid;
+    ref bytea := sha256(uuid_send(current_setting('secpal.test_member')::uuid)||
+        uuid_send(current_setting('secpal.test_endpoint')::uuid)||uuid_send(request));
+    other bytea := decode(current_setting('secpal.test_other_ref'),'hex');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
+    origin text := current_setting('secpal.offline_origin');
+BEGIN
+    IF NOT EXISTS (SELECT FROM secpal.offline_duty_receipt(request) r WHERE NOT r.accepted AND r.digest=sha256('expired withheld'::bytea))
+        OR has_table_privilege('secpal.duty_custody_gap','SELECT,INSERT,UPDATE,DELETE')
+        OR EXISTS (SELECT FROM secpal.duty_custody_cleared('https://other.invalid',cert,ARRAY[ref]))
+        OR (SELECT array_agg(v) FROM secpal.duty_custody_cleared(origin,cert,ARRAY[ref,other]) v) IS DISTINCT FROM ARRAY[ref]
+        THEN RAISE EXCEPTION 'Retired custody receipt or device scope changed'; END IF;
+END;
+$$;
 ROLLBACK TO duty;
 
 -- Exercise stock with the same qualified endpoint, synthetic personnel and site.

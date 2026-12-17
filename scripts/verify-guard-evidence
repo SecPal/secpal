@@ -693,7 +693,15 @@ def duty_streams(rows, tenant, key):
     return streams
 
 
-def held_duty_streams(rows, tenant, key):
+def custody_controls(row):
+    chain = hashlib.sha256(bytes.fromhex(row["binding"]))
+    for action in row["actions"]:
+        digest(action)
+        chain.update(bytes.fromhex(action))
+        yield chain.hexdigest()
+
+
+def held_duty_streams(rows, tenant, key, gaps):
     """Keep sealed originals and later decisions out of personal receipt references."""
     streams = {}
     seen = set()
@@ -701,27 +709,40 @@ def held_duty_streams(rows, tenant, key):
         binding = row.get("binding")
         digest(binding)
         if (binding in seen or "capture" not in row
-                or not set(row) <= {"binding", "capture", "photos", "review"}):
+                or "closed" in row and ("photos" in row or "review" not in row or "actions" not in row)
+                or not set(row) <= {"binding", "capture", "photos", "review", "closed", "actions"}):
             raise ValueError("Invalid withheld duty record")
         seen.add(binding)
-        for part in ("capture", "photos", "review"):
+        if "actions" in row:
+            history = list(custody_controls(row))
+            if not history:
+                raise ValueError("Empty duty custody history")
+            streams[authenticate(key, b"SecPal duty withheld v1\0", [tenant, binding, "actions"])] = history
+        for part in ("capture", "photos", "review", "closed"):
             if part in row:
                 digest(row[part])
                 handle = authenticate(key, b"SecPal duty withheld v1\0", [tenant, binding, part])
                 streams[handle] = [row[part]]
+    for gap in gaps:
+        digest(gap)
+        handle = authenticate(key, b"SecPal duty withheld gap v1\0", [tenant, gap])
+        if handle in streams:
+            raise ValueError("Duplicate duty custody gap")
+        streams[handle] = [gap]
     return streams
 
 
 def identify_streams(rows, state, key):
     duty = rows.get("duty", []) if isinstance(rows, dict) else []
     held = rows.get("dutyHeld", []) if isinstance(rows, dict) else []
+    gaps = rows.get("dutyHeldGaps", []) if isinstance(rows, dict) else []
     rows = rows["evidence"] if isinstance(rows, dict) else rows
     checked = verified_streams(rows, state["tenant"])
     verify_matter_dependencies(rows)
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
         for entry, history in checked.items()
-    } | duty_streams(duty, state["tenant"], key) | held_duty_streams(held, state["tenant"], key)
+    } | duty_streams(duty, state["tenant"], key) | held_duty_streams(held, state["tenant"], key, gaps)
 
 
 def duty_reference(state, key, site, entry, extension, closure=False):
@@ -1078,6 +1099,31 @@ def duty_targets(snapshot, approved, decided, batch):
                 targets.append({"checkpoint": photo_head(row["leaf"], row["photoState"])})
         if not only_photos:
             targets.extend({"checkpoint": row["leaf"]} for row in rows)
+        remaining -= 1
+        if not remaining:
+            break
+    if targets:
+        return targets
+    held = {row["binding"]: row for row in snapshot.get("dutyHeld", [])}
+    for order in sorted(snapshot.get("dutyHeldOrders", []), key=lambda item: item["binding"]):
+        row = held.pop(order["binding"])
+        purposes = set(order["purposes"])
+        only_photos = purposes == {"photo"}
+        if ("review" not in row or "actions" not in row or ("photo" in purposes) != ("photos" in row)
+                or not only_photos and ("proof" not in purposes or len(purposes & {"declaration", "notice"}) != 1
+                                        or not purposes <= {"proof", "declaration", "notice", "photo"})):
+            raise ValueError("Invalid withheld duty order")
+        start = parse_instant(order["latest"])
+        periods_due = [effective_days(periods, order["site"], purpose) for purpose in purposes]
+        if any(days is None or start + datetime.timedelta(days=days) > decided for days in periods_due):
+            continue
+        if "photos" in row:
+            targets.append({"checkpoint": row["photos"]})
+        if not only_photos:
+            if "closed" in row:
+                targets.append({"checkpoint": row["closed"]})
+            targets.extend({"checkpoint": value} for value in
+                           (list(custody_controls(row))[-1], row["review"], row["capture"]))
         remaining -= 1
         if not remaining:
             break

@@ -8630,6 +8630,35 @@ test("duty custody keeps a reviewed original separate from accepted declarations
       "resolution",
       "zone",
     ]);
+    const scope = root(workB) + "/duty-schedule";
+    const custodyGroups = async (): Promise<ApiModels.DutyGroup[]> =>
+      (
+        await (await tenantPost(b.page.request, scope, { book }, 200)).json()
+      ).groups.filter((g: ApiModels.DutyGroup) => g.withheld);
+    await tenantPost(b.page.request, scope, { book }, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=28 WHERE id='${role}'`,
+    );
+    const protectedCase = (await custodyGroups())[0]!;
+    expect(protectedCase).toMatchObject({
+      latest: null,
+      disposal: null,
+      holds: [],
+    });
+    expect(JSON.stringify(protectedCase)).not.toContain(heldId);
+    await tenantPost(
+      b.page.request,
+      root(workB) + "/duty-erasure",
+      {
+        requestId: requestId(),
+        book,
+        original: protectedCase.original,
+        withheld: true,
+        revision: "0".repeat(64),
+        confirmed: true,
+      },
+      409,
+    );
     const caseData = {
       requestId: requestId(),
       digest: held[0]!.digest,
@@ -8726,6 +8755,11 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     const resolution = await reviewed.json();
     await expect(heldPanel.getByRole("status")).toContainText(caseData.reason);
     expect((await heldCases())[0]!.resolution).toEqual(resolution);
+    const resolvedCase = (await custodyGroups())[0]!;
+    expect(new Date(resolvedCase.latest!).getTime()).toBe(
+      new Date(resolution.recorded).getTime(),
+    );
+    expect(resolvedCase.disposal?.revision).toBeNull();
     expect(
       await (await tenantPost(b.page.request, reviewPath, review, 200)).json(),
     ).toEqual(resolution);
@@ -9284,6 +9318,141 @@ test("duty retention protects live notices, pending outcomes and holds", async (
   }
 });
 
+test("duty custody erasure requires separate review and explicit release", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const work = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberB = work.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberB}'`,
+  );
+  const file = join(process.env.SECPAL_TEST_FIXTURE!, "duty-erasure.json");
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  const { site, book, basis } = data;
+  const role = randomUUID();
+  const path = work + "/sites/" + site + "/guard-log/";
+  const holds = path + "duty-hold";
+  const erasePath = path + "duty-erasure";
+  const rules = async (): Promise<ApiModels.DutySchedule> =>
+    (
+      await tenantPost(b.page.request, path + "duty-schedule", { book }, 200)
+    ).json();
+  const order = { book, confirmed: true };
+  const baseHold = {
+    book,
+    previous: 0,
+    reviewDays: 5,
+    reason: "Preserve pending comparison",
+  };
+  const release = {
+    book,
+    previous: 1,
+    reviewDays: null,
+    reason: "Comparison complete",
+  };
+  try {
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions,duty_actions)
+        VALUES ('${tenant}','${role}','Hold ${role}', (33::bigint << 53) + 16777216 + 262144,8);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id WHERE m.id='${memberB}'`);
+    await proveOperationsHardware(b.page);
+    const older = run("dotnet", [
+      fixture,
+      "exercise-reviewed-duty",
+      basis,
+      memberB,
+    ]);
+    expect(older.status, older.stderr).toBe(0);
+    const preserved = async () =>
+      (await rules()).groups.find(
+        (g) =>
+          g.withheld &&
+          g.latest &&
+          Date.parse(g.latest) < Date.now() - 12 * 86400000,
+      )!;
+    const ready = await preserved();
+    expect(ready.disposal?.revision).toHaveLength(64);
+    const retainedOrder = {
+      ...order,
+      original: ready.original,
+      requestId: requestId(),
+      withheld: true,
+      revision: ready.disposal!.revision,
+    };
+    await tenantPost(b.page.request, erasePath, retainedOrder, 200);
+    await tenantPost(b.page.request, erasePath, retainedOrder, 200);
+    const retain = {
+      ...baseHold,
+      requestId: requestId(),
+      original: ready.original,
+      withheld: true,
+    };
+    await tenantPost(b.page.request, holds, retain, 200);
+    await tenantPost(b.page.request, holds, retain, 200);
+    expect((await preserved()).disposal).toMatchObject({
+      ordered: false,
+      revision: null,
+    });
+    await tenantPost(
+      b.page.request,
+      holds,
+      {
+        ...release,
+        requestId: requestId(),
+        original: ready.original,
+        withheld: true,
+      },
+      200,
+    );
+    const released = await preserved();
+    expect(released.disposal?.ordered).toBe(false);
+    expect(released.disposal?.revision).not.toEqual(retainedOrder.revision);
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      { ...retainedOrder, requestId: requestId() },
+      409,
+    );
+    await tenantPost(
+      b.page.request,
+      erasePath,
+      {
+        ...retainedOrder,
+        requestId: requestId(),
+        revision: released.disposal!.revision,
+      },
+      200,
+    );
+    expect((await preserved()).disposal?.ordered).toBe(true);
+    writeFileSync(
+      file,
+      JSON.stringify({ ...data, withheld: older.stdout.trim() }),
+    );
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    const { credentials } = await b.device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: b.device.authenticatorId },
+    );
+    saveCredential("tenant-operations-B-keys", credentials);
+    await b.context.close();
+  }
+});
+
 for (const stage of ["before", "after"]) {
   test(
     "duty photo lifetime " + stage + " independent erasure",
@@ -9391,14 +9560,46 @@ for (const stage of ["before", "after"]) {
           };
           await post("duty-erasure", order);
           await post("duty-erasure", order);
+          const historical = run(
+            "dotnet",
+            [fixture, "exercise-reviewed-photo", basis, member],
+            picture,
+          );
+          expect(historical.status, historical.stderr).toBe(0);
+          const retained: ApiModels.DutySchedule = await post("duty-schedule", {
+            book,
+          });
+          const partial = retained.groups.find(
+            (g) => g.withheld && g.disposal?.photosOnly,
+          )!;
+          await post("duty-erasure", {
+            ...order,
+            requestId: requestId(),
+            withheld: true,
+            original: partial.original,
+            revision: partial.disposal!.revision,
+          });
           writeFileSync(
             file,
-            JSON.stringify({ id, photo, document: proof.document }),
+            JSON.stringify({
+              id,
+              photo,
+              document: proof.document,
+              withheld: partial.original,
+            }),
           );
         } else {
-          const { id, photo, document } = JSON.parse(
+          const { id, photo, document, withheld } = JSON.parse(
             readFileSync(file, "utf8"),
           );
+          const retained: ApiModels.DutySchedule = await post("duty-schedule", {
+            book,
+          });
+          const preserved = retained.groups.find(
+            (g) => g.withheld && g.original === withheld,
+          )!;
+          expect(preserved.photosErased).toBeTruthy();
+          expect(preserved.disposal?.revision).toBeNull();
           await post("duty-photo", { declaration: id, photo }, 404);
           const view: ApiModels.DutyView = await post("duty-view", { book });
           expect(view.history.find((d) => d.id === id)).toEqual(

@@ -3,6 +3,7 @@
 
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -76,7 +77,7 @@ internal static class DutyRecoveryFixture
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
     internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false,
-        bool photo = false, string? movementFile = null, bool deliver = false, bool amend = false)
+        bool photo = false, string? movementFile = null, bool deliver = false, bool amend = false, Guid? historicalReviewer = null)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -281,6 +282,31 @@ internal static class DutyRecoveryFixture
             var changed = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, null, originals, provenance,
                 (position + 1, null, digest, !held));
             if (changed is not IStatusCodeHttpResult { StatusCode: 409 }) throw new InvalidOperationException();
+        }
+        if (historicalReviewer is Guid handler)
+        {
+            // Historical synthetic review for the actual retention service.
+            // Live personal verification and review are exercised separately.
+            if (!held || handler == membership) throw new InvalidOperationException();
+            var reviewed = now.AddMinutes(1);
+            var request = Guid.CreateVersion7(reviewed);
+            var input = new DutyReviewInput(request, book, provenance.EndpointPayloadDigest, "excluded", "Independent fixture review");
+            await using var sealedArchive = db.Command("""
+                SELECT evidence::jsonb->>'commitment' FROM secpal.duty_capture
+                WHERE tenant_id=$1 AND membership_id=$2 AND request_id=$3 AND declaration IS NULL
+                """, tenant, membership, id);
+            var commitment = (string)(await sealedArchive.ExecuteScalarAsync())!;
+            var decision = JsonSerializer.Serialize(new
+            {
+                author = membership, original = id, commitment, input, recorded = GuardInput.Instant(reviewed)
+            }, GuardInput.Json);
+            var protectedReview = keys.CreateProtector("SecPal.Duty.Review.v1", tenant.ToString(), site.ToString(),
+                handler.ToString(), request.ToString()).Protect(decision);
+            await using var write = db.Command("""
+                INSERT INTO secpal.duty_review(tenant_id,site_id,membership_id,request_id,author,original,recorded,proof)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                """, tenant, site, handler, request, membership, id, reviewed, protectedReview);
+            await write.ExecuteNonQueryAsync();
         }
         await tx.CommitAsync();
         Console.WriteLine(id);

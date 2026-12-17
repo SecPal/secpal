@@ -53,14 +53,38 @@ internal sealed partial class TenantWork
             if (!GuardInput.FreshRequest(input.RequestId, now) || input.Outcome is not ("excluded" or "recheck")
                 || input.Digest is not { Length: 64 } || !GuardInput.Text(input.Reason, 500, true)) return Results.BadRequest();
         }
+        var cases = await CustodyCases(site, keys, input?.Digest, false);
+        if (input == null) return Results.Ok(cases.Where(c => c.Item.Book == book).Select(c => c.Item).ToArray());
+        if (cases is not [var held] || held.Item.Book != book) return GuardUnavailable();
+        if (held.Item.Resolution != null) return Changed();
+        var decision = new ReviewProof(held.Author, held.Original, held.Commitment, input, GuardInput.Instant(now));
+        await EquipmentSql("""
+            INSERT INTO secpal.duty_review(tenant_id,site_id,membership_id,request_id,author,original,recorded,proof)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+            """, tenant, site, membershipId, input.RequestId, held.Author, held.Original, now,
+            ReviewKey(keys, tenant, site, membershipId, input.RequestId).Protect(Encode(decision)));
+        return Results.Ok(Resolution(decision));
+    }
+
+    private sealed record CustodyCase(DutyHeld Item, Guid Author, Guid Original, string Commitment,
+        DateTime Received, DateTime? Reviewed, int Photos)
+    {
+        internal Guid Handle => CustodyHandle(Item.Digest);
+        internal string Category => Item.Decision is "notice" or "withdrawn" ? "notice" : "declaration";
+    }
+
+    private static Guid CustodyHandle(string digest) => new(Convert.FromHexString(digest[..32]), bigEndian: true);
+
+    private Task<CustodyCase[]> CustodyCases(Guid site, IDataProtectionProvider keys, string? digest, bool retention)
+    {
         // Scope is checked against the signed statement, including archives
         // created before the first book. Never return the raw archive or note.
-        var cases = await EquipmentRows("""
+        return EquipmentRows("""
             SELECT c.membership_id,c.request_id,c.endpoint_id,c.payload_digest,c.received,c.evidence,
                 r.membership_id,r.request_id,r.recorded,r.proof
             FROM secpal.duty_capture c LEFT JOIN secpal.duty_review r ON
                 (r.tenant_id,r.site_id,r.author,r.original)=(c.tenant_id,c.site_id,c.membership_id,c.request_id)
-            WHERE c.tenant_id=$1 AND c.site_id=$2 AND c.declaration IS NULL AND c.membership_id<>$3
+            WHERE c.tenant_id=$1 AND c.site_id=$2 AND c.declaration IS NULL AND ($5 OR c.membership_id<>$3)
                 AND ($4::text IS NULL OR encode(c.payload_digest,'hex')=$4)
             ORDER BY r.recorded NULLS FIRST,c.received,c.payload_digest
             """, r =>
@@ -77,17 +101,8 @@ internal sealed partial class TenantWork
                 RequireDuty((review.Input.Book, review.Input.Digest, review.Commitment) == (item.Book, item.Digest, verified.Commitment));
                 item = item with { Resolution = Resolution(review) };
             }
-            return (Item: item, Author: author, Original: original, verified.Commitment);
-        }, tenant, site, membershipId, (object?)input?.Digest ?? DBNull.Value);
-        if (input == null) return Results.Ok(cases.Where(c => c.Item.Book == book).Select(c => c.Item).ToArray());
-        if (cases is not [var held] || held.Item.Book != book) return GuardUnavailable();
-        if (held.Item.Resolution != null) return Changed();
-        var decision = new ReviewProof(held.Author, held.Original, held.Commitment, input, GuardInput.Instant(now));
-        await EquipmentSql("""
-            INSERT INTO secpal.duty_review(tenant_id,site_id,membership_id,request_id,author,original,recorded,proof)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-            """, tenant, site, membershipId, input.RequestId, held.Author, held.Original, now,
-            ReviewKey(keys, tenant, site, membershipId, input.RequestId).Protect(Encode(decision)));
-        return Results.Ok(Resolution(decision));
+            return new CustodyCase(item, author, original, verified.Commitment, r.GetDateTime(4),
+                r.IsDBNull(8) ? null : r.GetDateTime(8), verified.Originals.Length);
+        }, tenant, site, membershipId, (object?)digest ?? DBNull.Value, retention);
     }
 }

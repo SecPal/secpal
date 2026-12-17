@@ -23,7 +23,7 @@ guard_check_after_work() {
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
   guard_duty_movement secpal > "$scratch/linked-movement"
   [[ $(wc -l < "$scratch/linked-movement") == 1 ]]
-  grep -Eq '^Verified [1-9][0-9]* duty events, 11 offline originals and 4 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 13 offline originals and 5 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   local movement movement_digest
   movement=$(<"$scratch/movement-id")
   movement_digest=$(pg -Atc "SELECT encode(checkpoint,'hex') FROM secpal.equipment_event WHERE id='$movement'")
@@ -157,7 +157,7 @@ SQL
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
   guard_duty_movement secpal | cmp "$scratch/linked-movement" -
-  grep -Eq '^Verified [1-9][0-9]* duty events, 10 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
+  grep -Eq '^Verified [1-9][0-9]* duty events, 11 offline originals and 3 photos[.] SHA-256 [0-9a-f]{64}$' "$scratch/duty-reference"
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$proposal' AND hold AND offline_review='declined'") == 1 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_entry WHERE id = '$released_proposal'") == 0 ]]
   [[ $(pg -Atc "SELECT count(*) FROM secpal.guard_evidence WHERE entry_id = '$released_proposal'") == 0 ]]
@@ -222,6 +222,14 @@ guard_check_duty_restore() {
   "${verify[@]}" | cmp "$scratch/duty-reference" -
   # Corrupt only the isolated restored copy and reverse each mutation before
   # proceeding. Both the encrypted original and its public binding must match.
+  # A retry marker has no personal archive left to decrypt. Compare
+  # its digest against the independent pre-restore fingerprint.
+  flip="UPDATE secpal.duty_custody_gap SET digest=set_byte(digest,0,get_byte(digest,0) # 1)"
+  pg --dbname=secpal_recovery -c "$flip WHERE tenant_id='$guard_organization'"
+  "${verify[@]}" > "$scratch/changed-custody-gap"
+  guard_reject cmp "$scratch/duty-reference" "$scratch/changed-custody-gap"
+  pg --dbname=secpal_recovery -c "$flip WHERE tenant_id='$guard_organization'"
+  "${verify[@]}" | cmp "$scratch/duty-reference" -
   for flip in \
     "UPDATE secpal.duty_photo_closure c SET period=(SELECT p.request_id FROM secpal.duty_period p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id AND p.purpose IN ('report','photo') AND p.request_id<>c.period ORDER BY p.ordinal DESC LIMIT 1)" \
     "UPDATE secpal.duty_photo SET ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0) # 1)" \
@@ -229,6 +237,7 @@ guard_check_duty_restore() {
     "UPDATE secpal.duty_capture SET received=received + CASE WHEN extract(microseconds FROM received)::bigint % 2 = 0 THEN interval '1 microsecond' ELSE interval '-1 microsecond' END" \
     "UPDATE secpal.duty_gap SET leaf=set_byte(leaf,0,get_byte(leaf,0) # 1)" \
     "UPDATE secpal.duty_hold SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
+    "UPDATE secpal.duty_custody_closure SET started=started + CASE WHEN extract(microseconds FROM started)::bigint % 2 = 0 THEN interval '1 microsecond' ELSE interval '-1 microsecond' END" \
     "UPDATE secpal.duty_review SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_report SET proof=translate(proof,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','NOPQRSTUVWXYZABCDEFGHIJKLM')" \
     "UPDATE secpal.duty_journal SET linked_movement=CASE WHEN linked_movement IS NOT NULL THEN entry_id END,entry_id=coalesce(linked_movement,entry_id)" \
@@ -357,6 +366,7 @@ guard_check_duty_purge() {
   basis=$(jq -er .basis "$scratch/duty-erasure.json")
   pg < tests/duty-retention.sql
   pg < tests/duty-photo-retention.sql
+  pg < tests/duty-custody-retention.sql
   dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-duty-expiry "$expired" "$disposer"
   guard_snapshot secpal > "$scratch/duty-before.json"
   photo=$(jq -er .id "$scratch/photo-erasure.json")
@@ -388,8 +398,20 @@ guard_check_duty_purge() {
   jq --arg id "$photo" '(.duty[] | select(.id == $id) | .photoState) = "live"' \
     "$scratch/duty-after.json" > "$scratch/duty-returned-photo.json"
   guard_reject "$guard" advance "$scratch/duty-returned-photo.json" "$custody"
-  jq -e '([.dutyHeld[] | select(has("photos"))] | length) == 1' "$scratch/duty-after.json"
-  jq 'del(.dutyHeld[].photos)' "$scratch/duty-after.json" > "$scratch/held-photo-missing.json"
+  # The second independently checked batch covers withheld originals alone.
+  jq -e '(.dutyHeldOrders | length)==2 and ([.dutyHeld[] | select(has("photos"))] | length)==2' "$scratch/duty-after.json"
+  "$guard" maintain "$custody" guard-test-backup guard-test-retention --duty
+  guard_snapshot secpal > "$scratch/withheld-after.json"
+  jq -e '(.dutyHeldOrders | length)==0 and (.dutyHeldGaps | length)==1
+    and ([.dutyHeld[] | select(has("closed") and has("review") and (has("photos")|not))] | length)==1
+    and ([.dutyHeld[] | select(has("photos") and (has("review")|not))] | length)==1' "$scratch/withheld-after.json"
+  [[ $(pg -Atc "SELECT count(*) FROM secpal.duty_capture WHERE request_id='$(jq -er .withheld "$scratch/duty-erasure.json")'") == 0 ]]
+  guard_reject "$guard" advance "$scratch/duty-after.json" "$custody"
+  jq 'del(.dutyHeld[].closed)' "$scratch/withheld-after.json" > "$scratch/missing-closure.json"
+  guard_reject "$guard" advance "$scratch/missing-closure.json" "$custody"
+  jq 'del(.dutyHeldGaps[])' "$scratch/withheld-after.json" > "$scratch/missing-gap.json"
+  guard_reject "$guard" advance "$scratch/missing-gap.json" "$custody"
+  jq 'del(.dutyHeld[].photos)' "$scratch/withheld-after.json" > "$scratch/held-photo-missing.json"
   guard_reject "$guard" advance "$scratch/held-photo-missing.json" "$custody"
   [[ $("$guard" duty-reference "$custody" "$site" "$basis") == "$prior" ]]
   guard_reject "$guard" duty-reference "$custody" "$site" "$expired"

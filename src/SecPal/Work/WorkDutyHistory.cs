@@ -3,6 +3,7 @@
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
@@ -12,12 +13,33 @@ using SecPal.Tenants;
 
 namespace SecPal.Work;
 
+internal sealed record DutyClosureProbe(Guid Challenge, byte[][] References);
 internal sealed record OfflineDutyHistory(long Until, long? StockUntil, List<OfflineDutyReceipt> Rows, bool Truncated);
 internal sealed record OfflineDutyReceipt(DutyDocument Document, bool Cancelled, DateTime? Closed, int Photos,
     DutyChange? Change = null, long? AmendUntil = null, string? Ticket = null);
 
 internal sealed partial class WorkOffline
 {
+    // A closure only acknowledges an exact, previously withheld request.
+    // No new personal authority or review details accompany this response.
+    private async Task<IResult> DutyClosuresAsync(X509Certificate2? certificate, DutyClosureProbe probe, CancellationToken token)
+    {
+        if (certificate == null) return Results.Unauthorized();
+        if (probe.Challenge.Version != 4 || probe.References is not { Length: > 0 and <= 128 }
+            || probe.References.Any(r => r is not { Length: 32 })) return Results.BadRequest();
+        var hash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+        var qualification = await endpoints.FindOfflineAsync(hash, token);
+        if (qualification.Endpoint is not { } endpoint) return TenantStore.Denied("offline_endpoint");
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await connection.LockLifecycleAsync(token, shared: true);
+        if (await LockedSiteAsync(connection, hash, endpoint.Id, token) is not { } site) return TenantStore.Denied("offline_approval");
+        await using var query = connection.Command("SELECT * FROM secpal.duty_custody_cleared($1,$2,$3)",
+            settings.Origin, hash, probe.References);
+        var cleared = await TenantStore.ReadAsync(query, r => r.GetFieldValue<byte[]>(0), token);
+        return Results.Ok(new { probe.Challenge, site.Installation, site.Endpoint, site.Tenant, site.Site, cleared });
+    }
+
     // Allocate before reading any documents. Neither shared lists nor a
     // different credential's history depend on the size of someone's receipt.
     private async Task<int> PrepareHistoryAsync(NpgsqlConnection connection, byte[] hash, OfflineGrantResponse grant,

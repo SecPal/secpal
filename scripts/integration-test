@@ -272,6 +272,9 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "duty retention protects"
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "duty custody erasure"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
 stop_app
 start_app

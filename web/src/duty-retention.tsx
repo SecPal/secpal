@@ -235,9 +235,19 @@ export function DutyRetention({
                     <Paper key={group.original} withBorder p="sm">
                       <Stack gap="xs">
                         <Text fw={700}>
+                          {group.withheld && t("lifeCustody") + " · "}
                           {purposeLabel(group.deadlines[0]!.purpose)} ·{" "}
                           {stamp(group.started)} · {group.original.slice(-8)}
                         </Text>
+                        {group.withheld && (
+                          <Text>
+                            {t(
+                              group.latest
+                                ? "lifeReviewed"
+                                : "lifeReviewPending",
+                            )}
+                          </Text>
+                        )}
                         {group.notice && (
                           <Text>
                             {t("lifeVersion", { number: group.notice.count })} ·{" "}
@@ -306,7 +316,9 @@ export function DutyRetention({
                                 {t(
                                   group.disposal.photosOnly
                                     ? "erasePhotoScope"
-                                    : "eraseScope",
+                                    : group.withheld
+                                      ? "eraseCustody"
+                                      : "eraseScope",
                                 )}
                               </Alert>
                               <Button
@@ -320,6 +332,7 @@ export function DutyRetention({
                                     requestId: requestId(),
                                     book,
                                     original: group.original,
+                                    withheld: group.withheld,
                                     revision: erase.disposal!.revision,
                                     confirmed: true,
                                   })
@@ -360,7 +373,9 @@ export function DutyRetention({
                         )}
                         {current && (
                           <>
-                            <Alert>{t("holdScope")}</Alert>
+                            <Alert>
+                              {t(group.withheld ? "holdCustody" : "holdScope")}
+                            </Alert>
                             {!active?.reviewAt && (
                               <TextInput
                                 inputMode="numeric"
@@ -388,6 +403,7 @@ export function DutyRetention({
                                   requestId: requestId(),
                                   book,
                                   original: group.original,
+                                  withheld: group.withheld,
                                   previous: active?.ordinal ?? 0,
                                   reviewDays: active?.reviewAt
                                     ? null

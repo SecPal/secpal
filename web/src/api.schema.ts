@@ -601,6 +601,7 @@ export type DutyErasureInput = {
   original: string;
   revision: string;
   confirmed: boolean;
+  withheld?: boolean;
 };
 
 export type DutyHold = {
@@ -635,6 +636,7 @@ export type DutyGroup = {
   stockPending: boolean;
   /** @nullable */
   photosErased: string | null;
+  withheld?: boolean;
 };
 
 export type DutyResolution = {
@@ -670,6 +672,7 @@ export type DutyHoldInput = {
    * @pattern ^-?(?:0|[1-9]\d*)$
    */
   reviewDays: number | string | null;
+  withheld?: boolean;
 };
 
 export type DutyJournalTarget = {

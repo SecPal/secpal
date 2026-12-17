@@ -66,6 +66,13 @@ if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-du
     return 0;
 }
 
+if (args is ["exercise-reviewed-duty" or "exercise-reviewed-photo", var original, var reviewer])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(original), held: true, aged: args[0] == "exercise-reviewed-duty",
+        photo: args[0] == "exercise-reviewed-photo", historicalReviewer: Guid.Parse(reviewer));
+    return 0;
+}
+
 if (args is ["exercise-offline-uploads"])
 {
     await OfflineUploadFixture.ExerciseAsync();

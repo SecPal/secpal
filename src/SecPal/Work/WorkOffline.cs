@@ -104,6 +104,9 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
+        group.MapPost("/duty-closures", (HttpContext http, WorkOffline offline, DutyClosureProbe probe) =>
+            offline.DutyClosuresAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
+            .WithMetadata(new RequestSizeLimitAttribute(12288)).ExcludeFromDescription();
         var uploads = new OfflineUploads();
         group.MapPost("/submit", (HttpContext http, WorkOffline offline, bool custody = false) =>
             uploads.ReceiveAsync(http, (hash, token) => offline.AdmitAsync(hash, custody, token), offline.AuthorizeEnvelopeAsync))

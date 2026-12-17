@@ -646,6 +646,31 @@ class OfflineStartupTest {
                         assertFalse(checkDelivery.sendDuty { false })
                         checkDelivery.prepare { }
                         assertEquals(retained.toString(), pending(request).toString())
+                        fun prepareClosure(outcome: String) {
+                            OfflineWork(context, endpoint, key, { false }) { path, method, data ->
+                                if (method == "GET") {
+                                    JSONObject(response.toString()).put("timeChallenge",
+                                        android.net.Uri.parse(path).getQueryParameter("timeChallenge"))
+                                } else {
+                                    check(path.endsWith("/duty-closures"))
+                                    val probe = checkNotNull(data)
+                                    assertFalse(probe.toString().contains(request.toString()))
+                                    assertFalse(probe.toString().contains(author.toString()))
+                                    val replyBody = JSONObject().put("challenge", probe.getString("challenge"))
+                                    for (field in listOf("installation", "endpoint", "tenant", "site"))
+                                        replyBody.put(field, response.getString(field))
+                                    if (outcome == "other-device") replyBody.put("endpoint", UUID.randomUUID().toString())
+                                    if (outcome == "previous") replyBody.put("challenge", UUID.randomUUID().toString())
+                                    replyBody.put("cleared", if (outcome == "protected") JSONArray() else probe.getJSONArray("references"))
+                                }
+                            }.prepare { }
+                        }
+                        for (outcome in listOf("protected", "other-device", "previous")) {
+                            prepareClosure(outcome)
+                            assertEquals(retained.toString(), pending(request).toString())
+                        }
+                        prepareClosure("closed")
+                        assertFalse(request in store.pendingRequests())
                         return@fixture
                     }
                     var calls = 0

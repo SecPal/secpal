@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.DataProtection;
 using SecPal.GuardLog;
 using static SecPal.Tenants.TenantPermission;
@@ -9,14 +10,15 @@ namespace SecPal.Tenants;
 
 internal sealed record DutyPeriodInput(Guid RequestId, bool Company, string Purpose, int? Days, int Previous);
 internal sealed record DutyPeriod(Guid Version, bool Company, string Purpose, int? Days, int Ordinal, DateTime Effective);
-internal sealed record DutyHoldInput(Guid RequestId, Guid? Book, Guid Original, int Previous, string Reason, int? ReviewDays);
+internal sealed record DutyHoldInput(Guid RequestId, Guid? Book, Guid Original, int Previous, string Reason, int? ReviewDays,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Withheld = false);
 internal sealed record DutyHold(int Ordinal, string Recorded, string? ReviewAt, string? Reason);
 internal sealed record DutyDeadline(string Purpose, DutyPeriod? Period, DateTime? Until);
-internal sealed record DutyErasureInput(Guid RequestId, Guid? Book, Guid Original, string Revision, bool Confirmed);
+internal sealed record DutyErasureInput(Guid RequestId, Guid? Book, Guid Original, string Revision, bool Confirmed, bool Withheld = false);
 internal sealed record DutyDisposal(string? Revision, bool Pending, bool Ordered, bool AuthorityPending, bool PhotosOnly);
 internal sealed record DutyNoticeLife(string State, DateTime? End, DateTime Version, int Count);
 internal sealed record DutyGroup(Guid Original, DateTime Started, DateTime? Latest, DutyDeadline[] Deadlines,
-    DutyHold[] Holds, DutyDisposal? Disposal, DutyNoticeLife? Notice, bool AwaitingReceipt, bool StockPending, DateTime? PhotosErased);
+    DutyHold[] Holds, DutyDisposal? Disposal, DutyNoticeLife? Notice, bool AwaitingReceipt, bool StockPending, DateTime? PhotosErased, bool Withheld = false);
 internal sealed record DutySchedule(bool Company, DutyPeriod[] Periods, DutyGroup[] Groups);
 
 internal sealed partial class TenantWork
@@ -170,13 +172,15 @@ internal sealed partial class TenantWork
                 r.IsDBNull(7) ? null : new DutyNoticeLife(r.GetString(7), r.IsDBNull(8) ? null : r.GetDateTime(8),
                     r.GetDateTime(9), r.GetInt32(10)), r.GetBoolean(11), stock, r.IsDBNull(13) ? null : r.GetDateTime(13));
         }, tenant, site, PersonnelInput.Db(book));
-        return Results.Ok(new DutySchedule(Has(DutyRetention), periods, groups));
+        var preserved = await CustodyGroups(site, book, keys, periods, hold, access.Actions.HasFlag(DutyAction.Delete));
+        return Results.Ok(new DutySchedule(Has(DutyRetention), periods, [.. groups, .. preserved]));
     }
 
     internal async Task<IResult> EraseDutyAsync(Guid site, DutyErasureInput input, IDataProtectionProvider keys)
     {
         if (await RetentionAccess(site, DutyAction.Delete) is { } problem) return problem;
         if (!input.Confirmed || input.Revision is not { Length: 64 }) return Results.BadRequest();
+        if (input.Withheld) return await OrderCustodyErasure(site, input, keys);
         var replay = (await EquipmentRows("""
             SELECT e.declaration,d.book_id,encode(e.revision,'hex') FROM secpal.duty_erasure e
             JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(e.tenant_id,e.site_id,e.declaration)
@@ -200,6 +204,7 @@ internal sealed partial class TenantWork
     internal async Task<IResult> HoldDutyAsync(Guid site, DutyHoldInput input, IDataProtectionProvider keys)
     {
         if (await RetentionAccess(site, DutyAction.Hold) is { } problem) return problem;
+        if (input.Withheld) return await HoldCustody(site, input, keys);
         var replay = (await EquipmentRows("""
             SELECT h.declaration,d.book_id,h.ordinal,h.recorded,h.review_at,h.proof
             FROM secpal.duty_hold h JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.id)=(h.tenant_id,h.site_id,h.declaration)
