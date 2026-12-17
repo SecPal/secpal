@@ -1157,6 +1157,46 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun dutyReportReceiptUsesOnlyTheOriginalOrders() {
+        val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"company","policy":"v1","site":"gate",
+            "duty":[{"book":"main","revision":"prepared","brief":{"site":"Gate","book":"Main","zone":"Europe/Berlin",
+            "notices":[],"plan":{"points":[
+            {"id":"suggestion","report":{"required":false,"urgent":true,"purpose":"Private purpose"}},
+            {"id":"required","report":{"required":true,"urgent":false,"purpose":"Private purpose"}}]}}}]}""")
+        fun capture(selected: Boolean, urgent: Boolean) {
+            val id = UUID.randomUUID()
+            val request = JSONObject("""{"active":[],"statement":{"requestId":"$id","confirmed":true,"decision":"refused",
+                "book":"main","revision":"prepared","note":"Private note","checks":[
+                {"point":"suggestion","state":"exception","collective":false,"observation":"Private damage","report":$selected},
+                {"point":"required","state":"exception","collective":false,"observation":"Private finding","report":true}]}}""")
+            val prepared = JSONObject(grant.toString())
+            prepared.rows("duty").single().getJSONObject("brief").getJSONObject("plan").rows("points").last()
+                .getJSONObject("report").put("urgent", urgent)
+            val duty = dutyDeclaration(prepared, request, 10000L).second
+            val item = JSONObject().put("membership", "A").put("duty", duty.getJSONObject("statement"))
+            for (field in dutyScope) item.put(field, grant.getString(field))
+            val payload = JSONObject(item.toString()).put("duty", duty).put("captureEarliest", 10000L).put("captureLatest", 11000L)
+            item.put("submission", JSONObject().put("payload", Base64.getEncoder().encodeToString(payload.toString().toByteArray())))
+            val before = item.toString()
+            val receipt = checkNotNull(dutyPendingReceipt(id, item, grant, "A"))
+            val orders = receipt.getJSONObject("reports")
+            assertEquals(2, orders.length())
+            assertEquals(if (selected) 2 else 1, orders.getInt("count"))
+            assertEquals(selected || urgent, orders.getBoolean("urgent"))
+            assertFalse(receipt.toString().contains("Private"))
+            assertEquals(null, dutyPendingReceipt(id, item, grant, "B"))
+            val held = withheldDutyReceipt(id, item)
+            val reopened = checkNotNull(dutyPendingReceipt(id, JSONObject(held.toString()), grant, "A"))
+            assertEquals(orders.toString(), reopened.getJSONObject("reports").toString())
+            assertFalse(held.toString().contains("Private"))
+            assertEquals(before, item.toString())
+        }
+        capture(selected = false, urgent = true)
+        capture(selected = false, urgent = false)
+        capture(selected = true, urgent = false)
+    }
+
+    @Test
     fun dutyCustodyReceiptRetainsTheOriginalScopeAndRetryBinding() {
         val request = UUID.randomUUID()
         val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"company","policy":"v1","site":"gate",
@@ -1179,6 +1219,7 @@ class OfflineStartupTest {
         assertEquals("withheld", receipt.getString("state"))
         assertEquals("refused", receipt.getString("decision"))
         assertEquals(1, receipt.getInt("photos"))
+        assertFalse(receipt.has("reports"))
         assertEquals(null, dutyPendingReceipt(request, retained, grant, "second"))
         for (field in listOf("installation", "endpoint", "tenant", "policy", "site"))
             assertEquals(null, dutyPendingReceipt(request, retained, JSONObject(grant.toString()).put(field, "different"), "first"))

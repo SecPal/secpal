@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121725` adds a [private report summary](../../docs/duty-handover.md#android-offline-declarations). Run `OfflineStartupTest.dutyReportReceiptUsesOnlyTheOriginalOrders`. On the isolated handset, refuse duty offline with two new discrepancies. Leave the suggested report unchecked and require an urgent report for the other. Check for one report and the immediate action reminder on the receipt and after personal sign-in again. Verify that a different worker sees neither. Check blocked uploads and custody separately. Older custody receipts without a summary stay unchanged. The packaged browser tests simulate the bridge. Verify delivery and explicit acknowledgement separately in the authorized inbox.
+
 Build code `2026121724` includes the shared equipment history display. Repeat the checks for `2026121723`. In the authorized [online equipment history](../../docs/key-equipment.md), compare a withheld initial inspection with a server-confirmed finding. Verify the site time and the selected record after loading older records. The ordinary WORK handset view has no additional history or proof access.
 
 Build code `2026121723` separates [personal custody receipts](../../docs/duty-handover.md#photos-sharing-and-transfer) from pending uploads. Check both languages on narrow and wide screens with synthetic records.

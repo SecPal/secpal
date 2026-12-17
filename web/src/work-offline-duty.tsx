@@ -88,6 +88,7 @@ export type DutySnapshot = {
     earliest?: number;
     latest?: number;
     photos?: number;
+    reports?: { count: number; urgent: boolean };
     shared?: boolean;
   }[];
 };
@@ -144,6 +145,15 @@ function LocalReceipt({ item }: { item: DutyReceipt }) {
         )}
       </Text>
       <Text>{t(status)}</Text>
+      {item.reports && item.reports.count > 0 && (
+        <Stack gap={0}>
+          <Text fw={600}>
+            {t("dutyReportOrders", { count: item.reports.count })}
+          </Text>
+          <Text>{t("dutyReportLimit")}</Text>
+          {item.reports.urgent && <Text fw={700}>{t("dutyImmediate")}</Text>}
+        </Stack>
+      )}
       {item.site && (
         <Text>
           {item.site} · {item.book ?? t("dutySiteWide")}

@@ -173,6 +173,19 @@ internal fun dutyPendingReceipt(request: UUID, item: JSONObject, grant: JSONObje
     return dutyReceiptDetails(request, item)
 }
 
+// A personal receipt records intent, never delivery. Match only the checks
+// and rules in this sealed capture, even after a new plan is prepared.
+private fun dutyReportSummary(original: JSONObject, brief: JSONObject): JSONObject? {
+    if (original.field("decision") !in setOf("accepted", "refused") || original.isNull("checks")) return null
+    val orders = original.rows("checks").filter {
+        it.opt("report") == true && it.field("state") == "exception" && it.isNull("source")
+    }
+    if (orders.isEmpty()) return null
+    val points = brief.optJSONObject("plan")?.rows("points")?.associateBy { it.getString("id") } ?: return null
+    val rules = orders.map { points[it.getString("point")]?.optJSONObject("report") ?: return null }
+    return JSONObject().put("count", rules.size).put("urgent", rules.any { it.opt("urgent") == true })
+}
+
 private fun dutyReceiptDetails(request: UUID, item: JSONObject): JSONObject {
     val statement = item.getJSONObject("duty")
     val payload = Base64.getDecoder().decode(item.getJSONObject("submission").getString("payload"))
@@ -189,6 +202,7 @@ private fun dutyReceiptDetails(request: UUID, item: JSONObject): JSONObject {
             .put("book", brief.field("book")).put("zone", brief.getString("zone"))
             .put("earliest", capture.getLong("captureEarliest")).put("latest", capture.getLong("captureLatest"))
             .put("photos", capture.optJSONArray("originals")?.length() ?: 0).put("shared", duty.optBoolean("shared"))
+            .put("reports", dutyReportSummary(original, brief))
     } finally {
         payload.fill(0)
     }

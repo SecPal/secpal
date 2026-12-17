@@ -3396,6 +3396,8 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
                             : "pending",
                       site: "Approved site",
                       book: "Gate",
+                      reports:
+                        user === 1 ? { count: 1, urgent: true } : undefined,
                       photos: user === 1 ? 1 : 0,
                       earliest: Date.parse(
                         user === 1
@@ -3632,6 +3634,13 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(receipt).toBeFocused();
   await expect(receipt).toContainText("Duty takeover refused");
   await expect(receipt).toContainText("Photo evidence · 1");
+  await expect(receipt).toContainText(
+    "Reports requested in this declaration · 1",
+  );
+  await expect(receipt).toContainText(
+    "Time-critical. Use the designated immediate channel now.",
+  );
+  await expect(receipt).not.toContainText(/Hinge|Repair|Recipient/);
   await expect(receipt).toContainText("Approved site · Gate");
   await expect(receipt.locator("time").first()).toContainText("UTC+02:00");
   await expect(receipt.locator("time").last()).toContainText("UTC+01:00");
@@ -3951,15 +3960,32 @@ for (const language of ["de", "en"]) {
     const local = de
       ? "Persönlich auf diesem Gerät gespeichert. Serverbestätigung steht aus."
       : "Stored privately on this device. Awaiting server confirmation.";
+    const orders = de
+      ? "Mit dieser Erklärung beauftragte Meldungen"
+      : "Reports requested in this declaration";
+    const limit = de
+      ? "Dieser Beleg bestätigt weder Versand noch Empfang."
+      : "This record confirms neither sending nor receipt.";
+    const urgent = de
+      ? "Zeitkritisch. Jetzt den betrieblichen Sofortweg nutzen."
+      : "Time-critical. Use the designated immediate channel now.";
     const receipts = ["accepted", "refused"].map((decision, i) => ({
       decision,
       state: "withheld",
       requestId: "own-" + i,
+      // Older custody receipts have no report summary.
+      ...(i === 1 && { reports: { count: 1, urgent: true } }),
     }));
     let session: string | undefined;
     let preparations = 0;
     let records = [
       ...receipts,
+      {
+        decision: "accepted",
+        state: "rejected",
+        requestId: "own-blocked",
+        reports: { count: 2, urgent: false },
+      },
       { decision: "notice", state: "pending", requestId: "own-notice" },
     ];
     let prepared = records;
@@ -4026,6 +4052,7 @@ for (const language of ["de", "en"]) {
     async function prepareAgain() {
       await button(de ? "Abmelden" : "Sign out").click();
       await expect(signIn).toBeVisible();
+      await expect(page.getByText(orders, { exact: false })).toHaveCount(0);
       await expect(page.getByText(status)).toHaveCount(0);
       await expect(page.getByText(custody, { exact: false })).toHaveCount(0);
       const before = preparations;
@@ -4036,9 +4063,16 @@ for (const language of ["de", "en"]) {
       await expect(start).toBeVisible();
     }
     await signIn.click();
-    await expect(page.getByText(pending + " · 1")).toBeVisible();
+    await expect(page.getByText(pending + " · 2")).toBeVisible();
     await expect(page.getByText(custody + " · 2")).toBeVisible();
     await start.click();
+    const blocked = page.getByRole("group").filter({ hasText: "own-blocked" });
+    await expect(blocked).toContainText(orders + " · 2");
+    await expect(blocked).toContainText(limit);
+    await expect(blocked).not.toContainText(urgent);
+    await expect(blocked).toContainText(
+      de ? "Übertragung gesperrt" : "Delivery blocked",
+    );
     await expect(page.getByText(local, { exact: true })).toHaveCount(1);
     await expect(page.getByText(status, { exact: true })).toHaveCount(2);
     await expect(
@@ -4068,7 +4102,10 @@ for (const language of ["de", "en"]) {
     for (const decision of de
       ? ["Dienst übernommen", "Dienstübernahme verweigert"]
       : ["Duty taken over", "Duty takeover refused"]) {
-      const result = page.getByText(decision, { exact: true });
+      const result = page
+        .getByRole("group")
+        .filter({ hasText: custody })
+        .getByText(decision, { exact: true });
       await expect(result).toBeVisible();
       const line = result.locator("..").getByText(status, { exact: true });
       await expect(line).toBeVisible();
@@ -4077,6 +4114,23 @@ for (const language of ["de", "en"]) {
         first.y + first.height,
       );
     }
+    // A later refusal is still pending when its owner opens WORK again.
+    records = [
+      ...receipts,
+      {
+        decision: "refused",
+        state: "pending",
+        requestId: "own-new",
+        reports: { count: 1, urgent: true },
+      },
+    ];
+    await prepareAgain();
+    await start.click();
+    const waiting = page.getByRole("group").filter({ hasText: "own-new" });
+    await expect(waiting).toContainText(local);
+    await expect(waiting).toContainText(orders + " · 1");
+    await expect(waiting).toContainText(limit);
+    await expect(waiting).toContainText(urgent);
     // A transfer can complete while the two custody receipts remain.
     // Review decisions never enter the employee's preparation.
     records = receipts;
@@ -4089,6 +4143,18 @@ for (const language of ["de", "en"]) {
       await expect(
         page.getByText(
           /Serverbestätigung steht aus|server confirmation pending|awaiting server confirmation/i,
+        ),
+      ).toHaveCount(0);
+      const held = page.getByRole("group").filter({ hasText: "own-1" });
+      await expect(held).toContainText(orders + " · 1");
+      await expect(held).toContainText(limit);
+      await expect(held).toContainText(urgent);
+      await expect(
+        page.getByRole("group").filter({ hasText: "own-0" }),
+      ).not.toContainText(orders);
+      await expect(
+        page.getByText(
+          /Versand ausstehend|Pending transmission|Receipt acknowledged|Empfang bestätigt/,
         ),
       ).toHaveCount(0);
       await expect(page.getByText(/own-[01]/)).toHaveCount(2);

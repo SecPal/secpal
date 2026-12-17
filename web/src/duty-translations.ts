@@ -292,6 +292,8 @@ export const dutyTranslations = {
     dutyTakenOver: "Dienst übernommen",
     dutyTakeoverRefused: "Dienstübernahme verweigert",
     dutyQueue: "Meine ausstehenden Dienstvorgänge",
+    dutyReportOrders: "Mit dieser Erklärung beauftragte Meldungen · {{count}}",
+    dutyReportLimit: "Dieser Beleg bestätigt weder Versand noch Empfang.",
     dutyStored:
       "Persönlich auf diesem Gerät gespeichert. Serverstatus online im Verlauf prüfen.",
     dutyCustody: "Meine verwahrten Dienstvorgänge",
@@ -689,6 +691,8 @@ export const dutyTranslations = {
     dutyTakenOver: "Duty taken over",
     dutyTakeoverRefused: "Duty takeover refused",
     dutyQueue: "My pending duty records",
+    dutyReportOrders: "Reports requested in this declaration · {{count}}",
+    dutyReportLimit: "This record confirms neither sending nor receipt.",
     dutyStored:
       "Stored privately on this device. Check online history for server status.",
     dutyCustody: "My duty records in server custody",
