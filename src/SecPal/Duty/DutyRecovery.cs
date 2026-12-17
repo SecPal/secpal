@@ -46,9 +46,9 @@ internal sealed partial class TenantWork
     private static long DutyEpoch(string instant) => GuardInput.Timestamp(instant, out var time)
         ? time.ToUnixTimeMilliseconds() : throw new CryptographicException("Invalid duty instant");
 
-    private static (string Disclosure, OfflineGuardOriginal[] Originals) VerifyDutyOriginal(
+    private static (string Disclosure, OfflineGuardOriginal[] Originals, DutyHeld? Held, string Commitment) VerifyDutyOriginal(
         IDataProtectionProvider keys, Guid org, Guid site, Guid member, Guid id, Guid endpoint,
-        string protectedRecord, byte[] digest, DutyDocument? document)
+        string protectedRecord, byte[] digest, DutyDocument? document, DateTime? received = null)
     {
         var stored = Decode<DutyArchive>(protectedRecord);
         var evidence = keys.CreateProtector("SecPal.Duty.Offline.v1", org.ToString(), site.ToString(), id.ToString())
@@ -89,7 +89,8 @@ internal sealed partial class TenantWork
         var originals = signed.Originals ?? [];
         if (document == null)
         {
-            RequireDuty(origin.WithholdingReason != null && origin.AcceptedAt == null);
+            RequireDuty(received.HasValue && origin.WithholdingReason != null && origin.AcceptedAt == null
+                && (origin.WithheldAt == null || origin.WithheldAt == GuardInput.Instant(received.Value)));
         }
         else
         {
@@ -99,12 +100,16 @@ internal sealed partial class TenantWork
             var brief = input.EffectiveBrief();
             var photos = document.Photos ?? [];
             RequireDuty((document.Tenant, document.Site, document.Membership, document.Id, document.Endpoint)
-                == (org, site, member, id, endpoint) && origin.WithholdingReason == null && origin.AcceptedAt == document.Received
+                == (org, site, member, id, endpoint) && origin.WithholdingReason == null && origin.WithheldAt == null && origin.AcceptedAt == document.Received
+                && (!received.HasValue || origin.AcceptedAt == GuardInput.Instant(received.Value))
                 && Encode(capture) == Encode(document.Capture) && Encode(brief) == Encode(document.Brief)
                 && Encode(input.Statement) == Encode(document.Statement) && photos.Length == originals.Length
                 && photos.Select((photo, i) => originals[i].Matches(photo)).All(ok => ok));
         }
-        return (Disclosure(origin), originals);
+        return (Disclosure(origin), originals, document != null ? null :
+            new DutyHeld(origin.EndpointPayloadDigest, input.Statement.Book, input.Brief.Zone, input.Statement.Decision,
+                origin.WithholdingReason!, origin.CaptureEarliest, origin.CaptureLatest, authority.ExpiresAt,
+                GuardInput.Instant(received!.Value), null), stored.Commitment);
     }
 
     internal static async Task<string> VerifyDutyAsync(NpgsqlDataSource database, IDataProtectionProvider keys, Guid org)
@@ -117,6 +122,7 @@ internal sealed partial class TenantWork
         fingerprint.AppendData(org.ToByteArray(bigEndian: true));
         var expected = new Dictionary<(Guid Site, Guid Member, Guid Declaration, Guid Photo), GuardAttachmentOriginal>();
         var held = new Dictionary<(Guid Site, Guid Member, Guid Request), List<OfflineGuardOriginal>>();
+        var heldBindings = new Dictionary<(Guid Site, Guid Member, Guid Request), (Guid? Book, string Digest, string Commitment)>();
         var reports = new HashSet<(Guid Site, Guid Declaration, Guid Point)>();
         var postings = new Dictionary<(Guid Site, Guid Declaration, Guid Point), DutyPosting?>();
         var captures = new HashSet<(Guid Site, Guid Member, Guid Request)>();
@@ -218,7 +224,7 @@ internal sealed partial class TenantWork
             }
         }
         await using (var source = db.Command("""
-            SELECT c.site_id,c.membership_id,c.request_id,c.endpoint_id,c.evidence,c.payload_digest,c.declaration,d.document
+            SELECT c.site_id,c.membership_id,c.request_id,c.endpoint_id,c.evidence,c.payload_digest,c.declaration,d.document,c.received
             FROM secpal.duty_capture c LEFT JOIN secpal.duty_event d ON (d.tenant_id,d.site_id,d.membership_id,d.id)=
                 (c.tenant_id,c.site_id,c.membership_id,c.declaration)
             WHERE c.tenant_id=$1 ORDER BY c.site_id,c.membership_id,c.request_id
@@ -230,11 +236,33 @@ internal sealed partial class TenantWork
                 var key = (rows.GetGuid(0), rows.GetGuid(1), rows.GetGuid(2));
                 var archive = rows.GetString(4);
                 var verified = VerifyDutyOriginal(keys, org, key.Item1, key.Item2, key.Item3, rows.GetGuid(3),
-                    archive, rows.GetFieldValue<byte[]>(5), rows.IsDBNull(7) ? null : Decode<DutyDocument>(rows.GetString(7)));
-                if (rows.IsDBNull(6)) held.Add(key, [.. verified.Originals]);
+                    archive, rows.GetFieldValue<byte[]>(5), rows.IsDBNull(7) ? null : Decode<DutyDocument>(rows.GetString(7)), rows.GetDateTime(8));
+                if (rows.IsDBNull(6))
+                {
+                    fingerprint.AppendData(Encoding.UTF8.GetBytes(verified.Held!.Received));
+                    held.Add(key, [.. verified.Originals]);
+                    heldBindings.Add(key, (verified.Held!.Book, verified.Held.Digest, verified.Commitment));
+                }
                 else RequireDuty(rows.GetGuid(6) == key.Item3 && captures.Remove(key));
                 fingerprint.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(archive)));
                 originals++;
+            }
+        }
+        await using (var reviews = db.Command("""
+            SELECT site_id,membership_id,request_id,author,original,recorded,proof
+            FROM secpal.duty_review WHERE tenant_id=$1 ORDER BY site_id,author,original
+            """, org))
+        await using (var rows = await reviews.ExecuteReaderAsync())
+        {
+            while (await rows.ReadAsync())
+            {
+                var site = rows.GetGuid(0);
+                var handler = rows.GetGuid(1);
+                var review = VerifiedReview(keys, org, site, handler, rows.GetGuid(2), rows.GetGuid(3), rows.GetGuid(4),
+                    rows.GetDateTime(5), rows.GetString(6));
+                RequireDuty(heldBindings.Remove((site, review.Author, review.Original), out var expectedHold)
+                    && expectedHold == (review.Input.Book, review.Input.Digest, review.Commitment));
+                fingerprint.AppendData(Convert.FromHexString(DutyHash(Encode(new { site, handler, review }))));
             }
         }
         var protection = new GuardAttachmentProtection(keys);

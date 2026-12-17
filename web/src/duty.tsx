@@ -47,6 +47,7 @@ import {
   remapPhotos,
   type CheckDraft,
 } from "./duty-checks";
+import { DutyReviews } from "./duty-review";
 import { DutyChanges } from "./duty-change";
 import {
   DutyInventoryPanel,
@@ -455,8 +456,10 @@ function DutyForm({
   const { t, i18n } = useTranslation();
   const [priorArea, setPriorArea] = useState("");
   const archives = books.filter((b) => b.archived);
+  const canReview = Boolean(proofControl && (rights & 2080) === 2080);
   const allowPrior =
-    !!(rights & (8 | 256 | 512 | 1024)) && (!!book || archives.length > 0);
+    (canReview || !!(rights & (8 | 256 | 512 | 1024))) &&
+    (!!book || archives.length > 0);
   const prior = allowPrior ? priorArea : "";
   const [pages, setPages] = useState<string[]>([]);
   const before = pages.at(-1) ?? null;
@@ -1402,9 +1405,17 @@ function DutyForm({
         </>
       )}
       <Title order={3}>{t("dutyHistory")}</Title>
-      {exportAllowed && !verified && (
+      {canReview && verified && !review && !updating && (
+        <DutyReviews
+          key={prior}
+          request={request}
+          scope={scope}
+          book={prior === "site" ? null : prior || book}
+        />
+      )}
+      {(exportAllowed || canReview) && !verified && (
         <details>
-          <summary>{t("dutyProof")}</summary>
+          <summary>{t(exportAllowed ? "dutyProof" : "heldTitle")}</summary>
           {proofControl}
         </details>
       )}

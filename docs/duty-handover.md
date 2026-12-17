@@ -129,6 +129,12 @@ A disconnected online draft can be continued after a new personal offline verifi
 
 The native client derives notice validity from the latest possible capture instant and rejects changes to the subset between review and save. Local confirmation follows an encrypted outbox write. Personal notes and pending declaration status stay private by default. The connected preparation cycle submits sealed originals even when signed out. The server verifies the grant, original author and capture window and binds the accepted record to the protected original in one transaction. Repeating the same original returns its receipt. A membership suspension recorded after normal expiry still permits historical submission when the original assignment remains unrevoked. Revocation, ambiguous times and changed authority require clarification. This path never renews authority. The personal receipt distinguishes the offline interval, snapshot time and server acceptance.
 
+## Review a withheld declaration
+
+Migration 060 adds **Review withheld offline declarations** to the protected browser history. The reviewer needs current site, logbook, duty, evidence and clarification rights and personal hardware verification. Select the relevant area or an archived or former site-wide task scope. The list excludes the reviewer's own submissions. It shows the original decision, capture interval, authorization deadline, receipt time, reason for withholding and digest. Personal notes, findings, keys, names and photos stay in custody.
+
+Record why the original must remain excluded or why a new inspection on site is necessary. A new inspection requires separate action. The review receipt binds the decision to the handler, the signed payload and the protected archive. A repeated request returns the same receipt. An altered request or competing decision conflicts. The original remains withheld. Review creates no posting, report, transfer or renewed permission. The isolated restore check verifies the receipt against that exact original.
+
 ## Photos, sharing and transfer
 
 Migration 048 stores each validated JPEG under an individual wrapped encryption key in the same transaction as the declaration or protected custody. Use **Photo evidence** in the declaration. Android WORK captures directly into memory. The isolated browser accepts JPEG files with the same metadata restrictions. Read access requires current personal scope and evidence permission. An evidence export additionally requires the export permission and hardware verification. Version 2 includes the original bytes in manifest order. The verifier checks the type, length, digest and chain and rejects a missing or altered photo.
@@ -151,4 +157,4 @@ Migration 050 permits the personal export to verify its own accepted capture. Ve
 
 ## Qualification boundary
 
-Use synthetic data only. The retention permission is reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Clarification controls, retention, full operational recovery qualification and independent anchoring remain outstanding.
+Use synthetic data only. The retention permission is reserved. The browser has no offline storage. Physical qualification of photo capture, sharing and background delivery remains outstanding. Refreshing the interactive grant requires a running app. Retention, full operational recovery qualification and independent anchoring remain outstanding.

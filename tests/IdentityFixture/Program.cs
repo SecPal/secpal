@@ -47,9 +47,9 @@ if (args is ["exercise-equipment"])
     return 0;
 }
 
-if (args is ["exercise-duty-recovery" or "exercise-duty-pending", var receipt])
+if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-duty-held", var receipt])
 {
-    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending");
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending", args[0] == "exercise-duty-held");
     return 0;
 }
 

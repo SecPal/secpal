@@ -125,7 +125,8 @@ internal sealed partial class TenantWork
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
         var accepted = provenance.WithholdingReason == null;
-        if (accepted) provenance = provenance with { AcceptedAt = GuardInput.Instant(now) };
+        provenance = accepted ? provenance with { AcceptedAt = GuardInput.Instant(now) }
+            : provenance with { WithheldAt = GuardInput.Instant(now) };
         var evidence = Encode(provenance);
         var commitment = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evidence)));
         if (accepted)

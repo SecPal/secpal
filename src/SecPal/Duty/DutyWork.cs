@@ -47,6 +47,12 @@ internal static partial class TenantEndpoints
 {
     internal static void MapDuty(RouteGroupBuilder write, GuardWork run)
     {
+        write.MapPost("/duty-held", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPriorScope input) =>
+            run(http, store, membershipId, w => w.DutyReviewAsync(site, input.Book, keys, null))).Produces<DutyHeld[]>();
+        write.MapPost("/duty-review", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyReviewInput input) =>
+            run(http, store, membershipId, w => w.DutyReviewAsync(site, input.Book, keys, input))).Produces<DutyResolution>();
         write.MapPost("/duty-report", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyReportCommand input) =>
             run(http, store, membershipId, w => w.ActOnReportAsync(site, input, keys))).Produces<DutyReportStatus>();
@@ -206,7 +212,7 @@ internal sealed partial class TenantWork
                 {
                     if (await SiteAuthorityAsync(site) is not { Active: true } access ||
                         (access.Permissions & (long)(ManageDuty | ResolveDuty)) == 0 &&
-                        (access.Actions & (DutyAction.SendReport | DutyAction.ReceiveReport)) == 0)
+                        (access.Actions & (DutyAction.SendReport | DutyAction.ReceiveReport | DutyAction.Clarify)) == 0)
                         return GuardUnavailable();
                     taskBook = priorTasks.Book;
                     if (taskBook == null ? book == null : (await EquipmentRows("""

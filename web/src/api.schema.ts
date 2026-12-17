@@ -529,6 +529,26 @@ export type DutyDocument = {
   journal?: DutyPosting[] | null;
 };
 
+export type DutyResolution = {
+  outcome: string;
+  reason: string;
+  recorded: string;
+};
+
+export type DutyHeld = {
+  digest: string;
+  /** @nullable */
+  book: string | null;
+  zone: string;
+  decision: string;
+  cause: string;
+  earliest: string;
+  latest: string;
+  expires: string;
+  received: string;
+  resolution: null | DutyResolution;
+};
+
 export type DutyJournalTarget = {
   declaration: string;
   point: string;
@@ -643,6 +663,15 @@ export type DutyReports = {
   outgoing: DutyReportTask[];
   incoming: DutyReportTask[];
   receipts: DutyReportStatus[];
+};
+
+export type DutyReviewInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  digest: string;
+  outcome: string;
+  reason: string;
 };
 
 export type DutyView = {

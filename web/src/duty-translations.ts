@@ -3,6 +3,21 @@
 
 export const dutyTranslations = {
   de: {
+    heldTitle: "Zurückgehaltene Offline-Erklärungen klären",
+    heldBoundary:
+      "Diese Originale wurden nicht angenommen. Die Klärung dokumentiert die Entscheidung. Sie löst keine Buchung, Meldung oder neue Prüfung aus.",
+    heldNone:
+      "Keine zurückgehaltenen Erklärungen zur Fremdprüfung in diesem Bereich.",
+    heldClock: "Erfassungszeit unsicher",
+    heldExpired: "Freigabe abgelaufen",
+    heldAuthority: "Berechtigung nicht mehr nachweisbar",
+    heldUntil: "Freigabe bis",
+    heldReceived: "Zur Verwahrung eingegangen",
+    heldReference: "Prüfsumme des Originals (SHA-256)",
+    heldDecision: "Ergebnis der Klärung",
+    heldExclude: "Original von der Annahme ausschließen",
+    heldRecheck: "Neue Prüfung vor Ort erforderlich",
+    heldSave: "Klärung verbindlich festhalten",
     dutyBooking: "Bereits gebuchte Bestandsbewegung für {{name}}",
     dutyBookingNew: "Eigenständiger Sachverhalt",
     dutyBookingGone: "Bezug nicht mehr aktuell. Bitte neu zuordnen oder lösen.",
@@ -225,6 +240,20 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    heldTitle: "Review withheld offline declarations",
+    heldBoundary:
+      "These originals have not been accepted. Recording a decision does not post an entry, send a report or start a new inspection.",
+    heldNone: "No withheld declarations by other people in this area.",
+    heldClock: "Uncertain capture time",
+    heldExpired: "Authorization expired",
+    heldAuthority: "Authority can no longer be established",
+    heldUntil: "Authorized until",
+    heldReceived: "Received for safekeeping",
+    heldReference: "Original digest (SHA-256)",
+    heldDecision: "Review decision",
+    heldExclude: "Exclude original from acceptance",
+    heldRecheck: "New inspection required on site",
+    heldSave: "Record review decision",
     dutyBooking: "Movement already recorded for {{name}}",
     dutyBookingNew: "Independent finding",
     dutyBookingGone: "Reference no longer current. Select again or clear it.",

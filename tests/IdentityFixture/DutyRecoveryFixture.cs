@@ -15,7 +15,7 @@ internal static class DutyRecoveryFixture
 {
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt, bool pending = false)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -103,21 +103,22 @@ internal static class DutyRecoveryFixture
             Convert.ToBase64String(signer.SignHash(digest, DSASignatureFormat.Rfc3279DerSequence)),
             Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo()), "")
         {
+            WithholdingReason = held ? "authority-changed" : null,
             Authority = new OfflineGuardAuthority(Guid.NewGuid(), Guid.NewGuid(), "synthetic", Stamp(0), Stamp(8000))
         };
         var protection = new GuardAttachmentProtection(keys);
         var storage = new GuardAttachmentStorage(config);
         var result = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
             (position, checkpoint, null, false));
-        if (result is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } })
+        if (result is not IValueHttpResult { Value: GuardReceipt receiptState } || receiptState.State != (held ? "withheld" : "accepted"))
             throw new InvalidOperationException($"Duty fixture acceptance failed with HTTP {(result as IStatusCodeHttpResult)?.StatusCode}.");
         var repeated = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, uploads, originals, provenance,
-            (position + 1, null, digest, true));
-        if (repeated is not IValueHttpResult { Value: GuardReceipt { State: "accepted" } }) throw new InvalidOperationException();
+            (position + 1, null, digest, !held));
+        if (repeated is not IValueHttpResult { Value: GuardReceipt replay } || replay != receiptState) throw new InvalidOperationException();
         if (uploads != null)
         {
             var changed = await work.StoreVerifiedDuty(site, duty, keys, protection, storage, null, originals, provenance,
-                (position + 1, null, digest, true));
+                (position + 1, null, digest, !held));
             if (changed is not IStatusCodeHttpResult { StatusCode: 409 }) throw new InvalidOperationException();
         }
         await tx.CommitAsync();

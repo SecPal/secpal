@@ -266,6 +266,9 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "duty known matters"
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "duty custody keeps"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
 stop_app
 # Race two personal sessions on independent connections, with a fresh rate budget.

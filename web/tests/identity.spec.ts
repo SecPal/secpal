@@ -8143,6 +8143,8 @@ test("duty known matters follow the check across independent declarations", asyn
       JSON.stringify({
         site,
         book,
+        otherBook,
+        basis: posted.id,
         entries: [matter.entryId, link.entry, first.entry, delivered.entry],
       }),
     );
@@ -8211,6 +8213,204 @@ test("duty known matters follow the check across independent declarations", asyn
     );
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id IN ('${role}','${planner}');
+    DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
+    for (const [file, { device, context }] of [
+      ["tenant-operations-A-keys", a],
+      ["tenant-operations-B-keys", b],
+    ] as const) {
+      const { credentials } = await device.connection.send(
+        "WebAuthn.getCredentials",
+        { authenticatorId: device.authenticatorId },
+      );
+      saveCredential(file, credentials);
+      await context.close();
+    }
+  }
+});
+
+test("duty custody keeps a reviewed original separate from accepted declarations", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact",
+  );
+  test.setTimeout(75000);
+  const a = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-A-keys",
+  );
+  const b = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  a.page.setDefaultTimeout(9000);
+  b.page.setDefaultTimeout(9000);
+  const workA = await selectOperationsTenant(a.page, "Elbe Security GmbH");
+  const workB = await selectOperationsTenant(b.page, "Elbe Security GmbH");
+  const memberA = workA.split("/").at(-1)!;
+  const memberB = workB.split("/").at(-1)!;
+  const tenant = sql(
+    `SELECT tenant_id FROM secpal.tenant_membership WHERE id='${memberA}'`,
+  );
+  const { site, book, otherBook, basis } = JSON.parse(
+    readFileSync(
+      join(process.env.SECPAL_TEST_FIXTURE!, "duty-warehouse.json"),
+      "utf8",
+    ),
+  ) as Warehouse & { otherBook: string; basis: string };
+  const role = randomUUID();
+  const root = (work: string) => work + "/sites/" + site + "/guard-log";
+  try {
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_logbook_admission VALUES ('${tenant}');
+      INSERT INTO secpal.tenant_role(tenant_id,id,name,permissions) VALUES
+        ('${tenant}','${role}','Review ${role}', (1::bigint << 53) + 16777216 + 262144);
+      INSERT INTO secpal.tenant_assignment
+        (tenant_id,membership_id,role_id,scope_tenant_id,identity_epoch,tenant_epoch,valid_from,site_id)
+      SELECT t.id,m.id,'${role}',t.id,u.authority_epoch,t.authority_epoch,statement_timestamp(),'${site}'
+      FROM secpal.tenant_membership m JOIN secpal.tenant t ON t.id=m.tenant_id
+      JOIN secpal.user_identity u ON u.account_id=m.account_id
+      WHERE m.id IN ('${memberA}','${memberB}')`);
+    // A held upload is neither a declaration nor an instruction to post.
+    const heldUpload = run("dotnet", [fixture, "exercise-duty-held", basis]);
+    expect(heldUpload.status, heldUpload.stderr).toBe(0);
+    const heldId = heldUpload.stdout.trim();
+    const heldPath = root(workB) + "/duty-held";
+    const reviewPath = root(workB) + "/duty-review";
+    await tenantPost(b.page.request, heldPath, { book }, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=4 WHERE id='${role}'`,
+    );
+    await tenantPost(b.page.request, heldPath, { book }, 404);
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET permissions=permissions | (32::bigint << 53) WHERE id='${role}'`,
+    );
+    await proveOperationsHardware(b.page);
+    await proveOperationsHardware(a.page);
+    expect(
+      await (
+        await tenantPost(
+          a.page.request,
+          root(workA) + "/duty-held",
+          { book },
+          200,
+        )
+      ).json(),
+    ).toEqual([]);
+    expect(
+      await (
+        await tenantPost(b.page.request, heldPath, { book: otherBook }, 200)
+      ).json(),
+    ).toEqual([]);
+    const heldCases = async (): Promise<ApiModels.DutyHeld[]> =>
+      (await tenantPost(b.page.request, heldPath, { book }, 200)).json();
+    const held = await heldCases();
+    expect(held).toHaveLength(1);
+    expect(held[0]!).toMatchObject({
+      book,
+      cause: "authority-changed",
+      decision: "accepted",
+      resolution: null,
+    });
+    expect(Object.keys(held[0]!).sort()).toEqual([
+      "book",
+      "cause",
+      "decision",
+      "digest",
+      "earliest",
+      "expires",
+      "latest",
+      "received",
+      "resolution",
+      "zone",
+    ]);
+    const caseData = {
+      requestId: requestId(),
+      digest: held[0]!.digest,
+      book,
+      outcome: "recheck",
+      reason: "Verify the hinge in person",
+    };
+    await tenantPost(
+      a.page.request,
+      root(workA) + "/duty-review",
+      caseData,
+      404,
+    );
+    await tenantPost(
+      b.page.request,
+      reviewPath,
+      { ...caseData, book: otherBook },
+      404,
+    );
+    await tenantPost(
+      b.page.request,
+      reviewPath,
+      { ...caseData, reason: "" },
+      400,
+    );
+    await b.page.goto("/work/" + memberB);
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    const heldPanel = b.page.locator("details").filter({
+      has: b.page
+        .locator("summary")
+        .filter({ hasText: "Review withheld offline declarations" }),
+    });
+    await heldPanel.locator("summary").first().click();
+    await expect(
+      heldPanel.getByText(/Authority can no longer be established/),
+    ).toBeVisible();
+    await heldPanel.getByLabel("New inspection required on site").check();
+    await heldPanel.getByLabel("Reason").fill(caseData.reason);
+    const reviewResponse = b.page.waitForResponse((r) =>
+      r.url().endsWith("/duty-review"),
+    );
+    await heldPanel
+      .getByRole("button", { name: "Record review decision" })
+      .click();
+    const reviewed = await reviewResponse;
+    expect(reviewed.status()).toBe(200);
+    const review = reviewed.request().postDataJSON();
+    const resolution = await reviewed.json();
+    await expect(heldPanel.getByRole("status")).toContainText(caseData.reason);
+    expect((await heldCases())[0]!.resolution).toEqual(resolution);
+    expect(
+      await (await tenantPost(b.page.request, reviewPath, review, 200)).json(),
+    ).toEqual(resolution);
+    await tenantPost(
+      b.page.request,
+      reviewPath,
+      { ...review, reason: "Changed" },
+      409,
+    );
+    await tenantPost(
+      b.page.request,
+      reviewPath,
+      { ...review, requestId: requestId() },
+      409,
+    );
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.duty_review WHERE original='${heldId}' AND membership_id='${memberB}' AND author='${memberA}'`,
+      ),
+    ).toBe("1");
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.duty_event WHERE request_id='${heldId}'`,
+      ),
+    ).toBe("0");
+    sql(
+      `SET ROLE secpal_migration; UPDATE secpal.tenant_role SET duty_actions=0 WHERE id='${role}'`,
+    );
+    await tenantPost(b.page.request, heldPath, { book }, 404);
+    await tenantPost(b.page.request, reviewPath, review, 404);
+  } finally {
+    sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
     DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`);
     for (const [file, { device, context }] of [
       ["tenant-operations-A-keys", a],
