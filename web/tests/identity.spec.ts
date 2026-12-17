@@ -9715,23 +9715,47 @@ test("duty movement posting keeps the exact source across retry and restore", as
     const detail = event
       .locator("..")
       .getByRole("button", { name: "Show entry details" });
-    await detail.click();
-    await expect(
-      b.page.getByText("Public reading only on demand"),
-    ).toBeVisible();
-    await event
+    const close = event
       .locator("..")
-      .getByRole("button", { name: "Hide entry details" })
-      .click();
-    await b.page.route("**/duty-source", (route) => route.abort(), {
-      times: 1,
-    });
-    await detail.click();
-    await expect(
-      b.page.getByText(/Details for this version are unavailable/),
-    ).toBeVisible();
-    await expect(event).toBeVisible();
-    await expect(b.page.getByText(/Server data as of/).first()).toBeVisible();
+      .getByRole("button", { name: "Hide entry details" });
+    const viewport = b.page.viewportSize()!;
+    for (const width of [320, 1280]) {
+      await b.page.setViewportSize({ width, height: 800 });
+      let calls = 0;
+      const gate = Promise.withResolvers<void>();
+      await b.page.route("**/duty-source", async (route) => {
+        if (++calls === 1) {
+          await gate.promise;
+          await route.continue();
+        } else await route.fulfill({ status: 503 });
+      });
+      await detail.focus();
+      await b.page.keyboard.press("Enter");
+      try {
+        await expect(detail).toHaveAttribute("aria-busy", "true");
+        await expect(detail).toBeFocused();
+        await b.page.keyboard.press("Space");
+        await expect.poll(() => calls).toBe(1);
+      } finally {
+        gate.resolve();
+      }
+      await expect(
+        b.page.getByText("Public reading only on demand"),
+      ).toBeVisible();
+      await expect(close).toBeFocused();
+      await b.page.keyboard.press("Space");
+      await expect(detail).toBeFocused();
+      await b.page.keyboard.press("Space");
+      await expect(
+        b.page.getByText(/Details for this version are unavailable/),
+      ).toBeVisible();
+      await expect(detail).toBeFocused();
+      await expect(event).toBeVisible();
+      await expect(b.page.getByText(/Server data as of/).first()).toBeVisible();
+      expect(calls).toBe(2);
+      await b.page.unroute("**/duty-source");
+    }
+    await b.page.setViewportSize(viewport);
     for (const id of [one.entryId, two.entryId, contribution.entryId])
       await expect(b.page.locator("body")).not.toContainText(id);
     sql(`SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=statement_timestamp()

@@ -5,6 +5,7 @@ import {
   Alert,
   Button,
   Group,
+  Loader,
   NativeSelect,
   Paper,
   Radio,
@@ -392,6 +393,7 @@ function SourceRow({
 }) {
   const { t, i18n } = useTranslation();
   const [detail, show] = useState<DutySourceDetail>();
+  const pending = useRef(false);
   const [loading, wait] = useState(false);
   const [failed, fail] = useState(false);
   const category =
@@ -407,9 +409,13 @@ function SourceRow({
           <Button
             size="xs"
             variant="subtle"
-            loading={loading}
+            aria-busy={loading}
+            aria-expanded={!!detail}
+            rightSection={loading ? <Loader size="xs" /> : undefined}
             onClick={async () => {
+              if (pending.current) return;
               if (detail) return show(undefined);
+              pending.current = true;
               wait(true);
               fail(false);
               try {
@@ -417,6 +423,7 @@ function SourceRow({
               } catch {
                 fail(true);
               } finally {
+                pending.current = false;
                 wait(false);
               }
             }}
