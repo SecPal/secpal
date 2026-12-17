@@ -7854,6 +7854,18 @@ test("duty known matters follow the check across independent declarations", asyn
         exact: true,
       }),
     ).toBeVisible();
+    await expect(result).toHaveCount(0);
+    await expect(act("Review declaration")).toBeDisabled();
+    await expect(
+      a.page.getByText("Initial observation", { exact: true }),
+    ).toBeVisible();
+    await expect(a.page.getByText(/Mandatory report · Repair/)).toBeVisible();
+    await expect(
+      a.page.getByText(
+        /Logbook entry with open matter · Warehouse observation/,
+      ),
+    ).toBeVisible();
+    await act("Continue editing observation for Door hinge").click();
     await expect(result).toHaveValue("exception");
     await expect(observation).toHaveValue("Initial observation");
     await expect(note).toHaveValue("Private while reloading");
