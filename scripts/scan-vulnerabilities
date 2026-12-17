@@ -117,22 +117,28 @@ public_bundles() {
     done
 }
 
-verified_public_run() {
-  local revision="$1" invocation run_id attempt
+administrative_github() {
+  gh api --hostname github.com "repos/SecPal/secpal/$1"
+}
+
+verified_runtime_run() {
+  local revision="$1" github=public_github invocation run_id attempt
+  if [[ "$2" == administrative ]]; then github=administrative_github; fi
   invocation="$(jq -ser '
     map(map(.verificationResult.signature.certificate.runInvocationURI)) as $runs |
-    first($runs[0][] | select(. as $run | all($runs[]; index($run) != null)))
+    [$runs[0][] | select(. as $run | all($runs[]; index($run) != null))] | unique |
+    if length == 1 then .[0] else error("Expected one shared publication attempt") end
   ' "$report/inputs/"{provenance,spdx,cyclonedx}.verified.json)" || return 1
   [[ "$invocation" =~ ^https://github\.com/SecPal/secpal/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || return 1
   run_id="${BASH_REMATCH[1]}"
   attempt="${BASH_REMATCH[2]}"
-  public_github "actions/runs/$run_id/attempts/$attempt" |
+  "$github" "actions/runs/$run_id/attempts/$attempt" |
     jq -e --argjson run "$run_id" --argjson attempt "$attempt" --arg revision "$revision" '
       .id == $run and .run_attempt == $attempt and .status == "completed" and .conclusion == "success" and
       .event == "push" and .head_branch == "main" and .head_sha == $revision and
       .path == ".github/workflows/product.yml" and .repository.id == 1484729628 and .head_repository.id == 1484729628
     ' >/dev/null || return 1
-  public_github "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
+  "$github" "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
     any(.jobs[]; .name == "Product verification" and .conclusion == "success") and
     any(.jobs[]; .name == "Reference image and attestations" and .conclusion == "success" and
       ((["Publish the checked image", "Attest build provenance", "Attest the SPDX SBOM", "Attest the frontend SBOM"] -
@@ -157,7 +163,7 @@ published() {
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
       --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
-    if [[ "$mode" == public || -n "${EXPECTED_PUBLICATION:-}" ]]; then
+    if [[ "$mode" == public || "$mode" == administrative || -n "${EXPECTED_PUBLICATION:-}" ]]; then
       jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
         map(select(.verificationResult as $v | $v.signature.certificate as $cert |
           ($run == "" or $cert.runInvocationURI == $run) and
@@ -170,8 +176,8 @@ published() {
     fi
   done
   invocation="${EXPECTED_PUBLICATION:-}"
-  if [[ "$mode" == public ]]; then
-    if ! invocation="$(verified_public_run "$revision")"; then
+  if [[ "$mode" == public || "$mode" == administrative ]]; then
+    if ! invocation="$(verified_runtime_run "$revision" "$mode")"; then
       printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
       return 1
     fi
@@ -350,6 +356,18 @@ case "$1" in
   prepare)
     prepare
     ;;
+  runtime)
+    # Administrative assessment of an explicitly selected pair, in a fresh report directory.
+    [[ $# == 4 && $2 =~ ^[a-f0-9]{40}$ && $3 =~ ^ghcr.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
+    [[ $4 =~ ^[^@[:space:]]+@sha256:[a-f0-9]{64}$ ]]
+    [[ ! -e "$report/complete.json" && ! -e "$report/inputs/effective-build.json" ]]
+    export GH_PROMPT_DISABLED=1
+    unset EXPECTED_PUBLICATION
+    prepare
+    image postgres "$4"
+    published "$2" "$3" administrative
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$2" secpal postgres spdx cyclonedx
+    ;;
   published)
     image postgres "$4"
     published "$2" "$3"
@@ -371,6 +389,7 @@ case "$1" in
     deployed "$2" "$3"
     ;;
   complete)
+    if [[ " ${*:3} " == *" secpal "* ]]; then test -s "$report/inputs/effective-build.json"; fi
     python3 "$(dirname "$0")/vulnerability-report.py" "$report" "${@:2}"
     ;;
   *)
