@@ -197,18 +197,29 @@ BEGIN
     INSERT INTO secpal.duty_event(tenant_id,site_id,book_id,id,membership_id,request_id,received,kind,
         position,nonce,fingerprint,predecessor,checkpoint,document,target)
         VALUES(org,location,area,withdrawn,member,withdrawn,statement_timestamp(),'withdrawn',2,digest,digest,digest,digest,
-            '{"statement":{"decision":"withdrawn"}}',notice);
+            jsonb_build_object('capture',jsonb_build_object('prepared',statement_timestamp(),'latest',statement_timestamp()),
+                'statement',jsonb_build_object('decision','withdrawn'))::text,notice);
     IF secpal.offline_notice_current(area,notice) OR EXISTS (SELECT FROM secpal.duty_event)
         THEN RAISE EXCEPTION 'Replaced notice became current again'; END IF;
     INSERT INTO secpal.duty_event(tenant_id,site_id,book_id,id,membership_id,request_id,received,kind,
         position,nonce,fingerprint,predecessor,checkpoint,document)
-        VALUES(org,location,area,older,member,older,statement_timestamp(),'notice',3,digest,digest,digest,digest,
-            '{"statement":{"note":"Original"}}');
+        VALUES(org,location,area,older,member,older,statement_timestamp()-interval '12 minutes','notice',3,digest,digest,digest,digest,
+            '{"statement":{"note":"Original","minutes":"3"}}');
+    IF secpal.offline_notice_current(area,older) OR NOT secpal.offline_notice_source(area,older,
+            statement_timestamp()-interval '11 minutes',statement_timestamp()-interval '10 minutes')
+        OR secpal.offline_notice_source(area,older,statement_timestamp()-interval '11 minutes',statement_timestamp()-interval '9 minutes')
+        OR secpal.offline_notice_source(area,older,statement_timestamp()-interval '13 minutes',statement_timestamp()-interval '10 minutes')
+        OR secpal.offline_notice_source(area,older,statement_timestamp()-interval '10 minutes',statement_timestamp()-interval '11 minutes')
+        OR secpal.offline_notice_source(NULL,older,statement_timestamp()-interval '11 minutes',statement_timestamp()-interval '10 minutes')
+        THEN RAISE EXCEPTION 'Notice eligibility must cover the prepared and captured interval'; END IF;
     INSERT INTO secpal.duty_event(tenant_id,site_id,book_id,id,membership_id,request_id,received,kind,
         position,nonce,fingerprint,predecessor,checkpoint,document,target)
         VALUES(org,location,area,replacement,member,replacement,statement_timestamp(),'notice',4,digest,digest,digest,digest,
-            jsonb_build_object('capture',jsonb_build_object('earliest',statement_timestamp()-interval '10 minutes'),
+            jsonb_build_object('capture',jsonb_build_object('earliest',statement_timestamp()-interval '10 minutes',
+                'prepared',statement_timestamp()-interval '11 minutes','latest',statement_timestamp()-interval '599 seconds'),
                 'statement',jsonb_build_object('note','Replacement','reason','Private reason','minutes','1'))::text,older);
+    IF secpal.offline_notice_source(area,older,statement_timestamp()-interval '11 minutes',statement_timestamp()-interval '10 minutes')
+        THEN RAISE EXCEPTION 'A competing change must enter review'; END IF;
     IF secpal.offline_notice_current(area,older) OR secpal.offline_notice_current(area,replacement)
         THEN RAISE EXCEPTION 'Expired replacement revived the previous notice'; END IF;
     PERFORM set_config('secpal.offline_member','',true);

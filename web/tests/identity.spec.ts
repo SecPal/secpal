@@ -6055,6 +6055,55 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       "leaf",
     ])
       expect(proof).not.toHaveProperty(key);
+    const route = await record({ decision: "notice", note: "Use west gate" });
+    const corrected = run("dotnet", [
+      fixture,
+      "exercise-duty-notice",
+      route!.id,
+    ]);
+    expect(corrected.status, corrected.stderr).toBe(0);
+    const noticeId = corrected.stdout.trim();
+    const seen = await view(b.page, workB);
+    expect(seen.brief.notices).toMatchObject([
+      { id: noticeId, text: "Use east gate" },
+    ]);
+    expect(JSON.stringify(seen)).not.toContain("Private route correction");
+    const noticeProof = await (
+      await tenantPost(a.page.request, proofPath, { id: noticeId }, 200)
+    ).json();
+    const personal = JSON.parse(noticeProof.document);
+    expect(personal.statement).toMatchObject({
+      decision: "notice",
+      target: route!.id,
+      reason: "Private route correction",
+    });
+    expect(Date.parse(seen.brief.notices![0]!.until!)).toBe(
+      Date.parse(personal.capture.earliest) + 300000,
+    );
+    const verifyNotice = (value: unknown) => {
+      writeFileSync(file, JSON.stringify(value));
+      return run(resolve("../scripts/verify-guard-evidence"), [
+        "duty",
+        file,
+        dutyLeaf(noticeId),
+      ]);
+    };
+    expect(verifyNotice(noticeProof).status).toBe(0);
+    expect(
+      verifyNotice({
+        ...noticeProof,
+        document: noticeProof.document.replace(
+          "Private route correction",
+          "Edited",
+        ),
+      }).status,
+    ).not.toBe(0);
+    await record({
+      decision: "withdrawn",
+      target: noticeId,
+      reason: "Route cleared",
+    });
+    expect((await view(b.page, workB)).brief.notices).toEqual([]);
     expect(verify({ ...proof, position: "1" }).status).not.toBe(0);
     expect(verify({ ...proof, nonce: "00".repeat(32) }).status).not.toBe(0);
     expect(

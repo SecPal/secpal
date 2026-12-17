@@ -73,7 +73,7 @@ internal static class DutyRecoveryFixture
 
     // Only the synthetic integration database. Exercise persistence immediately
     // after authority verification, without claiming physical FIDO qualification.
-    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false)
+    internal static async Task ExerciseAsync(Guid receipt, bool pending = false, bool held = false, bool aged = false, bool notice = false)
     {
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         var keys = IdentityKeyBinding.OpenKeyRing(IdentitySettings.Read(config)!);
@@ -98,7 +98,7 @@ internal static class DutyRecoveryFixture
         // The authorized stock snapshot cannot predate the stock it contains.
         var now = aged ? DateTime.UtcNow.AddDays(-20) : DateTime.UtcNow;
         var start = new DateTimeOffset(now).ToUnixTimeMilliseconds() - 10_000;
-        if (pending)
+        if (pending || notice)
         {
             if (!GuardInput.Timestamp(basis.Received, out var prepared)) throw new InvalidOperationException();
             start = prepared.ToUnixTimeMilliseconds() + 1;
@@ -122,6 +122,12 @@ internal static class DutyRecoveryFixture
         var prior = Guid.NewGuid();
         if (pending)
             brief = brief with { Notices = [new DutyNotice(prior, "Prepared gate notice", DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, null)] };
+        if (notice)
+        {
+            if (basis.Statement is not { Decision: "notice", Minutes: null, Note: { } text } ||
+                !GuardInput.Timestamp(basis.Received, out var published)) throw new InvalidOperationException();
+            brief = brief with { Notices = [new DutyNotice(basis.Id, text, published.UtcDateTime, null)], Plan = null };
+        }
         var book = basis.Statement.Book;
         var statement = new DutyInput(id, book, OfflineDutyArea.Digest(book, brief), "accepted", "Synthetic offline recovery", true);
         if (brief.Plan?.Points is [var point] && point.Journal is { } journal)
@@ -154,6 +160,16 @@ internal static class DutyRecoveryFixture
                 Stock: new("stock", start + 8000, inventory.Digest()));
             if (!duty.Valid(authority, id, start + 6006) || duty.Valid(authority, id, start + 8000))
                 throw new InvalidOperationException("Duty stock admission failed");
+        }
+        if (notice)
+        {
+            statement = statement with
+            {
+                Decision = "notice", Note = "Use east gate", Target = basis.Id, Reason = "Private route correction", Minutes = "5"
+            };
+            duty = new OfflineDutyInput(statement, brief, [basis.Id]);
+            var writer = new OfflineDutyAuthority("", 0, [statement.Revision], NoticeRevision: "synthetic", NoticeUntil: start + 8000);
+            if (!duty.Valid(writer, id, start + 6006)) throw new InvalidOperationException("Notice window mismatch");
         }
         var encoded = (await Console.In.ReadToEndAsync()).Trim();
         var bytes = Convert.FromBase64String(encoded);

@@ -139,8 +139,10 @@ internal sealed partial class TenantWork
         }, id);
         if (receipts is not [var prior]) return GuardUnavailable();
         if (prior.Digest == null && declaration.IsNotice && provenance.WithholdingReason == null
-            && !(await EquipmentRows("SELECT secpal.offline_notice_current($1::uuid,$2::uuid)", r => r.GetBoolean(0),
-                PersonnelInput.Db(input.Book), PersonnelInput.Db(input.Target))).Single())
+            && !(await EquipmentRows("""
+                SELECT secpal.offline_notice_source($1::uuid,$2::uuid,$3::text::timestamptz,$4::text::timestamptz)
+                """, r => r.GetBoolean(0), PersonnelInput.Db(input.Book), PersonnelInput.Db(input.Target),
+                provenance.Authority!.IssuedAt, provenance.CaptureLatest)).Single())
             provenance = provenance with { WithholdingReason = "target-changed" };
         return await StoreVerifiedDuty(site, declaration, keys, protection, storage, uploads, originals, provenance,
             (prior.Position, prior.Hash, prior.Digest, prior.Accepted));

@@ -53,9 +53,9 @@ if (args is ["exercise-duty-expiry", var order, var role])
     return 0;
 }
 
-if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-duty-held" or "exercise-duty-aged", var receipt])
+if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-duty-held" or "exercise-duty-aged" or "exercise-duty-notice", var receipt])
 {
-    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending", args[0] == "exercise-duty-held", args[0] == "exercise-duty-aged");
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending", args[0] == "exercise-duty-held", args[0] == "exercise-duty-aged", args[0] == "exercise-duty-notice");
     return 0;
 }
 
