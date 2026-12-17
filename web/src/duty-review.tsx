@@ -77,7 +77,7 @@ function HeldCase({
     <Paper withBorder p="sm">
       <Stack gap="xs">
         <Text fw={700}>
-          {t(item.decision === "accepted" ? "dutyAccepted" : "dutyRefused")} ·{" "}
+          {t("heldServer")} ·{" "}
           {t(
             item.cause === "capture-time"
               ? "heldClock"
@@ -85,6 +85,9 @@ function HeldCase({
                 ? "heldExpired"
                 : "heldAuthority",
           )}
+        </Text>
+        <Text>
+          {t(item.decision === "accepted" ? "heldAccepted" : "heldRefused")}
         </Text>
         <Text>
           {t("dutyCapture")} · {item.zone}
@@ -112,14 +115,27 @@ function HeldCase({
               value={outcome}
               onChange={setOutcome}
             >
-              {["excluded", "recheck"].map((value) => (
-                <Radio
-                  key={value}
-                  value={value}
-                  disabled={!!pending.current}
-                  label={disposition(value)}
-                />
-              ))}
+              <Stack gap="sm" mt="xs">
+                {["excluded", "recheck"].map((value) => (
+                  <Radio
+                    key={value}
+                    value={value}
+                    disabled={!!pending.current}
+                    size="md"
+                    styles={{
+                      body: { alignItems: "center" },
+                      labelWrapper: { flex: 1 },
+                      label: {
+                        display: "flex",
+                        alignItems: "center",
+                        minHeight: 48,
+                        cursor: "pointer",
+                      },
+                    }}
+                    label={disposition(value)}
+                  />
+                ))}
+              </Stack>
             </Radio.Group>
             <Textarea
               label={t("dutyReason")}

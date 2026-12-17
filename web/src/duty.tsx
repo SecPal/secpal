@@ -177,7 +177,7 @@ function DutyPanel({
             { value: "", label: t("guardChoose") },
             ...books.map((b) => ({
               value: b.id,
-              label: b.general ? t("guardGeneral") : b.name,
+              label: b.name || t("guardGeneral"),
             })),
           ]}
         />

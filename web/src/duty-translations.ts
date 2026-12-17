@@ -3,6 +3,11 @@
 
 export const dutyTranslations = {
   de: {
+    heldServer: "Vom Server nicht angenommen",
+    heldAccepted:
+      "Ursprüngliche Entscheidung der Dienstkraft · Dienst übernommen",
+    heldRefused:
+      "Ursprüngliche Entscheidung der Dienstkraft · Dienstübernahme verweigert",
     periodTitle: "Aufbewahrung und Löschsperren",
     periodHelp:
       "Ohne Auswahl des Unternehmens gilt die Änderung für das gesamte Objekt. Ein Tag entspricht 24 Stunden. Fristbeginn ist der letzte zugehörige Serverbeleg.",
@@ -271,6 +276,9 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    heldServer: "Not accepted by the server",
+    heldAccepted: "Original worker decision · Accepted duty",
+    heldRefused: "Original worker decision · Refused duty",
     periodTitle: "Retention and deletion holds",
     periodHelp:
       "Changes apply to the entire site unless you select the company. Each day is 24 hours. Retention starts with the latest related server receipt.",

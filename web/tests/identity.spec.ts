@@ -7899,8 +7899,12 @@ test("duty known matters follow the check across independent declarations", asyn
         )
       ).json(),
     ).toEqual(link);
+    const secondNote = "Second worker private note";
     const finding = {
-      ...confirm,
+      book,
+      confirmed: true,
+      decision: "accepted",
+      note: secondNote,
       requestId: requestId(),
       revision: updated.revision,
       checks: [
@@ -7930,6 +7934,7 @@ test("duty known matters follow the check across independent declarations", asyn
       await tenantPost(b.page.request, root(workB) + "/duty", finding, 200)
     ).json();
     expect(pending.journal).toBeUndefined();
+    expect(pending.statement.note).toBe(secondNote);
     const pendingTarget = { declaration: pending.id, point };
     await tenantPost(
       b.page.request,
@@ -7977,9 +7982,33 @@ test("duty known matters follow the check across independent declarations", asyn
       requestId: requestId(),
       acknowledge: false,
     };
+    const checkNotes = async () => {
+      const firstView = await get(a.page, workA);
+      const secondView = await get(b.page, workB);
+      expect(firstView.history.map((d) => d.statement.note)).toEqual(
+        expect.arrayContaining([confirm.note, posted.statement.note]),
+      );
+      expect(
+        secondView.history.find((d) => d.id === pending.id)?.statement.note,
+      ).toBe(secondNote);
+      expect(JSON.stringify(firstView)).not.toContain(secondNote);
+      expect(JSON.stringify(secondView)).not.toContain(confirm.note);
+      expect(JSON.stringify(secondView)).not.toContain(posted.statement.note!);
+      for (const view of [firstView, secondView]) {
+        const shared = JSON.stringify([
+          view.reports,
+          view.journalQueue,
+          view.brief,
+        ]);
+        for (const marker of [confirm.note, posted.statement.note!, secondNote])
+          expect(shared).not.toContain(marker);
+      }
+    };
+    await checkNotes();
     const sentForB = await (
       await tenantPost(a.page.request, path, forB, 200)
     ).json();
+    await checkNotes();
     const seenByB = await (
       await tenantPost(
         b.page.request,
@@ -7994,6 +8023,10 @@ test("duty known matters follow the check across independent declarations", asyn
     expect(cancelledB.reports.receipts).toEqual([sentForB, seenByB]);
     expect(cancelledB.posted).toContainEqual(first);
     expect(cancelledB.cancelled).toContain(pending.id);
+    expect(
+      cancelledB.history.find((d) => d.id === pending.id)?.statement.note,
+    ).toBe(secondNote);
+    expect(JSON.stringify(cancelledB)).not.toContain(confirm.note);
     setRecipient(false);
     // A's assignment has ended before deferred delivery. The fixture
     // exercises the booking boundary after historical verification.
@@ -8368,6 +8401,48 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     ).toBeVisible();
     await heldPanel.getByLabel("New inspection required on site").check();
     await heldPanel.getByLabel("Reason").fill(caseData.reason);
+    for (const width of [320, 1280]) {
+      await b.page.setViewportSize({ width, height: 880 });
+      const area = b.page.getByLabel("Duty area", { exact: true });
+      await expect(area.locator("option:checked")).toHaveText("Warehouse");
+      await expect(
+        heldPanel.getByText("Original worker decision · Accepted duty"),
+      ).toBeVisible();
+      await expect(
+        heldPanel.getByText(/Not accepted by the server/),
+      ).toBeVisible();
+      await expect(heldPanel.getByLabel("Reason")).toHaveValue(caseData.reason);
+      const choices = heldPanel.getByRole("radio");
+      await expect(choices).toHaveCount(2);
+      const boxes = await choices.evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const bounds = (
+            node as HTMLInputElement
+          ).labels![0]!.getBoundingClientRect();
+          return {
+            height: bounds.height,
+            top: bounds.top,
+            bottom: bounds.bottom,
+            width: bounds.width,
+          };
+        }),
+      );
+      for (const box of boxes) {
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.width).toBeGreaterThanOrEqual(44);
+      }
+      expect(boxes[1]!.top - boxes[0]!.bottom).toBeGreaterThanOrEqual(8);
+      expect(
+        await b.page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      expect(
+        (
+          await new AxeBuilder({ page: b.page })
+            .withRules(["target-size"])
+            .analyze()
+        ).violations,
+      ).toEqual([]);
+    }
     const reviewResponse = b.page.waitForResponse((r) =>
       r.url().endsWith("/duty-review"),
     );
