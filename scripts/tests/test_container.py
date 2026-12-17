@@ -32,7 +32,7 @@ class ContainerTests(unittest.TestCase):
                 self.assertIn(old, self.dockerfile)
                 with self.assertRaises(ValueError):
                     BUILD["recipe"](self.dockerfile.replace(old, new), self.bake, self.sdk)
-        for extra in ("FROM runtime", "COPY --from=web / /", "ADD foo /", "RUN --mount=from=web true",
+        for extra in ("FROM runtime", "COPY --from=web / /", "COPY LICENSE /usr/bin/foo", "ADD foo /", "RUN --mount=from=web true",
                       "RUN true", "ONBUILD COPY x y", "coPY --from=0 / /"):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 BUILD["recipe"](self.dockerfile + extra, self.bake, self.sdk)
@@ -65,3 +65,18 @@ class ContainerTests(unittest.TestCase):
         packages.pop()
         with self.assertRaises(ValueError):
             BUILD["package_scan"](data, identity, "backend", sbom)
+
+    def test_portable(self):
+        target = ".NETCoreApp,Version=v11.0"
+        deps = {"runtimeTarget": {"name": target}, "targets": {target: {}}}
+        paths = {"SecPal.dll"}
+        BUILD["portable"](deps, paths)
+        for extra in ("SecPal", "SecPal.exe", "runtimes/linux-musl-x64/native/tool", "libfoo.so.8"):
+            with self.assertRaises(ValueError):
+                BUILD["portable"](deps, paths | {extra})
+        for rid in ("linux-musl-x64", "linux-x64"):
+            with self.assertRaises(ValueError):
+                BUILD["portable"](deps | {"runtimeTarget": {"name": target + "/" + rid}}, paths)
+        deps["targets"][target]["example"] = {"runtimeTargets": {"foo": {"assetType": "native"}}}
+        with self.assertRaises(ValueError):
+            BUILD["portable"](deps, paths)

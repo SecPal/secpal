@@ -72,7 +72,7 @@ jobs:
           git diff --exit-code -- web/src/api.schema.ts web/src/api.installation.ts
           pnpm --dir web run typecheck
           pnpm --dir web run build
-          dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
+          dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o artifacts/app
       - name: Check REUSE compliance
         run: pipx run --spec 'reuse==6.3.0' reuse lint
       # The reference verifier matches this step name in the publication evidence.
@@ -91,8 +91,9 @@ jobs:
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
-          dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+          dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          python3 scripts/effective_build.py --portable artifacts/app artifacts/synthetic
           tests/guard-validator artifacts/synthetic/guard-validator
           scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image

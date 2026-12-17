@@ -18,6 +18,8 @@ on:
       - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
       - 'tests/guard-validator'
+      - 'tests/guard-probe.c'
+      - 'scripts/effective_build.py'
       - 'web/**'
 
 permissions:
@@ -56,8 +58,9 @@ jobs:
           pnpm --dir web install --frozen-lockfile --ignore-scripts
           pnpm --dir web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
-          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
+          dotnet publish src/SecPal --no-restore -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
+          python3 scripts/effective_build.py --portable artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
       - name: Check confined JPEG and PDF validators for Android WORK
         run: |

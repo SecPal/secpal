@@ -125,18 +125,32 @@ def recipe(dockerfile, bake, sdk):
             bases.append(match[1])
         elif not bases or op not in {"COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
             raise ValueError("Unexpected Dockerfile instruction")
-        elif op == "COPY" and line.split()[1].startswith("--"):
+        elif op == "COPY":
             edges.append((stages[len(bases)-1], line))
         elif op == "RUN" and ("--mount" in line or "<<" in line or len(bases) == 4):
             raise ValueError("Unexpected build mount or runtime command")
         lines.append(line)
     validate_bases(None, bases)
     if edges != [
-            ("web", f"COPY --chown=node:node {PNPM_ARCHIVE} /tmp/pnpm-linux-x64-musl.tar.gz"),
+            ("web", "COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm"),
+            ("web", "COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./"),
+            ("web", "COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz /tmp/pnpm-linux-x64-musl.tar.gz"),
+            ("web", "COPY web/index.html web/tsconfig.json web/vite.config.ts ./"),
+            ("web", "COPY LICENSES/Apache-2.0.txt /src/LICENSES/"),
+            ("web", "COPY web/src/ ./src/"),
+            ("web", "COPY web/public/brand/ ./public/brand/"),
+            ("backend", "COPY global.json ./"),
+            ("backend", "COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/"),
+            ("backend", "COPY src/SecPal/ src/SecPal/"),
+            ("backend", "COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/"),
             ("backend", "COPY --from=web /src/web/dist web/dist"),
             ("guard-validator", "COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt"),
+            ("guard-validator", "COPY scripts/install-validator-dependencies /usr/local/src/"),
+            ("guard-validator", "COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/"),
             ("runtime", "COPY --from=backend /out ./"),
             ("runtime", "COPY --from=guard-validator /ship/ /"),
+            ("runtime", "COPY LICENSE ./"),
+            ("runtime", "COPY LICENSES/ ./LICENSES/"),
     ] or lines[-3:] != ["USER 1654", "EXPOSE 8080", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'] or any(
             lines.count(required) != 1 for required in (
                 "RUN dotnet restore src/SecPal --locked-mode -p:UseAppHost=false",
@@ -255,8 +269,23 @@ def coverage(directory, revision, publication, targets, inventory):
             "evidence_sha256": digest(directory / "inputs/effective-build.json")}, installed
 
 
+def portable(deps, paths):
+    target = deps["runtimeTarget"]["name"]
+    if ("/" in target or set(deps["targets"]) != {target}
+            or any(item.get("native") or any(asset.get("assetType") == "native"
+                   for asset in item.get("runtimeTargets", {}).values()) for item in deps["targets"][target].values())
+            or "SecPal.dll" not in paths or any(
+                path in {"SecPal", "SecPal.exe"} or "/native/" in "/" + path
+                or re.search(r"\.(so(\..*)?|dylib|a|node)$", path) for path in paths)):
+        raise ValueError("Expected portable framework-dependent output without native NuGet payload")
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--archive":
+    if sys.argv[1] == "--portable":
+        for directory in map(Path, sys.argv[2:]):
+            portable(json.loads((directory / "SecPal.deps.json").read_bytes()),
+                     {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()})
+    elif sys.argv[1] == "--archive":
         from shutil import copyfile
         directory = Path(sys.argv[2])
         for source, name in checked_inputs(sys.argv[3]).items():
