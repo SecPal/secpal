@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121724` includes the shared equipment history display. Repeat the checks for `2026121723`. In the authorized [online equipment history](../../docs/key-equipment.md), compare a withheld initial inspection with a server-confirmed finding. Verify the site time and the selected record after loading older records. The ordinary WORK handset view has no additional history or proof access.
+
 Build code `2026121723` separates [personal custody receipts](../../docs/duty-handover.md#photos-sharing-and-transfer) from pending uploads. Check both languages on narrow and wide screens with synthetic records.
 
 1. Prepare one pending upload and two acknowledged custody receipts, one for each duty decision. Verify separate counts and the original personal decisions. Check that sign-out and a different worker hide the receipts. No pending count remains after the last upload leaves the queue.

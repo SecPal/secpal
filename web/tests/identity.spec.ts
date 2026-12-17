@@ -6833,6 +6833,130 @@ async function exerciseDutyInventory(browser: Browser, assignment: boolean) {
         },
       });
       await a.page.goto("/work/" + memberA);
+      await test.step("Equipment history distinguishes concurrent checks and accepted findings in site time", async () => {
+        const page = a.page;
+        const item = radio;
+        const request = { action: "history", id: item, offset: 0 };
+        await tenantPost(
+          b.page.request,
+          root(workB, warehouse) + "/equipment-admin",
+          request,
+          404,
+        );
+        await page.getByRole("tab", { name: "Keys and equipment" }).click();
+        await page.getByLabel("Site", { exact: true }).selectOption(warehouse);
+        await page.getByLabel("Material, item or location").selectOption(item);
+        const show = button("Show history");
+        await show.click();
+        const record = page.getByLabel("Record", { exact: true });
+        await expect(record.locator("option")).toHaveCount(2);
+        await expect(record.locator("option").last()).toContainText(
+          "Initial inspection · Server confirmed",
+        );
+
+        // Exercise the repeated hour and a short-reference collision without
+        // changing the inventory used by the following handover.
+        const check = {
+          id: "00000000-0000-4000-8000-000000000123",
+          item,
+          kind: "verify",
+          state: "withheld",
+          reason: "concurrent",
+          received: "2026-10-25T00:25:00.123456Z",
+        };
+        const other = { ...check, id: "00000000-0000-4000-8000-000001000123" };
+        const finding = {
+          id: "00000000-0000-4000-8000-000000000456",
+          item,
+          kind: "found",
+          state: "accepted",
+          reason: null,
+          received: "2026-10-25T01:25:00.123456Z",
+        };
+        const older = Array.from({ length: 99 }, (_, i) => ({
+          ...check,
+          id: "00000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+        }));
+        const pages = [
+          [check, ...older],
+          [other, finding],
+        ];
+        let offset = 0;
+        await page.route(
+          "**" + stockRoot + "/equipment-admin",
+          async (route) => {
+            expect(route.request().postDataJSON()).toEqual({
+              ...request,
+              offset,
+            });
+            const json = pages.shift()!;
+            offset += json.length;
+            await route.fulfill({ json });
+          },
+          { times: 2 },
+        );
+        await show.click();
+        await expect(record.locator("option")).toHaveCount(101);
+        await record.selectOption(check.id);
+        await button("Older records").click();
+        await expect(record.locator("option")).toHaveCount(103);
+        await expect(record).toHaveValue(check.id);
+        await expect(
+          page.getByText("Record · " + check.id, { exact: true }),
+        ).toBeVisible();
+        for (const de of [false, true]) {
+          if (de) {
+            await page.setViewportSize({ width: 320, height: 780 });
+            await page.getByLabel("Language").selectOption("de");
+          }
+          const select = page.getByLabel(de ? "Beleg" : "Record", {
+            exact: true,
+          });
+          await expect(select.locator("option")).toHaveCount(103);
+          const labels = await select.locator("option").allTextContents();
+          const first = labels[1]!,
+            second = labels.at(-2)!,
+            last = labels.at(-1)!;
+          expect(first).toContain(
+            de
+              ? "Anfangsprüfung · Zurückgehalten · Konkurrierende Bestandsbewegung"
+              : "Initial inspection · Withheld · Concurrent stock movement",
+          );
+          expect(last).toContain(
+            de ? "Fund · Serverbestätigt" : "Finding · Server confirmed",
+          );
+          expect(first).not.toEqual(second);
+          for (const [label, entry, offset] of [
+            [first, check, "+02:00"],
+            [second, other, "+02:00"],
+            [last, finding, "+01:00"],
+          ] as const) {
+            expect(label).toContain(de ? "25.10.2026" : "10/25/2026");
+            expect(label).toContain("2:25:00");
+            expect(label).toContain("UTC" + offset + " · Europe/Berlin");
+            expect(label).not.toMatch(
+              /concurrent|withheld|accepted|verify|found|T0[01]:25/,
+            );
+            await select.selectOption({ label });
+            await expect(select).toHaveValue(entry.id);
+            await expect(
+              page.getByText((de ? "Beleg" : "Record") + " · " + entry.id, {
+                exact: true,
+              }),
+            ).toBeVisible();
+            await expect(
+              page.locator(`time[datetime="${entry.received}"]`),
+            ).toContainText("UTC" + offset);
+            expect(
+              await page.evaluate(
+                () => document.documentElement.scrollWidth <= innerWidth,
+              ),
+            ).toBe(true);
+          }
+        }
+      });
+      await a.page.setViewportSize({ width: 1280, height: 900 });
+      await a.page.getByLabel("Sprache").selectOption("en");
       await a.page
         .getByRole("tab", { name: "Take over duty", exact: true })
         .click();

@@ -11,7 +11,8 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { SiteTime, siteTimeParts } from "./site-time";
 import { date, instant, options, useLanguage, type View } from "./equipment";
 import { guardCan, type GuardRequest } from "./guard-client";
 import {
@@ -655,7 +656,7 @@ type Entry = {
   historical?: boolean;
   batch?: string | null;
   state: string;
-  reason?: string;
+  reason?: string | null;
   journal?: string;
   stock?: StockRecord | null;
 };
@@ -700,6 +701,56 @@ export function movementName(l: ReturnType<typeof useLanguage>, kind: string) {
     correct: l("Berichtigung", "Correction"),
   };
   return names[kind] ?? actions(l).find(([id]) => id === kind)?.[1] ?? kind;
+}
+
+function historyDescription(l: ReturnType<typeof useLanguage>, entry: Entry) {
+  const states: Record<string, string> = {
+    accepted: l("Serverbestätigt", "Server confirmed"),
+    withheld: l("Zurückgehalten", "Withheld"),
+    declined: l("Zurückgewiesen", "Declined"),
+  };
+  // History exposes only the coded reason for withholding. Personal
+  // statements remain part of the separately authorized proof.
+  const reasons: Record<string, string> = {
+    concurrent: l(
+      "Konkurrierende Bestandsbewegung",
+      "Concurrent stock movement",
+    ),
+    "stock-conflict": l(
+      "Widersprüchliche Bestandsangaben",
+      "Conflicting stock information",
+    ),
+    "seal-conflict": l(
+      "Widersprüchliche Plombenzuordnung",
+      "Conflicting seal assignment",
+    ),
+    composition: l(
+      "Zusammensetzung des Satzes unklar",
+      "Set composition uncertain",
+    ),
+    identification: l(
+      "Kennzeichen nicht eindeutig zugeordnet",
+      "Label assignment unconfirmed",
+    ),
+    "capture-time": l("Erfassungszeit unbestätigt", "Capture time unconfirmed"),
+    expired: l(
+      "Berechtigung vor Eingang abgelaufen",
+      "Authority expired before receipt",
+    ),
+    "authority-changed": l("Berechtigung geändert", "Authority changed"),
+    "policy-or-evidence": l(
+      "Regel oder Nachweis nicht bestätigt",
+      "Rule or evidence unconfirmed",
+    ),
+  };
+  return [
+    movementName(l, entry.kind),
+    states[entry.state] ?? l("Status unbekannt", "Status unknown"),
+    entry.reason &&
+      (reasons[entry.reason] ?? l("Grund unbekannt", "Reason unknown")),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function Receipt({ proof, view }: { proof: ReceiptView; view: View }) {
@@ -869,6 +920,39 @@ export function History({
   const [reason, write] = useState(""),
     [until, setUntil] = useState("");
   const can = (bit: number) => guardCan(view.permissions, bit);
+  const language = l("de", "en");
+  const records = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const suffix = row.id.slice(-6);
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+    }
+    const choices = rows.map((row, index) => {
+      const { local, offset } = siteTimeParts(
+        row.received,
+        view.zone,
+        language,
+      );
+      const suffix = row.id.slice(-6);
+      // A later page may repeat a short reference. Keep the complete ID
+      // as the selection value and disambiguate at the start of the label.
+      const reference =
+        counts.get(suffix) === 1 ? suffix : `${suffix} (#${index + 1})`;
+      return {
+        value: row.id,
+        label: [
+          reference,
+          row.item !== item.id ? itemName(view, row.item) : "",
+          historyDescription(l, row),
+          `${l("Servereingang", "Received by server")} ${local} ${offset}`,
+          view.zone,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    });
+    return [{ value: "", label: "–" }, ...choices];
+  }, [rows, language, view, item.id]);
   const entry = rows.find((r) => r.id === id);
   const ownItem = entry?.item === item.id;
   const [busy, setBusy] = useState(false);
@@ -895,7 +979,7 @@ export function History({
         });
         list([...previous, ...page]);
         setMore(page.length === 100);
-        select("");
+        if (action === "history") select("");
         return;
       }
       if (action === "correct" || action === "decline") {
@@ -995,20 +1079,7 @@ export function History({
             setUntil("");
             show(null);
           }}
-          data={options(
-            rows.map((r) => ({
-              id: r.id,
-              name: [
-                r.item !== item.id ? itemName(view, r.item) : "",
-                r.received,
-                movementName(l, r.kind),
-                r.state,
-                r.reason,
-              ]
-                .filter(Boolean)
-                .join(" "),
-            })),
-          )}
+          data={records}
         />
       )}
       {more && (
@@ -1018,6 +1089,11 @@ export function History({
       )}
       {entry && (
         <>
+          <Text fw={600}>{historyDescription(l, entry)}</Text>
+          <Text size="sm">
+            {l("Servereingang", "Received by server")} ·{" "}
+            <SiteTime iso={entry.received} zone={view.zone} />
+          </Text>
           {entry.stock && <StockLine record={entry.stock} view={view} />}
           <Text size="sm">
             {l("Beleg", "Record")} · {entry.id}
