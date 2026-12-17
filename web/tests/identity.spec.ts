@@ -11394,20 +11394,20 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     join(fixtureDirectory, "guard-proposal-released"),
     expiring.entry,
   );
-  const { credentials } = await primary.device.connection.send(
-    "WebAuthn.getCredentials",
-    {
-      authenticatorId: primary.device.authenticatorId,
-    },
-  );
-  saveCredential("tenant-keyset-clerk", credentials);
-  const manager = await a.device.connection.send("WebAuthn.getCredentials", {
-    authenticatorId: a.device.authenticatorId,
-  });
-  saveCredential("tenant-operations-A-keys", manager.credentials);
-  await a.context.close();
-  await alternate.context.close();
-  await primary.context.close();
+  // Each following test starts a new context and signs in again. Preserve
+  // the latest virtual authenticator state after every hardware proof.
+  for (const [file, { device, context }] of [
+    ["tenant-keyset-clerk", primary],
+    ["tenant-operations-A-keys", a],
+    ["tenant-operations-B-keys", alternate],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential(file, credentials);
+    await context.close();
+  }
   await staff.context.close();
 });
 
