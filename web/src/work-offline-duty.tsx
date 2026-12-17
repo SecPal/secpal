@@ -89,9 +89,13 @@ function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
   return (
     <Stack gap="xs">
       <Text fw={700}>
-        {t(item.decision === "accepted" ? "dutyAccepted" : "dutyRefused")} ·{" "}
-        {t(status)}
+        {t(
+          item.decision === "accepted"
+            ? "dutyTakenOver"
+            : "dutyTakeoverRefused",
+        )}
       </Text>
+      <Text>{t(status)}</Text>
       {item.site && (
         <Text>
           {item.site} · {item.book ?? t("dutySiteWide")}

@@ -229,11 +229,13 @@ export const dutyTranslations = {
       "Nur der vorbereitete Stand ist verfügbar. Neuere Änderungen und ausstehende Vorgänge können fehlen.",
     dutyLocal:
       "Persönlich auf diesem Gerät gespeichert. Serverbestätigung steht aus.",
+    dutyTakenOver: "Dienst übernommen",
+    dutyTakeoverRefused: "Dienstübernahme verweigert",
     dutyQueue: "Meine ausstehenden Dienstvorgänge",
     dutyStored:
       "Persönlich auf diesem Gerät gespeichert. Serverstatus online im Verlauf prüfen.",
     dutyAwaitingReview:
-      "Beim Server zur Klärung eingegangen. Annahme steht aus.",
+      "Beim Server zur Klärung eingegangen. Serverbestätigung steht aus.",
     dutyRejected:
       "Übertragung gesperrt. Original bleibt geschützt. Klärung erforderlich.",
     dutyHeld: "Die Übertragung benötigt Klärung.",
@@ -526,11 +528,13 @@ export const dutyTranslations = {
     dutyOffline:
       "Only the prepared snapshot is available. Recent changes and pending actions may be missing.",
     dutyLocal: "Stored privately on this device. Awaiting server confirmation.",
+    dutyTakenOver: "Duty taken over",
+    dutyTakeoverRefused: "Duty takeover refused",
     dutyQueue: "My pending duty records",
     dutyStored:
       "Stored privately on this device. Check online history for server status.",
     dutyAwaitingReview:
-      "Received by the server for review. Acceptance pending.",
+      "Received by the server for review. Server confirmation pending.",
     dutyRejected:
       "Delivery blocked. The original remains protected for review.",
     dutyHeld: "Delivery needs clarification.",

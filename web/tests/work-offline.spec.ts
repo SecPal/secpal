@@ -3108,7 +3108,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     .getByRole("status")
     .filter({ hasText: "Offline capture interval" });
   await expect(receipt).toBeFocused();
-  await expect(receipt).toContainText("Refused");
+  await expect(receipt).toContainText("Duty takeover refused");
   await expect(receipt).toContainText("Photo evidence · 1");
   await expect(receipt).toContainText("Approved site · Gate");
   await expect(receipt.locator("time").first()).toContainText("UTC+02:00");
@@ -3202,9 +3202,9 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await page.getByRole("radio", { name: /I take operational/ }).check();
   await button("Review declaration").click();
   await button("Confirm declaration").click();
-  await expect(receipt).toContainText("Accepted");
+  await expect(receipt).toContainText("Duty taken over");
   await expect(receipt).toContainText("Awaiting server confirmation");
-  await expect(receipt).not.toContainText(/Refused|Photo evidence/);
+  await expect(receipt).not.toContainText(/refused|Photo evidence/);
   await expect(button("Confirm declaration")).toHaveCount(0);
   expect(attempts[2]).toMatchObject({
     statement: { decision: "accepted", note: "Independent observation B" },
@@ -3227,3 +3227,80 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     ).toHaveCount(0);
   }
 });
+
+for (const language of ["de", "en"]) {
+  test(`personal duty decision and server review are separate (${language})`, async ({
+    page,
+    context,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let session = false;
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: session ? { sessionId: "own" } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        session = true;
+        return { sessionId: "own" };
+      }
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Gate",
+          timeZone: "Europe/Berlin",
+          books: [],
+          templates: [],
+          entries: [],
+          pending: [],
+          duty: {
+            validForMillis: 60000,
+            prepared: Date.now(),
+            areas: [
+              {
+                revision: "original",
+                brief: {
+                  company: "Test",
+                  site: "Gate",
+                  zone: "Europe/Berlin",
+                  sources: [],
+                  notices: [],
+                },
+              },
+            ],
+            pending: ["accepted", "refused"].map((decision, i) => ({
+              decision,
+              state: "withheld",
+              requestId: "own-" + i,
+            })),
+          },
+        };
+      return {};
+    });
+    await openWorkPage(page);
+    await context.setOffline(true);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await button(de ? "Offline anmelden" : "Sign in offline").click();
+    await button(de ? "Dienst übernehmen" : "Take over duty").click();
+    const status = de
+      ? "Beim Server zur Klärung eingegangen. Serverbestätigung steht aus."
+      : "Received by the server for review. Server confirmation pending.";
+    for (const decision of de
+      ? ["Dienst übernommen", "Dienstübernahme verweigert"]
+      : ["Duty taken over", "Duty takeover refused"]) {
+      const result = page.getByText(decision, { exact: true });
+      await expect(result).toBeVisible();
+      const line = result.locator("..").getByText(status, { exact: true });
+      await expect(line).toBeVisible();
+      const first = (await result.boundingBox())!;
+      expect((await line.boundingBox())!.y).toBeGreaterThanOrEqual(
+        first.y + first.height,
+      );
+    }
+  });
+}
