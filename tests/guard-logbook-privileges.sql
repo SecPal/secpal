@@ -2,17 +2,39 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
 DO $$
+DECLARE
+    relation regclass;
 BEGIN
-    IF NOT EXISTS (SELECT FROM pg_class WHERE oid = 'secpal.duty_event'::regclass
-            AND relrowsecurity AND relforcerowsecurity)
-        OR has_table_privilege('secpal_runtime', 'secpal.duty_journal', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
-        OR has_table_privilege('secpal_backup', 'secpal.duty_journal', 'INSERT,UPDATE,DELETE,TRUNCATE')
-        OR has_table_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
-        OR has_any_column_privilege('secpal_runtime', 'secpal.duty_event', 'UPDATE')
-        OR has_table_privilege('secpal_backup', 'secpal.duty_event', 'INSERT,UPDATE,DELETE,TRUNCATE')
-        OR EXISTS (SELECT FROM pg_constraint WHERE conrelid='secpal.duty_event'::regclass AND contype='f'
-            AND (confdeltype <> 'a' OR confupdtype <> 'a'))
-    THEN RAISE EXCEPTION 'Duty originals must be immutable and scoped'; END IF;
+    -- Every part of the duty record follows the tenant of its source.
+    -- The runtime appends records. Only the maintenance function erases them.
+    FOREACH relation IN ARRAY ARRAY[
+        'secpal.duty_event', 'secpal.duty_capture', 'secpal.duty_photo', 'secpal.duty_plan',
+        'secpal.duty_journal', 'secpal.duty_report', 'secpal.duty_review', 'secpal.duty_period',
+        'secpal.duty_hold', 'secpal.duty_gap', 'secpal.duty_erasure', 'secpal.duty_photo_closure'
+    ]::regclass[] LOOP
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid=relation AND relrowsecurity AND relforcerowsecurity)
+            OR has_table_privilege('secpal_runtime',relation,'UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+            OR has_any_column_privilege('secpal_runtime',relation,'UPDATE,REFERENCES')
+            OR NOT has_table_privilege('secpal_backup',relation,'SELECT')
+            OR has_table_privilege('secpal_backup',relation,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+            OR has_any_column_privilege('secpal_backup',relation,'INSERT,UPDATE,REFERENCES')
+            OR has_table_privilege('secpal_guard_retention',relation,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        THEN RAISE EXCEPTION 'Unexpected duty record permissions on %', relation; END IF;
+
+        IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='f')
+            OR EXISTS (SELECT FROM pg_constraint c
+                JOIN pg_attribute source ON (source.attrelid,source.attnum)=(c.conrelid,c.conkey[1])
+                JOIN pg_attribute target ON (target.attrelid,target.attnum)=(c.confrelid,c.confkey[1])
+                WHERE c.conrelid=relation AND c.contype='f'
+                    AND (source.attname<>'tenant_id' OR target.attname<>'tenant_id'
+                         OR c.confdeltype<>'a' OR c.confupdtype<>'a' OR NOT c.convalidated))
+        THEN RAISE EXCEPTION 'Expected tenant-bound references without cascades on %', relation; END IF;
+    END LOOP;
+
+    IF has_function_privilege('secpal_runtime','secpal.duty_purge(uuid,integer)','EXECUTE')
+        OR has_function_privilege('secpal_backup','secpal.duty_purge(uuid,integer)','EXECUTE')
+        OR NOT has_function_privilege('secpal_guard_retention','secpal.duty_purge(uuid,integer)','EXECUTE')
+    THEN RAISE EXCEPTION 'Duty erasure requires the dedicated maintenance role'; END IF;
 
     IF (SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
         AND relname LIKE 'guard_%' AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity) <> 14
