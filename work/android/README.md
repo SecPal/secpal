@@ -44,6 +44,14 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121723` separates [personal custody receipts](../../docs/duty-handover.md#photos-sharing-and-transfer) from pending uploads. Check both languages on narrow and wide screens with synthetic records.
+
+1. Prepare one pending upload and two acknowledged custody receipts, one for each duty decision. Verify separate counts and the original personal decisions. Check that sign-out and a different worker hide the receipts. No pending count remains after the last upload leaves the queue.
+2. With a separate authorized reviewer, record exclusion or a request for a new inspection. Repeat foreground preparation and personal offline sign-in. Neither the decision nor a change in review status should appear. Verify that a retained amendment receipt still blocks another offline edit to that original. Check the existing closure procedure separately after authorized final erasure.
+3. With custody uncertain, record a finding once from **Take over duty**. Verify focus on **Finding**, the item and local storage status in the open movement view. Check that the unresolved projection still blocks issue. Verify the movement outcome and any remaining discrepancy independently after synchronization.
+
+The packaged browser tests use simulated native responses. They do not establish device storage, server review or background delivery.
+
 Build code `2026121722` adds [camera stability checks](../../docs/key-equipment.md#identify-an-item). With synthetic labels, test a single QR, Code 128, EAN-8 and EAN-13, two identical QR symbols and a QR beside a Code 128. Keep both symbols in the frame from startup. Vary focus, movement, orientation and frame rate. Include sustained blur on the adjacent barcode and a frozen stream. Check manual selection after a failed scan and compare each candidate with the physical item. Repeat for the duty selector and a seal. Verify that conflicting reads clear the choice, cancellation stops the camera and a scan alone never confirms an observation or books a movement. Record the visible area and the timing of any unexpected selection without retaining camera images. Synthetic browser streams exercise the packaged decoder. Physical camera and autofocus qualification remain separate.
 
 Build code `2026121721` adds these checks to the qualification of `2026121720`. Use a matching reviewed server build and a fresh preparation for the optional personal assessment. Test an older preparation without that result as well.

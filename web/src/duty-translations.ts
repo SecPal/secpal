@@ -294,8 +294,11 @@ export const dutyTranslations = {
     dutyQueue: "Meine ausstehenden Dienstvorgänge",
     dutyStored:
       "Persönlich auf diesem Gerät gespeichert. Serverstatus online im Verlauf prüfen.",
-    dutyAwaitingReview:
-      "Beim Server zur Klärung eingegangen. Serverbestätigung steht aus.",
+    dutyCustody: "Meine verwahrten Dienstvorgänge",
+    dutyCustodyStatus:
+      "Beim Server zur Klärung eingegangen. Der aktuelle Klärungsstand ist hier nicht verfügbar.",
+    dutyChangeBlocked:
+      "Weitere Änderungen an diesem Beleg sind auf diesem Gerät offline gesperrt.",
     dutyRejected:
       "Übertragung gesperrt. Original bleibt geschützt. Klärung erforderlich.",
     dutyHeld: "Die Übertragung benötigt Klärung.",
@@ -688,8 +691,11 @@ export const dutyTranslations = {
     dutyQueue: "My pending duty records",
     dutyStored:
       "Stored privately on this device. Check online history for server status.",
-    dutyAwaitingReview:
-      "Received by the server for review. Server confirmation pending.",
+    dutyCustody: "My duty records in server custody",
+    dutyCustodyStatus:
+      "Received by the server for review. The current review status is unavailable here.",
+    dutyChangeBlocked:
+      "Further offline changes to this receipt are blocked on this device.",
     dutyRejected:
       "Delivery blocked. The original remains protected for review.",
     dutyHeld: "Delivery needs clarification.",

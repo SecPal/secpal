@@ -2841,6 +2841,9 @@ test("equipment batch shares one receipt, preserves each check and returns only 
   await signReceipt(page);
   await confirm.check();
   await button("Record").click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Issue · 3" }),
+  ).toBeFocused();
   await button("Next recipient").click();
   await expect(page.getByLabel("Personal assignment")).not.toBeChecked();
   await expect(page.getByLabel("Recipient", { exact: true })).toHaveValue("");
@@ -2894,6 +2897,9 @@ test("equipment batch shares one receipt, preserves each check and returns only 
   await confirm.check();
   await button("Record").click();
   await expect.poll(() => captured.length).toBe(2);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Return · 2" }),
+  ).toBeFocused();
   const intake = captured[1]!;
   expect(intake).toMatchObject({
     kind: "return",
@@ -3735,13 +3741,13 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     observations: ["observation"],
   });
   expect(attempts).toHaveLength(3);
-  for (const status of [
-    /Received by the server for review/,
-    /Delivery blocked/,
-  ]) {
+  for (const [label, status] of [
+    ["My duty records in server custody", /Received by the server for review/],
+    ["My pending duty records", /Delivery blocked/],
+  ] as const) {
     await button("Sign out").click();
     await button("Sign in offline").click();
-    await expect(page.getByText("My pending duty records · 1")).toBeVisible();
+    await expect(page.getByText(label + " · 1")).toBeVisible();
     await button("Take over duty").click();
     await expect(page.getByText(status)).toBeVisible();
     await expect(
@@ -3933,16 +3939,48 @@ for (const language of ["de", "en"]) {
       (lang) => localStorage.setItem("secpal-language", lang),
       language,
     );
-    let session = false;
+    const pending = de
+      ? "Meine ausstehenden Dienstvorgänge"
+      : "My pending duty records";
+    const custody = de
+      ? "Meine verwahrten Dienstvorgänge"
+      : "My duty records in server custody";
+    const status = de
+      ? "Beim Server zur Klärung eingegangen. Der aktuelle Klärungsstand ist hier nicht verfügbar."
+      : "Received by the server for review. The current review status is unavailable here.";
+    const local = de
+      ? "Persönlich auf diesem Gerät gespeichert. Serverbestätigung steht aus."
+      : "Stored privately on this device. Awaiting server confirmation.";
+    const receipts = ["accepted", "refused"].map((decision, i) => ({
+      decision,
+      state: "withheld",
+      requestId: "own-" + i,
+    }));
+    let session: string | undefined;
+    let preparations = 0;
+    let records = [
+      ...receipts,
+      { decision: "notice", state: "pending", requestId: "own-notice" },
+    ];
+    let prepared = records;
     await page.exposeFunction("offlineFixture", (method: string) => {
       if (method === "localStatus")
         return {
           id: "endpoint",
-          offline: session ? { sessionId: "own" } : { ready: true },
+          offline: session ? { sessionId: session } : { ready: true },
         };
+      if (method === "prepareOffline") {
+        prepared = records;
+        preparations++;
+        return { ready: true };
+      }
       if (method === "signInOffline") {
-        session = true;
-        return { sessionId: "own" };
+        session = "own-" + preparations;
+        return { sessionId: session };
+      }
+      if (method === "signOutOffline") {
+        session = undefined;
+        return {};
       }
       if (method === "offlineLogbook")
         return {
@@ -3973,11 +4011,8 @@ for (const language of ["de", "en"]) {
                 ],
               },
             ],
-            pending: ["accepted", "refused"].map((decision, i) => ({
-              decision,
-              state: "withheld",
-              requestId: "own-" + i,
-            })),
+            canWriteNotice: true,
+            pending: prepared,
           },
         };
       return {};
@@ -3986,8 +4021,26 @@ for (const language of ["de", "en"]) {
     await context.setOffline(true);
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
-    await button(de ? "Offline anmelden" : "Sign in offline").click();
-    await button(de ? "Dienst übernehmen" : "Take over duty").click();
+    const signIn = button(de ? "Offline anmelden" : "Sign in offline");
+    const start = button(de ? "Dienst übernehmen" : "Take over duty");
+    async function prepareAgain() {
+      await button(de ? "Abmelden" : "Sign out").click();
+      await expect(signIn).toBeVisible();
+      await expect(page.getByText(status)).toHaveCount(0);
+      await expect(page.getByText(custody, { exact: false })).toHaveCount(0);
+      const before = preparations;
+      await context.setOffline(false);
+      await expect.poll(() => preparations).toBeGreaterThan(before);
+      await context.setOffline(true);
+      await signIn.click();
+      await expect(start).toBeVisible();
+    }
+    await signIn.click();
+    await expect(page.getByText(pending + " · 1")).toBeVisible();
+    await expect(page.getByText(custody + " · 2")).toBeVisible();
+    await start.click();
+    await expect(page.getByText(local, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(status, { exact: true })).toHaveCount(2);
     await expect(
       page.getByText(
         de
@@ -4006,14 +4059,12 @@ for (const language of ["de", "en"]) {
     await checkDutyAlerts(
       page,
       "system",
-      de ? "Meine ausstehenden Dienstvorgänge" : "My pending duty records",
+      pending,
+      custody,
       de
         ? "Vorläufig auf diesem Gerät · ohne Serverbestätigung"
         : "Provisional on this device · no server confirmation",
     );
-    const status = de
-      ? "Beim Server zur Klärung eingegangen. Serverbestätigung steht aus."
-      : "Received by the server for review. Server confirmation pending.";
     for (const decision of de
       ? ["Dienst übernommen", "Dienstübernahme verweigert"]
       : ["Duty taken over", "Duty takeover refused"]) {
@@ -4026,6 +4077,29 @@ for (const language of ["de", "en"]) {
         first.y + first.height,
       );
     }
+    // A transfer can complete while the two custody receipts remain.
+    // Review decisions never enter the employee's preparation.
+    records = receipts;
+    for (let pass = 0; pass < 2; pass++) {
+      await prepareAgain();
+      await expect(page.getByText(custody + " · 2")).toBeVisible();
+      await expect(page.getByText(pending, { exact: false })).toHaveCount(0);
+      await start.click();
+      await expect(page.getByText(status, { exact: true })).toHaveCount(2);
+      await expect(
+        page.getByText(
+          /Serverbestätigung steht aus|server confirmation pending|awaiting server confirmation/i,
+        ),
+      ).toHaveCount(0);
+      await expect(page.getByText(/own-[01]/)).toHaveCount(2);
+    }
+    // Only the native closure check removes an exact receipt.
+    records = [];
+    await prepareAgain();
+    await expect(page.getByText(custody, { exact: false })).toHaveCount(0);
+    await start.click();
+    await expect(page.getByText(status)).toHaveCount(0);
+    await expect(page.getByText(/own-[01]/)).toHaveCount(0);
   });
 }
 
@@ -4518,6 +4592,9 @@ test("offline F07 observations follow custody while material counts stay at thei
     await press("Record").click();
     if (issue) {
       await expect(booking.getByText(/Retry unchanged/)).toBeVisible();
+      await expect(
+        booking.getByText(/Saved locally, confirmation pending/),
+      ).toHaveCount(0);
       await press("Record").evaluate((b: HTMLButtonElement) => {
         b.click();
         b.click();
@@ -4530,6 +4607,11 @@ test("offline F07 observations follow custody while material counts stay at thei
       expect(movements).toHaveLength(1);
     }
     await expect(changed).toBeVisible();
+    await expect(
+      booking
+        .getByRole("status")
+        .filter({ hasText: issue ? "Issue · 1" : "Return · 1" }),
+    ).toContainText("Saved locally, confirmation pending");
     await button("Back to inspection").click();
     await expect(review).toBeDisabled();
   };
@@ -4631,6 +4713,7 @@ test("offline private history binds reason, original and amendment without decla
 }) => {
   let signed = false;
   let member = "A";
+  let inCustody = false;
   const sent: {
     statement: {
       decision: string;
@@ -4715,7 +4798,7 @@ test("offline private history binds reason, original and amendment without decla
                       .map((s) => ({
                         decision: s.statement.decision,
                         requestId: s.statement.requestId,
-                        state: "pending",
+                        state: inCustody ? "withheld" : "pending",
                       })),
                   })),
                 }
@@ -4779,10 +4862,42 @@ test("offline private history binds reason, original and amendment without decla
       index + 1,
     );
   }
+  // The status changes without authorizing another edit, even if a stale
+  // prepared row still carries its previous amendment head.
+  inCustody = true;
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(page.getByText("My duty records in server custody")).toHaveCount(
+    3,
+  );
+  await expect(
+    page.getByText(/Further offline changes to this receipt/),
+  ).toHaveCount(3);
+  await expect(
+    page.getByText(/My pending duty records|Awaiting server confirmation/),
+  ).toHaveCount(0);
+  const history = page
+    .locator("details")
+    .filter({ has: page.getByText("My recent declarations", { exact: true }) });
+  if (
+    !(await history.evaluate((element) => (element as HTMLDetailsElement).open))
+  ) {
+    await page.getByText("My recent declarations", { exact: true }).click();
+  }
+  await expect(
+    page.getByText(/Further offline changes to this receipt/).first(),
+  ).toBeVisible();
+  for (const action of ["Supplement", "Correction", "Cancellation"]) {
+    await expect(button(action)).toHaveCount(0);
+  }
+  expect(sent).toHaveLength(3);
   await button("Sign out").click();
   await button("Sign in offline").click();
   await expect(
-    page.getByText(/Only A|Private cause|Private text|My recent declarations/),
+    page.getByText(
+      /Only A|Private cause|Private text|My recent declarations|server custody|Further offline changes/,
+    ),
   ).toHaveCount(0);
 });
 for (const language of ["de", "en"]) {
@@ -4826,7 +4941,15 @@ for (const language of ["de", "en"]) {
     };
     const places = [{ id: "A", name: "Cabinet", control: "shared" }];
     const stock = { policy: "policy", checks: [], places, units: [radio] };
-    await page.exposeFunction("offlineFixture", (method: string) => {
+    const bookings: { movement: Movement; dutyRevision: string }[] = [];
+    function offlineFixture(
+      method: string,
+      input: { record: (typeof bookings)[number] },
+    ) {
+      if (method === "recordOfflineGuardEntry") {
+        bookings.push(input.record);
+        return { requestId: input.record.movement.id, state: "pending" };
+      }
       if (method === "localStatus")
         return {
           id: "endpoint",
@@ -4956,7 +5079,8 @@ for (const language of ["de", "en"]) {
           ],
         },
       };
-    });
+    }
+    await page.exposeFunction("offlineFixture", offlineFixture);
     await openWorkPage(page);
     await context.setOffline(true);
     const button = (name: string) =>
@@ -5105,7 +5229,79 @@ for (const language of ["de", "en"]) {
         exact: true,
       }),
     ).toHaveCount(0);
+    // A documented finding is a separate action. A competing claim keeps
+    // the stock projection uncertain even after a successful local append.
+    const beforeFinding = reads;
+    const finding = l("Fund", "Finding") + " · 1";
+    const localStatus = l(
+      "Lokal gespeichert, Bestätigung ausstehend",
+      "Saved locally, confirmation pending",
+    );
+    await booking
+      .getByRole("button", {
+        name: l("Fund feststellen", "Record finding"),
+        exact: true,
+      })
+      .click();
+    await booking
+      .getByLabel(l("Tatsächliche Verwahrung", "Actual storage"))
+      .selectOption("A");
+    await booking
+      .getByLabel(
+        l(
+          "Einzelidentität vor Ort geprüft",
+          "Individual identity verified in person",
+        ),
+      )
+      .check();
+    await booking
+      .getByLabel(
+        l(
+          "Ich bestätige die tatsächliche Handlung oder Feststellung.",
+          "I confirm the actual action or observation.",
+        ),
+      )
+      .check();
+    await booking
+      .getByRole("button", { name: l("Buchen", "Record"), exact: true })
+      .click();
+    await expect.poll(() => bookings.length).toBe(1);
+    expect(bookings[0]).toMatchObject({
+      dutyRevision: "area",
+      movement: {
+        item: "radio",
+        kind: "found",
+        place: "A",
+        identity: true,
+        confirmed: true,
+      },
+    });
+    const findingReceipt = booking
+      .getByRole("status")
+      .filter({ hasText: finding });
+    await expect(findingReceipt).toBeVisible();
+    await expect(findingReceipt).toBeFocused();
+    expect(reads).toBeGreaterThan(beforeFinding);
+    await expect(findingReceipt).toContainText("F07 · radio · " + localStatus);
+    await expect(booking).not.toContainText(
+      /Rücknahme ·|Receive ·|Return ·|Serverbestätigt|Server confirmed/,
+    );
+    await expect(booking).toContainText(
+      l(
+        "Ungeklärter Verbleib · Ausgabe gesperrt",
+        "Custody uncertain · Issue blocked",
+      ),
+    );
+    await expect(
+      booking.getByRole("button", {
+        name: l("Ausgeben", "Issue"),
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await checkDutyAlerts(page, "system");
     await back.click();
+    await expect(findingReceipt).toHaveCount(0);
+    expect(bookings).toHaveLength(1);
     await page
       .getByRole("combobox", { name: l("Funktion", "Function"), exact: true })
       .selectOption("working");
@@ -5163,5 +5359,7 @@ for (const language of ["de", "en"]) {
     );
     await button(l("Abmelden", "Sign out")).click();
     await expect(page.getByText(/F07|Original 1/)).toHaveCount(0);
+    await expect(page.getByText(finding, { exact: true })).toHaveCount(0);
+    expect(bookings).toHaveLength(1);
   });
 }

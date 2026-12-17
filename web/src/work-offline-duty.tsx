@@ -92,7 +92,27 @@ export type DutySnapshot = {
   }[];
 };
 
-function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
+type DutyReceipt = DutySnapshot["pending"][number];
+
+// A custody receipt confirms delivery. It contains no later review decision.
+function ReceiptNotice({
+  item,
+  amendment,
+}: {
+  item: DutyReceipt;
+  amendment?: boolean;
+}) {
+  const { t } = useTranslation();
+  const custody = item.state === "withheld";
+  return (
+    <Alert title={t(custody ? "dutyCustody" : "dutyQueue")} role="group">
+      <LocalReceipt item={item} />
+      {amendment && custody && <Text>{t("dutyChangeBlocked")}</Text>}
+    </Alert>
+  );
+}
+
+function LocalReceipt({ item }: { item: DutyReceipt }) {
   const { t } = useTranslation();
   const status =
     item.state === "pending"
@@ -100,7 +120,7 @@ function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
       : item.state === "stored"
         ? "dutyStored"
         : item.state === "withheld"
-          ? "dutyAwaitingReview"
+          ? "dutyCustodyStatus"
           : item.state === "rejected"
             ? "dutyRejected"
             : "dutyHeld";
@@ -256,17 +276,31 @@ export function OfflineDuty({
       setSaved({ requestId, decision });
     }
   }, [failed, busy, review, data.pending]);
-  if (!open)
+  if (!open) {
+    const custody = data.pending.filter(
+      (item) => item.state === "withheld",
+    ).length;
+    const pending = data.pending.length - custody;
     return (
       <Stack gap="xs">
         <Button onClick={() => setOpen(true)}>{t("dutyStart")}</Button>
         {!!data.pending.length && performance.now() < until && (
-          <Text role="status">
-            {t("dutyQueue")} · {data.pending.length}
-          </Text>
+          <div role="status">
+            {pending > 0 && (
+              <Text>
+                {t("dutyQueue")} · {pending}
+              </Text>
+            )}
+            {custody > 0 && (
+              <Text>
+                {t("dutyCustody")} · {custody}
+              </Text>
+            )}
+          </div>
         )}
       </Stack>
     );
+  }
   const area =
     data.areas.length === 1
       ? data.areas[0]
@@ -379,11 +413,7 @@ export function OfflineDuty({
       {!expired &&
         data.pending
           .filter((p) => p.requestId !== saved?.requestId)
-          .map((item) => (
-            <Alert key={item.requestId} title={t("dutyQueue")} role="group">
-              <LocalReceipt item={item} />
-            </Alert>
-          ))}
+          .map((item) => <ReceiptNotice key={item.requestId} item={item} />)}
       {expired ? (
         <Text role="status">{t("dutyUpdating")}</Text>
       ) : (
@@ -832,9 +862,7 @@ export function OfflineDutyHistory({
               </Text>
             )}
             {row.pending.map((item) => (
-              <Alert key={item.requestId} title={t("dutyQueue")}>
-                <LocalReceipt item={item} />
-              </Alert>
+              <ReceiptNotice key={item.requestId} item={item} amendment />
             ))}
             {row.head && !row.cancelled && !row.pending.length && (
               <PrivateChange

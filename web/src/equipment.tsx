@@ -16,7 +16,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   EquipmentItem,
@@ -35,7 +35,7 @@ import {
   sealActions,
 } from "./equipment-seals";
 import { LabelAdmin } from "./equipment-labels";
-import { EquipmentAdmin, History } from "./equipment-admin";
+import { EquipmentAdmin, History, movementName } from "./equipment-admin";
 import {
   CompositionAdmin,
   Contents,
@@ -1442,11 +1442,15 @@ export function Stock({
   const l = useLanguage();
   const [filter, search] = useState("");
   const [selected, select] = useState(focus?.item ?? initialItem ?? "");
+  const resultRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<{
-    issue: boolean;
+    kind: string;
     items: { id: string; state: string }[];
   }>();
   const [kind, pick] = useState("");
+  useEffect(() => {
+    if (result && !kind) resultRef.current?.focus();
+  }, [result, kind]);
   const [binding, bind] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [sealVersion, setSealVersion] = useState<string>();
@@ -1538,6 +1542,24 @@ export function Stock({
       }) as Record<string, string>
     )[condition ?? "unchecked"];
   const online = view.validForMillis == null;
+  // The outcome belongs to this booking. Even a recorded finding may
+  // leave the current stock projection uncertain.
+  const saveCapture: Save = async (movement, proof) => {
+    const receipt = await save(movement, proof);
+    const all = [movement, ...(movement.additional ?? [])];
+    const states = new Map(
+      receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),
+    );
+    setResult({
+      kind: movement.kind,
+      items: all.map((line) => ({
+        id: line.item,
+        state: online
+          ? (states.get(line.id) ?? receipt?.state ?? "unknown")
+          : "pending",
+      })),
+    });
+  };
   const checkBlocked = item && cannotCheck(item, view);
   const allowed = [
     ...(!grouped && !place && !material ? actions : []),
@@ -1602,20 +1624,7 @@ export function Stock({
           reload={reload}
           focused={!!focus}
           save={async (movement, proof) => {
-            const receipt = await save(movement, proof);
-            const all = [movement, ...(movement.additional ?? [])];
-            const states = new Map(
-              receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),
-            );
-            setResult({
-              issue: kind === "issue",
-              items: all.map((line) => ({
-                id: line.item,
-                state: online
-                  ? (states.get(line.id) ?? receipt?.state ?? "unknown")
-                  : "pending",
-              })),
-            });
+            await saveCapture(movement, proof);
             if (movement.item !== selected || movement.additional) select("");
             if (
               movement.label !== binding ||
@@ -1650,6 +1659,9 @@ export function Stock({
       )}
       {result && (
         <Alert
+          role="status"
+          tabIndex={-1}
+          ref={resultRef}
           color={
             !online
               ? "blue"
@@ -1659,8 +1671,7 @@ export function Stock({
           }
         >
           <Text fw={600}>
-            {result.issue ? l("Ausgabe", "Issue") : l("Rücknahme", "Receive")} ·{" "}
-            {result.items.length}
+            {movementName(l, result.kind)} · {result.items.length}
           </Text>
           {result.items.map(({ id, state }) => (
             <Text key={id}>
@@ -1693,7 +1704,7 @@ export function Stock({
             <Group>
               {guardCan(view.permissions, 42) && (
                 <Button variant="light" onClick={() => start("issue")}>
-                  {result?.issue
+                  {result?.kind === "issue"
                     ? l("Nächster Empfänger", "Next recipient")
                     : l("Sammelausgabe", "Issue multiple items")}
                 </Button>
@@ -2026,7 +2037,7 @@ export function Stock({
                 view={view}
                 save={async (movement) => {
                   try {
-                    await save(movement);
+                    await saveCapture(movement);
                     if (movement.seal && binding === item.seal?.id)
                       bind(undefined);
                   } catch (error) {
