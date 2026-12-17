@@ -8508,6 +8508,18 @@ test("duty custody keeps a reviewed original separate from accepted declarations
     const heldUpload = run("dotnet", [fixture, "exercise-duty-held", basis]);
     expect(heldUpload.status, heldUpload.stderr).toBe(0);
     const heldId = heldUpload.stdout.trim();
+    const custody = directoryForDuty(tenant);
+    const beforeReview = custody.snapshot();
+    const binding = sql(
+      `SELECT encode(sha256(uuid_send(tenant_id)||uuid_send(site_id)||
+        uuid_send(membership_id)||uuid_send(request_id)),'hex')
+        FROM secpal.duty_capture WHERE request_id='${heldId}'`,
+    );
+    type Sealed = { binding: string; capture: string; review?: string };
+    const sealed = (rows: Sealed[]) => rows.find((v) => v.binding === binding)!;
+    const original = sealed(beforeReview.dutyHeld);
+    expect(Object.keys(original).sort()).toEqual(["binding", "capture"]);
+    expect(original.capture).toMatch(/^[a-f0-9]{64}$/);
     const heldPath = root(workB) + "/duty-held";
     const reviewPath = root(workB) + "/duty-review";
     await tenantPost(b.page.request, heldPath, { book }, 404);
@@ -8668,6 +8680,36 @@ test("duty custody keeps a reviewed original separate from accepted declarations
       { ...review, requestId: requestId() },
       409,
     );
+    const afterReview = custody.snapshot();
+    expect(afterReview.duty).toEqual(beforeReview.duty);
+    const resolved = sealed(afterReview.dutyHeld);
+    expect(resolved).toEqual({
+      ...original,
+      review: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(custody.check(afterReview, "advance").status).toBe(0);
+    expect(custody.check(beforeReview, "advance").status).not.toBe(0);
+    for (const replacement of [
+      [],
+      [{ ...resolved, capture: "0".repeat(64) }],
+      [{ ...resolved, review: "0".repeat(64) }],
+    ]) {
+      const dutyHeld = afterReview.dutyHeld.flatMap((v: Sealed) =>
+        v.binding === binding ? replacement : [v],
+      );
+      expect(
+        custody.check({ ...afterReview, dutyHeld }, "advance").status,
+      ).not.toBe(0);
+    }
+    expect(custody.check(afterReview, "snapshot").status).toBe(0);
+    expect(
+      run(resolve("../scripts/verify-guard-evidence"), [
+        "duty-reference",
+        custody.directory,
+        site,
+        heldId,
+      ]).status,
+    ).not.toBe(0);
     expect(
       sql(
         `SELECT count(*) FROM secpal.duty_review WHERE original='${heldId}' AND membership_id='${memberB}' AND author='${memberA}'`,
@@ -9190,7 +9232,7 @@ for (const stage of ["before", "after"]) {
         "Uses the synthetic evidence and retention services",
       );
       const dir = process.env.SECPAL_TEST_FIXTURE!;
-      const { site, book, source } = JSON.parse(
+      const { site, book, source, basis } = JSON.parse(
         readFileSync(join(dir, "duty-erasure.json"), "utf8"),
       );
       const b = await signedInOperationsFixture(
@@ -9235,6 +9277,20 @@ for (const stage of ["before", "after"]) {
             canvas.width = canvas.height = 32;
             return canvas.toDataURL("image/jpeg").split(",")[1]!;
           });
+          // A separate withheld original has no accepted receipt. Its sealed
+          // JPEG must survive the other worker's authorized photo erasure.
+          const withheld = run(
+            "dotnet",
+            [fixture, "exercise-duty-held", basis],
+            picture,
+          );
+          expect(withheld.status, withheld.stderr).toBe(0);
+          const heldId = withheld.stdout.trim();
+          expect(
+            sql(`SELECT count(*) FROM secpal.duty_photo
+            WHERE held_request='${heldId}' AND declaration IS NULL`),
+          ).toBe("1");
+          await post("duty-proof", { id: heldId }, 404);
           const capture = run(
             "dotnet",
             [fixture, "exercise-duty-photo", source],

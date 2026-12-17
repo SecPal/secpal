@@ -693,15 +693,35 @@ def duty_streams(rows, tenant, key):
     return streams
 
 
+def held_duty_streams(rows, tenant, key):
+    """Keep sealed originals and later decisions out of personal receipt references."""
+    streams = {}
+    seen = set()
+    for row in rows:
+        binding = row.get("binding")
+        digest(binding)
+        if (binding in seen or "capture" not in row
+                or not set(row) <= {"binding", "capture", "photos", "review"}):
+            raise ValueError("Invalid withheld duty record")
+        seen.add(binding)
+        for part in ("capture", "photos", "review"):
+            if part in row:
+                digest(row[part])
+                handle = authenticate(key, b"SecPal duty withheld v1\0", [tenant, binding, part])
+                streams[handle] = [row[part]]
+    return streams
+
+
 def identify_streams(rows, state, key):
     duty = rows.get("duty", []) if isinstance(rows, dict) else []
+    held = rows.get("dutyHeld", []) if isinstance(rows, dict) else []
     rows = rows["evidence"] if isinstance(rows, dict) else rows
     checked = verified_streams(rows, state["tenant"])
     verify_matter_dependencies(rows)
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
         for entry, history in checked.items()
-    } | duty_streams(duty, state["tenant"], key)
+    } | duty_streams(duty, state["tenant"], key) | held_duty_streams(held, state["tenant"], key)
 
 
 def duty_reference(state, key, site, entry, extension, closure=False):

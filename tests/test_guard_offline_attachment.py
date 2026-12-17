@@ -20,6 +20,35 @@ verifier = importlib.util.module_from_spec(spec)
 loader.exec_module(verifier)
 
 
+class WithheldDutyTests(unittest.TestCase):
+    def test_receiptless_original_and_review_have_independent_custody(self):
+        key = bytes(32)
+        state = {"heads": {}, "retired": [], "pending": None, "tenant": str(uuid.uuid4())}
+        original = {"binding": "a" * 64, "capture": "b" * 64, "photos": "c" * 64}
+        reviewed = dict(original, review="d" * 64)
+
+        def advance(previous, *rows):
+            streams = verifier.identify_streams({"evidence": [], "dutyHeld": rows}, previous, key)
+            return verifier.transition(previous, streams)
+
+        pending = advance(state, original)
+        done = advance(pending, reviewed)
+        self.assertEqual(len(done["heads"]), 3)
+        self.assertEqual(advance(done, reviewed), done)
+        for part in reviewed:
+            for changed in [{k: v for k, v in reviewed.items() if k != part}, dict(reviewed, **{part: "e" * 64})]:
+                with self.assertRaises(ValueError):
+                    advance(done, changed)
+        with self.assertRaises(ValueError):
+            advance(done)
+        with self.assertRaises(ValueError):
+            advance(done, reviewed, reviewed)
+        with self.assertRaises(ValueError):
+            advance(done, dict(reviewed, reason="private"))
+        with self.assertRaises(ValueError):
+            verifier.duty_reference(done, key, str(uuid.uuid4()), str(uuid.uuid4()), False)
+
+
 class DutyPhotoTests(unittest.TestCase):
     def test_partial_erasure_closes_only_the_originals(self):
         tenant, site, entry, rule = [str(uuid.uuid4()) for _ in range(4)]
