@@ -175,7 +175,7 @@ async function openWorkPage(page: Page) {
       nativeCallback() {
         return "work-offline-listener";
       },
-      nativePromise(_plugin: string, method: string, input: unknown) {
+      async nativePromise(_plugin: string, method: string, input: unknown) {
         const fixture = (
           window as unknown as {
             offlineFixture: (
@@ -184,7 +184,17 @@ async function openWorkPage(page: Page) {
             ) => Promise<unknown>;
           }
         ).offlineFixture;
-        return fixture(method, input);
+        const result = await fixture(method, input);
+        // Capacitor turns the Android error payload into an Error in the
+        // WebView. A rejection across Playwright's binding loses custom fields.
+        if (
+          method === "signInOffline" &&
+          result &&
+          typeof result === "object" &&
+          "error" in result
+        )
+          throw Object.assign(new Error(), result.error);
+        return result;
       },
     };
     Object.assign(window, { androidBridge: {}, Capacitor: bridge });
@@ -199,6 +209,61 @@ async function openWorkPage(page: Page) {
 }
 
 for (const language of ["en", "de"]) {
+  test(`personal offline sign-in distinguishes an unfinished dialog from unavailable access (${language})`, async ({
+    page,
+    context,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let attempts = 0;
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          noDefaultNetwork: true,
+          offline: { ready: attempts < 2 },
+        };
+      if (method === "signInOffline")
+        return {
+          error: {
+            code:
+              ++attempts === 1 ? "offline_authorization" : "offline_authority",
+            message: "Synthetic private detail",
+          },
+        };
+      return {};
+    });
+    await openWorkPage(page);
+    await context.setOffline(true);
+    const signIn = page.getByRole("button", {
+      name: de ? "Offline anmelden" : "Sign in offline",
+    });
+    const alert = page.getByRole("alert");
+    const unexpected =
+      /Synthetic private detail|offline_author|connection|connect to|Verbindung|PIN|try again|erneut/i;
+    await signIn.click();
+    await expect(alert).toHaveText(
+      de
+        ? "Die persönliche Offline-Anmeldung wurde nicht abgeschlossen."
+        : "Personal offline sign-in was not completed.",
+    );
+    await expect(page.locator("body")).not.toContainText(unexpected);
+    await expect(signIn).toBeEnabled();
+    expect(attempts).toBe(1);
+    await signIn.click();
+    await expect(alert).toHaveText(
+      de
+        ? "Die persönliche Offline-Anmeldung ist derzeit nicht verfügbar."
+        : "Personal offline sign-in is currently unavailable.",
+    );
+    await expect(signIn).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(unexpected);
+    expect(attempts).toBe(2);
+  });
+
   test(`oversized site snapshot prevents stale offline work until reconnect (${language})`, async ({
     page,
   }) => {
@@ -3460,6 +3525,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   let both = false;
   let writingOnly = false;
   let outdated = false;
+  let reading: Promise<void> | undefined;
   const submissions: {
     statement: {
       decision: string;
@@ -3471,7 +3537,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   }[] = [];
   await page.exposeFunction(
     "offlineFixture",
-    (
+    async (
       method: string,
       input: { record?: { duty: (typeof submissions)[number] } },
     ) => {
@@ -3495,7 +3561,8 @@ test("offline notice writing and duty declaration have independent grants", asyn
         submissions.push(input.record!.duty);
         return { state: "pending" };
       }
-      if (method === "offlineLogbook")
+      if (method === "offlineLogbook") {
+        await reading;
         return {
           siteName: "Gate",
           timeZone: "Europe/Berlin",
@@ -3556,6 +3623,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
               : [],
           },
         };
+      }
       return {};
     },
   );
@@ -3664,6 +3732,19 @@ test("offline notice writing and duty declaration have independent grants", asyn
     page.evaluate(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
+  let finishRead!: () => void;
+  reading = new Promise((resolve) => {
+    finishRead = resolve;
+  });
+  await refresh();
+  await expect(
+    page.getByText("Checking the latest information. Please wait."),
+  ).toBeVisible();
+  await expect(page.getByText("West gate closed")).toHaveCount(0);
+  await expect(button("Confirm declaration")).toHaveCount(0);
+  finishRead();
+  await expect(page.getByText("West gate closed")).toBeVisible();
+  await expect(button("Confirm declaration")).toBeEnabled();
   elapsed = true;
   await refresh();
   await expect(page.getByText(/Correction may have expired/)).toBeVisible();

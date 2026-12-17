@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121718` distinguishes an unfinished personal offline sign-in from an unavailable sign-in. In German and English, disconnect the approved test handset and close the personal sign-in dialog without completing it. Check the message on the sign-in screen and when continuing a draft. It must not identify a credential, suggest a cause or prompt a network retry. Use the packaged bridge tests for both rejection codes. Return to a valid notice list during a delayed refresh. Check that the progress message is visible and confirmation stays unavailable until the list is checked again. Verify that an unchanged list restores the review and a changed list requires reassessment.
+
 Build code `2026121714` adds selection of a pending local movement for an ordinary journal action. Prepare a general book with movement journaling enabled and a checklist with an entry rule. Record a movement and select its **Pending on this device** option. Check that the summary describes matching after synchronization. Transfer the declaration first, verify the open task, then transfer the movement and match it twice. Confirm a single equipment entry and the same link. Repeat with a different book and with ambiguous stock. Neither may offer the local movement. Confirm that the independent report and open matter rules remain in force.
 
 Build code `2026121713` places the decision, scope, incomplete checks, stock observations, planned actions and offline transfer limit at the top of the review. Compare the numbers with the detailed checks before confirming. The packaged test uses a simulated bridge. Check the same flow on the handset during offline qualification.

@@ -108,6 +108,14 @@ export function guardStatus(error: Error) {
   return Number.isFinite(status) ? status : 0;
 }
 
+// Capacitor copies PluginCall.reject's code onto the rejected Error.
+// Cancellation and an unsuccessful check share the same authorization code.
+export function offlineSignInIssue(error: unknown) {
+  if (!error || typeof error !== "object" || !("code" in error)) return;
+  if (error.code === "offline_authorization") return "offlineSignInIncomplete";
+  if (error.code === "offline_authority") return "offlineSignInUnavailable";
+}
+
 export function guardRetentionMissing(error: Error) {
   return (
     guardStatus(error) === 409 && guardReasonMatches(error, "guard_retention")

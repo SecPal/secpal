@@ -35,6 +35,7 @@ import {
   guardDenied,
   guardLabel,
   guardStatus,
+  offlineSignInIssue,
   requestId,
   type GuardRequest,
 } from "./guard-client";
@@ -747,7 +748,7 @@ function DutyForm({
   const upload = useGuardAttachmentAuthority(ready);
   const transfer = useGuardAttachmentAuthority(!!resume, true, true);
   const [switching, setSwitching] = useState(false);
-  const [switchError, setSwitchError] = useState(false);
+  const [switchError, setSwitchError] = useState<string>();
   const view = useQuery({
     enabled: ready,
     queryKey: ["guard", scope, "duty", book, rights, before, prior],
@@ -967,12 +968,12 @@ function DutyForm({
     if (original || (target && !notice)) return null;
     return (
       <Stack>
-        {switchError && <Alert role="alert">{t("dutySwitchFailed")}</Alert>}
+        {switchError && <Alert role="alert">{t(switchError)}</Alert>}
         <Button
           loading={switching}
           onClick={async () => {
             setSwitching(true);
-            setSwitchError(false);
+            setSwitchError(undefined);
             try {
               if (files.length && !transfer) return;
               const attachments = files.length
@@ -990,8 +991,8 @@ function DutyForm({
                     }
                   : { book, decision, note, attachments, checks, survey },
               );
-            } catch {
-              setSwitchError(true);
+            } catch (error) {
+              setSwitchError(offlineSignInIssue(error) ?? "dutySwitchFailed");
             } finally {
               setSwitching(false);
             }

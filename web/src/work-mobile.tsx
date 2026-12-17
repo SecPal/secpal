@@ -39,6 +39,7 @@ import {
   guardCan,
   guardHasAny,
   guardDenied,
+  offlineSignInIssue,
   type GuardRequest,
 } from "./guard-client";
 import { theme } from "./theme";
@@ -75,6 +76,9 @@ const messages = {
     workDenied:
       "This endpoint or your current site permissions do not allow access.",
     workSignInAgain: "Sign in again to continue.",
+    offlineSignInIncomplete: "Personal offline sign-in was not completed.",
+    offlineSignInUnavailable:
+      "Personal offline sign-in is currently unavailable.",
     workFailed:
       "SecPal could not complete the request. Check your connection and try again.",
     workAndroidOnly: "Open the Android WORK app to use this screen.",
@@ -103,6 +107,10 @@ const messages = {
     workDenied:
       "Das Gerät oder deine aktuellen Objektberechtigungen erlauben keinen Zugriff.",
     workSignInAgain: "Melde dich erneut an, um fortzufahren.",
+    offlineSignInIncomplete:
+      "Die persönliche Offline-Anmeldung wurde nicht abgeschlossen.",
+    offlineSignInUnavailable:
+      "Die persönliche Offline-Anmeldung ist derzeit nicht verfügbar.",
     workFailed:
       "SecPal konnte die Anfrage nicht abschließen. Prüfe deine Verbindung und versuche es erneut.",
     workAndroidOnly: "Öffne diese Ansicht in der Android-WORK-App.",
@@ -301,13 +309,14 @@ function MobileWork() {
       ? activeOffline
       : undefined;
   const error = action.error ?? local.error;
+  const signInIssue = offlineSignInIssue(action.error);
   return (
     <Stack>
       <Title order={1}>{t("workTitle")}</Title>
       {local.isPending && <Loader aria-label={t("loading")} />}
       {error && (
         <Alert color="red" role="alert">
-          {t("workFailed")}
+          {t(signInIssue ?? "workFailed")}
         </Alert>
       )}
       {snapshotLimit && (
@@ -379,7 +388,7 @@ function MobileWork() {
           />
         ) : (
           <>
-            {retired && <Text>{t("workSignInAgain")}</Text>}
+            {retired && !signInIssue && <Text>{t("workSignInAgain")}</Text>}
             <Button
               loading={action.isPending}
               onClick={() => action.mutate(native.signIn)}
@@ -396,6 +405,7 @@ function MobileWork() {
                   {t("offlineSignIn")}
                 </Button>
               ) : (
+                !signInIssue &&
                 (local.data.noDefaultNetwork || !navigator.onLine) && (
                   <Text>{t("offlineNoAuthority")}</Text>
                 )

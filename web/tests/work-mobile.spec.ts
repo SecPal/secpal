@@ -519,13 +519,19 @@ test("native WORK discards tenant and site state when the session changes", asyn
   ).toHaveValue("Keep my draft");
   await button("Review declaration").click();
   await expect(button("Confirm declaration")).toBeEnabled();
+  await expect(page.getByText("South gate", { exact: true })).toBeVisible();
   resumed = true;
   await page.evaluate(() => {
     window.attachmentFixture.foreground(false);
     window.attachmentFixture.foreground(true);
   });
   await expect(button("Confirm declaration")).toBeDisabled();
+  await expect(
+    page.getByText("Checking the latest information. Please wait."),
+  ).toBeVisible();
+  await expect(page.getByText("South gate", { exact: true })).toHaveCount(0);
   resumeResponse.resolve();
+  await expect(page.getByText("South gate", { exact: true })).toBeVisible();
   await expect(button("Confirm declaration")).toBeEnabled();
   await button("Discard draft").click();
   const prior = page.locator("summary").filter({ hasText: "Receipt" }).first();
@@ -550,7 +556,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await network(true);
   const resumeDraft = button("Sign in offline to continue this draft");
   await resumeDraft.click();
-  await expect(page.getByText(/Cannot resume this draft/)).toBeVisible();
+  await expect(
+    page.getByText("Personal offline sign-in was not completed."),
+  ).toBeVisible();
   expect(transitions).toEqual([
     {
       book: "general",
