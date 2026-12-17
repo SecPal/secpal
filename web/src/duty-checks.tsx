@@ -28,6 +28,7 @@ import type {
 } from "./api.schema";
 import type { GuardDraftFile } from "./guard-attachments";
 
+import { guardLabel } from "./guard-client";
 import { movementName } from "./equipment-admin";
 import { useLanguage } from "./equipment";
 import styles from "./main.module.css";
@@ -211,6 +212,17 @@ export function DutyChecks({
 }) {
   const { t, i18n } = useTranslation();
   const language = useLanguage();
+  const labelFor = (s: DutyBrief["sources"][number]) =>
+    [
+      s.category && guardLabel(s.category, i18n.language),
+      s.title,
+      new Date(s.occurred).toLocaleString(i18n.language, {
+        timeZone: brief.zone,
+        timeZoneName: "longOffset",
+      }),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const local = pendingBookings(brief);
   const plan = brief.plan;
   const points = plan?.points ?? [];
@@ -427,7 +439,7 @@ export function DutyChecks({
               </Text>
               {known(point).map((source) => (
                 <Alert key={source.entry} title={t("checkKnownAtPoint")}>
-                  <Text>{source.title}</Text>
+                  <Text>{labelFor(source)}</Text>
                   {change &&
                     !answer.source &&
                     ["pending", "exception"].includes(answer.state) && (
@@ -617,7 +629,7 @@ export function DutyChecks({
                         { value: "", label: t("checkNew") },
                         ...sources.map((s) => ({
                           value: s.entry,
-                          label: s.title,
+                          label: labelFor(s),
                         })),
                       ]}
                       onChange={(e) =>
@@ -631,7 +643,9 @@ export function DutyChecks({
                     answer.source && (
                       <Text>
                         {t("checkKnown")} ·{" "}
-                        {sources.find((s) => s.entry === answer.source)?.title}
+                        {sources
+                          .filter((s) => s.entry === answer.source)
+                          .map(labelFor)}
                       </Text>
                     )
                   )}

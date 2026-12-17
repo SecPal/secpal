@@ -9,6 +9,8 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
@@ -27,6 +29,7 @@ internal class OfflineSnapshotTooLarge : java.io.IOException()
 internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     private val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
     private val authority = File(directory, "authority")
+    private val dutyRefresh = File(directory, "duty-refresh")
     private val authorityKey = "secpal.offline.$endpoint.authority"
     private val pendingKey = "secpal.offline.$endpoint.pending"
 
@@ -54,6 +57,45 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
 
     fun invalidateAuthority() {
         keyStore().deleteEntry(authorityKey)
+        if (dutyRefresh.exists()) {
+            check(dutyRefresh.delete())
+            syncDirectory(directory)
+        }
+    }
+
+    // Only the active preparation can name a visible area. Store no text,
+    // sender, outcome or request ID. The next grant rotates this key.
+    fun markNoticeTransfer(item: JSONObject) {
+        val statement = item.optJSONObject("duty") ?: return
+        if (statement.field("decision") !in setOf("notice", "withdrawn")) return
+        val encoded = readAuthority() ?: return
+        try {
+            val grant = JSONObject(encoded.toString(Charsets.UTF_8)).getJSONObject("grant")
+            if (listOf("installation", "endpoint", "tenant", "site").any { item.field(it) != grant.field(it) }) return
+            val book = statement.field("book")
+            if (grant.isNull("duty") || grant.rows("duty").none { !it.isNull("revision") && it.field("book") == book }) return
+            val affected = outdatedNotices()
+            if (book.orEmpty() in affected) return
+            val bytes = JSONArray(affected + book.orEmpty()).toString().toByteArray()
+            try {
+                write(dutyRefresh, bytes, checkNotNull(key(authorityKey)))
+            } finally {
+                bytes.fill(0)
+            }
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    fun outdatedNotices(): Set<String> {
+        if (!dutyRefresh.isFile) return emptySet()
+        val bytes = read(dutyRefresh, checkNotNull(key(authorityKey)), MAX_AUTHORITY)
+        try {
+            val areas = JSONArray(bytes.toString(Charsets.UTF_8))
+            return (0 until areas.length()).map { areas.getString(it) }.toSet()
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     fun readAuthority(): ByteArray? {

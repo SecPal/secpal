@@ -15,7 +15,12 @@ namespace SecPal.Tenants;
 internal sealed record DutyPriorScope(Guid? Book);
 internal sealed record DutyContext(Guid? Book, Guid? Before = null, DutyPriorScope? PriorTasks = null);
 internal sealed record DutySource(Guid Entry, Guid Version, string Title, string Occurred, bool Open,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? KnownFor = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? KnownFor = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Standalone = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GuardLabel? Category = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Parent = null);
+internal sealed record DutySourceTarget(Guid Book, Guid Entry, Guid Version);
+internal sealed record DutySourceDetail(GuardForm Form, GuardContent Content);
 internal sealed record DutyNotice(Guid Id, string Text, DateTime Published, DateTime? Until);
 internal sealed record DutyBrief(string Company, string Site, string? Book, string Zone, DutySource[] Sources,
     DutyNotice[]? Notices = null,
@@ -38,7 +43,8 @@ internal sealed record DutyObservation(Guid Request, string Text,
 internal sealed record DutyCapture(string Earliest, string Latest, string Prepared, string Evidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyObservation[]? Provisional = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Attestation = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Attestation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutdatedNotices = false);
 internal sealed record DutyOrigin(string Decision, string LocalTime);
 internal sealed record DutyDocument(string Format, Guid Tenant, Guid Site, Guid Membership, Guid Account,
     Guid? Endpoint, Guid Id, string Received, string LocalTime, DutyBrief Brief, DutyInput Statement,
@@ -94,6 +100,9 @@ internal static partial class TenantEndpoints
             [FromServices] GuardAttachmentProtection protection, [FromServices] IDataProtectionProvider keys,
             Guid membershipId, Guid site, DutyProofTarget input) =>
             run(http, store, membershipId, w => w.DutyProofAsync(site, input.Id, protection, keys))).RequireRateLimiting("guard-attachments").Produces<DutyProof>();
+        write.MapPost("/duty-source", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid site, DutySourceTarget input) =>
+            run(http, store, membershipId, w => w.DutySourceAsync(site, input))).Produces<DutySourceDetail>();
         write.MapPost("/duty-view", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyContext input) =>
             run(http, store, membershipId, w => w.DutyAsync(site, keys, input.Book, null, input.Before, priorTasks: input.PriorTasks))).Produces<DutyView>();
@@ -116,18 +125,8 @@ internal sealed partial class TenantWork
             """, r => new DutyBrief(r.GetString(0), r.GetString(1), Text(r, 2), r.GetString(3), []),
             tenant, site, PersonnelInput.Db(book))).SingleOrDefault();
         if (scope == null) return null;
-        // Every open root and its live contributions, regardless of age.
-        var sources = await EquipmentRows($"""
-            SELECT e.id,e.last_event,content.document->21->>'title',content.document->>12,e.matter_state IS NOT NULL
-            {GuardStreamJoin}
-            WHERE e.tenant_id=$1 AND e.site_id=$2 AND e.book_id=$3::uuid AND e.recipient_membership IS NULL
-                AND e.offline_review IS NULL AND NOT e.cancelled AND (e.matter_state='open' OR EXISTS (
-                    SELECT FROM secpal.guard_entry root WHERE (root.tenant_id,root.site_id,root.book_id,root.id)=
-                    (e.tenant_id,e.site_id,e.book_id,e.matter_id) AND root.matter_state='open'
-                    AND root.recipient_membership IS NULL AND root.offline_review IS NULL AND NOT root.cancelled))
-            ORDER BY e.occurred_at DESC,e.id
-            """, r => new DutySource(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetBoolean(4)),
-            tenant, site, PersonnelInput.Db(book));
+        var sources = (await EquipmentRows("SELECT secpal.duty_sources($1,$2,$3)",
+            r => Decode<DutySource[]>(r.GetString(0)), tenant, site, PersonnelInput.Db(book))).Single();
         // An expired replacement never brings the original notice back.
         var notices = await EquipmentRows("""
             SELECT n.id,n.document::jsonb->'statement'->>'note',n.received,expiry.until_at
@@ -142,6 +141,26 @@ internal sealed partial class TenantWork
             """, r => new DutyNotice(r.GetGuid(0), r.GetString(1), r.GetDateTime(2), r.IsDBNull(3) ? null : r.GetDateTime(3)),
             tenant, site, PersonnelInput.Db(book), now);
         return scope with { Sources = sources, Notices = notices };
+    }
+
+    internal async Task<IResult> DutySourceAsync(Guid site, DutySourceTarget input)
+    {
+        if (!await CanChangeSiteAsync(site, ReadSites | ReadGuardLog | ReadDuty)) return GuardUnavailable();
+        if (!await GuardAdmittedAsync()) return GuardLocked();
+        // Re-evaluate the exact ordinary source under current rights. An old
+        // receipt or superseded selection never opens a later entry version.
+        var detail = (await EquipmentRows("""
+            SELECT v.document->22,v.document->21
+            FROM secpal.guard_entry e
+            JOIN secpal.guard_book b ON (b.tenant_id,b.site_id,b.id)=(e.tenant_id,e.site_id,e.book_id)
+            JOIN secpal.guard_evidence v ON (v.tenant_id,v.site_id,v.entry_id,v.id)=
+                (e.tenant_id,e.site_id,e.id,e.last_change)
+            WHERE (e.tenant_id,e.site_id,e.book_id,e.id,e.last_event)=($1,$2,$3,$4,$5)
+              AND b.archived_at IS NULL AND e.recipient_membership IS NULL AND v.recipient_membership IS NULL
+              AND secpal.duty_sources($1,$2,$3) @> jsonb_build_array(jsonb_build_object('entry',$4::uuid,'version',$5::uuid))
+            """, r => new DutySourceDetail(Decode<GuardForm>(r.GetString(0)), Decode<GuardContent>(r.GetString(1))),
+            tenant, site, input.Book, input.Entry, input.Version)).SingleOrDefault();
+        return detail == null ? GuardUnavailable() : Results.Ok(detail);
     }
 
     internal async Task<IResult> DutyAsync(Guid site, IDataProtectionProvider keys, Guid? book, DutyInput? input, Guid? before = null,

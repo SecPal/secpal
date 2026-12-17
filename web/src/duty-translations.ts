@@ -254,6 +254,10 @@ export const dutyTranslations = {
       "Der Versand ist ungeklärt. Nach Wiederverbindung denselben Vorgang prüfen. Nicht erneut offline erklären.",
     dutyServerTime: "Serverannahme",
     dutyCapture: "Offline erfasst im Zeitintervall",
+    dutyOutdatedNotices:
+      "Die Hinweise können seit der Übertragung geändert oder zurückgenommen worden sein. Es gilt nur der angezeigte Datenstand. Vor einer Berichtigung oder Rücknahme online aktualisieren.",
+    dutyRecordedOutdated:
+      "Bei der Erfassung war die Gültigkeit der vorbereiteten Hinweise nach einer Übertragung ungeklärt.",
     dutyPrepared: "Offline-Datenstand",
     dutyLimit:
       "Für diesen Bereich sind die Daten zu umfangreich. Dienstübernahme online durchführen.",
@@ -337,6 +341,16 @@ export const dutyTranslations = {
     dutyAsOf:
       "Serverstand vom {{time}} · Nur sichtbare, synchronisierte Daten. Ausstehende Vorgänge können fehlen.",
     dutyMatters: "Offene Sachverhalte und zugehörige Einträge",
+    dutyReadSource: "Eintragsdetails öffnen",
+    dutyHideSource: "Eintragsdetails schließen",
+    dutySourceUnavailable:
+      "Details dieser Fassung sind nicht abrufbar. Die Übersicht zeigt weiterhin den angegebenen Datenstand.",
+    dutySourceOffline:
+      "Vorbereitete Übersicht. Eintragsdetails sind nur online abrufbar.",
+    dutyNoDetails: "Keine weiteren Angaben im Eintrag.",
+    dutyContributions: "Beiträge zu diesem Sachverhalt",
+    dutyStandalone:
+      "Letztes eigenständiges Ereignis je Kategorie in diesem Wachbuch",
     dutyEmpty: "Keine offenen Sachverhalte in dieser Ansicht.",
     dutyNote: "Eigene Feststellungen und Abweichungen",
     dutyAccept:
@@ -605,6 +619,10 @@ export const dutyTranslations = {
       "Delivery is uncertain. Check the same request after reconnecting. Do not declare again offline.",
     dutyServerTime: "Accepted by the server",
     dutyCapture: "Offline capture interval",
+    dutyOutdatedNotices:
+      "Notices may have changed or been withdrawn since transfer. Only the snapshot shown is available. Refresh online before correcting or withdrawing a notice.",
+    dutyRecordedOutdated:
+      "At capture, the prepared notices had not been rechecked after transfer.",
     dutyPrepared: "Offline data as of",
     dutyLimit:
       "This area exceeds the offline data limit. Use online duty handover.",
@@ -686,6 +704,15 @@ export const dutyTranslations = {
     dutyAsOf:
       "Server data as of {{time}} · Only visible, synchronized records. Pending operations may be missing.",
     dutyMatters: "Open matters and related entries",
+    dutyReadSource: "Show entry details",
+    dutyHideSource: "Hide entry details",
+    dutySourceUnavailable:
+      "Details for this version are unavailable. The summary still reflects the time shown.",
+    dutySourceOffline:
+      "Prepared summary. Entry details are only available online.",
+    dutyNoDetails: "No further details in this entry.",
+    dutyContributions: "Contributions to this matter",
+    dutyStandalone: "Latest standalone event per category in this logbook",
     dutyEmpty: "No open matters in this view.",
     dutyNote: "My observations and discrepancies",
     dutyAccept:

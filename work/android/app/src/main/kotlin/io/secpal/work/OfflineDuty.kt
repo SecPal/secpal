@@ -132,6 +132,7 @@ internal fun dutyRetryDigest(item: JSONObject): String {
     for (field in dutyScope + listOf("membership", "duty", "stockRevision", "sharedGrant", "observations", "active"))
         input.put(item.opt(field) ?: JSONObject.NULL)
     input.put(item.optJSONArray("photos") ?: JSONArray())
+    if (item.optBoolean("outdatedNotices")) input.put(true)
     val bytes = input.toString().toByteArray(Charsets.UTF_8)
     return try {
         Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))

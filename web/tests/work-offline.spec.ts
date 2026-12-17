@@ -2705,13 +2705,32 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     company: "Synthetic company",
     site: "Approved site",
     zone: "Europe/Berlin",
-    sources: ["+02:00", "+01:00"].map((offset, index) => ({
-      entry: "clock-" + index,
-      version: "version-" + index,
-      title: "Gate " + index,
-      open: true,
-      occurred: "2026-10-25T02:25:00" + offset,
-    })),
+    sources: [
+      ...["+02:00", "+01:00"].map((offset, index) => ({
+        entry: "clock-" + index,
+        version: "version-" + index,
+        title: "Gate " + index,
+        open: true,
+        occurred: "2026-10-25T02:25:00" + offset,
+      })),
+      {
+        entry: "related",
+        version: "related-version",
+        parent: "clock-1",
+        open: false,
+        title: "Barrier moved",
+        occurred: "2026-10-25T02:26:00+01:00",
+      },
+      ...["Alarm", "Patrol"].map((original, index) => ({
+        entry: "standalone-" + index,
+        version: "event-" + index,
+        title: "Rounds completed",
+        category: { original },
+        standalone: true,
+        open: false,
+        occurred: "2026-10-25T02:24:00+01:00",
+      })),
+    ],
     notices: [],
   };
   const source = {
@@ -3042,6 +3061,18 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(prepared).toContainText(/2:25.*UTC\+02:00 · Europe\/Berlin/);
   const observations = page.getByLabel("My observations and discrepancies");
   await expect(observations).toHaveValue("Personal observations");
+  await expect(
+    page.getByRole("group", { name: "Gate 1", exact: true }),
+  ).toContainText("Barrier moved");
+  await expect(
+    page.getByRole("group", { name: "Gate 0", exact: true }),
+  ).not.toContainText("Barrier moved");
+  await expect(page.getByText(/Alarm · Rounds completed/)).toBeVisible();
+  await expect(page.getByText(/Patrol · Rounds completed/)).toBeVisible();
+  await expect(
+    page.getByText(/Entry details are only available online/),
+  ).toBeVisible();
+  await expect(button("Show entry details")).toHaveCount(0);
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
   await expect(page.getByText("Uncertain expected stock")).toBeVisible();
   await expect(page.getByText(/Movement sequence unresolved/)).toBeVisible();
@@ -3428,6 +3459,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   let elapsed = false;
   let both = false;
   let writingOnly = false;
+  let outdated = false;
   const submissions: {
     statement: {
       decision: string;
@@ -3490,6 +3522,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
             areas: [
               {
                 revision: "original",
+                outdatedNotices: outdated,
                 provisional: submissions
                   .slice(0, 3)
                   .flatMap(({ statement: s }, i) => {
@@ -3652,6 +3685,26 @@ test("offline notice writing and duty declaration have independent grants", asyn
   });
   both = true;
   await refresh();
+  await own.fill("Still my draft");
+  await page.getByRole("radio", { name: /I take operational/ }).check();
+  await button("Review declaration").click();
+  outdated = true;
+  await refresh();
+  await expect(page.getByText(/Notices may have changed/)).toBeVisible();
+  await expect(button("Confirm declaration")).toBeDisabled();
+  await button("Back to editing").click();
+  await expect(own).toHaveValue("Still my draft");
+  await button("Review declaration").click();
+  await button("Confirm declaration").click();
+  expect(submissions[4]).toMatchObject({
+    outdatedNotices: true,
+    statement: { note: "Still my draft" },
+  });
+  await expect(button("Correct notice")).toHaveCount(0);
+  await expect(button("Withdraw notice")).toHaveCount(0);
+  outdated = false;
+  await refresh();
+  await expect(page.getByText(/Notices may have changed/)).toHaveCount(0);
   await button("Create notice").click();
   await page.getByLabel("Shared notice for this duty area").fill("Draft by B");
   await button("Review notice").click();
@@ -3674,7 +3727,7 @@ test("offline notice writing and duty declaration have independent grants", asyn
   await button("Discard draft").click();
   await expect(button("Create notice")).toBeEnabled();
   await expect(page.getByRole("radio")).toHaveCount(0);
-  expect(submissions).toHaveLength(4);
+  expect(submissions).toHaveLength(5);
 });
 
 test("offline F07 observations follow custody while material counts stay at their places", async ({

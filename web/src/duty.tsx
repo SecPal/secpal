@@ -25,11 +25,14 @@ import type {
   DutyPlanInput,
   DutyReportStatus,
   DutyStockReview,
+  DutySource,
+  DutySourceDetail,
   DutyView,
   GuardSetup,
 } from "./api.schema";
 import {
   guardDenied,
+  guardLabel,
   guardStatus,
   requestId,
   type GuardRequest,
@@ -63,6 +66,7 @@ import {
 import { EquipmentPanel, type View } from "./equipment";
 import type { EquipmentNfc } from "./equipment-scan";
 import type { ReceiptStop } from "./equipment-receipt";
+import { ContentView } from "./guard-logbook";
 import { GuardFeedback } from "./guard-admin";
 const labels: Record<string, string> = {
   accepted: "dutyAccepted",
@@ -377,20 +381,93 @@ function LocalChanges({
   );
 }
 
+function SourceRow({
+  source,
+  details,
+  briefZone,
+}: {
+  source: DutySource;
+  briefZone: string;
+  details?: (s: DutySource) => Promise<DutySourceDetail>;
+}) {
+  const { t, i18n } = useTranslation();
+  const [detail, show] = useState<DutySourceDetail>();
+  const [loading, wait] = useState(false);
+  const [failed, fail] = useState(false);
+  const category =
+    source.category && guardLabel(source.category, i18n.language);
+  return (
+    <Stack gap={4}>
+      <Text>
+        {category && <strong>{category} · </strong>}
+        {source.title} · <DutyTime iso={source.occurred} zone={briefZone} />
+      </Text>
+      {details && (
+        <Group>
+          <Button
+            size="xs"
+            variant="subtle"
+            loading={loading}
+            onClick={async () => {
+              if (detail) return show(undefined);
+              wait(true);
+              fail(false);
+              try {
+                show(await details(source));
+              } catch {
+                fail(true);
+              } finally {
+                wait(false);
+              }
+            }}
+          >
+            {t(detail ? "dutyHideSource" : "dutyReadSource")}
+          </Button>
+        </Group>
+      )}
+      {failed && <Alert role="alert">{t("dutySourceUnavailable")}</Alert>}
+      {detail &&
+        (detail.content.notes || detail.form.fields.length ? (
+          <ContentView form={detail.form} content={detail.content} />
+        ) : (
+          <Text>{t("dutyNoDetails")}</Text>
+        ))}
+    </Stack>
+  );
+}
+
 export function Brief({
   brief,
   historical = false,
   provisional,
   prepared = false,
+  details,
   change,
 }: {
   brief: DutyBrief;
   provisional?: DutyObservation[] | null;
   prepared?: boolean;
+  details?: (s: DutySource) => Promise<DutySourceDetail>;
   historical?: boolean;
   change?: (action: string, id: string, text?: string) => void;
 }) {
   const { t } = useTranslation();
+  const matters = brief.sources.filter((s) => !s.standalone && !s.parent);
+  const events = brief.sources.filter((s) => s.standalone);
+  const children = new Map<string, DutySource[]>();
+  for (const s of brief.sources) {
+    if (!s.parent) continue;
+    if (!children.has(s.parent)) children.set(s.parent, []);
+    children.get(s.parent)!.push(s);
+  }
+  const source = (s: DutySource) => (
+    <SourceRow
+      key={s.version}
+      source={s}
+      briefZone={brief.zone}
+      details={details}
+    />
+  );
   return (
     <Stack gap="xs">
       <Area brief={brief} />
@@ -452,12 +529,35 @@ export function Brief({
       <Title order={3} size="h4">
         {t("dutyMatters")}
       </Title>
-      {!brief.sources.length && <Text>{t("dutyEmpty")}</Text>}
-      {brief.sources.map((s) => (
-        <Text key={s.entry}>
-          {s.title} · <DutyTime iso={s.occurred} zone={brief.zone} />
-        </Text>
+      {!matters.length && <Text>{t("dutyEmpty")}</Text>}
+      {matters.map((s) => (
+        <Paper
+          withBorder
+          p="xs"
+          key={s.entry}
+          role="group"
+          aria-label={s.title}
+        >
+          {source(s)}
+          {children.has(s.entry) && (
+            <Stack gap="xs" ps="sm" mt="xs">
+              <Text fw={600}>{t("dutyContributions")}</Text>
+              {children.get(s.entry)!.map(source)}
+            </Stack>
+          )}
+        </Paper>
       ))}
+      {events.length > 0 && (
+        <>
+          <Title order={3} size="h4">
+            {t("dutyStandalone")}
+          </Title>
+          {events.map(source)}
+        </>
+      )}
+      {prepared && brief.sources.length > 0 && (
+        <Text size="sm">{t("dutySourceOffline")}</Text>
+      )}
     </Stack>
   );
 }
@@ -512,6 +612,9 @@ function Receipt({
       </Text>
       {document.capture && (
         <Stack gap={0}>
+          {document.capture.outdatedNotices && (
+            <Alert>{t("dutyRecordedOutdated")}</Alert>
+          )}
           {document.capture.shared && <Text>{t("dutyShared")}</Text>}
           <Text fw={700}>{t("dutyCapture")}</Text>
           <time dateTime={document.capture.earliest}>
@@ -1308,7 +1411,20 @@ function DutyForm({
         ) : updating ? (
           <Alert role="status">{t("dutyUpdating")}</Alert>
         ) : (
-          <Brief brief={brief} change={canNotice ? change : undefined} />
+          <Brief
+            brief={brief}
+            change={canNotice ? change : undefined}
+            details={
+              book
+                ? (s) =>
+                    request<DutySourceDetail>("duty-source", {
+                      book,
+                      entry: s.entry,
+                      version: s.version,
+                    })
+                : undefined
+            }
+          />
         )}
       </div>
       {view.data.plans &&

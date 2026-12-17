@@ -163,6 +163,7 @@ internal static class DutyRecoveryFixture
             duty = duty with
             {
                 Active = [prior],
+                OutdatedNotices = true,
                 Provisional = [
                     new DutyObservation(Guid.NewGuid(), "Local gate correction", "notice", prior,
                         DateTimeOffset.FromUnixTimeMilliseconds(start + 60_000).UtcDateTime),

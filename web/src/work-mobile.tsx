@@ -261,7 +261,12 @@ function MobileWork() {
         });
     };
     const onVisible = () => {
-      if (!document.hidden) update();
+      if (document.hidden) return;
+      update();
+      // A signed-out transfer may have changed a notice while the app
+      // was away. Only normal foreground preparation renews a grant.
+      if (!query.getQueryData<LocalEndpoint>(["endpoint"])?.offline?.sessionId)
+        prepare();
     };
     const listener = native.addListener("offlineChanged", () => {
       void query.cancelQueries({ queryKey: ["endpoint"] });

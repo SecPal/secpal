@@ -31,7 +31,9 @@ internal sealed record OfflineDutyArea(Guid? Book, DutyBrief Brief, string? Revi
 }
 
 internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Guid[] Active, bool Shared = false, DutyObservation[]? Provisional = null,
-    DutyInventory? Stock = null, DutyUnit[]? Changes = null, DutyMovement[]? Movements = null)
+    DutyInventory? Stock = null, DutyUnit[]? Changes = null, DutyMovement[]? Movements = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool OutdatedNotices = false)
 {
     internal bool IsNotice => Statement.Decision is "notice" or "withdrawn";
 
@@ -55,6 +57,7 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
     internal bool ValidNotice() =>
         Statement is { Confirmed: true, Checks: null, Readings: null }
         && Stock == null && Changes == null && Movements == null && Provisional == null && !Shared
+        && (!OutdatedNotices || Statement.Target == null)
         && (Statement.Target is Guid target ? Active.Contains(target) && GuardInput.Text(Statement.Reason, 500, true)
             : Statement.Reason == null)
         && (Statement.Decision == "withdrawn"

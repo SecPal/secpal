@@ -117,6 +117,42 @@ END;
 $$;
 
 SAVEPOINT duty;
+-- A withheld entry, a cancelled entry and a late delivery of
+-- an older event must not displace the ordinary event in a prepared area.
+DO $$
+DECLARE
+    org uuid := current_setting('secpal.test_tenant')::uuid;
+    site uuid := current_setting('secpal.test_site')::uuid;
+    actor uuid := current_setting('secpal.test_member')::uuid;
+    book uuid;
+    entry uuid;
+    version uuid;
+    occurred timestamptz;
+    proof bytea := sha256('fixture'::bytea);
+BEGIN
+    SELECT id INTO STRICT book FROM secpal.guard_book WHERE tenant_id=org AND site_id=site;
+    FOR n IN 1..4 LOOP
+        entry := gen_random_uuid();
+        version := gen_random_uuid();
+        occurred := now() - n * interval '1 minute';
+        INSERT INTO secpal.guard_entry(tenant_id,site_id,id,book_id,category_id,template_version,creator_membership,
+            offline_review,occurred_at,last_event,last_change,last_received,cancelled)
+        VALUES (org,site,entry,book,current_setting('secpal.test_category')::uuid,current_setting('secpal.test_template')::uuid,
+            actor,CASE WHEN n=1 THEN 'withheld' END,occurred,version,version,now(),n=2);
+        INSERT INTO secpal.guard_evidence(tenant_id,site_id,entry_id,id,recipient_membership,position,received_at,kind,
+            document,nonce,leaf,root,predecessor,checkpoint)
+        VALUES (org,site,entry,version,null,1,now(),'recorded',
+            jsonb_build_array('secpal-guard-evidence-v3',org,site,book,entry,version,'1','recorded',
+                null,actor,null,'browser',occurred,null,now(),current_setting('secpal.test_category'),
+                current_setting('secpal.test_template'),null,null,null,null,
+                jsonb_build_object('title',CASE WHEN n=3 THEN 'Visible' ELSE 'Other' END,
+                    'notes','Do not project'),
+                '{"label":{"original":"Patrol"},"fields":[]}'::jsonb,gen_random_uuid(),
+                CASE WHEN n=1 THEN '{"withholdingReason":"authority-changed"}'::jsonb END),
+            proof,proof,proof,decode(repeat('00',32),'hex'),proof);
+    END LOOP;
+END;
+$$;
 DO $$
 DECLARE
     org uuid := current_setting('secpal.test_tenant')::uuid;
@@ -174,7 +210,10 @@ BEGIN
         OR (SELECT count(*) FROM secpal.duty_plan)<>2
         OR EXISTS (SELECT FROM secpal.duty_plan WHERE site_id<>location)
         OR has_table_privilege('secpal.duty_plan','UPDATE,DELETE')
-        OR NOT EXISTS (SELECT FROM secpal.offline_duty_brief() WHERE label='Authorized site book' AND sources='[]' AND notices='[]')
+        OR NOT EXISTS (SELECT FROM secpal.offline_duty_brief() WHERE label='Authorized site book' AND notices='[]'
+            AND jsonb_array_length(sources)=1 AND sources->0->>'title'='Visible'
+            AND sources->0->'category'->>'original'='Patrol' AND sources->0->>'standalone'='true'
+            AND sources::text NOT LIKE '%Do not project%')
         OR EXISTS (SELECT FROM secpal.offline_duty_receipt(request))
         THEN RAISE EXCEPTION 'Wrong offline duty scope'; END IF;
     SELECT book INTO STRICT area FROM secpal.offline_duty_brief();
@@ -1953,6 +1992,14 @@ DECLARE
     process uuid := gen_random_uuid();
     session_key bytea := sha256(gen_random_uuid()::text::bytea);
 BEGIN
+    -- Exercise the selection with full fixture visibility. Even an ordinary
+    -- reader who also receives private reports must get only public sources.
+    IF NOT EXISTS (SELECT FROM secpal.guard_entry e WHERE e.tenant_id=org AND e.site_id=site
+        AND e.recipient_membership IS NOT NULL)
+        OR EXISTS (SELECT FROM secpal.guard_entry e WHERE e.tenant_id=org AND e.site_id=site
+            AND e.recipient_membership IS NOT NULL
+            AND secpal.duty_sources(org,site,e.book_id) @> jsonb_build_array(jsonb_build_object('entry',e.id)))
+    THEN RAISE EXCEPTION 'Invalid confidential duty source boundary'; END IF;
     UPDATE secpal.tenant_role SET permissions=permissions | 137438953472
     WHERE tenant_id=org AND name='Synthetic named confidential recipient';
     INSERT INTO secpal.identity_session(hash,account_id,process_id,expires_at,credential_id,generation)

@@ -7752,6 +7752,16 @@ test("duty known matters follow the check across independent declarations", asyn
         book,
         entries: [matter.entryId],
       });
+      await tenantPost(
+        staff.page.request,
+        root(staffWork) + "/duty-source",
+        {
+          book,
+          entry: matter.entryId,
+          version: reopened.brief.sources[0]!.version,
+        },
+        404,
+      );
       const own = staffWork + "/sites/" + allowed + "/guard-log";
       const setup: ApiModels.GuardSetup = await readOperations(
         staff.page,
@@ -9606,6 +9616,132 @@ test("duty movement posting keeps the exact source across retry and restore", as
          AND j.entry_id='${link.entry}' AND g.creator_membership<>j.membership_id`),
     ).toBe("1");
     writeFileSync(join(dir, "duty-linked.json"), JSON.stringify(link));
+
+    // Two ordinary events can share a title and an instant. Rank only
+    // inside their own category, independently of open matter threads.
+    const extra = randomUUID(),
+      version = randomUUID();
+    sql(`SET ROLE secpal_migration;
+      INSERT INTO secpal.guard_category VALUES ('${tenant}','${extra}','${site}');
+      INSERT INTO secpal.guard_template VALUES ('${tenant}','${extra}','${site}','${version}',NULL,
+        '{"label":{"original":"Perimeter rounds"},"fields":[]}',true,false);
+      INSERT INTO secpal.guard_retention_policy VALUES ('${tenant}','${site}','${extra}',30);
+      UPDATE secpal.tenant_role SET permissions=permissions | 1073741824 WHERE tenant_id='${tenant}' AND id='${role}'`);
+    const current = await view();
+    const matter = current.brief.sources.find(
+      (s) => s.open && s.title === "Door does not latch",
+    )!;
+    expect(matter.category?.original).toBe("Warehouse observation");
+    const add = async (
+      second: boolean,
+      title: string,
+      time: string,
+      parent?: string,
+    ): Promise<ApiModels.GuardReceipt> =>
+      (
+        await tenantPost(
+          b.page.request,
+          root + "/entries",
+          {
+            bookId: book,
+            requestId: requestId(),
+            confidential: false,
+            occurredAt: time,
+            categoryId: second ? extra : journal.category,
+            templateVersion: second ? version : journal.version,
+            content: {
+              title,
+              answers: {},
+              notes: "Public reading only on demand",
+            },
+            matterId: parent,
+          },
+          201,
+        )
+      ).json();
+    const when = new Date(Date.now() - 10000).toISOString();
+    const old = await add(true, "Earlier entry", "2026-10-25T02:24:00+02:00");
+    const one = await add(true, "Routine check", when);
+    const two = await add(false, "Routine check", when);
+    const contribution = await add(false, "Door aligned", when, matter.entry);
+    await add(true, "Late older entry", "2026-10-25T02:23:00+02:00");
+    const latest = await view();
+    expect(latest.revision).not.toBe(current.revision);
+    const byId = (id: string) =>
+      latest.brief.sources.find((s) => s.entry === id);
+    expect(byId(one.entryId)).toMatchObject({
+      standalone: true,
+      category: { original: "Perimeter rounds" },
+    });
+    expect(byId(two.entryId)).toMatchObject({
+      standalone: true,
+      category: { original: "Warehouse observation" },
+    });
+    expect(byId(contribution.entryId)).toMatchObject({
+      parent: matter.entry,
+      open: false,
+    });
+    expect(byId(old.entryId)).toBeUndefined();
+    expect(JSON.stringify(latest.brief)).not.toContain(
+      "Public reading only on demand",
+    );
+    const read = (item: ApiModels.GuardReceipt, status: number, scope = book) =>
+      tenantPost(
+        b.page.request,
+        root + "/duty-source",
+        { book: scope, entry: item.entryId, version: item.version },
+        status,
+      );
+    await read(old, 404);
+    await read({ ...one, version: two.version }, 404);
+    await read(one, 404, randomUUID());
+    await b.page.reload();
+    await b.page
+      .getByRole("tab", { name: "Take over duty", exact: true })
+      .click();
+    await b.page.getByLabel("Site", { exact: true }).selectOption(site);
+    await b.page.getByLabel("Duty area", { exact: true }).selectOption(book);
+    const thread = b.page
+      .getByRole("group", { name: "Door does not latch", exact: true })
+      .first();
+    await expect(thread).toContainText("Contributions to this matter");
+    await expect(thread).toContainText("Door aligned");
+    await expect(
+      b.page.getByText(/Warehouse observation · Routine check/).first(),
+    ).toBeVisible();
+    const event = b.page.getByText(/Perimeter rounds · Routine check/).first();
+    await expect(event).toBeVisible();
+    await expect(b.page.getByText(/Late older entry/)).toHaveCount(0);
+    const detail = event
+      .locator("..")
+      .getByRole("button", { name: "Show entry details" });
+    await detail.click();
+    await expect(
+      b.page.getByText("Public reading only on demand"),
+    ).toBeVisible();
+    await event
+      .locator("..")
+      .getByRole("button", { name: "Hide entry details" })
+      .click();
+    await b.page.route("**/duty-source", (route) => route.abort(), {
+      times: 1,
+    });
+    await detail.click();
+    await expect(
+      b.page.getByText(/Details for this version are unavailable/),
+    ).toBeVisible();
+    await expect(event).toBeVisible();
+    await expect(b.page.getByText(/Server data as of/).first()).toBeVisible();
+    for (const id of [one.entryId, two.entryId, contribution.entryId])
+      await expect(b.page.locator("body")).not.toContainText(id);
+    sql(`SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=statement_timestamp()
+         WHERE tenant_id='${tenant}' AND site_id='${site}' AND id='${book}'`);
+    try {
+      await read(one, 404);
+    } finally {
+      sql(`SET ROLE secpal_migration; UPDATE secpal.guard_book SET archived_at=NULL
+        WHERE tenant_id='${tenant}' AND site_id='${site}' AND id='${book}'`);
+    }
   } finally {
     sql(`SET ROLE secpal_migration; UPDATE secpal.tenant_assignment SET revoked_at=statement_timestamp() WHERE role_id='${role}';
     ${admitted ? "" : `DELETE FROM secpal.guard_logbook_admission WHERE tenant_id='${tenant}'`}`);

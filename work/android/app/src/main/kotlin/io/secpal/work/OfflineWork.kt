@@ -477,8 +477,10 @@ internal class OfflineWork(
                             if (inspecting) {
                                 DutyStockSnapshot(grant.response.getJSONObject("dutyStock"), checkNotNull(inventory), sources).show(projection, grant.response)
                             } else projection.optJSONObject("draft")?.remove("survey")
+                            val outdated = store.outdatedNotices()
                             for (area in projection.rows("areas")) {
                                 if (area.isNull("revision")) continue
+                                if (area.field("book").orEmpty() in outdated) area.put("outdatedNotices", true)
                                 val rows = observations[area.field("book")] ?: continue
                                 showDutyObservations(projection, area, rows, capture.latestEpochMillis, canDeclare)
                             }
@@ -717,6 +719,12 @@ internal class OfflineWork(
         check(capture.ageMillis >= current.proofTime.ageMillis)
         val (id, duty) = dutyDeclaration(grant, request, capture.latestEpochMillis, notice)
         val statement = duty.getJSONObject("statement")
+        val outdated = statement.field("book").orEmpty() in store.outdatedNotices()
+        check(request.optBoolean("outdatedNotices") == outdated)
+        if (outdated) {
+            check(statement.isNull("target"))
+            duty.put("outdatedNotices", true)
+        }
         val stockUntil = current.credential.optLong("dutyStockUntil")
         val inspecting = !notice && stockUntil > capture.latestEpochMillis
         if (inspecting) {
@@ -766,6 +774,7 @@ internal class OfflineWork(
             .put("duty", duty.getJSONObject("statement")).put("submission", submission)
             .put("stockRevision", request.field("stockRevision"))
             .put("photos", files.originals).put("sharedGrant", if (shared || notice) grant.getString("id") else null)
+            .put("outdatedNotices", outdated)
             .put("noticeEarliest", if (notice) capture.earliestEpochMillis else null)
             .put("observations", JSONArray(expected)).put("active", duty.getJSONArray("active"))
         for (field in listOf("installation", "tenant", "site", "endpoint", "policy"))
@@ -1010,19 +1019,19 @@ internal class OfflineWork(
     // Send sealed duty originals without touching a grant, personal state,
     // unrelated movements or confidential journal entries. Stop on lost
     // acknowledgement and retry unchanged under the normal receipt contract.
-    internal fun sendDuty(stopped: () -> Boolean): Boolean {
+    internal fun sendDuty(historical: Boolean = false, stopped: () -> Boolean): Boolean {
         fun pending(id: UUID): Boolean {
             val item = readPending(id)
             return item.has("duty") && item.optString("state", "pending") == "pending"
         }
         val candidates = store.pendingRequests().filter { runCatching { pending(it) }.getOrDefault(false) }
         if (candidates.isEmpty()) return false
-        reconcile(null, false, selected = candidates, stopped = stopped)
+        reconcile(null, false, selected = candidates, stopped = stopped, historical = historical)
         return store.pendingRequests().any { it in candidates && pending(it) }
     }
 
     private fun reconcile(refreshed: Grant?, withdrawn: Boolean, acknowledged: MutableMap<UUID, List<String>>? = null,
-        selected: List<UUID>? = null, stopped: () -> Boolean = { false }): Boolean {
+        selected: List<UUID>? = null, stopped: () -> Boolean = { false }, historical: Boolean = false): Boolean {
         if (noDefaultNetwork()) return false
         var changed = false
         val requests = (selected ?: store.pendingRequests()).sorted()
@@ -1071,6 +1080,9 @@ internal class OfflineWork(
                     }
                     continue
                 }
+                // A lost response or process death can follow a committed
+                // withdrawal. Mark this area before the first network write.
+                if (!historical) store.markNoticeTransfer(item)
                 // A withheld response can be lost. Once the transfer starts
                 // the server is the authority for ordinary journal visibility.
                 store.hidePending(request)
@@ -1255,7 +1267,7 @@ internal class OfflineWork(
             return OfflineWork(context, binding.id, entry, noNetwork) { path, method, body ->
                 check(method == "POST")
                 send(entry, recoveryPath(path), body)
-            }.sendDuty(noNetwork)
+            }.sendDuty(historical = true, stopped = noNetwork)
         }
 
         internal fun recover(context: Context, binding: EndpointBinding,
@@ -1269,7 +1281,7 @@ internal class OfflineWork(
                 send(entry, recoveryPath(path), body)
             }
             work.lastSubmission = recoveryCursor[binding.id]
-            work.reconcile(null, withdrawn = true)
+            work.reconcile(null, withdrawn = true, historical = true)
             work.lastSubmission?.let { recoveryCursor[binding.id] = it }
         }
 

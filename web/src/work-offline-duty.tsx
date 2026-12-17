@@ -51,6 +51,7 @@ export type LocalDeclaration = {
   statement: DutyInput;
   active: string[];
   observations: string[];
+  outdatedNotices?: boolean;
   shared: boolean;
   attachments?: DutyDraft["attachments"];
 };
@@ -66,6 +67,7 @@ export type DutySnapshot = {
     book?: string | null;
     brief: DutyBrief;
     provisional?: DutyObservation[];
+    outdatedNotices?: boolean;
     revision?: string | null;
   }[];
   draft?: DutyDraft;
@@ -272,7 +274,8 @@ export function OfflineDuty({
         ? "dutyReplace"
         : "dutyNew";
   const lostRight = notice ? !data.canWriteNotice : data.canDeclare === false;
-  const blocked = lostRight || (!!target && !targetNotice);
+  const blocked =
+    lostRight || (!!target && (!targetNotice || !!area?.outdatedNotices));
   const inactiveDraft =
     lostRight &&
     !!(
@@ -293,6 +296,7 @@ export function OfflineDuty({
     (blocked ||
       (!notice && review.stockRevision !== data.stockRevision) ||
       review.statement.revision !== area?.revision ||
+      !!review.outdatedNotices !== !!area?.outdatedNotices ||
       review.active.join() !== active.join() ||
       review.observations.join() !== observations.join() ||
       (review.shared && !canShare));
@@ -407,11 +411,16 @@ export function OfflineDuty({
                   zone={area.brief.zone}
                 />
               </Text>
+              {area.outdatedNotices && (
+                <Alert role="alert">{t("dutyOutdatedNotices")}</Alert>
+              )}
               <Brief
                 prepared
                 provisional={area.provisional}
                 brief={area.brief}
-                change={canWrite ? changeNotice : undefined}
+                change={
+                  canWrite && !area.outdatedNotices ? changeNotice : undefined
+                }
               />
               {canWrite && (
                 <Button variant="light" onClick={() => changeNotice("notice")}>
@@ -593,6 +602,7 @@ export function OfflineDuty({
                         shared: false,
                         active,
                         observations: [],
+                        outdatedNotices: area.outdatedNotices,
                       });
                     }}
                   >
@@ -684,6 +694,7 @@ export function OfflineDuty({
                           stockRevision: data.stockRevision,
                           active,
                           observations,
+                          outdatedNotices: area.outdatedNotices,
                           shared: shared && canShare,
                         });
                       }}

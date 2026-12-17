@@ -942,6 +942,45 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun backgroundNoticeRefreshSurvivesLostReceiptAndRestart() = fixture { context, endpoint, key, request ->
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        val store = OfflineWorkStore(context, endpoint)
+        val scope = JSONObject().put("endpoint", endpoint.toString()).put("installation", "app")
+            .put("tenant", "org").put("site", "site")
+        val grant = JSONObject(scope.toString()).put("duty",
+            JSONArray("""[{"book":"front","revision":"prepared"},{"book":"side","revision":"other"}]"""))
+        store.replaceAuthority(JSONObject().put("grant", grant).toString().toByteArray())
+        val upload = JSONObject(scope.toString()).put("duty", JSONObject()
+            .put("decision", "withdrawn").put("book", "front").put("reason", "Private"))
+            .put("submission", JSONObject().put("ticket", request.toString()))
+        store.markNoticeTransfer(JSONObject(upload.toString()).put("tenant", "another"))
+        assertTrue(store.outdatedNotices().isEmpty())
+        store.append(request, upload.toString().toByteArray(), shared = false)
+        var lost = true
+        fun background() = OfflineWork(context, endpoint, key, { false }) { _, method, _ ->
+            assertEquals("POST", method)
+            assertEquals(setOf("front"), store.outdatedNotices())
+            if (lost) throw IOException("Synthetic lost reply")
+            JSONObject().put("entryId", request.toString()).put("version", request.toString()).put("state", "accepted")
+        }.sendDuty { false }
+        assertTrue(background())
+        assertEquals(listOf(request), store.pendingRequests())
+        lost = false
+        assertFalse(background())
+        assertTrue(store.pendingRequests().isEmpty())
+        val restarted = OfflineWorkStore(context, endpoint)
+        assertEquals(setOf("front"), restarted.outdatedNotices())
+        OfflineWork(context, endpoint, key, { false }) { path, method, _ ->
+            assertEquals("GET", method)
+            val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
+            grant.put("timeChallenge", challenge).put("id", UUID.randomUUID().toString())
+                .put("rpId", WorkTransport.HOST).put("issuedAt", 10000L)
+                .put("expiresAt", 70000L).put("credentials", JSONArray())
+        }.prepare { }
+        assertTrue(restarted.outdatedNotices().isEmpty())
+    }
+
+    @Test
     fun dutyCustodyReceiptRetainsTheOriginalScopeAndRetryBinding() {
         val request = UUID.randomUUID()
         val grant = JSONObject("""{"installation":"app","endpoint":"device","tenant":"company","policy":"v1","site":"gate",

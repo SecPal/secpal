@@ -115,6 +115,7 @@ BEGIN
         OR EXISTS (SELECT FROM secpal.duty_journal_staff(gen_random_uuid(),false) WHERE entries OR matters OR movements)
         OR EXISTS (SELECT FROM secpal.duty_journal_coverage(gen_random_uuid(),false) WHERE entries OR matters)
         OR EXISTS (SELECT FROM secpal.duty_point_links(gen_random_uuid(),gen_random_uuid(),gen_random_uuid()))
+        OR secpal.duty_sources(gen_random_uuid(),gen_random_uuid(),gen_random_uuid()) <> '[]'::jsonb
         OR EXISTS (SELECT FROM secpal.offline_duty_links())
         OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_ots_export)
         OR EXISTS (SELECT FROM secpal.guard_attachment)

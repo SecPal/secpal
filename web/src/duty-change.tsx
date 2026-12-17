@@ -31,8 +31,15 @@ export function DutyChanges({
       (current.notices ?? []).map((n) => n.id).join()
     )
       affected.add(t("dutyActive"));
-    if (JSON.stringify(previous.sources) !== JSON.stringify(current.sources))
-      affected.add(t("dutyMatters"));
+    for (const standalone of [true, false]) {
+      const selection = (brief: DutyBrief) =>
+        brief.sources.filter((s) => !!s.standalone === standalone);
+      if (
+        JSON.stringify(selection(previous)) !==
+        JSON.stringify(selection(current))
+      )
+        affected.add(t(standalone ? "dutyStandalone" : "dutyMatters"));
+    }
     if (
       previous.plan?.version !== current.plan?.version ||
       JSON.stringify(previous.journalReady) !==

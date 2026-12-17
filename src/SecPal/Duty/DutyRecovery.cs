@@ -36,7 +36,7 @@ internal sealed partial class TenantWork
 
     internal static DutyCapture CaptureReceipt(OfflineGuardProvenance provenance, string commitment, OfflineDutyInput declaration) =>
         new(provenance.CaptureEarliest, provenance.CaptureLatest, provenance.Authority!.IssuedAt, commitment,
-            declaration.Shared, declaration.Provisional, DutyHash(Disclosure(provenance)));
+            declaration.Shared, declaration.Provisional, DutyHash(Disclosure(provenance)), declaration.OutdatedNotices);
 
     private static void RequireDuty(bool valid)
     {

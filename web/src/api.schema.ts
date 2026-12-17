@@ -233,6 +233,14 @@ export type DutyBooking = {
   occurred: string;
 };
 
+export type GuardLabel = {
+  original: string;
+  /** @nullable */
+  de?: string | null;
+  /** @nullable */
+  en?: string | null;
+};
+
 export type DutySource = {
   entry: string;
   version: string;
@@ -241,6 +249,10 @@ export type DutySource = {
   open: boolean;
   /** @nullable */
   knownFor?: string[] | null;
+  standalone?: boolean;
+  category?: null | GuardLabel;
+  /** @nullable */
+  parent?: string | null;
 };
 
 export type DutyNotice = {
@@ -411,6 +423,7 @@ export type DutyCapture = {
   provisional?: DutyObservation[] | null;
   /** @nullable */
   attestation?: string | null;
+  outdatedNotices?: boolean;
 };
 
 export type DutyCheck = {
@@ -798,6 +811,45 @@ export type DutySchedule = {
   company: boolean;
   periods: DutyPeriod[];
   groups: DutyGroup[];
+};
+
+export type GuardChoice = {
+  key: string;
+  label: GuardLabel;
+};
+
+export type GuardField = {
+  key: string;
+  label: GuardLabel;
+  kind: string;
+  required: boolean;
+  choices: GuardChoice[];
+};
+
+export type GuardForm = {
+  label: GuardLabel;
+  fields: GuardField[];
+  attachmentsRequired?: boolean;
+};
+
+export type JsonElement = unknown;
+
+export type GuardContent = {
+  title: string;
+  /** @nullable */
+  notes: string | null;
+  answers: JsonElement;
+};
+
+export type DutySourceDetail = {
+  form: GuardForm;
+  content: GuardContent;
+};
+
+export type DutySourceTarget = {
+  book: string;
+  entry: string;
+  version: string;
 };
 
 export type DutyStockReview = {
@@ -1271,33 +1323,6 @@ export type GuardBookInput = {
   archived?: boolean;
 };
 
-export type GuardLabel = {
-  original: string;
-  /** @nullable */
-  de?: string | null;
-  /** @nullable */
-  en?: string | null;
-};
-
-export type GuardChoice = {
-  key: string;
-  label: GuardLabel;
-};
-
-export type GuardField = {
-  key: string;
-  label: GuardLabel;
-  kind: string;
-  required: boolean;
-  choices: GuardChoice[];
-};
-
-export type GuardForm = {
-  label: GuardLabel;
-  fields: GuardField[];
-  attachmentsRequired?: boolean;
-};
-
 export type GuardTemplate = {
   categoryId: string;
   /** @nullable */
@@ -1310,15 +1335,6 @@ export type GuardTemplate = {
 
 export type GuardCatalog = {
   templates: GuardTemplate[];
-};
-
-export type JsonElement = unknown;
-
-export type GuardContent = {
-  title: string;
-  /** @nullable */
-  notes: string | null;
-  answers: JsonElement;
 };
 
 export type GuardChange = {
