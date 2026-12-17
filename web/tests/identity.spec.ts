@@ -6501,7 +6501,7 @@ test("personal duty declarations are independent and repeatable in WORK", async 
       name: "Declaration overview",
     });
     await expect(overview).toContainText(
-      "Checks 4 · Incomplete 2 · Discrepancies 1",
+      "Checklist · Points 4 · Required points open 1 / 4 · Optional points unchecked 0 · Missing required photos 1 · Discrepancies 1",
     );
     await expect(overview).not.toContainText("Planned");
     await expect(a.page.getByText(/Required photo missing/)).toBeVisible();
@@ -7917,7 +7917,7 @@ test("duty known matters follow the check across independent declarations", asyn
       await expect(overview).toContainText("Warehouse");
       await expect(overview).toContainText("I refuse to take over duty.");
       await expect(overview).toContainText(
-        "Checks 1 · Incomplete 0 · Discrepancies 1",
+        "Checklist · Points 1 · Required points open 0 / 1 · Optional points unchecked 0 · Missing required photos 0 · Discrepancies 1",
       );
       await expect(overview).toContainText(
         "New entries 0 · New matters 1 · Reports 1",

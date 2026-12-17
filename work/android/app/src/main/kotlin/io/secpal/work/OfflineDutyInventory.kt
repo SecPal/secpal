@@ -7,6 +7,52 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.UUID
+
+// Index only identifiers from authenticated outbox records. A check can
+// point to one line in a signed group. Only the complete group can travel.
+internal class DutyTransfers(private val endpoint: UUID) {
+    private data class Line(val scope: List<String>, val id: String)
+    private val owners = mutableMapOf<Line, UUID>()
+    private val dependencies = mutableMapOf<UUID, List<Line>>()
+    private val roots = mutableSetOf<UUID>()
+
+    fun include(id: UUID, item: JSONObject) {
+        if (item.optString("state", "pending") != "pending" || item.has("dutyReceipt") ||
+            item.has("amendment") || item.optBoolean("confidential")) return
+        val duty = item.optJSONObject("duty")
+        val movement = item.optJSONObject("movement")
+        if (duty == null && movement == null) return
+        if (item.field("endpoint") != endpoint.toString()) return
+        if (duty != null) roots.add(id)
+        val scope = listOf("installation", "tenant", "site").map { item.getString(it) }
+        if (movement != null) {
+            val lines = movement.movementLines()
+            check(lines.first().getString("id") == id.toString())
+            for (line in lines) check(owners.put(Line(scope, line.getString("id")), id) == null)
+            if (!item.isNull("dutyRevision")) roots.add(id)
+            dependencies[id] = (item.ids("movementAfter") ?: listOfNotNull(item.field("matterAfter"), item.field("sealAfter"))).map { Line(scope, it) }
+        } else if (duty != null && !duty.isNull("checks")) {
+            // A linked local booking has journal=entry. A server booking
+            // has no pending posting and must never select a local record.
+            dependencies[id] = duty.rows("checks").filter { it.field("journal") == "entry" }
+                .mapNotNull { it.field("movement") }.map { Line(scope, it) }
+        }
+    }
+
+    fun selected(): Map<UUID, List<UUID>> {
+        val result = mutableMapOf<UUID, List<UUID>>()
+        val pending = ArrayDeque(roots)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeFirst()
+            if (id in result) continue
+            val parents = dependencies[id].orEmpty().mapNotNull { owners[it] }.distinct()
+            result[id] = parents
+            pending.addAll(parents)
+        }
+        return result
+    }
+}
 
 private fun digest(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 

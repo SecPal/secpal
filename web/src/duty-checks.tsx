@@ -180,15 +180,29 @@ export function remapPhotos(
   );
 }
 
-export function incompleteChecks(points: DutyPoint[], answers: DutyCheck[]) {
-  return points.filter((p, i) => {
-    const a = answers[i];
-    return (
-      !a ||
-      (p.required && ["pending", "skipped"].includes(a.state)) ||
-      (p.photo && a.state === "exception" && !a.photo)
-    );
+export function checklistReview(points: DutyPoint[], answers: DutyCheck[]) {
+  const missing: DutyPoint[] = [];
+  let required = 0,
+    optional = 0,
+    photos = 0;
+  points.forEach((point, index) => {
+    const answer = answers[index];
+    if (point.required) required++;
+    if (!answer || answer.state === "pending" || answer.state === "skipped") {
+      if (point.required) missing.push(point);
+      else optional++;
+    } else if (point.photo && answer.state === "exception" && !answer.photo) {
+      photos++;
+      missing.push(point);
+    }
   });
+  return {
+    missing,
+    required,
+    unchecked: missing.length - photos,
+    optional,
+    photos,
+  };
 }
 
 export function DutyChecks({
@@ -199,6 +213,7 @@ export function DutyChecks({
   files = [],
   posted,
   offline,
+  photosAvailable = true,
   reports,
 }: {
   brief: DutyBrief;
@@ -208,6 +223,7 @@ export function DutyChecks({
   files?: GuardDraftFile[];
   posted?: DutyPosting[];
   offline?: boolean;
+  photosAvailable?: boolean;
   reports?: DutyReports;
 }) {
   const { t, i18n } = useTranslation();
@@ -238,7 +254,7 @@ export function DutyChecks({
       answers[i]?.state === "pending" &&
       !known(p).length,
   );
-  const missing = incompleteChecks(points, answers);
+  const { missing } = checklistReview(points, answers);
   const defects = answers.filter((a) => a.state === "exception");
   function confirmGroup() {
     const next = { ...draft };
@@ -529,6 +545,7 @@ export function DutyChecks({
                                   : "reportIntent",
                             )}
                           </Text>
+                          {offline && <Text>{t("reportCoverageUnknown")}</Text>}
                           {reports && !reports.senders && (
                             <Text>{t("reportNoSender")}</Text>
                           )}
@@ -670,7 +687,13 @@ export function DutyChecks({
                     )
                   )}
                   {point.photo && !answer.photo && (
-                    <Text fw={600}>{t("checkPhotoMissing")}</Text>
+                    <Text fw={600}>
+                      {t(
+                        photosAvailable
+                          ? "checkPhotoMissing"
+                          : "checkPhotoUnavailable",
+                      )}
+                    </Text>
                   )}
                 </>
               )}

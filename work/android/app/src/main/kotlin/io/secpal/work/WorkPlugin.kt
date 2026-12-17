@@ -430,7 +430,8 @@ class WorkPlugin : Plugin() {
         check(id == offlineSession)
         val input = checkNotNull(call.getObject("record"))
         // Queue before the durable append. The job runs on this same executor.
-        if (input.has("duty")) DutyTransferJob.schedule(context.applicationContext)
+        if (input.has("duty") || input.has("movement") && !input.isNull("dutyRevision"))
+            DutyTransferJob.schedule(context.applicationContext)
         offline().record(id, input) { persist ->
             synchronized(offlineTransition) {
                 check(id == offlineSession && !offlineDocumentOpen)

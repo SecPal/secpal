@@ -166,7 +166,7 @@ export function OfflineDuty({
 }: {
   data: DutySnapshot;
   reader?: StockReader;
-  action?: (item: string) => React.ReactNode;
+  action?: (item: string, revision: string) => React.ReactNode;
   until: number;
   refresh: () => Promise<unknown>;
   save: (value: LocalDeclaration) => Promise<unknown>;
@@ -424,6 +424,16 @@ export function OfflineDuty({
                   zone={area.brief.zone}
                 />
               </Text>
+              {!notice &&
+                data.canDeclare !== false &&
+                (!area.brief.stock || !data.photos) && (
+                  <Stack gap={0} role="status">
+                    {!area.brief.stock && (
+                      <Text>{t("dutyStockUnavailable")}</Text>
+                    )}
+                    {!data.photos && <Text>{t("dutyPhotosUnavailable")}</Text>}
+                  </Stack>
+                )}
               {area.outdatedNotices && (
                 <Alert role="alert">{t("dutyOutdatedNotices")}</Alert>
               )}
@@ -489,6 +499,7 @@ export function OfflineDuty({
                   {!stale && review.statement.checks && (
                     <DutyChecks
                       offline
+                      photosAvailable={!!data.photos}
                       brief={area.brief}
                       answers={review.statement.checks}
                     />
@@ -627,6 +638,7 @@ export function OfflineDuty({
                   <>
                     <DutyChecks
                       offline
+                      photosAvailable={!!data.photos}
                       brief={area.brief}
                       answers={answers}
                       draft={checks}
@@ -638,7 +650,11 @@ export function OfflineDuty({
                       plan={area.brief.plan}
                       readings={readings}
                       reader={reader}
-                      action={action}
+                      action={
+                        action
+                          ? (item) => action(item, area.revision!)
+                          : undefined
+                      }
                       edit={{ draft: survey, change: setSurvey }}
                     />
                     <Textarea

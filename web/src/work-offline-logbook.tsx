@@ -133,6 +133,7 @@ export type OfflineSnapshot = {
 export type OfflineRecord = {
   duty?: LocalDeclaration;
   movement?: ApiModels.Movement;
+  dutyRevision?: string;
   bookId: string;
   templateVersion: string;
   title: string;
@@ -621,7 +622,7 @@ export function OfflineLogbook({
                 }
                 action={
                   snapshot.data.equipment
-                    ? (item) => (
+                    ? (item, dutyRevision) => (
                         <Stock
                           initialItem={item}
                           key={item}
@@ -637,6 +638,7 @@ export function OfflineLogbook({
                           save={async (movement) => {
                             await record({
                               movement,
+                              dutyRevision,
                               bookId: "",
                               templateVersion: "",
                               title: "",

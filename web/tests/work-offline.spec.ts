@@ -3280,7 +3280,7 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
     "Server confirmation requires synchronization",
   );
   await expect(overview).toContainText(
-    "Checks 4 · Incomplete 0 · Discrepancies 3",
+    "Checklist · Points 4 · Required points open 0 / 2 · Optional points unchecked 0 · Missing required photos 0 · Discrepancies 3",
   );
   await expect(overview).toContainText(
     "Required checks open 7 / 9 · My observations 2 · Rows needing review 2",
@@ -3455,6 +3455,175 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
 });
 
 for (const language of ["de", "en"]) {
+  test(`open duty requirements distinguish optional checks and unavailable evidence (${language})`, async ({
+    page,
+    context,
+    isMobile,
+  }) => {
+    const de = language === "de";
+    if (isMobile) await page.setViewportSize({ width: 320, height: 780 });
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let signed = false;
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: signed ? { sessionId: "own" } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        signed = true;
+        return { sessionId: "own" };
+      }
+      if (method !== "offlineLogbook") return {};
+      return {
+        siteName: "Gate",
+        timeZone: "Europe/Berlin",
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        duty: {
+          validForMillis: 60000,
+          prepared: Date.now(),
+          photos: false,
+          canDeclare: true,
+          stockRevision: "baseline",
+          pending: [],
+          areas: [
+            {
+              revision: "area",
+              brief: {
+                company: "Test",
+                site: "Gate",
+                zone: "Europe/Berlin",
+                sources: [],
+                notices: [],
+                plan: {
+                  ordinal: 1,
+                  company: false,
+                  functionKinds: ["radio"],
+                  points: ["Door", "Window", "Roof"].map((label, i) => ({
+                    id: label,
+                    label,
+                    required: i === 0,
+                    collective: false,
+                    photo: i === 1,
+                    report:
+                      i === 0
+                        ? { purpose: "Repair", required: true, urgent: false }
+                        : undefined,
+                  })),
+                },
+                stock: {
+                  policy: "policy",
+                  checks: [],
+                  places: [{ id: "A", name: "Cabinet" }],
+                  units: [
+                    {
+                      item: "radio",
+                      name: "F07",
+                      kind: "radio",
+                      status: "stored",
+                      place: "A",
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      };
+    });
+    await openWorkPage(page);
+    await context.setOffline(true);
+    const press = (name: string) =>
+      page.getByRole("button", { name, exact: true }).click();
+    await press(de ? "Offline anmelden" : "Sign in offline");
+    await press(de ? "Dienst übernehmen" : "Take over duty");
+    const result = (p: string) =>
+      page.getByLabel((de ? "Ergebnis für " : "Result for ") + p);
+    const record = async (p: string) => {
+      await result(p).selectOption("exception");
+      await page
+        .getByLabel(
+          (de ? "Beobachtung oder Grund bei " : "Observation or reason for ") +
+            p,
+        )
+        .fill("Crack");
+    };
+    await record("Door");
+    await page.getByRole("radio").first().check();
+    const review = de ? "Erklärung prüfen" : "Review declaration";
+    const edit = de ? "Zurück zur Bearbeitung" : "Back to editing";
+    await press(review);
+    const overview = page.getByRole("region", {
+      name: de ? "Überblick zur Erklärung" : "Declaration overview",
+    });
+    const warning = de ? "Pflichten offen" : "Requirements remain open";
+    await expect(overview).toContainText(warning);
+    await expect(overview).toContainText(
+      de
+        ? "Checkliste · Punkte 3 · Pflichtpunkte offen 0 / 1 · Optionale Punkte ungeprüft 2 · Fehlende Pflichtfotos 0 · Abweichungen 1"
+        : "Checklist · Points 3 · Required points open 0 / 1 · Optional points unchecked 2 · Missing required photos 0 · Discrepancies 1",
+    );
+    await expect(overview).toContainText(
+      de
+        ? "Bestand · Pflichtprüfungen offen 1 / 1"
+        : "Stock · Required checks open 1 / 1",
+    );
+    await expect(
+      page.getByText(
+        de ? /Funktion · Offen 1 .*F07/ : /Function · Open 1 .*F07/,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        de
+          ? /Versandzuständigkeit und Empfangsberechtigung/
+          : /Sender and recipient permissions/,
+      ),
+    ).toBeVisible();
+    await checkDutyAlerts(
+      page,
+      "system",
+      de ? "Verbindliche Meldung" : "Mandatory report",
+    );
+    await press(edit);
+    await page
+      .getByLabel(de ? "Bestand prüfen" : "Inspect stock", { exact: true })
+      .selectOption("radio/A");
+    await page
+      .getByLabel(de ? "Funktion" : "Function", { exact: true })
+      .selectOption("working");
+    await press(review);
+    await expect(overview).not.toContainText(warning);
+    await expect(overview).toContainText(
+      de ? "Optionale Punkte ungeprüft 2" : "Optional points unchecked 2",
+    );
+    await press(edit);
+    await record("Window");
+    await press(review);
+    await expect(overview).toContainText(warning);
+    await expect(overview).toContainText(
+      de ? "Fehlende Pflichtfotos 1" : "Missing required photos 1",
+    );
+    await expect(
+      page.getByText(
+        de
+          ? /Pflichtfoto fehlt. Die Aufnahme/
+          : /Required photo missing. Capture/,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", {
+        name: de ? "Verbindlich bestätigen" : "Confirm declaration",
+      }),
+    ).toBeEnabled();
+  });
+
   test(`personal duty decision and server review are separate (${language})`, async ({
     page,
     context,
@@ -3521,6 +3690,21 @@ for (const language of ["de", "en"]) {
       page.getByRole("button", { name, exact: true });
     await button(de ? "Offline anmelden" : "Sign in offline").click();
     await button(de ? "Dienst übernehmen" : "Take over duty").click();
+    await expect(
+      page.getByText(
+        de
+          ? /kein Bestandsabgleich verfügbar/
+          : /Stock comparison is unavailable/,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        de ? /keine Fotos aufgenommen/ : /Photo capture is unavailable/,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(de ? /Empfangsberechtigung/ : /recipient permissions/),
+    ).toHaveCount(0);
     await checkDutyAlerts(
       page,
       "system",
@@ -3863,11 +4047,15 @@ test("offline F07 observations follow custody while material counts stay at thei
     await page.setViewportSize({ width: 320, height: 720 });
   const declarations: unknown[] = [];
   const movements: Movement[] = [];
+  const attempts: Movement[] = [];
+  const origins: (string | undefined)[] = [];
   await page.exposeFunction(
     "offlineFixture",
     (
       method: string,
-      input: { record?: { duty?: unknown; movement?: Movement } },
+      input: {
+        record?: { duty?: unknown; movement?: Movement; dutyRevision?: string };
+      },
     ) => {
       if (method === "localStatus")
         return {
@@ -3879,8 +4067,13 @@ test("offline F07 observations follow custody while material counts stay at thei
         return { sessionId: "worker" };
       }
       if (method === "recordOfflineGuardEntry") {
-        if (input.record?.movement) movements.push(input.record.movement);
-        else declarations.push(input.record!.duty);
+        if (input.record?.movement) {
+          attempts.push(input.record.movement);
+          origins.push(input.record.dutyRevision);
+          if (!movements.some((m) => m.id === input.record!.movement!.id))
+            movements.push(input.record.movement);
+          if (attempts.length === 1) throw new Error("Local response lost");
+        } else declarations.push(input.record!.duty);
         return { state: "pending" };
       }
       const phase = movements.length;
@@ -4009,6 +4202,19 @@ test("offline F07 observations follow custody while material counts stay at thei
       .getByLabel("I confirm the actual action or observation.")
       .check();
     await press("Record").click();
+    if (issue) {
+      await expect(booking.getByText(/Retry unchanged/)).toBeVisible();
+      await press("Record").evaluate((b: HTMLButtonElement) => {
+        b.click();
+        b.click();
+      });
+      await expect(changed).toBeVisible();
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      expect(attempts[0]!.ink).toBeTruthy();
+      expect(origins).toEqual(["area", "area"]);
+      expect(movements).toHaveLength(1);
+    }
     await expect(changed).toBeVisible();
     await button("Back to inspection").click();
     await expect(review).toBeDisabled();

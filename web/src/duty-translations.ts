@@ -153,8 +153,16 @@ export const dutyTranslations = {
     dutyAreaSummary: "Bereich",
     dutyAwaitSync:
       "Beim Bestätigen zunächst nur auf diesem Gerät gespeichert. Serverbestätigung erst nach Abgleich.",
+    dutyRequirementsOpen:
+      "Pflichten offen. Die Erklärung dokumentiert den tatsächlichen Stand.",
+    dutyPhotosUnavailable:
+      "In dieser Offline-Ansicht können keine Fotos aufgenommen werden.",
+    checkPhotoUnavailable:
+      "Pflichtfoto fehlt. Die Aufnahme ist hier offline nicht verfügbar.",
+    reportCoverageUnknown:
+      "Versandzuständigkeit und Empfangsberechtigung sind offline nicht überprüfbar.",
     dutyCheckSummary:
-      "Prüfpunkte {{total}} · Unvollständig {{missing}} · Abweichungen {{defects}}",
+      "Checkliste · Punkte {{total}} · Pflichtpunkte offen {{missing}} / {{required}} · Optionale Punkte ungeprüft {{optional}} · Fehlende Pflichtfotos {{photos}} · Abweichungen {{defects}}",
     dutyStockSummary:
       "Bestand · Pflichtprüfungen offen {{missing}} / {{total}} · Eigene Beobachtungen {{observations}} · Positionen mit Klärungsbedarf {{open}}",
     dutyFollowSummary:
@@ -536,8 +544,15 @@ export const dutyTranslations = {
     dutyAreaSummary: "Area",
     dutyAwaitSync:
       "Confirmation saves this on the device. Server confirmation requires synchronization.",
+    dutyRequirementsOpen:
+      "Requirements remain open. The declaration records the actual situation.",
+    dutyPhotosUnavailable: "Photo capture is unavailable in this offline view.",
+    checkPhotoUnavailable:
+      "Required photo missing. Capture is unavailable here offline.",
+    reportCoverageUnknown:
+      "Sender and recipient permissions cannot be checked offline.",
     dutyCheckSummary:
-      "Checks {{total}} · Incomplete {{missing}} · Discrepancies {{defects}}",
+      "Checklist · Points {{total}} · Required points open {{missing}} / {{required}} · Optional points unchecked {{optional}} · Missing required photos {{photos}} · Discrepancies {{defects}}",
     dutyStockSummary:
       "Stock · Required checks open {{missing}} / {{total}} · My observations {{observations}} · Rows needing review {{open}}",
     dutyFollowSummary:

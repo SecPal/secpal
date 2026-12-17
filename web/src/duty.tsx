@@ -50,7 +50,7 @@ import {
   DutyChecks,
   PlanEditor,
   currentChecks,
-  incompleteChecks,
+  checklistReview,
   readyChecks,
   remapPhotos,
   type CheckDraft,
@@ -237,8 +237,11 @@ export function DeclarationOverview({
 }) {
   const { t } = useTranslation();
   const answers = statement.checks ?? [];
+  const checks = checklistReview(brief.plan?.points ?? [], answers);
   const stock =
     brief.stock && inventoryReview(brief.stock, brief.plan, statement.readings);
+  const stockMissing =
+    stock?.scope.reduce((n, group) => n + group.missing.length, 0) ?? 0;
   const journals = answers.filter((a) => a.journal && !a.movement);
   const reports = answers.filter((a) => a.report);
   const urgent = answers.some(
@@ -254,11 +257,17 @@ export function DeclarationOverview({
       </Text>
       <Area brief={brief} overview />
       {offline && <Text fw={600}>{t("dutyAwaitSync")}</Text>}
+      {(checks.missing.length > 0 || stockMissing > 0) && (
+        <Text fw={700}>{t("dutyRequirementsOpen")}</Text>
+      )}
       {answers.length > 0 && (
         <Text>
           {t("dutyCheckSummary", {
             total: answers.length,
-            missing: incompleteChecks(brief.plan?.points ?? [], answers).length,
+            required: checks.required,
+            missing: checks.unchecked,
+            optional: checks.optional,
+            photos: checks.photos,
             defects: answers.filter((a) => a.state === "exception").length,
           })}
         </Text>
@@ -269,10 +278,7 @@ export function DeclarationOverview({
           !!statement.readings?.length) && (
           <Text>
             {t("dutyStockSummary", {
-              missing: stock.scope.reduce(
-                (n, group) => n + group.missing.length,
-                0,
-              ),
+              missing: stockMissing,
               total: stock.scope.reduce(
                 (n, group) => n + group.targets.length,
                 0,
