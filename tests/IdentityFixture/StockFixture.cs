@@ -111,8 +111,47 @@ internal static class StockFixture
             await Book(first, early.Proof);
             await Book(second, delayed.Proof with { WithholdingReason = "authority-changed" }, "withheld");
             Check(!await Linked(receipt) && Level(b).Balance == "1");
+            await tx.RollbackAsync("original");
+            current = baseline;
+            var book = Guid.NewGuid();
+            var category = new Guid(0x5ec00000, 0x20, 0x40, new byte[8]);
+            var template = Guid.NewGuid();
+            await using (var setup = db.Command("""
+                INSERT INTO secpal.guard_book(tenant_id,site_id,id,name,general) VALUES($1,$2,$3,'Stock',true);
+                """, tenant, site, book))
+                await setup.ExecuteNonQueryAsync();
+            await using (var group = db.Command("INSERT INTO secpal.guard_category VALUES($1,$2,NULL)", tenant, category))
+                await group.ExecuteNonQueryAsync();
+            await using (var form = db.Command("""
+                INSERT INTO secpal.guard_template VALUES($1,$2,NULL,$3,NULL,
+                    '{"label":{"original":"Stock entry"},"fields":[]}',true,false)
+                """, tenant, category, template))
+                await form.ExecuteNonQueryAsync();
+            await using (var retention = db.Command("INSERT INTO secpal.guard_retention_policy VALUES($1,$2,$3,30)", tenant, site, category))
+                await retention.ExecuteNonQueryAsync();
+            view = view with { Policy = view.Policy! with { Journal = true } };
+            var used = Move("consume", "2");
+            await Book(used);
+            var active = DutyInventory.Project(view with { Items = [current] })!;
+            var covered = await work.WithDutyBookings(site, active, [book], false);
+            var booking = covered.Bookings!.Single();
+            Check(booking.Movement == used.Id && booking.Item == material && booking.Book == book);
+            Check((await work.WithDutyBookings(site, active, [Guid.NewGuid()], false)).Bookings == null);
+            var point = new DutyPoint(Guid.NewGuid(), "Consumption", true, false, false, false, null,
+                new("entry", category, template, "Stock entry"));
+            var declared = brief with
+            {
+                Book = "Stock", Stock = covered,
+                Plan = new DutyPlan(Guid.NewGuid(), 1, false, false, DateTime.UtcNow, [point])
+            };
+            var answer = new DutyCheck(point.Id, "exception", false, "Replacement used", null, null, Movement: used.Id);
+            Check(DutyCheck.Valid(declared, [answer], 0));
+            Check(!DutyCheck.Valid(declared, [answer with { Journal = "entry" }], 0));
+            Check(!DutyCheck.Valid(declared, [answer with { Movement = first.Id }], 0));
+            Check(!DutyCheck.Valid(declared with { Stock = covered.ForBook(null) }, [answer], 0));
+            Check(DutyCheck.Valid(declared, [answer with { Movement = null, Journal = "entry" }], 0));
             await tx.RollbackAsync();
-            Console.WriteLine("Verified separate stock locations and delayed movement dependencies.");
+            Console.WriteLine("Verified separate stock locations, delayed dependencies and journal references.");
             return;
         }
         await Book(Move("consume", "7"));

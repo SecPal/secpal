@@ -226,7 +226,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -710,9 +710,13 @@ internal class OfflineWork(
             check(request.field("stockRevision") == snapshot.revision)
             val area = grant.rows("duty").single { it.field("book") == statement.field("book") }
             check(area.toString().toByteArray().size + snapshot.size <= 32000)
+            snapshot.validateBookings(statement)
             snapshot.attach(duty)
             snapshot.readings(request.getJSONObject("statement"))?.let { statement.put("readings", it) }
-        } else check(request.isNull("stockRevision") && request.getJSONObject("statement").isNull("readings"))
+        } else {
+            check(request.isNull("stockRevision") && request.getJSONObject("statement").isNull("readings"))
+            check(statement.isNull("checks") || statement.rows("checks").all { it.isNull("movement") })
+        }
         val shared = request.optBoolean("shared")
         if (shared) {
             check(current.credential.optLong("shareUntil") > capture.latestEpochMillis)

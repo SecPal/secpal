@@ -108,6 +108,20 @@ internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, referen
         if (sources.isNotEmpty()) duty.put("movements", JSONArray(sources.distinctBy { it.field("id") }.sortedBy { it.getString("id") }))
     }
 
+    private fun bookings(book: String?): List<JSONObject> = if (effective.isNull("bookings")) emptyList()
+        else effective.rows("bookings").filter { booking ->
+            booking.field("book") == book && effective.rows("units").any { unit ->
+                unit.field("item") == booking.field("item") && !unit.optBoolean("pending") && !unit.optBoolean("uncertain") &&
+                    booking.getString("movement") in listOf(unit.field("last"), unit.field("sealVersion"))
+            }
+        }
+
+    fun validateBookings(statement: JSONObject) {
+        if (statement.isNull("checks")) return
+        val ids = bookings(statement.field("book")).map { it.getString("movement") }.toSet()
+        require(statement.rows("checks").all { check -> check.field("movement")?.let { it in ids } ?: true })
+    }
+
     fun show(projection: JSONObject, grant: JSONObject) {
         projection.put("stockRevision", revision)
         for (area in projection.rows("areas")) {
@@ -117,7 +131,12 @@ internal class DutyStockSnapshot(val base: JSONObject, view: JSONObject, referen
                 area.remove("revision")
                 val old = area.getJSONObject("brief")
                 area.put("brief", JSONObject().put("book", old.field("book")))
-            } else area.getJSONObject("brief").put("stock", effective)
+            } else {
+                val stock = JSONObject(effective.toString())
+                val links = bookings(area.field("book"))
+                if (links.isEmpty()) stock.remove("bookings") else stock.put("bookings", JSONArray(links))
+                area.getJSONObject("brief").put("stock", stock)
+            }
         }
     }
 

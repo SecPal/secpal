@@ -2744,6 +2744,19 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           collective: true,
           photo: false,
         },
+        {
+          label: "Radio replacement",
+          id: "replacement",
+          required: false,
+          collective: false,
+          photo: false,
+          journal: {
+            kind: "entry",
+            category: "entry",
+            version: "first",
+            label: "Observation",
+          },
+        },
       ],
     },
     notices: [
@@ -2822,9 +2835,20 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
                             { id: "A", name: "Cabinet A", control: "shared" },
                             { id: "B", name: "Cabinet B", control: "shared" },
                           ],
+                          bookings: [
+                            {
+                              movement: "movement",
+                              item: "spare",
+                              book: "gate",
+                              entry: "stock-log",
+                              version: "original",
+                              occurred: "2026-10-25T02:25:00+02:00",
+                            },
+                          ],
                           units: [
                             {
                               item: "spare",
+                              last: "movement",
                               kind: "radio",
                               status: "stored",
                               name: "Site radio",
@@ -2951,6 +2975,18 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
     .selectOption("paper/A");
   const amount = page.getByLabel("Counted amount · kg");
   await amount.fill("17.5");
+  await page
+    .getByLabel("Result for Radio replacement")
+    .selectOption("exception");
+  await page
+    .getByLabel("Observation or reason for Radio replacement")
+    .fill("Radio replaced");
+  await page
+    .getByLabel("Movement already recorded for Radio replacement")
+    .selectOption("movement");
+  await expect(page.getByText(/Existing movement entry/)).toContainText(
+    "Site radio",
+  );
   const hinge = page.getByLabel("Result for Hinge");
   await expect(hinge).toHaveValue("pending");
   await hinge.selectOption("exception");
@@ -2983,7 +3019,10 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   const secondBytes = await bytes(1);
   expect(secondBytes).toMatch(/^\/9j/);
   expect(await bytes(0)).not.toBe(secondBytes);
-  const assignment = page.getByLabel("Assign photo");
+  const assignment = page.getByLabel("Assign photo · Hinge", { exact: true });
+  await expect(
+    page.getByLabel("Assign photo · Radio replacement", { exact: true }),
+  ).toHaveValue("");
   await assignment.selectOption("2");
   await button("Remove attachment 1").click();
   await expect(assignment).toHaveValue("1");
@@ -3025,6 +3064,7 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
   await expect(page.getByText(/Stored privately/)).toBeVisible();
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[0]).not.toHaveProperty("statement.checks.2.journal", "entry");
   expect(attempts[0]).toMatchObject({
     statement: {
       book: "gate",
@@ -3045,6 +3085,12 @@ test("offline duty uses the authorized area, preserves an interrupted draft and 
           photo: "1",
         },
         { point: "office", state: "ok", collective: true },
+        {
+          point: "replacement",
+          state: "exception",
+          observation: "Radio replaced",
+          movement: "movement",
+        },
       ],
     },
     active: ["current"],

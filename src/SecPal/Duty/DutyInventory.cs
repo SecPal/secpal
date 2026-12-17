@@ -33,9 +33,23 @@ internal sealed record DutyMovement(Guid Id, Guid Item, string Kind, Guid? Previ
         : Item == (unit.Parent ?? unit.Item);
 }
 
-internal sealed record DutyInventory(Guid Policy, string[] Checks, Place[] Places, DutyUnit[] Units,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyMovement[]? Movements = null)
+internal sealed record DutyBooking(Guid Movement, Guid Item, Guid Book, Guid Entry, Guid Version, string Occurred)
 {
+    internal bool Current(DutyUnit unit) => unit.Item == Item && !unit.Uncertain && !unit.Pending
+        && (unit.Last == Movement || unit.SealVersion == Movement);
+}
+
+internal sealed record DutyInventory(Guid Policy, string[] Checks, Place[] Places, DutyUnit[] Units,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyMovement[]? Movements = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyBooking[]? Bookings = null)
+{
+    internal DutyInventory ForBook(Guid? book)
+    {
+        if (Bookings == null) return this;
+        var current = Bookings.Where(b => b.Book == book && Units.Any(b.Current)).ToArray();
+        return this with { Bookings = current.Length == 0 ? null : current };
+    }
+
     internal string Digest() => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this, GuardInput.Json)));
 
     internal bool Accepts(DutyUnit[]? changes, DutyMovement[]? movements = null)
@@ -274,6 +288,19 @@ internal sealed partial class TenantWork
         var accepted = rows.OfType<(Guid Endpoint, DutyMovement Source)>().ToHashSet();
         return candidates.Where(d => d.Endpoint is Guid endpoint && d.Brief.Stock!.Movements!.All(m => accepted.Contains((endpoint, m))))
             .Select(d => d.Id).ToArray();
+    }
+
+    internal async Task<DutyInventory> WithDutyBookings(Guid site, DutyInventory stock, Guid[] books, bool offline)
+    {
+        var ids = stock.Units.SelectMany(u => new[] { u.Last, u.SealVersion }).OfType<Guid>().Distinct().ToArray();
+        if (ids.Length == 0 || books.Length == 0) return stock;
+        var sources = await EquipmentRows(offline
+            ? "SELECT * FROM secpal.offline_duty_movements($1) WHERE book=ANY($2) ORDER BY movement"
+            : "SELECT * FROM secpal.duty_movements($3,$4,$1) WHERE book=ANY($2) ORDER BY movement",
+            r => new DutyBooking(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4), GuardInput.Instant(r.GetDateTime(5))),
+            offline ? [ids, books] : [ids, books, tenant, site]);
+        var active = sources.Where(b => stock.Units.Any(b.Current)).ToArray();
+        return active.Length == 0 ? stock : stock with { Bookings = active };
     }
 
     private async Task<bool> DutyStockAccess(Guid site) =>

@@ -67,7 +67,9 @@ export function currentChecks(
                   prior.answer.report === true)
               : undefined,
           journal:
-            prior.answer.state === "exception" && !prior.answer.source
+            prior.answer.state === "exception" &&
+            !prior.answer.source &&
+            !prior.answer.movement
               ? point.journal?.kind
               : undefined,
         };
@@ -100,6 +102,10 @@ export function readyChecks(
   return answers.every(
     (a) =>
       (!["exception", "skipped"].includes(a.state) || a.observation?.trim()) &&
+      (!a.movement ||
+        (brief?.stock?.bookings?.some((b) => b.movement === a.movement) &&
+          brief.plan?.points.find((p) => p.id === a.point)?.journal?.kind ===
+            "entry")) &&
       (!a.source || brief?.sources.some((s) => s.open && s.entry === a.source)),
   );
 }
@@ -147,7 +153,7 @@ export function DutyChecks({
   offline?: boolean;
   reports?: DutyReports;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const plan = brief.plan;
   if (!plan?.points.length) return null;
   const points = plan.points;
@@ -227,6 +233,28 @@ export function DutyChecks({
             ...draft,
             [point.id]: { point, answer: { ...answer, ...patch } },
           });
+        const bookings = (
+          point.journal?.kind === "entry" && !answer.source
+            ? (brief.stock?.bookings ?? [])
+            : []
+        ).map((b) => {
+          const unit = brief.stock!.units.find((u) => u.item === b.item)!;
+          return {
+            value: b.movement,
+            label: [
+              unit.name,
+              unit.inventory,
+              unit.mark,
+              new Date(b.occurred).toLocaleString(i18n.language, {
+                timeZone: brief.zone,
+                timeZoneName: "longOffset",
+              }),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          };
+        });
+        const selected = bookings.find((b) => b.value === answer.movement);
         const sources = brief.sources.filter((s) => s.open);
         const lost =
           answer.source && !sources.some((s) => s.entry === answer.source);
@@ -251,6 +279,7 @@ export function DutyChecks({
                             state: "exception",
                             collective: false,
                             source: source.entry,
+                            movement: null,
                           })
                         }
                       >
@@ -271,6 +300,7 @@ export function DutyChecks({
                       state: event.currentTarget.value,
                       collective: false,
                       source: null,
+                      movement: null,
                       photo: null,
                       observation: null,
                     })
@@ -340,6 +370,32 @@ export function DutyChecks({
                       )}
                     </Alert>
                   )}
+                  {change && (!!bookings.length || !!answer.movement) && (
+                    <NativeSelect
+                      label={t("dutyBooking", { name: point.label })}
+                      value={answer.movement ?? ""}
+                      data={[
+                        { value: "", label: t("dutyBookingNew") },
+                        ...bookings,
+                        ...(answer.movement && !selected
+                          ? [
+                              {
+                                value: answer.movement,
+                                label: t("dutyBookingGone"),
+                              },
+                            ]
+                          : []),
+                      ]}
+                      error={
+                        answer.movement && !selected
+                          ? t("dutyBookingGone")
+                          : undefined
+                      }
+                      onChange={(e) =>
+                        update({ movement: e.currentTarget.value || null })
+                      }
+                    />
+                  )}
                   {point.journal && (
                     <Alert
                       title={t(
@@ -350,6 +406,10 @@ export function DutyChecks({
                     >
                       {answer.source ? (
                         t("journalExisting")
+                      ) : selected ? (
+                        <Text>
+                          {t("dutyBookingLinked")} · {selected.label}
+                        </Text>
                       ) : (
                         <>
                           <Text>{point.journal.label}</Text>
@@ -376,7 +436,7 @@ export function DutyChecks({
                   )}
                   {change && (sources.length > 0 || lost) ? (
                     <NativeSelect
-                      label={t("checkKnown")}
+                      label={t("checkKnown") + " · " + point.label}
                       value={answer.source ?? ""}
                       error={lost ? t("checkSourceGone") : undefined}
                       data={[
@@ -387,7 +447,10 @@ export function DutyChecks({
                         })),
                       ]}
                       onChange={(e) =>
-                        update({ source: e.currentTarget.value || null })
+                        update({
+                          source: e.currentTarget.value || null,
+                          movement: null,
+                        })
                       }
                     />
                   ) : (
@@ -400,7 +463,7 @@ export function DutyChecks({
                   )}
                   {change && files.length > 0 ? (
                     <NativeSelect
-                      label={t("checkPhoto")}
+                      label={t("checkPhoto") + " · " + point.label}
                       value={answer.photo ?? ""}
                       data={[
                         { value: "", label: t("checkUnassigned") },

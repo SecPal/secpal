@@ -224,6 +224,15 @@ export type DefineTenantRole = {
   dutyPermissions?: number | string;
 };
 
+export type DutyBooking = {
+  movement: string;
+  item: string;
+  book: string;
+  entry: string;
+  version: string;
+  occurred: string;
+};
+
 export type DutySource = {
   entry: string;
   version: string;
@@ -360,6 +369,8 @@ export type DutyInventory = {
   units: DutyUnit[];
   /** @nullable */
   movements?: DutyMovement[] | null;
+  /** @nullable */
+  bookings?: DutyBooking[] | null;
 };
 
 export type DutyBrief = {
@@ -408,6 +419,8 @@ export type DutyCheck = {
   journal?: string | null;
   /** @nullable */
   report?: boolean | null;
+  /** @nullable */
+  movement?: string | null;
 };
 
 export type DutyPriorScope = {

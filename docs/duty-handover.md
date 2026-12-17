@@ -67,6 +67,12 @@ Under **Pending logbook actions at this site**, review the ordinary observation 
 
 A changed or unavailable destination blocks posting. The task stays available for clarification. An offline entry uses the end of the capture interval as its time bound and includes both bounds in the observation. Report urgent matters directly through the established operational route.
 
+### Reusing a stock movement
+
+If a new observation concerns the exact movement that has already posted an ordinary entry in this book, select that movement at the check. The item and time identify the choice. WORK records the movement line, book, entry and entry version with the authorized inventory. For a batch, the selected line refers to the common journal entry. The declaration creates no second ordinary entry. An independent finding still uses its configured action. A required report remains independent, and a stock entry cannot replace a required open matter.
+
+Only an accepted, current movement with a visible journal entry is eligible. A locally pending movement is not proof of an existing journal entry. The offline selection uses the prepared stock and excludes units with provisional changes. A lost reference requires reassignment or explicit removal.
+
 ## Duty reports
 
 Migration 058 adds a WORK inbox for ordinary duty reports at the selected site. The destination is the group of authorized site recipients. No email, external service or personal address is involved. Keep confidential information in its separate reporting channel. Use the immediate operational channel for urgent issues, even when the report has been sent.

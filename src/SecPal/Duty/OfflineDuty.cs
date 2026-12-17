@@ -33,7 +33,7 @@ internal sealed record OfflineDutyInput(DutyInput Statement, DutyBrief Brief, Gu
 {
     internal DutyBrief EffectiveBrief() => Brief with
     {
-        Stock = Stock?.WithPending(Changes, Movements),
+        Stock = Stock?.WithPending(Changes, Movements).ForBook(Statement.Book),
         Notices = Brief.Notices!.Where(n => Active.Contains(n.Id)).ToArray()
     };
 
@@ -120,7 +120,7 @@ internal sealed partial class TenantWork
         if (files == null || files.Length != (originals?.Length ?? 0)
             || files.Where((file, i) => originals![i]?.Matches(file.Original) != true).Any())
             return prior.Digest == null ? Results.BadRequest() : Changed();
-        if (!DutyCheck.Valid(declaration.Brief, input.Checks, files.Length)
+        if (!DutyCheck.Valid(declaration.EffectiveBrief(), input.Checks, files.Length)
             || !DutyReading.Valid(declaration.Stock?.WithPending(declaration.Changes, declaration.Movements), input.Readings)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
         if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;

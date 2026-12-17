@@ -19,7 +19,8 @@ internal sealed record DutyPlans(DutyPlan? Standard, DutyPlan? Direct, bool Mana
 internal sealed record DutyPlanInput(Guid? Book, bool Company, Guid? Previous, Guid? Standard, bool Inherit, DutyPoint[] Points, string[]? FunctionKinds = null, bool JournalRules = false, bool ReportRules = false);
 internal sealed record DutyCheck(Guid Point, string State, bool Collective, string? Observation, string? Photo, Guid? Source,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Journal = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Report = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Report = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Movement = null)
 {
     internal static bool Valid(DutyBrief brief, DutyCheck[]? checks, int files)
     {
@@ -33,7 +34,9 @@ internal sealed record DutyCheck(Guid Point, string State, bool Collective, stri
                 || check.Point != point.Id || check.State is not ("pending" or "ok" or "exception" or "skipped" or "na")
                 || check.Collective && (!point.Collective || check.State != "ok"
                     || brief.Sources.Any(s => s.Open && s.KnownFor?.Contains(point.Id) == true))
-                || check.Journal != (check.State == "exception" && check.Source == null ? point.Journal?.Kind : null)
+                || check.Movement is Guid move && (check.State != "exception" || check.Source != null
+                    || point.Journal?.Kind != "entry" || brief.Stock?.Bookings?.Any(b => b.Movement == move && brief.Stock.Units.Any(b.Current)) != true)
+                || check.Journal != (check.State == "exception" && check.Source == null && check.Movement == null ? point.Journal?.Kind : null)
                 || check.State == "na" && !point.AllowNa
                 || !GuardInput.Text(check.Observation, 500, check.State is "exception" or "skipped")
                 || check.State is "pending" or "ok" && check.Observation != null

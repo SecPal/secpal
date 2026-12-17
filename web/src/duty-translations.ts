@@ -3,6 +3,11 @@
 
 export const dutyTranslations = {
   de: {
+    dutyBooking: "Bereits gebuchte Bestandsbewegung für {{name}}",
+    dutyBookingNew: "Eigenständiger Sachverhalt",
+    dutyBookingGone: "Bezug nicht mehr aktuell. Bitte neu zuordnen oder lösen.",
+    dutyBookingLinked:
+      "Vorhandener Wachbucheintrag zur Bewegung. Keine zweite Buchung",
     dutyStockChanges: "Geänderter Sollbestand",
     dutyObservationsChanged: "Vorläufige Beobachtungen erneut prüfen",
     dutyTaskScope: "Dienstbereich für offene Aufgaben",
@@ -220,6 +225,10 @@ export const dutyTranslations = {
     dutyRefused: "Verweigert",
   },
   en: {
+    dutyBooking: "Movement already recorded for {{name}}",
+    dutyBookingNew: "Independent finding",
+    dutyBookingGone: "Reference no longer current. Select again or clear it.",
+    dutyBookingLinked: "Existing movement entry. No second posting",
     dutyStockChanges: "Changed expected stock",
     dutyObservationsChanged: "Review provisional observations again",
     dutyTaskScope: "Duty area for outstanding actions",

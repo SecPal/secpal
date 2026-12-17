@@ -184,6 +184,8 @@ internal sealed partial class TenantWork
             if (current == null) return GuardUnavailable();
             var plans = await DutyPlansAsync(site, book);
             var stock = stockAccess ? DutyInventory.Project(await EquipmentSnapshot(site, (long)ReadEquipment, keys)) : null;
+            if (stock != null && book is Guid currentBook && plans.Active?.Points.Any(p => p.Journal?.Kind == "entry") == true)
+                stock = await WithDutyBookings(site, stock, [currentBook], false);
             brief = current with
             {
                 Plan = plans.Active,
