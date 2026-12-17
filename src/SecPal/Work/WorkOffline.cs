@@ -363,7 +363,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         // must never depend on the presence, count or size of private reports.
         var remaining = 524_000 - baseline.Length;
         if (dutyHistory && remaining > 0)
-            remaining -= await PrepareHistoryAsync(connection, hash, grant, remaining / 3, token);
+            remaining -= await PrepareHistoryAsync(work, connection, hash, grant, remaining / 3, token);
         var ordinaryEdits = credentials.Any(c => c.Changes is not null);
         var addressedReaders = credentials.Where(c => c.PrivateMatters is not null).Select(c => c.Membership).Distinct().ToArray();
         var reserve = eligible.Count == 0 && addressedReaders.Length == 0 ? 0 : remaining / 3;

@@ -15,6 +15,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
+import { SiteTime } from "./site-time";
 import { useTranslation } from "react-i18next";
 import type {
   DutyBrief,
@@ -46,7 +47,6 @@ import {
 import {
   Brief,
   DeclarationOverview,
-  DutyTime,
   Receipt,
   useReviewFocus,
   type DutyDraft,
@@ -132,12 +132,12 @@ function LocalReceipt({ item }: { item: DutySnapshot["pending"][number] }) {
       {item.zone && item.earliest != null && item.latest != null && (
         <Text>
           {t("dutyCapture")} ·{" "}
-          <DutyTime
+          <SiteTime
             iso={new Date(item.earliest).toISOString()}
             zone={item.zone}
           />{" "}
           –{" "}
-          <DutyTime
+          <SiteTime
             iso={new Date(item.latest).toISOString()}
             zone={item.zone}
           />
@@ -419,7 +419,7 @@ export function OfflineDuty({
             <>
               <Text>
                 {t("dutyPrepared")} ·{" "}
-                <DutyTime
+                <SiteTime
                   iso={new Date(data.prepared).toISOString()}
                   zone={area.brief.zone}
                 />
@@ -757,6 +757,7 @@ export type PersonalDuty = {
   truncated: boolean;
   rows: {
     document: DutyDocument;
+    assessment?: { reassess: boolean; linked?: boolean | null };
     head?: string;
     pending: DutySnapshot["pending"];
     cancelled: boolean;
@@ -785,7 +786,7 @@ export function OfflineDutyHistory({
         {data.rows[0] && (
           <Text>
             {t("dutyPrepared")} ·{" "}
-            <DutyTime
+            <SiteTime
               iso={new Date(data.prepared).toISOString()}
               zone={data.rows[0].document.brief.zone}
             />
@@ -795,7 +796,29 @@ export function OfflineDutyHistory({
         {data.outdated && <Alert>{t("dutyPrivateStale")}</Alert>}
         {data.rows.map((row) => (
           <Stack key={row.document.id} gap="xs">
-            <Receipt document={row.document} />
+            <Receipt
+              document={row.document}
+              linked={row.assessment?.linked ?? undefined}
+            />
+            {row.document.brief.stock &&
+              ["accepted", "refused"].includes(
+                row.document.statement.decision,
+              ) && (
+                <Alert>
+                  {t(
+                    !row.assessment
+                      ? "dutyAssessmentMissing"
+                      : row.assessment.reassess
+                        ? "dutyAssessmentChanged"
+                        : "dutyAssessmentStable",
+                  )}{" "}
+                  {t("dutyPrepared")} ·{" "}
+                  <SiteTime
+                    iso={new Date(data.prepared).toISOString()}
+                    zone={row.document.brief.zone}
+                  />
+                </Alert>
+              )}
             {row.cancelled && <Text>{t("dutyPrivateChanged")}</Text>}
             {row.photos > 0 && (
               <Text>
@@ -805,7 +828,7 @@ export function OfflineDutyHistory({
             {row.closed && (
               <Text>
                 {t("dutyPhotosErased")} ·{" "}
-                <DutyTime iso={row.closed} zone={row.document.brief.zone} />
+                <SiteTime iso={row.closed} zone={row.document.brief.zone} />
               </Text>
             )}
             {row.pending.map((item) => (

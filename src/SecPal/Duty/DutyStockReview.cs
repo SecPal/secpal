@@ -13,8 +13,24 @@ namespace SecPal.Tenants;
 // receipt numbers, movement notes or signatures enter this projection.
 internal sealed record DutyStockReview(Guid Declaration, Guid Item, Guid? Place, string Reason);
 
+internal sealed record DutyStockAssessment(bool Reassess, bool? Linked);
+
 internal sealed partial class TenantWork
 {
+    // Only the result for this person's original travels with a preparation.
+    // No movement, reason, foreign identifier or count leaves the history query.
+    internal async Task<Dictionary<Guid, DutyStockAssessment>> AssessDutyReceipts(Guid site, IDataProtectionProvider keys,
+        IEnumerable<DutyDocument> history)
+    {
+        var originals = history.Where(d => d.Brief.Stock != null && d.Statement.Decision is "accepted" or "refused").ToArray();
+        if (originals.Length == 0) return [];
+        var changed = (await ReviewDutyStock(site, keys, originals)).Select(r => r.Declaration).ToHashSet();
+        var linked = (await LinkedDutyStock(site, keys, originals)).ToHashSet();
+        return originals.ToDictionary(d => d.Id, d => new DutyStockAssessment(changed.Contains(d.Id),
+            d.Brief.Stock!.Movements is { Length: > 0 } && !d.Brief.Stock.Units.Any(u => u.Unresolved)
+                ? linked.Contains(d.Id) : null));
+    }
+
     private sealed record DutyStockWindow(Guid Id, DutyInventory Stock, DateTime Prepared, long First, long Last)
     {
         internal static DutyStockWindow From(DutyDocument d)

@@ -492,7 +492,9 @@ class OfflineStartupTest {
             val author = UUID.randomUUID()
             if (dutyMovement) {
                 users.getJSONObject(0).put("dutyStockUntil", 70000L)
-                response.put("dutyStock", JSONObject("""{"checks":[],"units":[{"item":"key","kind":"key"},{"item":"radio","kind":"radio"}]}"""))
+                response.put("dutyStock", JSONObject("""{"checks":[],"units":[
+                    {"item":"key","kind":"key","status":"stored","place":"A"},
+                    {"item":"radio","kind":"radio","status":"stored","place":"A"}]}"""))
             }
             if (duty || dutyMovement) {
                 users.getJSONObject(0).put("membership", author.toString()).put("dutyUntil", 70000L).put("canRead", true)
@@ -816,7 +818,16 @@ class OfflineStartupTest {
                     // cannot offer this equipment as usable in storage.
                     val stale = disconnected()
                     val viewer = authenticate(stale, 0)
-                    assertTrue(stale.snapshot(viewer).getJSONObject("equipment").rows("items").all {
+                    val snapshot = stale.snapshot(viewer)
+                    val stock = snapshot.getJSONObject("duty").rows("areas").single().getJSONObject("brief").getJSONObject("stock")
+                    assertTrue(stock.isNull("movements"))
+                    assertEquals(2, stock.rows("units").size)
+                    assertTrue(stock.rows("units").all {
+                        it.optBoolean("unresolved") && it.optBoolean("pending") && it.optBoolean("uncertain") &&
+                            it.field("status") == "stored" && it.field("place") == "A"
+                    })
+                    assertEquals(10000L, snapshot.getJSONObject("equipment").getLong("prepared"))
+                    assertTrue(snapshot.getJSONObject("equipment").rows("items").all {
                         it.getJSONObject("current").field("status") == "uncertain"
                     })
                     stale.clear()
@@ -1129,6 +1140,15 @@ class OfflineStartupTest {
         assertTrue(runCatching { at(200, setOf("target/A/source")).target(request) }.isFailure)
         assertTrue(runCatching { at(200).target(request.put("head", "prior")) }.isFailure)
         row.getJSONObject("document").getJSONObject("brief").put("stock", JSONObject())
+        fun receipt(age: Long) = checkNotNull(at(age).projection(emptyList())).rows("rows").single()
+        val equipment = JSONObject().put("permissions", 1L shl 41).put("expiresAt", 120000L)
+        member.put("equipment", equipment)
+        row.put("assessment", JSONObject().put("reassess", true))
+        assertFalse(receipt(200).has("assessment"))
+        equipment.put("permissions", (1L shl 41) or (1L shl 49))
+        assertTrue(receipt(200).getJSONObject("assessment").getBoolean("reassess"))
+        assertTrue(checkNotNull(at(200).projection(emptyList())).getLong("validForMillis") < 20000L)
+        assertFalse(receipt(22000).has("assessment"))
         assertTrue(checkNotNull(at(49000).projection(emptyList())).rows("rows").isEmpty())
         member.put("membership", "B")
         assertTrue(checkNotNull(at(200).projection(emptyList())).rows("rows").isEmpty())

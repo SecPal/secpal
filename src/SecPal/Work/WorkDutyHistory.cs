@@ -5,6 +5,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using SecPal.GuardLog;
@@ -16,7 +17,8 @@ namespace SecPal.Work;
 internal sealed record DutyClosureProbe(Guid Challenge, byte[][] References);
 internal sealed record OfflineDutyHistory(long Until, long? StockUntil, List<OfflineDutyReceipt> Rows, bool Truncated);
 internal sealed record OfflineDutyReceipt(DutyDocument Document, bool Cancelled, DateTime? Closed, int Photos,
-    DutyChange? Change = null, long? AmendUntil = null, string? Ticket = null);
+    DutyChange? Change = null, long? AmendUntil = null, string? Ticket = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DutyStockAssessment? Assessment = null);
 
 internal sealed partial class WorkOffline
 {
@@ -42,7 +44,7 @@ internal sealed partial class WorkOffline
 
     // Allocate before reading any documents. Neither shared lists nor a
     // different credential's history depend on the size of someone's receipt.
-    private async Task<int> PrepareHistoryAsync(NpgsqlConnection connection, byte[] hash, OfflineGrantResponse grant,
+    private async Task<int> PrepareHistoryAsync(TenantWork work, NpgsqlConnection connection, byte[] hash, OfflineGrantResponse grant,
         int budget, CancellationToken token)
     {
         async Task<Dictionary<string, OfflineMember>> Rights(string purpose, bool stock) =>
@@ -93,13 +95,34 @@ internal sealed partial class WorkOffline
                     var proof = TicketProtector.Protect(JsonSerializer.Serialize(restricted, GuardInput.Json));
                     if (proof.Length <= 4096) row = row with { Change = change, AmendUntil = deadline, Ticket = proof };
                 }
-                remaining -= JsonSerializer.SerializeToUtf8Bytes(row, GuardInput.Json).Length + 1;
-                if (remaining < 0 || rows.Count == 50)
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(row, GuardInput.Json).Length + 1;
+                if (remaining < bytes || rows.Count == 50)
                 {
                     truncated = true;
                     break;
                 }
+                remaining -= bytes;
                 rows.Add(row);
+            }
+            await db.CloseAsync();
+            // The aggregate catalog permissions belong to no individual. Use
+            // only this credential's active equipment and stock history grants.
+            if (stockUntil > grant.IssuedAt && credential.Equipment is { } equipment && equipment.ExpiresAt > grant.IssuedAt
+                && (equipment.Permissions & (long)TenantPermission.EquipmentHistory) != 0)
+            {
+                var assessments = await work.AssessDutyReceipts(grant.Site, keys, rows.Select(r => r.Document));
+                // Keep the original receipt page even near the envelope limit.
+                for (var index = 0; index < rows.Count; index++)
+                {
+                    var original = rows[index];
+                    if (!assessments.TryGetValue(original.Document.Id, out var assessment)) continue;
+                    var updated = original with { Assessment = assessment };
+                    var extra = JsonSerializer.SerializeToUtf8Bytes(updated, GuardInput.Json).Length
+                        - JsonSerializer.SerializeToUtf8Bytes(original, GuardInput.Json).Length;
+                    if (remaining < extra) break;
+                    remaining -= extra;
+                    rows[index] = updated;
+                }
             }
             grant.Credentials[i] = credential with { DutyHistory = history with { Truncated = truncated } };
         }

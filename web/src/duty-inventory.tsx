@@ -100,6 +100,17 @@ export function inventoryReview(
   readings?: DutyReading[] | null,
 ) {
   const { units, checks } = stock;
+  // Keep the original slot as the reading key. Only the presentation and
+  // applicability of storage checks depend on whether custody is knowable.
+  // Visible provisional movements can still establish a provisional slot.
+  const unknown = new Set(
+    units.filter((u) => u.unresolved || u.status === "uncertain"),
+  );
+  const unknownSets = new Set(
+    [...unknown].filter((u) => u.kind === "keyset").map((u) => u.item),
+  );
+  for (const u of units)
+    if (u.parent && unknownSets.has(u.parent)) unknown.add(u);
   const byKey = new Map((readings ?? []).map((r) => [rowKey(r), r]));
   const expectedCount = (u: DutyUnit) =>
     u.kind === "material"
@@ -123,6 +134,7 @@ export function inventoryReview(
         amount(r.quantity) !== amount(expectedCount(u)!)));
   const open = units.filter(
     (u) =>
+      unknown.has(u) ||
       u.uncertain ||
       u.case ||
       u.sealCase ||
@@ -135,25 +147,30 @@ export function inventoryReview(
   // The custody unit is the set. A member can have a separate seal but
   // is never a second unit in the same quantity or identity requirement.
   const functions = plan?.functionKinds ?? [];
-  const scope = [...checks, ...(functions.length ? ["function"] : [])]
-    .map((check) => {
-      const targets = units.filter((u) => {
+  const groups = [...checks, ...(functions.length ? ["function"] : [])].map(
+    (check) => {
+      const candidates = units.filter((u) => {
         if (check === "integrity" || check === "number") {
           const owner = u.parent ? units.find((p) => p.item === u.parent) : u;
           return (
-            !!u.seal && (owner?.kind === "place" || owner?.status === "stored")
+            !!u.seal &&
+            (owner?.kind === "place" ||
+              owner?.status === "stored" ||
+              unknown.has(u))
           );
         }
         if (u.kind === "material") return check === "quantity";
         return (
           !u.parent &&
           u.kind !== "place" &&
-          u.status === "stored" &&
+          (u.status === "stored" || unknown.has(u)) &&
           (check === "function"
             ? functions.includes(u.kind)
             : ["identity", "quantity", "condition"].includes(check))
         );
       });
+      const targets = candidates.filter((u) => !unknown.has(u));
+      const undecided = candidates.filter((u) => unknown.has(u));
       const missing = targets.filter((u) => {
         const reading = byKey.get(rowKey(u));
         if (!reading) return true;
@@ -163,10 +180,21 @@ export function inventoryReview(
           return !reading.number && reading.integrity !== "missing";
         return !reading[check as keyof DutyReading];
       });
-      return { check, targets, missing };
-    })
-    .filter((group) => group.targets.length);
-  return { byKey, expectedCount, discrepancies, open, functions, scope };
+      return { check, targets, missing, undecided };
+    },
+  );
+  const scope = groups.filter((group) => group.targets.length);
+  const deferred = groups.filter((group) => group.undecided.length);
+  return {
+    byKey,
+    expectedCount,
+    discrepancies,
+    open,
+    functions,
+    scope,
+    unknown,
+    deferred,
+  };
 }
 
 export function DutyInventoryPanel({
@@ -177,6 +205,7 @@ export function DutyInventoryPanel({
   reader,
   action,
   linked,
+  historical = false,
   reviews,
 }: {
   stock?: DutyInventory | null;
@@ -186,6 +215,7 @@ export function DutyInventoryPanel({
   reader?: StockReader;
   action?: (item: string) => ReactNode;
   linked?: boolean;
+  historical?: boolean;
   reviews?: DutyStockReview[];
 }) {
   const l = useLanguage();
@@ -194,8 +224,7 @@ export function DutyInventoryPanel({
   const [scan, resetScan] = useState(0);
   if (!stock) return null;
   const { units, places, checks } = stock;
-  const provisional = units.filter((u) => u.pending);
-  const uncertain = units.filter((u) => u.uncertain);
+
   const labels: Record<string, string> = {
     retired: l("Ausgesondert", "Retired"),
     stored: l("Verwahrt", "Stored"),
@@ -261,9 +290,28 @@ export function DutyInventoryPanel({
   const name = (id?: string | null) => places.find((p) => p.id === id)?.name;
   const locate = (u: DutyUnit) =>
     u.parent ? units.find((p) => p.item === u.parent)?.name : name(u.place);
-  const { byKey, expectedCount, discrepancies, open, functions, scope } =
-    inventoryReview(stock, plan, readings);
-  const external = units.filter(
+  const {
+    byKey,
+    expectedCount,
+    discrepancies,
+    open,
+    functions,
+    scope,
+    unknown,
+    deferred,
+  } = inventoryReview(stock, plan, readings);
+  const known = units.filter((u) => !unknown.has(u));
+  const provisional = known.some((u) => u.pending);
+  const uncertain = units.filter((u) => u.uncertain || unknown.has(u));
+  const uncertainLabel = (u: DutyUnit) =>
+    u.kind === "material" || u.kind === "place"
+      ? l("Soll ungeklärt", "Expectation unresolved")
+      : display("uncertain");
+  const description = (u: DutyUnit) =>
+    unknown.has(u)
+      ? [title(u), uncertainLabel(u), u.kind === "material" && locate(u)]
+      : [title(u), locate(u), display(u.status)];
+  const external = known.filter(
     (u) => !u.parent && ["issued", "personal"].includes(u.status),
   );
   const pendingLabel = l(
@@ -388,8 +436,12 @@ export function DutyInventoryPanel({
           <Text fw={700}>{title(u)}</Text>
           <Text>
             {[
-              display(u.status),
-              locate(u),
+              unknown.has(u) ? uncertainLabel(u) : display(u.status),
+              unknown.has(u) && locate(u)
+                ? l("Letzter Sollort", "Last expected location") +
+                  " · " +
+                  locate(u)
+                : locate(u),
               u.balance != null ? u.balance + " " + u.unit : null,
             ]
               .filter(Boolean)
@@ -399,7 +451,7 @@ export function DutyInventoryPanel({
             <Text>
               {l("Dokumentierter Zustand", "Recorded condition")} ·{" "}
               {display(u.condition)} ·{" "}
-              {u.usable
+              {u.usable && !unknown.has(u)
                 ? l("verwendbar", "usable")
                 : l("Verwendbarkeit nicht bestätigt", "usability unconfirmed")}
             </Text>
@@ -431,6 +483,14 @@ export function DutyInventoryPanel({
             <Alert>
               {l("Abweichung festgestellt", "Discrepancy observed")}
             </Alert>
+          )}
+          {deferred.some((g) => g.undecided.includes(u)) && (
+            <Text fw={600}>
+              {l(
+                "Pflichtumfang ungeklärt. Eigene Feststellungen bleiben möglich.",
+                "Required checks undetermined. You can still record observations.",
+              )}
+            </Text>
           )}
           {scope.some(
             (g) => g.check === "function" && g.targets.includes(u),
@@ -478,7 +538,10 @@ export function DutyInventoryPanel({
             ))}
           {countable && !material && (
             <Text>
-              {l("Sollmenge", "Expected quantity")} · {expectedCount(u)}
+              {unknown.has(u)
+                ? l("Letzte Sollmenge", "Last expected quantity")
+                : l("Sollmenge", "Expected quantity")}{" "}
+              · {expectedCount(u)}
             </Text>
           )}
           {countable &&
@@ -643,22 +706,40 @@ export function DutyInventoryPanel({
       {uncertain.length > 0 && (
         <Alert title={l("Unsicherer Sollstand", "Uncertain expected stock")}>
           {uncertain
-            .map((u) => [title(u), locate(u)].filter(Boolean).join(" · "))
+            .map((u) => description(u).filter(Boolean).join(" · "))
             .join(", ")}
-          {provisional.length > 0 && (
-            <Text>
-              {l(
-                "Bei Erklärung waren lokale Bestandsvorgänge noch nicht bestätigt.",
-                "Local movements were unconfirmed at declaration.",
-              )}
+          {unknown.size > 0 && (
+            <Text fw={700}>
+              {historical
+                ? l(
+                    "Der Verbleib war bei der Erklärung ungeklärt. Ortsangaben zeigen das damalige Soll.",
+                    "Custody was unresolved at declaration. Locations reflect the original expectation.",
+                  )
+                : l(
+                    "Bestandsabgleich erforderlich. Der letzte Sollort belegt keinen aktuellen Verbleib.",
+                    "Reconcile stock. The last expected location does not establish current custody.",
+                  )}
             </Text>
           )}
-          {provisional.length > 0 && (
+          {provisional && (
+            <Text>
+              {historical
+                ? l(
+                    "Bei Erklärung war der Sollstand vorläufig.",
+                    "The expectation was provisional at declaration.",
+                  )
+                : l(
+                    "Vorläufiger Sollstand. Bestandsabgleich erforderlich.",
+                    "Provisional expectation. Reconcile stock.",
+                  )}
+            </Text>
+          )}
+          {provisional && linked != null && (
             <Text fw={700}>
               {linked
                 ? l(
-                    "Inzwischen sind die Bewegungsbezüge geprüft. Der damalige Sollstand bleibt vorläufig.",
-                    "Movement references have since been verified. The original expectation remains provisional.",
+                    "Bewegungsbezüge geprüft. Der damalige Sollstand bleibt vorläufig.",
+                    "Movement references verified. The original expectation remains provisional.",
                   )
                 : l(
                     "Bewegungsfolge ungeklärt. Bestandsabgleich ausstehend.",
@@ -688,7 +769,25 @@ export function DutyInventoryPanel({
             · {l("Fassung", "Version")} {plan.ordinal}
           </Text>
         )}
-        {scope.length === 0 && (
+        {deferred.length > 0 && (
+          <Text fw={700}>
+            {l(
+              "Pflichtumfang bis zum Bestandsabgleich ungeklärt",
+              "Required checks undetermined until reconciliation",
+            )}{" "}
+            ·{" "}
+            {deferred
+              .map(
+                (g) =>
+                  display(g.check) +
+                  " (" +
+                  g.undecided.map(title).join(", ") +
+                  ")",
+              )
+              .join(" · ")}
+          </Text>
+        )}
+        {scope.length === 0 && deferred.length === 0 && (
           <Text>
             {l(
               "Keine anwendbare Pflichtprüfung",
@@ -753,13 +852,13 @@ export function DutyInventoryPanel({
         <Text fw={700}>{expectedLabel}</Text>
         {places.map((p) => {
           const pending = uncertain.some((u) => u.place === p.id);
-          const items = units.filter(
+          const items = known.filter(
             (u) => u.place === p.id && !u.parent && u.status === "stored",
           );
-          const materials = units.filter(
+          const materials = known.filter(
             (u) => u.place === p.id && u.kind === "material",
           );
-          const container = units.find((u) => u.item === p.id);
+          const container = known.find((u) => u.item === p.id);
           return (
             <Paper key={p.id} withBorder p="xs">
               <Text fw={600}>
@@ -784,13 +883,34 @@ export function DutyInventoryPanel({
             </Paper>
           );
         })}
+        {[...unknown]
+          .filter((u) => !u.parent)
+          .map((u) => (
+            <Text key={rowKey(u)}>
+              {title(u)} · {uncertainLabel(u)}
+              {locate(u) && (
+                <>
+                  {" "}
+                  · {l("Letzter Sollort", "Last expected location")} ·{" "}
+                  {locate(u)}
+                </>
+              )}
+              {u.balance != null && (
+                <>
+                  {" "}
+                  · {l("Letzte Sollmenge", "Last expected quantity")} ·{" "}
+                  {u.balance} {u.unit}
+                </>
+              )}
+            </Text>
+          ))}
         {external.length > 0 && (
           <Text fw={600}>
             {l("Außerhalb der Verwahrungsorte", "Outside storage")}
           </Text>
         )}
         {["personal", "issued", "uncertain", "unchecked"].map((status) => {
-          const list = units.filter((u) => u.status === status && !u.parent);
+          const list = known.filter((u) => u.status === status && !u.parent);
           return list.length ? (
             <Text key={status}>
               {display(status)} · {list.map(title).join(", ")}
@@ -823,9 +943,7 @@ export function DutyInventoryPanel({
                 { value: "", label: "–" },
                 ...units.map((u) => ({
                   value: rowKey(u),
-                  label: [title(u), locate(u), display(u.status)]
-                    .filter(Boolean)
-                    .join(" · "),
+                  label: description(u).filter(Boolean).join(" · "),
                 })),
               ]}
               onChange={(event) => {

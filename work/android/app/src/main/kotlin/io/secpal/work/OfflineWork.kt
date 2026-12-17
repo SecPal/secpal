@@ -616,6 +616,7 @@ internal class OfflineWork(
         val capture = window.at(time) ?: return null
         val view = JSONObject(catalog.toString()).put("permissions", rights.getLong("permissions"))
             .put("validForMillis", window.remainingMillis(time)).put("now", capture.earliestEpochMillis)
+            .put("prepared", grant.response.getLong("issuedAt"))
             .put("latest", capture.latestEpochMillis)
             .put("movementBytes", movementBytes(current, rights.getLong("expiresAt")))
         val blocked = current.credential.optJSONArray("blocked")?.let { ids ->

@@ -118,6 +118,7 @@ internal static class StockFixture
             Check(!(await work.ReviewDutyStock(site, keys, [receipt])).Any(r => r.Item == material));
             await Book(first, early.Proof);
             Check(await Linked(receipt));
+            Check((await work.AssessDutyReceipts(site, keys, [receipt]))[id] == new DutyStockAssessment(false, true));
             Check(Level(a).Balance == "12" && Level(b).Balance == "1");
             Check(!await Linked(receipt with { Endpoint = Guid.NewGuid() }));
             Check(!await Linked(receipt with
@@ -137,6 +138,10 @@ internal static class StockFixture
             var backdated = Move("consume", "1") with { Occurred = preparedAt + 3 * step, Late = true, Reason = "Earlier use" };
             await Book(backdated);
             Check(await Review(prior, "earlier"));
+            var beforeIssue = prior with { Id = Guid.NewGuid(), Received = At(preparedAt + step) };
+            var assessments = await work.AssessDutyReceipts(site, keys, [beforeIssue, prior]);
+            Check(assessments[beforeIssue.Id] == new DutyStockAssessment(false, null));
+            Check(assessments[prior.Id] == new DutyStockAssessment(true, null));
             await using (var age = db.Command("""
                 UPDATE secpal.equipment_part SET expires=statement_timestamp()-interval '1 second'
                 WHERE tenant_id=$1 AND site_id=$2 AND event_id=$3 AND kind='movement'
@@ -196,7 +201,8 @@ internal static class StockFixture
                 new("entry", category, template, "Stock entry"));
             var declared = brief with
             {
-                Book = "Stock", Stock = covered,
+                Book = "Stock",
+                Stock = covered,
                 Plan = new DutyPlan(Guid.NewGuid(), 1, false, false, DateTime.UtcNow, [point])
             };
             var answer = new DutyCheck(point.Id, "exception", false, "Replacement used", null, null, Movement: used.Id);

@@ -42,6 +42,9 @@ internal class OfflineDutyHistory(
         var remaining = grant.deadline(authority.getLong("until")).remainingMillis(sample)
         if (valid(authority, "stockUntil"))
             remaining = minOf(remaining, grant.deadline(authority.getLong("stockUntil")).remainingMillis(sample))
+        val equipment = credential.optJSONObject("equipment")?.takeIf {
+            valid(it, "expiresAt") && it.optLong("permissions") and (1L shl 49) != 0L
+        }
         val visible = JSONArray()
         for (row in rows) {
             val document = row.getJSONObject("document")
@@ -52,7 +55,14 @@ internal class OfflineDutyHistory(
             }
             val change = editable(row) && receipts.isEmpty()
             if (change) remaining = minOf(remaining, grant.deadline(row.getLong("amendUntil")).remainingMillis(sample))
-            visible.put(JSONObject().put("document", document).put("photos", row.getInt("photos"))
+            // A refreshed assessment has a separate, possibly shorter life
+            // than the immutable personal receipt. Old grants have none.
+            val assessment = row.optJSONObject("assessment")?.takeIf {
+                equipment != null && !document.getJSONObject("brief").isNull("stock") && valid(authority, "stockUntil")
+            }
+            if (assessment != null && equipment != null)
+                remaining = minOf(remaining, grant.deadline(equipment.getLong("expiresAt")).remainingMillis(sample))
+            visible.put(JSONObject().put("document", document).put("assessment", assessment).put("photos", row.getInt("photos"))
                 .put("closed", row.field("closed")).put("cancelled", row.getBoolean("cancelled"))
                 .put("head", if (change) row.getJSONObject("change").getString("head") else null)
                 .put("pending", JSONArray(receipts)))

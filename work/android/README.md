@@ -44,6 +44,15 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121721` adds these checks to the qualification of `2026121720`. Use a matching reviewed server build and a fresh preparation for the optional personal assessment. Test an older preparation without that result as well.
+
+1. With the same employee, compare an optional touchscreen receipt with a required item override. Complete the other checks. For the required receipt, neither a missing nor a refused signature enables ordinary issue. Sign and confirm the actual handover separately.
+2. After background transfer, disconnect before the first foreground refresh. Verify that sign-out hides all stock and personal data. Sign in offline again. Compare the selector, the separate booking and the declaration review. The previous location is dated context only. The radio stays blocked for issue and the function requirement stays undetermined even after an observation. Verify that no transfer outcome or recipient is revealed.
+3. Refresh in the foreground and prepare again. With three items still stored and one on personal loan, check the storage count and separate loan. An unchanged version keeps the review usable. A change requires another review. Repeat with a visible provisional assignment.
+4. Check a later handover against a previous declaration, then a late booking that occurred before the declaration. Only the latter should prompt reassessment in this example. Compare the unchanged original and the dated result. Check that expiry of equipment history access removes the assessment while an otherwise valid receipt remains available. Run `OfflineStartupTest.dutyHistoryRequiresOwnGrantAndThePreparedChangeHead` for the separate expiry boundary.
+
+### Earlier checks to repeat
+
 Build code `2026121720` combines the following checks on a single candidate.
 
 1. Prepare one required check with a discrepancy, two untouched optional checks and a required radio function test. In both languages review zero open required checklist points, two unchecked optional points, one discrepancy and the open stock obligation. Check the warning again with a required photo missing. Test the neutral messages without photo or stock capability and with a report whose sender and recipient permissions cannot be checked offline.

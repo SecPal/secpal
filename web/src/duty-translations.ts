@@ -163,6 +163,14 @@ export const dutyTranslations = {
       "Versandzuständigkeit und Empfangsberechtigung sind offline nicht überprüfbar.",
     dutyCheckSummary:
       "Checkliste · Punkte {{total}} · Pflichtpunkte offen {{missing}} / {{required}} · Optionale Punkte ungeprüft {{optional}} · Fehlende Pflichtfotos {{photos}} · Abweichungen {{defects}}",
+    dutyStockUndetermined:
+      "Bestand · Pflichtumfang bis zum Bestandsabgleich ungeklärt · Sicher offene Prüfungen {{missing}} · Eigene Beobachtungen {{observations}} · Positionen mit Klärungsbedarf {{open}}",
+    dutyAssessmentMissing:
+      "Nachbewertung des Bestands offline nicht verfügbar.",
+    dutyAssessmentChanged:
+      "Bestand neu bewerten. Der ursprüngliche Sollstand bleibt erhalten.",
+    dutyAssessmentStable:
+      "Zum Datenstand kein neuer Hinweis zur Bestandsprüfung.",
     dutyStockSummary:
       "Bestand · Pflichtprüfungen offen {{missing}} / {{total}} · Eigene Beobachtungen {{observations}} · Positionen mit Klärungsbedarf {{open}}",
     dutyFollowSummary:
@@ -553,6 +561,12 @@ export const dutyTranslations = {
       "Sender and recipient permissions cannot be checked offline.",
     dutyCheckSummary:
       "Checklist · Points {{total}} · Required points open {{missing}} / {{required}} · Optional points unchecked {{optional}} · Missing required photos {{photos}} · Discrepancies {{defects}}",
+    dutyStockUndetermined:
+      "Stock · Required checks undetermined until reconciliation · Known open checks {{missing}} · My observations {{observations}} · Rows needing review {{open}}",
+    dutyAssessmentMissing: "Stock reassessment unavailable offline.",
+    dutyAssessmentChanged:
+      "Reassess stock. The original expectation is preserved.",
+    dutyAssessmentStable: "No new stock review alert as of this snapshot.",
     dutyStockSummary:
       "Stock · Required checks open {{missing}} / {{total}} · My observations {{observations}} · Rows needing review {{open}}",
     dutyFollowSummary:

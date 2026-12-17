@@ -65,6 +65,7 @@ import {
   readyReadings,
   type Survey,
 } from "./duty-inventory";
+import { SiteTime } from "./site-time";
 import { EquipmentPanel, type View } from "./equipment";
 import type { EquipmentNfc } from "./equipment-scan";
 import type { ReceiptStop } from "./equipment-receipt";
@@ -257,7 +258,9 @@ export function DeclarationOverview({
       </Text>
       <Area brief={brief} overview />
       {offline && <Text fw={600}>{t("dutyAwaitSync")}</Text>}
-      {(checks.missing.length > 0 || stockMissing > 0) && (
+      {(checks.missing.length > 0 ||
+        stockMissing > 0 ||
+        !!stock?.deferred.length) && (
         <Text fw={700}>{t("dutyRequirementsOpen")}</Text>
       )}
       {answers.length > 0 && (
@@ -277,15 +280,20 @@ export function DeclarationOverview({
           stock.open.length > 0 ||
           !!statement.readings?.length) && (
           <Text>
-            {t("dutyStockSummary", {
-              missing: stockMissing,
-              total: stock.scope.reduce(
-                (n, group) => n + group.targets.length,
-                0,
-              ),
-              observations: statement.readings?.length ?? 0,
-              open: stock.open.length,
-            })}
+            {t(
+              stock.deferred.length
+                ? "dutyStockUndetermined"
+                : "dutyStockSummary",
+              {
+                missing: stockMissing,
+                total: stock.scope.reduce(
+                  (n, group) => n + group.targets.length,
+                  0,
+                ),
+                observations: statement.readings?.length ?? 0,
+                open: stock.open.length,
+              },
+            )}
           </Text>
         )}
       {(journals.length > 0 || reports.length > 0) && (
@@ -316,25 +324,6 @@ export function useReviewFocus(reviewing: boolean) {
     returning.current = false;
   }, [reviewing]);
   return { title, trigger, returning };
-}
-
-export function DutyTime({ iso, zone }: { iso: string; zone: string }) {
-  const { i18n } = useTranslation();
-  const instant = new Date(iso);
-  const offset = new Intl.DateTimeFormat("en", {
-    timeZone: zone,
-    timeZoneName: "longOffset",
-  })
-    .formatToParts(instant)
-    .find((p) => p.type === "timeZoneName")!
-    .value.slice(3);
-  return (
-    <time dateTime={iso}>
-      {instant.toLocaleString(i18n.language, { timeZone: zone })}{" "}
-      <span style={{ whiteSpace: "nowrap" }}>UTC{offset || "+00:00"}</span> ·{" "}
-      {zone}
-    </time>
-  );
 }
 
 function LocalChanges({
@@ -380,7 +369,7 @@ function LocalChanges({
           {o.text && <Text>{o.text}</Text>}
           {o.until && (
             <Text>
-              {t("dutyUntil")} · <DutyTime iso={o.until} zone={zone} />
+              {t("dutyUntil")} · <SiteTime iso={o.until} zone={zone} />
             </Text>
           )}
         </Stack>
@@ -409,7 +398,7 @@ function SourceRow({
     <Stack gap={4}>
       <Text>
         {category && <strong>{category} · </strong>}
-        {source.title} · <DutyTime iso={source.occurred} zone={briefZone} />
+        {source.title} · <SiteTime iso={source.occurred} zone={briefZone} />
       </Text>
       {details && (
         <Group>
@@ -510,7 +499,7 @@ export function Brief({
                 {n.until && (
                   <>
                     · {t("dutyUntil")}{" "}
-                    <DutyTime iso={n.until} zone={brief.zone} />
+                    <SiteTime iso={n.until} zone={brief.zone} />
                   </>
                 )}
               </Text>
@@ -662,6 +651,7 @@ export function Receipt({
       )}
       {!document.origin && (
         <DutyInventoryPanel
+          historical
           linked={linked}
           reviews={reviews?.filter((v) => v.declaration === document.id)}
           stock={document.brief.stock}
@@ -1195,7 +1185,7 @@ function DutyForm({
         {erased && (
           <Text>
             {t("dutyPhotosErased")} ·{" "}
-            <DutyTime iso={erased.erased} zone={d.brief.zone} />
+            <SiteTime iso={erased.erased} zone={d.brief.zone} />
           </Text>
         )}
         {!erased &&

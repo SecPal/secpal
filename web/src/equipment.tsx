@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { SiteTime } from "./site-time";
 import {
   Alert,
   Button,
@@ -64,6 +65,7 @@ import styles from "./tenants.module.css";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
 export type View = EquipmentView & {
+  prepared?: number;
   validForMillis?: number;
   latest?: number;
   movementBytes?: number;
@@ -1526,6 +1528,15 @@ export function Stock({
       !!c?.case && view.validForMillis == null,
     ],
   ] as const;
+  const conditionLabel = (condition?: string | null) =>
+    (
+      ({
+        good: l("Intakt", "Good"),
+        damaged: l("Beschädigt", "Damaged"),
+        defective: l("Defekt", "Defective"),
+        unchecked: l("Zustand ungeprüft", "Condition unchecked"),
+      }) as Record<string, string>
+    )[condition ?? "unchecked"];
   const online = view.validForMillis == null;
   const checkBlocked = item && cannotCheck(item, view);
   const allowed = [
@@ -1792,9 +1803,10 @@ export function Stock({
             {!place && (
               <Text size="sm">
                 {[
-                  l("Üblicher Ort", "Usual storage") +
-                    " · " +
-                    view.places.find((p) => p.id === item.details.home)?.name,
+                  item.details.home &&
+                    l("Üblicher Ort", "Usual storage") +
+                      " · " +
+                      view.places.find((p) => p.id === item.details.home)?.name,
                   item.details.owner &&
                     l("Eigentum", "Owner") + " · " + item.details.owner,
                   item.details.managedBy &&
@@ -1909,53 +1921,77 @@ export function Stock({
                   refresh={refresh}
                 />
               )}
-            {!grouped && !place && !material && (
-              <Text>
-                {[
-                  (
-                    {
-                      retired: l("Ausgemustert", "Removed from stock"),
-                      issued: l("Ausgegeben", "Issued"),
-                      stored: l("Verwahrt", "Stored"),
-                      unchecked: l("Ungeprüft", "Unchecked"),
-                      uncertain: l("Unklar", "Uncertain"),
-                    } as Record<string, string>
-                  )[c.status ?? ""],
-                  view.places.find((p) => p.id === c.place)?.name,
-                  item.recipient,
-                  c.personal &&
-                    l("Persönliche Überlassung", "Personal assignment"),
-                  (
-                    {
-                      good: l("Intakt", "Good"),
-                      damaged: l("Beschädigt", "Damaged"),
-                      defective: l("Defekt", "Defective"),
-                      unchecked: l("Zustand ungeprüft", "Condition unchecked"),
-                    } as Record<string, string>
-                  )[c.condition ?? "unchecked"],
-                  c.usable && !c.incomplete
-                    ? l("nutzbar", "usable")
-                    : l("gesperrt", "blocked"),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+            {!grouped &&
+              !place &&
+              !material &&
+              (c.status === "uncertain" ? (
+                <Alert>
+                  <Text fw={700}>
+                    {l(
+                      "Ungeklärter Verbleib · Ausgabe gesperrt",
+                      "Custody uncertain · Issue blocked",
+                    )}
+                  </Text>
+                  <Text>
+                    {l("Bestandsabgleich erforderlich.", "Reconcile stock.")}
+                  </Text>
+                  <Text>
+                    {l(
+                      "Zuletzt dokumentierter Zustand",
+                      "Last recorded condition",
+                    )}{" "}
+                    · {conditionLabel(c.condition)}
+                  </Text>
+                </Alert>
+              ) : (
+                <Text>
+                  {[
+                    (
+                      {
+                        retired: l("Ausgemustert", "Removed from stock"),
+                        issued: l("Ausgegeben", "Issued"),
+                        stored: l("Verwahrt", "Stored"),
+                        unchecked: l("Ungeprüft", "Unchecked"),
+                        uncertain: l("Unklar", "Uncertain"),
+                      } as Record<string, string>
+                    )[c.status ?? ""],
+                    view.places.find((p) => p.id === c.place)?.name,
+                    item.recipient,
+                    c.personal &&
+                      l("Persönliche Überlassung", "Personal assignment"),
+                    conditionLabel(c.condition),
+                    c.usable && !c.incomplete
+                      ? l("nutzbar", "usable")
+                      : l("gesperrt", "blocked"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              ))}
+            {view.prepared != null && (
+              <Text size="sm">
+                {l("Datenstand", "Snapshot")} ·{" "}
+                <SiteTime
+                  iso={new Date(view.prepared).toISOString()}
+                  zone={view.zone}
+                />
               </Text>
             )}
-            {!material && (
+            {!material && c.status !== "uncertain" && (
               <Text>
                 {(item as EquipmentItem & { pending?: boolean }).pending
                   ? l("Lokal gespeichert", "Saved locally")
                   : l("Serverbestätigt", "Server confirmed")}
               </Text>
             )}
-            {!grouped && c.due && (
+            {!grouped && c.status !== "uncertain" && c.due && (
               <Text>
                 {instant(c.due, view.zone)}{" "}
                 {Number(c.due) <= Number(view.now) &&
                   l("Überfällig", "Overdue")}
               </Text>
             )}
-            {!grouped && c.case && (
+            {!grouped && c.status !== "uncertain" && c.case && (
               <Alert color="orange">
                 {l("Klärung offen", "Review pending")} · {c.case}
               </Alert>

@@ -3141,7 +3141,9 @@ tokyoTest("offline duty preserves private drafts", async ({ page }) => {
   await expect(button("Show entry details")).toHaveCount(0);
   await expect(page.getByText("Use east gate", { exact: true })).toBeVisible();
   await expect(page.getByText("Uncertain expected stock")).toBeVisible();
-  await expect(page.getByText(/Movement sequence unresolved/)).toBeVisible();
+  await expect(
+    page.getByText(/Provisional expectation. Reconcile stock/),
+  ).toBeVisible();
   await expect(page.getByText("Paper · 9 kg")).toBeVisible();
   const scope = page.getByRole("region", {
     name: "Required checks in storage",
@@ -4195,6 +4197,22 @@ test("offline F07 observations follow custody while material counts stay at thei
     } else await booking.getByLabel("Actual storage").selectOption("B");
     await booking.getByLabel("Individual identity verified in person").check();
     if (issue) {
+      const receipt = booking.getByRole("combobox", {
+        name: "Receipt",
+        exact: true,
+      });
+      await expect(receipt.locator("option:checked")).toHaveText(
+        "Signature required",
+      );
+      await receipt.selectOption("unavailable");
+      await expect(press("Record")).toBeDisabled();
+      await expect(
+        booking.getByRole("checkbox", {
+          name: "I confirm the actual action or observation.",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      await receipt.selectOption("");
       await expect(press("Record")).toBeDisabled();
       await signReceipt(page);
     }
@@ -4471,3 +4489,383 @@ test("offline private history binds reason, original and amendment without decla
     page.getByText(/Only A|Private cause|Private text|My recent declarations/),
   ).toHaveCount(0);
 });
+for (const language of ["de", "en"]) {
+  test(`unresolved custody separates observations, obligations and dated personal assessments (${language})`, async ({
+    page,
+    context,
+    isMobile,
+  }) => {
+    const l = (de: string, en: string) => (language === "de" ? de : en);
+    await page.setViewportSize({ width: isMobile ? 320 : 1280, height: 800 });
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let signed = false,
+      reads = 0;
+    let phase: "unknown" | "visible" | "refreshed" = "unknown";
+    const prepared = Date.parse("2026-10-25T01:25:00Z");
+    const zone = "Europe/Berlin";
+    const brief = {
+      company: "Test",
+      site: "Gate",
+      zone,
+      sources: [],
+      notices: [],
+      plan: {
+        ordinal: 1,
+        company: false,
+        functionKinds: ["radio"],
+        points: [],
+      },
+    };
+    const radio = {
+      item: "radio",
+      name: "F07",
+      kind: "radio",
+      condition: "good",
+      status: "stored",
+      place: "A",
+      usable: true,
+    };
+    const places = [{ id: "A", name: "Cabinet", control: "shared" }];
+    const stock = { policy: "policy", checks: [], places, units: [radio] };
+    await page.exposeFunction("offlineFixture", (method: string) => {
+      if (method === "localStatus")
+        return {
+          id: "endpoint",
+          offline: signed ? { sessionId: "own" } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        signed = true;
+        return { sessionId: "own" };
+      }
+      if (method === "signOutOffline") signed = false;
+      if (method !== "offlineLogbook") return {};
+      reads++;
+      const unknown = phase === "unknown";
+      const flags =
+        phase === "refreshed" ? {} : { pending: true, uncertain: true };
+      return {
+        siteName: "Gate",
+        timeZone: zone,
+        books: [],
+        templates: [],
+        entries: [],
+        pending: [],
+        personalDuty: {
+          prepared,
+          validForMillis: 60000,
+          rows: [
+            { reassess: false, linked: true },
+            { reassess: true },
+            undefined,
+          ].map((assessment, i) => ({
+            assessment,
+            photos: 0,
+            pending: [],
+            document: {
+              id: "own-" + i,
+              brief: {
+                ...brief,
+                stock: {
+                  ...stock,
+                  units: [{ ...radio, pending: true, uncertain: true }],
+                },
+              },
+              localTime: "2026-10-25T02:25:00+02:00",
+              statement: {
+                requestId: "own-" + i,
+                decision: "accepted",
+                note: "Original " + i,
+              },
+            },
+          })),
+        },
+        equipment: {
+          permissions: 2 ** 41 + 2 ** 42 + 2 ** 43 + 2 ** 44,
+          validForMillis: 60000,
+          now: prepared + 10000,
+          prepared,
+          zone,
+          revision: "site-rev",
+          policy: { receipt: "optional", checks: ["identity"] },
+          parties: [{ id: "employee", name: "Employee", kind: "employee" }],
+          places,
+          items: [
+            ...["K1", "K2", "K3"].map((id) => ({
+              id,
+              revision: "key-rev",
+              details: { kind: "key", name: id, home: "A" },
+              rules: {
+                mode: "any",
+                allowed: [],
+                ...(id === "K1" && { receipt: "required" }),
+              },
+              current: {
+                status: "stored",
+                condition: "good",
+                usable: true,
+                place: "A",
+              },
+            })),
+            {
+              id: "radio",
+              revision: "r",
+              details: { kind: "radio", name: "F07", home: "A" },
+              rules: { mode: "any", allowed: [] },
+              pending: phase !== "refreshed",
+              current: unknown
+                ? { status: "uncertain", condition: "good", usable: false }
+                : {
+                    status: "issued",
+                    personal: true,
+                    condition: "good",
+                    usable: true,
+                  },
+            },
+          ],
+        },
+        duty: {
+          canDeclare: true,
+          prepared,
+          validForMillis: 60000,
+          stockRevision: phase,
+          pending: [],
+          areas: [
+            {
+              revision: "area",
+              brief: {
+                ...brief,
+                stock: {
+                  ...stock,
+                  units: [
+                    {
+                      ...radio,
+                      ...flags,
+                      ...(unknown
+                        ? { unresolved: true }
+                        : { status: "personal", place: null }),
+                    },
+                    ...["K1", "K2", "K3"].map((name) => ({
+                      ...radio,
+                      kind: "key",
+                      item: name,
+                      name,
+                    })),
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      };
+    });
+    await openWorkPage(page);
+    await context.setOffline(true);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const resume = async () => {
+      const before = reads;
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await expect.poll(() => reads).toBeGreaterThan(before);
+    };
+    await button(l("Offline anmelden", "Sign in offline")).click();
+    const history = page.getByText(
+      l("Meine letzten Erklärungen", "My recent declarations"),
+      { exact: true },
+    );
+    await history.click();
+    const changed = l("Bestand neu bewerten.", "Reassess stock.");
+    await expect(page.getByText(changed, { exact: false })).toHaveCount(1);
+    await expect(
+      page.getByText(l("Zum Datenstand", "No new stock review alert"), {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        l(
+          "Nachbewertung des Bestands offline nicht verfügbar.",
+          "Stock reassessment unavailable offline.",
+        ),
+        { exact: false },
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        l("Bewegungsbezüge geprüft.", "Movement references verified."),
+        { exact: false },
+      ),
+    ).toHaveCount(1);
+    await expect(
+      page.getByText(/Movement sequence unresolved|Bewegungsfolge ungeklärt/),
+    ).toHaveCount(0);
+    await history.click();
+    await button(l("Dienst übernehmen", "Take over duty")).click();
+    const scope = page.getByRole("region", {
+      name: l("Pflichtumfang am Verwahrungsort", "Required checks in storage"),
+    });
+    const expectation = page.getByRole("region", {
+      name: l("Dokumentierter Sollbestand", "Recorded stock expectation"),
+    });
+    const select = page.getByRole("combobox", {
+      name: l("Bestand prüfen", "Inspect stock"),
+      exact: true,
+    });
+    const action = button(
+      l("Gesonderte Bestandsbuchung öffnen", "Open separate stock movement"),
+    );
+    const booking = page.getByRole("region", {
+      name: l("Gesonderte Bestandsbuchung", "Separate stock movement"),
+    });
+    const back = button(l("Zurück zur Prüfung", "Back to inspection"));
+    // Same employee, storage and checks. Only the item override changes.
+    for (const required of [false, true]) {
+      await select.selectOption(required ? "K1/A" : "K2/A");
+      await action.click();
+      const press = (name: string) =>
+        booking.getByRole("button", { name, exact: true });
+      await press(l("Ausgeben", "Issue")).click();
+      const checkbox = (name: string) =>
+        booking.getByRole("checkbox", { name, exact: true });
+      await checkbox(
+        l("Persönliche Überlassung", "Personal assignment"),
+      ).check();
+      await booking
+        .getByRole("combobox", {
+          name: l("Empfänger", "Recipient"),
+          exact: true,
+        })
+        .selectOption("employee");
+      await checkbox(
+        l(
+          "Einzelidentität vor Ort geprüft",
+          "Individual identity verified in person",
+        ),
+      ).check();
+      const receipt = booking.getByRole("combobox", {
+        name: l("Empfangsbestätigung", "Receipt"),
+        exact: true,
+      });
+      const confirmAction = checkbox(
+        l(
+          "Ich bestätige die tatsächliche Handlung oder Feststellung.",
+          "I confirm the actual action or observation.",
+        ),
+      );
+      const record = press(l("Buchen", "Record"));
+      if (required) {
+        await expect(receipt.locator("option:checked")).toHaveText(
+          l("Unterschrift erforderlich", "Signature required"),
+        );
+        for (const value of ["unavailable", "refused", ""]) {
+          await receipt.selectOption(value);
+          await expect(confirmAction).toHaveCount(0);
+          await expect(record).toBeDisabled();
+        }
+        await signReceipt(page);
+      } else {
+        await expect(receipt.locator("option:checked")).toHaveText(
+          l("Unterschrift optional", "Optional signature"),
+        );
+      }
+      await confirmAction.check();
+      await expect(record).toBeEnabled();
+      await press(l("Abbrechen", "Cancel")).click();
+      await back.click();
+    }
+    await select.selectOption("radio/A");
+    await expect(select.locator("option:checked")).toHaveText(
+      l("F07 · Ungeklärter Verbleib", "F07 · Custody uncertain"),
+    );
+    await expect(expectation).toContainText(
+      l("Soll unsicher 3", "Expected · uncertain 3"),
+    );
+    await expect(expectation).toContainText(
+      l("Letzter Sollort · Cabinet", "Last expected location · Cabinet"),
+    );
+    await expect(scope).toContainText(l("Funktion (F07)", "Function (F07)"));
+    await expect(scope).not.toContainText(
+      /Offen 1|Open 1|Keine anwendbare|No applicable/,
+    );
+    await action.click();
+    await expect(booking).toContainText(l("Ausgabe gesperrt", "Issue blocked"));
+    await expect(booking).toContainText(
+      l(
+        "Zuletzt dokumentierter Zustand · Intakt",
+        "Last recorded condition · Good",
+      ),
+    );
+    await expect(booking).toContainText("UTC+01:00");
+    await expect(booking).not.toContainText(
+      /Lokal gespeichert|Serverbestätigt|Saved locally|Server confirmed/,
+    );
+    await expect(
+      booking.getByRole("button", {
+        name: l("Ausgeben", "Issue"),
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await back.click();
+    await page
+      .getByRole("combobox", { name: l("Funktion", "Function"), exact: true })
+      .selectOption("working");
+    await page
+      .getByRole("radio", {
+        name: l(
+          "Ich übernehme die operative Verantwortung mit den dokumentierten Abweichungen.",
+          "I take operational responsibility with the documented discrepancies.",
+        ),
+        exact: true,
+      })
+      .check();
+    await button(l("Erklärung prüfen", "Review declaration")).click();
+    const overview = page.getByRole("region", {
+      name: l("Überblick zur Erklärung", "Declaration overview"),
+    });
+    await expect(overview).toContainText(
+      l("Pflichten offen", "Requirements remain open"),
+    );
+    await expect(overview).toContainText(
+      l(
+        "Pflichtumfang bis zum Bestandsabgleich ungeklärt",
+        "Required checks undetermined until reconciliation",
+      ),
+    );
+    await expect(overview).not.toContainText("0 / 0");
+    await expect(scope).toContainText("F07");
+    await checkDutyAlerts(page, "system");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    const confirm = button(l("Verbindlich bestätigen", "Confirm declaration"));
+    await resume();
+    await expect(confirm).toBeEnabled();
+    phase = "visible";
+    await resume();
+    await expect(
+      page.getByText(l("Geänderter Sollbestand", "Changed expected stock"), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await button(l("Zurück zur Bearbeitung", "Back to editing")).click();
+    await expect(expectation).toContainText(
+      l("Persönlich überlassen · F07", "On personal loan · F07"),
+    );
+    await expect(scope).not.toContainText("F07");
+    phase = "refreshed";
+    await resume();
+    await expect(expectation).toContainText(l("Soll 3", "Expected 3"));
+    await expect(expectation).toContainText(
+      l("Persönlich überlassen · F07", "On personal loan · F07"),
+    );
+    await button(l("Abmelden", "Sign out")).click();
+    await expect(page.getByText(/F07|Original 1/)).toHaveCount(0);
+  });
+}
