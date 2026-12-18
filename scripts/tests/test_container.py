@@ -75,23 +75,37 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
-        verify = BUILD["verify_busybox"]
         original = "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
 
+        updated = "sha256:" + "1" * 64
+        other = "sha256:" + "2" * 64
+        foreign = "sha256:" + "3" * 64
+
+        def verify(packages, layers=(original, updated, other)):
+            properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in layers]
+            return BUILD["verify_busybox"]({"components": packages,
+                                            "metadata": {"component": {"properties": properties}}})
+
         def component(name, version="1.38.0-r13", **changes):
-            fields = dict(LayerDiffID="sha256:" + "1" * 64, PkgType="alpine", SrcName="busybox",
+            fields = dict(LayerDiffID=updated, PkgType="alpine", SrcName="busybox",
                           SrcVersion=version) | changes
             return dict(name=name, version=version, licenses=[{"license": {"id": "GPL-2.0-only"}}],
                         properties=[dict(name="aquasecurity:trivy:" + k, value=v) for k, v in fields.items()],
                         purl=f"pkg:apk/alpine/{name}@{version}?arch=x86_64&distro=3.25.1")
 
         packages = [component(name) for name in ("busybox", "busybox-binsh", "ssl_client")]
-        self.assertEqual(verify({"components": packages}), "1.38.0-r13")
+        self.assertEqual(verify(packages), "1.38.0-r13")
+        for layers in ((), (foreign,), (original, other), (updated, updated)):
+            with self.subTest(layers=layers), self.assertRaises(ValueError):
+                verify(packages, layers)
+        for layer in (original, foreign):
+            with self.subTest(layer=layer), self.assertRaises(ValueError):
+                verify([component(c["name"], LayerDiffID=layer) for c in packages])
         for version in ("1.38.0-r12", "1.38.0-r100", "1.38.1-r0", "1.39.0-r1"):
-            self.assertEqual(verify({"components": [component(c["name"], version) for c in packages]}), version)
+            self.assertEqual(verify([component(c["name"], version) for c in packages]), version)
         for version in ("1.37.1-r100", "1.38.0-r9", "1.38.0-r11", "1.38.0-r12_rc1"):
             with self.subTest(version=version), self.assertRaises(ValueError):
-                verify({"components": [component(c["name"], version) for c in packages]})
+                verify([component(c["name"], version) for c in packages])
         for index, package in enumerate(packages):
             rest = packages[:index] + packages[index + 1:]
             for change in ([], [package, package], [package | {"licenses": []}],
@@ -100,9 +114,11 @@ class ContainerTests(unittest.TestCase):
                            [component(package["name"], PkgType="ubuntu")],
                            [component(package["name"], SrcVersion="1.38.0-r0")],
                            [component(package["name"], SrcName="other")],
-                           [component(package["name"], LayerDiffID=original)]):
+                           [component(package["name"], LayerDiffID=other)],
+                           [package | {"properties": package["properties"][1:]}],
+                           [package | {"properties": package["properties"] + package["properties"][:1]}]):
                 with self.subTest(index=index, change=change), self.assertRaises(ValueError):
-                    verify({"components": rest + change})
+                    verify(rest + change)
 
     def test_revision_selects_contract(self):
         previous = "71a58e3d7edc940b277ae13ceb50a3ea872bf363"

@@ -327,7 +327,9 @@ def verify_busybox(sbom):
     packages = [c for c in sbom["components"] if c["name"] in names and c.get("purl", "").startswith("pkg:apk/")]
     if Counter(c["name"] for c in packages) != Counter(names):
         raise ValueError("Incomplete BusyBox package set")
-    versions = set()
+    layers = [p["value"] for p in sbom["metadata"]["component"]["properties"]
+              if p["name"] == "aquasecurity:trivy:DiffID"]
+    upgrades = set()
     for package in packages:
         kind, name, version, purl = NATIVE["component_identity"](package)
         properties = package["properties"]
@@ -343,13 +345,14 @@ def verify_busybox(sbom):
         if (kind != "alpine" or prop("SrcName") != "busybox" or prop("SrcVersion") != version
                 or not release or tuple(map(int, release.groups())) < (1, 38, 0, 12)
                 or not re.fullmatch(re.escape(f"pkg:apk/alpine/{name}@{version}") + r"\?arch=x86_64&distro=3\.25\.\d+", purl)
-                or not re.fullmatch(DIGEST, layer) or layer == original
+                or not re.fullmatch(DIGEST, layer) or layer == original or layers.count(layer) != 1
                 or package.get("licenses") != [{"license": {"id": "GPL-2.0-only"}}]):
             raise ValueError("Unverified BusyBox upgrade")
-        versions.add(version)
-    if len(versions) != 1:
-        raise ValueError("Mixed BusyBox source versions")
-    return versions.pop()
+        upgrades.add((version, layer))
+    # One apk transaction must account for the entire split package set.
+    if len(upgrades) != 1:
+        raise ValueError("Mixed BusyBox source versions or layers")
+    return upgrades.pop()[0]
 
 
 def verify_images(build, *, revision=None):
