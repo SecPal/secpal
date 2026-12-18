@@ -529,6 +529,9 @@ app_dir=$synthetic_dir
 start_app
 SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "tenant authority recovers"
 stop_app
+start_app
+SECPAL_TEST_DATABASE=secpal_recovery browser_test identity.spec.ts --project desktop --grep "first duty through independent approval"
+stop_app
 app_dir=$production_dir
 
 # Exercise the trusted proxy boundary on a fresh process in the isolated restore.

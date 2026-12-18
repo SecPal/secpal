@@ -4,10 +4,7 @@
 import {
   Anchor,
   Button,
-  Checkbox,
-  Fieldset,
   Group,
-  List,
   Modal,
   NativeSelect,
   Paper,
@@ -29,13 +26,17 @@ import {
   useTenantProof,
 } from "./tenant-account";
 import {
-  permissions,
   states,
   tenantDate,
   TenantFeedback,
   useTenantQuery,
   useTenantWrite,
 } from "./tenant-client";
+import {
+  PermissionFields,
+  PermissionList,
+  readPermissions,
+} from "./tenant-permissions";
 import { useGuardSite } from "./guard-site";
 import { DutyEntry } from "./duty";
 import { dutyPermissions } from "./duty-translations";
@@ -46,31 +47,6 @@ import { guardCan, guardDenied, guardHasAny, guardMask } from "./guard-client";
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
-
-function PermissionList({
-  mask,
-  duty = 0,
-}: {
-  mask: number;
-  duty?: number | string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <List>
-      {permissions
-        .filter(([value]) => Boolean(BigInt(value) & BigInt(mask)))
-        .map(([value, name]) => (
-          <List.Item key={value}>{t(name)}</List.Item>
-        ))}
-      {dutyPermissions.map(
-        (name, i) =>
-          Boolean(Number(duty) & (1 << i)) && (
-            <List.Item key={name}>{t(name)}</List.Item>
-          ),
-      )}
-    </List>
-  );
-}
 
 function ConfirmAction({
   label,
@@ -285,18 +261,12 @@ function Roles({ path }: { path: string }) {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const values = new FormData(form);
-    const mask = values
-      .getAll("permission")
-      .reduce((result, value) => result + Number(value), 0);
     change.mutate(
       {
         path,
         value: {
           name: values.get("name"),
-          permissions: mask,
-          dutyPermissions: values
-            .getAll("duty")
-            .reduce((n, v) => n + Number(v), 0),
+          ...readPermissions(values),
         },
       },
       { onSuccess: () => form.reset() },
@@ -323,26 +293,7 @@ function Roles({ path }: { path: string }) {
                 required
                 maxLength={80}
               />
-              <Fieldset legend={t("tenantRolePermissions")}>
-                <Stack gap="xs">
-                  {permissions.map(([value, label]) => (
-                    <Checkbox
-                      name="permission"
-                      value={value}
-                      label={t(label)}
-                      key={value}
-                    />
-                  ))}
-                </Stack>
-                {dutyPermissions.map((name, i) => (
-                  <Checkbox
-                    name="duty"
-                    key={name}
-                    value={1 << i}
-                    label={t(name)}
-                  />
-                ))}
-              </Fieldset>
+              <PermissionFields />
               <Button type="submit" w="fit-content" loading={change.isPending}>
                 {t("tenantDefineRole")}
               </Button>

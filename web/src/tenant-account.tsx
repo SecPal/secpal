@@ -243,6 +243,13 @@ export function PersonalTenants() {
                   enableOperations
                 />
               )}
+              {tenant.fieldLocked && <Text>{t("tenantFieldLocked")}</Text>}
+              {tenant.fieldAuthorityAvailable && !tenant.fieldLocked && (
+                <TenantRecoveryAction
+                  membershipId={tenant.membershipId}
+                  field
+                />
+              )}
               {tenant.recoveryAvailable && (
                 <TenantRecoveryAction membershipId={tenant.membershipId} />
               )}

@@ -4643,7 +4643,7 @@ test("tenant authority recovers one initialized tenant after logical restore", a
     ignoreHTTPSErrors: true,
   });
   const page = await context.newPage();
-  await addVirtualKey(page);
+  const recoveredKeys = await addVirtualKey(page);
   await recoverFixturePersonalIdentity(operator, page, account, true);
   expect(
     sql(
@@ -4837,7 +4837,477 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   expect(
     await (await page.request.get(`${work}/profile`)).json(),
   ).toMatchObject({ tradingName: "Elbe restored" });
+  expect(await readOperations(page, personal)).toContainEqual(
+    expect.objectContaining({ membershipId: membership, fieldLocked: true }),
+  );
+  for (const [label, device] of [
+    ["installation", admin],
+    ["company", recoveredKeys],
+  ] as const) {
+    const keys = await device.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: device.authenticatorId,
+    });
+    saveCredential("first-duty-" + label, keys.credentials);
+  }
   await context.close();
+});
+
+// Start with the two verified administrative sign-ins from the isolated
+// recovery exercise. No company, worker, grant, admission or business data
+// for this duty comes from SQL. Virtual authenticators and loopback WORK
+// test the browser path, not physical attestation or Android qualification.
+test("first duty through independent approval and scoped delegation", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" ||
+      process.env.SECPAL_TEST_DATABASE !== "secpal_recovery",
+    "Requires the isolated recovered installation",
+  );
+  test.setTimeout(150_000);
+  const admin = await signedInOperationsFixture(
+    browser,
+    "first-duty-installation",
+  );
+  const lead = await signedInOperationsFixture(
+    browser,
+    "first-duty-company",
+    true,
+  );
+  const operator = admin.page;
+  const page = lead.page;
+  const contexts = [admin.context, lead.context];
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const approval = establish + "/approval/recovery";
+  const address = {
+    street: "Testweg 4",
+    postalCode: "20095",
+    city: "Hamburg",
+    country: "DE",
+  };
+  const legalName = "First Duty GmbH";
+  const account = await readOperations(page, "/api/identity/account");
+  const company = {
+    profile: { ...address, legalName, legalForm: "GmbH" },
+    firstAdministrator: account.accountId,
+    administratorRole: "Office",
+  };
+  async function signed(
+    actor: Page,
+    path: string,
+    request: object,
+    action: string,
+    status: number,
+  ) {
+    const options = await (
+      await tenantPost(actor.request, path + "/options", request, 200)
+    ).json();
+    return tenantPost(
+      actor.request,
+      path + action,
+      { request, assertion: await fixtureAssertion(actor, options) },
+      status,
+    );
+  }
+  await signed(operator, establish, company, "", 201);
+  const work = await selectOperationsTenant(page, legalName);
+  const membershipId = work.split("/").at(-1)!;
+  const read = (suffix: string) => readOperations(page, work + suffix);
+  const post = (suffix: string, data?: unknown, status = 204) =>
+    tenantPost(page.request, work + suffix, data, status);
+  const create = async (suffix: string, data: object): Promise<string> =>
+    (await (await post(suffix, data, 201)).json()).id;
+  const request = async (target: object, status = 200) =>
+    signed(
+      page,
+      personal + "/recovery",
+      { membershipId, ...target },
+      "/request",
+      status,
+    );
+  const bits = (...positions: number[]) =>
+    positions.reduce((n, i) => n + 2 ** i, 0);
+  const fieldPermissions = bits(24, 25, 33, 34, 37, 41, 42, 43, 44, 45, 46, 52);
+  const dutyPermissions = bits(0, 1, 3, 9, 10, 14);
+  const field = { fieldPermissions, dutyPermissions };
+  expect((await read("/effective")).permissions).toBe(31);
+  await request(field, 403);
+  const operations = await (await request({ enableOperations: true })).json();
+  await tenantApproval(operator, approval, operations);
+  expect(await read("/effective")).toMatchObject({
+    permissions: 16777215,
+    dutyPermissions: 0,
+  });
+  await readOperations(operator, work + "/effective", 403);
+  for (const invalid of [
+    { fieldPermissions: 1 },
+    { dutyPermissions: 32768 },
+    { ...field, enablePersonnel: true },
+  ]) {
+    await tenantPost(
+      page.request,
+      personal + "/recovery/options",
+      { membershipId, ...invalid },
+      403,
+    );
+  }
+  const interrupted = await (await request(field)).json();
+  await page.goto("/account/tenants");
+  const form = page.locator("details").filter({
+    has: page.locator("summary", { hasText: "Operative Rechte beantragen" }),
+  });
+  await form.locator("summary").click();
+  async function selectRights(panel: Locator) {
+    for (const [name, mask] of [
+      ["permission", fieldPermissions],
+      ["duty", dutyPermissions],
+    ] as const) {
+      for (let bit = 1; bit <= mask; bit *= 2) {
+        if (BigInt(mask) & BigInt(bit))
+          await panel
+            .locator('input[name="' + name + '"][value="' + bit + '"]')
+            .check();
+      }
+    }
+  }
+  await selectRights(form);
+  const pending = page.waitForResponse(
+    "**/api/identity/tenants/recovery/request",
+  );
+  await form
+    .getByRole("button", { name: "Operative Rechte beantragen" })
+    .click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  const proposal = await response.json();
+  expect(proposal).toMatchObject({
+    permissions: fieldPermissions + 262172,
+    dutyPermissions,
+    identityId: account.accountId,
+  });
+  await expect(form.getByText(proposal.fingerprint)).toBeVisible();
+  const exact = {
+    requestId: proposal.requestId,
+    fingerprint: proposal.fingerprint,
+    confirmed: true,
+    ...field,
+  };
+  await signed(
+    operator,
+    approval,
+    {
+      ...exact,
+      requestId: interrupted.requestId,
+      fingerprint: interrupted.fingerprint,
+    },
+    "/verify",
+    403,
+  );
+  await signed(
+    operator,
+    approval,
+    { ...exact, dutyPermissions: dutyPermissions - 1 },
+    "/verify",
+    403,
+  );
+  await tenantApproval(operator, approval, proposal, 403);
+  expect((await read("/effective")).dutyPermissions).toBe(0);
+  await operator.goto("/administration/tenants");
+  const review = operator.locator("form").filter({
+    has: operator.getByRole("heading", {
+      name: "Approve tenant authority recovery",
+    }),
+  });
+  await review.getByLabel("Approval request reference").fill(exact.requestId);
+  await review.getByLabel("Approval fingerprint").fill(exact.fingerprint);
+  await review.locator("summary").click();
+  await selectRights(review);
+  await review.locator('input[name="confirmed"]').check();
+  await review.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(review.getByRole("status")).toContainText("Changes saved");
+  await signed(operator, approval, exact, "/verify", 403);
+  expect(await read("/effective")).toMatchObject({
+    permissions: fieldPermissions + 16777215,
+    dutyPermissions,
+  });
+  await proveOperationsHardware(page);
+  await post("/profile", { ...company.profile, tradingName: "First Duty" });
+  await post("/roles", { name: "Not approved", permissions: 2 ** 32 }, 403);
+  await post(
+    "/roles",
+    { name: "Not approved", permissions: 0, dutyPermissions: 1 << 13 },
+    403,
+  );
+  await post("/organization", { name: "Port" });
+  const unit = (await read("/organization")).find(
+    (u: { name: string }) => u.name === "Port",
+  ).id;
+  const customerId = await create("/customers", {
+    reference: "C1",
+    legalName: "Test Port GmbH",
+    address,
+  });
+  const site = await create("/sites", {
+    customerId,
+    site: { reference: "S1", name: "North gate", address },
+  });
+  const other = await create("/sites", {
+    customerId,
+    site: { reference: "S2", name: "South gate", address },
+  });
+  const { businessDate } = await read("/sites");
+  const root = "/sites/" + site + "/guard-log";
+  await post(root + "/books", { name: null });
+  await post("/guard-log/retention", { categoryId: null, days: 30 });
+  const setup = (await read(root + "/setup")) as ApiModels.GuardSetup;
+  const book = setup.books.find((b) => b.general)!.id;
+  const template = setup.templates.find(
+    (t) => t.form.label.en === "Information",
+  )!;
+  const point = randomUUID();
+  await post(
+    root + "/duty-plans",
+    {
+      book,
+      company: false,
+      points: [{ id: point, label: "Gate clear", required: true }],
+    },
+    200,
+  );
+  const stockAdmin = (data: object) => post(root + "/equipment-admin", data);
+  await stockAdmin({
+    action: "standard",
+    policy: {
+      days: 30,
+      purpose: "First duty",
+      receipt: "none",
+      checks: ["identity"],
+    },
+  });
+  await stockAdmin({
+    action: "place",
+    place: { id: randomUUID(), name: "Gate cabinet", control: "exclusive" },
+  });
+  const stock = async () =>
+    (await read(root + "/equipment")) as ApiModels.EquipmentView;
+  const home = (await stock()).places[0]!.id;
+  for (const kind of ["key", "radio", "material"]) {
+    await stockAdmin({
+      action: "item",
+      item: {
+        kind,
+        home,
+        name: kind,
+        ...(kind === "material" && { unit: "pcs" }),
+      },
+    });
+  }
+  const key = (await stock()).items.find((i) => i.details.kind === "key")!;
+  await stockAdmin({
+    action: "rule",
+    id: key.id,
+    revision: key.revision,
+    rule: { mode: "any", allowed: [] },
+  });
+  const role = {
+    name: "Gate duty",
+    permissions: bits(18, 24, 25, 41, 42, 43, 44),
+    dutyPermissions: 3,
+  };
+  await post("/roles", role);
+  const roles = (await read("/roles")) as ApiModels.TenantRole[];
+  const roleId = roles.find((r) => r.name === role.name)!.id;
+  expect(roles.find((r) => r.name === "Office")).toMatchObject({
+    permissions: 31,
+    dutyPermissions: 0,
+  });
+  await post("/assignments", { membershipId, roleId, siteId: site }, 403);
+
+  async function manage(action: object) {
+    const options = await write(operator.request, "users/options", {
+      ...action,
+      identityVerified: true,
+    });
+    expect(options.status()).toBe(200);
+    const result = await write(
+      operator.request,
+      "users/verify",
+      await fixtureAssertion(operator, await options.json()),
+    );
+    expect(result.status()).toBe(200);
+    return result.json();
+  }
+  async function worker(name: string, locale: string) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale,
+    });
+    contexts.push(context);
+    const person = await context.newPage();
+    await addVirtualKey(person);
+    await person.goto("/invite");
+    const { authorization } = await manage({ action: "invite", name });
+    const users = await readOperations(operator, "/api/identity/users");
+    const accountId = users.find(
+      (u: { displayName: string }) => u.displayName === name,
+    ).accountId;
+    const invite = "/api/identity/user-enrollment/invite";
+    await tenantPost(
+      person.request,
+      invite + "/redeem",
+      { code: authorization.code },
+      200,
+    );
+    const options = await (
+      await tenantPost(person.request, invite + "/options", undefined, 200)
+    ).json();
+    const credential = await person.evaluate(
+      async (options) =>
+        (
+          (await navigator.credentials.create({
+            publicKey:
+              PublicKeyCredential.parseCreationOptionsFromJSON(options),
+          })) as PublicKeyCredential
+        ).toJSON(),
+      options,
+    );
+    await tenantPost(person.request, invite + "/register", credential);
+    const { requestId, fingerprint } = await readOperations(
+      person,
+      invite + "/progress",
+    );
+    await manage({
+      action: "approve",
+      target: accountId,
+      requestId,
+      fingerprint,
+    });
+    const login = await (await write(person.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          person.request,
+          "login/verify",
+          await fixtureAssertion(person, login),
+        )
+      ).status(),
+    ).toBe(204);
+    await post("/memberships", { accountId });
+    const path = await selectOperationsTenant(person, legalName);
+    const member = path.split("/").at(-1)!;
+    const employee = await create("/personnel", {
+      employee: { reference: name, givenName: name, familyName: "Example" },
+      establishmentId: unit,
+      placementStartsOn: businessDate,
+    });
+    await post("/personnel/" + employee + "/membership", {
+      membershipId: member,
+    });
+    const employmentPeriodId = await create(
+      "/personnel/" + employee + "/employment",
+      {
+        startsOn: businessDate,
+        terms: {
+          effectiveOn: businessDate,
+          position: "Guard",
+          workingTimeBasis: "variable",
+        },
+      },
+    );
+    expect((await readOperations(person, path + "/effective")).sites).toEqual(
+      [],
+    );
+    await post("/assignments", {
+      membershipId: member,
+      roleId,
+      siteId: site,
+      employmentPeriodId,
+      validUntil: new Date(Date.now() + 3600000).toISOString(),
+    });
+    expect(
+      (
+        await person.request.get(path + "/sites/" + other + "/guard-log/setup")
+      ).status(),
+    ).toBe(404);
+    await person.goto("/work/" + member);
+    await expect(
+      person.getByRole("tab", {
+        name: locale === "de-DE" ? "Dienst übernehmen" : "Take over duty",
+        exact: true,
+      }),
+    ).toBeVisible();
+    const send = (action: string, data: object, status = 200) =>
+      tenantPost(person.request, path + root + "/" + action, data, status);
+    return { member, send };
+  }
+  const first = await worker("Morning", "de-DE");
+  const next = await worker("Evening", "en-US");
+  await post("/sites/" + site + "/responsibility", {
+    targetId: first.member,
+    startsOn: businessDate,
+  });
+  async function takeOver({ member, send }: typeof first) {
+    const { revision } = await (await send("duty-view", { book })).json();
+    const statement = {
+      book,
+      revision,
+      requestId: requestId(),
+      decision: "accepted",
+      confirmed: true,
+      checks: [{ point, state: "ok" }],
+    };
+    const receipt = await (await send("duty", statement)).json();
+    expect(receipt.membership).toBe(member);
+    expect(await (await send("duty", statement)).json()).toEqual(receipt);
+  }
+  await takeOver(first);
+  const instant = new Date().toISOString();
+  const entry = {
+    requestId: requestId(),
+    bookId: book,
+    categoryId: template.categoryId,
+    templateVersion: template.version,
+    occurredAt: instant,
+    capturedAt: instant,
+    content: { title: "Delivery gate open", answers: {} },
+    confidential: false,
+    openMatter: false,
+  };
+  const recorded = await (await first.send("entries", entry, 201)).json();
+  expect(await (await first.send("entries", entry)).json()).toEqual(recorded);
+  async function movement(kind: string, fields: object) {
+    const view = await stock();
+    const item = view.items.find((i) => i.id === key.id)!;
+    const id = randomUUID();
+    await first.send("equipment", {
+      id,
+      item: key.id,
+      policy: view.revision,
+      revision: item.revision,
+      previous: item.current.last,
+      confirmed: true,
+      identity: true,
+      kind,
+      ...fields,
+    });
+    expect(
+      (await stock()).items.find((i) => i.id === key.id)!.current.last,
+    ).toBe(id);
+  }
+  const returned = { place: home, condition: "good", usable: true };
+  await movement("verify", returned);
+  await movement("issue", { visitor: "Synthetic courier" });
+  await movement("return", returned);
+  expect(
+    (await stock()).items.find((i) => i.id === key.id)!.current.status,
+  ).toBe("stored");
+  await takeOver(next);
+  await post("/memberships/" + first.member, { state: "suspended" });
+  await first.send("duty-view", { book }, 403);
+  await next.send("duty-view", { book });
+  for (const context of contexts) await context.close();
 });
 
 test("Android OAuth continuation and shared browser guard provisioning", async ({}, info) => {
