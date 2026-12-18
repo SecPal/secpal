@@ -13,6 +13,25 @@ using Fido2NetLib.Cbor;
 using Npgsql;
 using SecPal.Identity;
 
+if (args is ["exercise-image-crypto"])
+{
+    var algorithm = NSec.Cryptography.SignatureAlgorithm.Ed25519;
+    using var signingKey = NSec.Cryptography.Key.Create(algorithm);
+    var raw = signingKey.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey);
+    // COSE OKP, EdDSA, Ed25519 and the 32-byte public key.
+    byte[] encoded = [0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 0x20, .. raw];
+    var credential = new Fido2NetLib.Objects.CredentialPublicKey(encoded);
+    var message = "synthetic image check"u8.ToArray();
+    var signature = algorithm.Sign(signingKey, message);
+    if (!credential.Verify(message, signature))
+        throw new InvalidOperationException("Ed25519 verification failed");
+    message[0] ^= 1;
+    if (credential.Verify(message, signature) ||
+        !File.ReadLines("/proc/self/maps").Any(line => line.EndsWith(" /app/libsodium.so", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Unexpected Ed25519 result or library");
+    return 0;
+}
+
 var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? throw new InvalidOperationException();
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");

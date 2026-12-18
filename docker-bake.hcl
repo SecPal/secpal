@@ -10,6 +10,8 @@ group "default" {
 }
 
 target "reference" {
+  target = "runtime"
+  no-cache-filter = ["web", "backend"]
   platforms = ["linux/amd64"]
   args = { REVISION = GITHUB_SHA }
   tags = ["secpal-reference:checked"]

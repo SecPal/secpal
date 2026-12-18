@@ -4,11 +4,16 @@
 
 """Bind effective-stage inventories to a protected product build."""
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import re
 import sys
+import runpy
+
+NATIVE = runpy.run_path(str(Path(__file__).with_name("native_inventory.py")))
 
 STAGES = ("web", "backend", "guard-validator")
 TARGETS = tuple(f"effective-{stage}" for stage in STAGES)
@@ -29,25 +34,283 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def base_images(dockerfile):
-    sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
-               if line.split() and line.split()[0].upper() == "FROM"]
-    if (len(sources) != 5 or [parts[1:] for parts in sources] !=
-            [["AS", "web"], ["AS", "backend"], ["AS", "runtime"], ["AS", "guard-validator"], []]
-            or [parts[0] for parts in sources[3:]] != ["runtime", "runtime"]):
-        raise ValueError("The effective scan does not cover this Dockerfile stage graph")
-    bases = [parts[0] for parts in sources[:3]]
-    if any(not re.fullmatch(r"[^@\s]+@" + DIGEST, base) for base in bases):
-        raise ValueError("An effective build base lacks an immutable digest")
+# Only first-parent protected publications from the introduction of Bake
+# through the last three-base build. Unknown revisions always use today's rules.
+FIRST_BAKE = "4f1eb6877b5500b20e7714776df3518489771df4"
+# SHA-256 of the historical data file at each protected revision. No historical code runs.
+ARCHIVE_REVIEWS = {
+    **dict.fromkeys("""
+025f815cb783b392bc890fda7fa5a458a95aa942
+37f987c3e574b164cbadd7c9e6044e104fd7f2d3
+585045c598042443ad1c6818f7de0ca3de5c6560
+b2c241b70f60eb90a69de417a5be0d15a86a21a6
+cdd984d716b1fa108ecb78a18cadefe71e45ddb7
+d30f5a571addb5967635401b5de4596dd4ed6320
+f4a80e7d08e20d40877a4b5a328de81c077fe96d
+f9eefc057ab79480a3951256ee84af44344a15db
+""".split(), "562c485868762e77985d9cc898da24dd377f81047d9b740cea272bfb19278222"),
+    **dict.fromkeys("""
+061cf621ac71e36fac759b7bf7f5781985704716
+231bc33dc0ca9629d3c1078cc6f62f7805716ab3
+561838400000b284279d055d030aa7df22f40d7d
+5a92cf6b3172453307a41c6cb6f56531fb50128c
+852d07c62450e74cbddf9bba635ceb00e5917a52
+9da9d483d536065cba7496251bf793713a4a2287
+9ef9138714b68862c6794a29b40779b2a554259a
+b0020aa894346f302d40bd167329345a4eab45f8
+""".split(), "4a338f6fe218eddd305953b8a4853375c134fef5e140c115e4aa25b89d82cff3"),
+    **dict.fromkeys("""
+12bbbe6a40e6a700edff4d49c9231717d1d4d029
+167b28e981656680b2a4d27265fd067d7ca8910d
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
+5eb099becf7d54f30798d69b8292629f2240ee06
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
+66fab038394bbb59ec35eb29aae23e1544e8eabe
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+77eaaef69a7336158207f60f78f3ef9480aec657
+8188b53c8ee70eaa218421af5d946ca7ba752750
+""".split(), "be2b0c2ed5d4cc0fa002fdb555479b97706bca0f4679126a4bf51377058b52b3"),
+    **dict.fromkeys("""
+8e8b263f5fc886b97855970cad05b599a02809ba
+8ea14f760d5959835cabc37f0084397ff00c8714
+95b062a2790b7718e025a7605c81f88cd9650bc8
+""".split(), "97f3316f9dd5ffe03398926e42269e0f0c817756e2305b75f72ab3f710a06826"),
+}
+OLD_SUMMARIES = frozenset(ARCHIVE_REVIEWS) | {FIRST_BAKE}
+# Only the earlier workflows recorded trigger.json exclusively on repository dispatch.
+FALLBACK_ONLY = OLD_SUMMARIES - frozenset("""
+12bbbe6a40e6a700edff4d49c9231717d1d4d029
+167b28e981656680b2a4d27265fd067d7ca8910d
+5357757c0d0aa412cd9532fbfaee47abe7e53b3a
+5eb099becf7d54f30798d69b8292629f2240ee06
+61aecfffe5bb18ea3f5c7ae57d31acf61a09d4e9
+66fab038394bbb59ec35eb29aae23e1544e8eabe
+6c9ded5988fa153620e65efe32c8c1f5d401a8b2
+77eaaef69a7336158207f60f78f3ef9480aec657
+8188b53c8ee70eaa218421af5d946ca7ba752750
+852d07c62450e74cbddf9bba635ceb00e5917a52
+8e8b263f5fc886b97855970cad05b599a02809ba
+8ea14f760d5959835cabc37f0084397ff00c8714
+95b062a2790b7718e025a7605c81f88cd9650bc8
+""".split())
+THREE_BASES = OLD_SUMMARIES | frozenset("""
+71a58e3d7edc940b277ae13ceb50a3ea872bf363
+da73ed204f890d7cf9301ae6df05f1f3ecf64112
+a578b14393b6c03b0bfb09fc332d36a9e62b9c37
+e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
+""".split())
+
+EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
+    "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
+    "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
+    "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
+)}
+
+
+def checked_inputs(revision):
+    return CHECKED_INPUTS if revision in THREE_BASES else CHECKED_INPUTS | EXTRA_INPUTS
+
+
+def base_count(revision):
+    return 3 if revision in THREE_BASES else 4
+
+
+def validate_bases(revision, bases):
+    if (not isinstance(bases, list) or len(bases) != base_count(revision)
+            or len(set(bases)) != len(bases) or any(not re.fullmatch(r"[^@\s]+@" + DIGEST, b) for b in bases)):
+        raise ValueError("Unexpected external base inventory")
+
+
+def fresh_snapshot(script, now):
+    stamp, = re.findall(r"^snapshot=(\d{8}T\d{6}Z)$", script, re.M)
+    snapshot = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    if not timedelta(0) <= now - snapshot <= timedelta(days=7):
+        raise ValueError("Renew the validator snapshot before building")
+
+
+# First four-base publication, before the two Alpine upgrades. Only a
+# verified historical revision can use this Dockerfile and Bake graph.
+BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
+# Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
+# The APK transaction is the first filesystem change after this prefix.
+BUILDER_ROOTFS = {
+    "web": ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+        "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+        "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
+        "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+    ]),
+    "backend": ("sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4", [
+        "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+        "sha256:79ff539917f9f8ed61d90a4ab08e07cad87cb26e7f2476ff91a20b619256f244",
+        "sha256:c8f2b5b54b1509876fab94fd92103c11d14c8e8b5993a1f793036948fc857ec0",
+        "sha256:e0d7fa07c25224aafa630f40ac67617f25f288476dae11563f69e87952c8aa9f",
+        "sha256:2ce5c58fcbdd90b08c1c36892ea1694fdb9ff37f58f0b8049fc069cc689683aa",
+        "sha256:2626ce6dc229f12de6abdd42b86d0a1995c47b5545e4fb21e19de112144c46f9",
+        "sha256:07163a5ac56b8a2fb66e52a40d314ade938fe2fd1659aea85986b7ae0df42d9d",
+        "sha256:723cb21233e406f2efa14b1d1b776ab2fe1b9257399cd6695e6d224e46c55008",
+        "sha256:5b6bb552bdaffcbac8dad3b49f798f61b0adefbf33d92cfee9d7b0f4df45470c",
+        "sha256:e4eef3194b5df97169a7ec338f3048b0221fad7199170a4da719390b4a666217",
+        "sha256:605e13e65bb1bf0a34ba19207ff3b68040e0d445a852962ef4a0deec751fca36",
+    ]),
+}
+REFRESH = ("RUN apk --no-cache --repositories-file /dev/null --repository "
+           "https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client")
+
+
+def recipe(dockerfile, bake, sdk, *, revision=None):
+    # The reviewed Bake file fixes platform, revision argument, tags and target
+    # inheritance. Use an explicit -f to prevent discovery of override files.
+    historical = revision == BEFORE_REFRESH
+    bake_hash = ("eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0" if historical else
+                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e")
+    if hashlib.sha256(bake.encode()).hexdigest() != bake_hash:
+        raise ValueError("Unreviewed Bake graph")
+    version = json.loads(sdk)["sdk"]["version"]
+    if (not re.fullmatch(r"11\.0\.\d{3}", version)
+            or json.loads(sdk) != {"sdk": {"version": version, "rollForward": "disable", "allowPrerelease": False}}):
+        raise ValueError("Expected an exact stable .NET SDK")
+    patterns = (
+        r"docker\.io/library/node:26\.\d+\.\d+-alpine3\.25",
+        "mcr.microsoft.com/dotnet/sdk:" + version + "-alpine3.25",
+        "docker.io/library/ubuntu:26.04",
+        r"mcr\.microsoft\.com/dotnet/aspnet:11\.0\.\d+-resolute-chiseled-extra",
+    )
+    stages = (*STAGES, "runtime")
+    bases = []
+    instructions = []
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if re.match(r"#\s*(?:syntax|escape)\s*=", line, re.I):
+            raise ValueError("Unexpected Dockerfile parser directive")
+        if not line or line.startswith("#"):
+            continue
+        op = line.split()[0]
+        if op == "FROM":
+            index = len(bases)
+            if index >= len(stages):
+                raise ValueError("Additional stage")
+            pattern = patterns[index] if index in (0, 3) else re.escape(patterns[index])
+            match = re.fullmatch(f"FROM ({pattern}@{DIGEST}) AS {stages[index]}", line)
+            if not match:
+                raise ValueError("Unexpected stage or unpinned base")
+            bases.append(match[1])
+        elif not bases or op not in {"COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
+            raise ValueError("Unexpected Dockerfile instruction")
+        else:
+            instructions.append((stages[len(bases)-1], line))
+    validate_bases(None, bases)
+    # The order matters: a user switch, working directory or COPY can change the next RUN.
+    if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+            "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
+        raise ValueError("Unexpected historical Dockerfile")
+    if instructions != [
+            *([] if historical else [("web", REFRESH)]),
+            ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
+                    '      && rm -rf /usr/local/lib/node_modules/npm'
+                    '      && for tool in npm npx; do ! command -v "$tool" || exit 1; done'
+                    '      && test ! -e /usr/local/lib/node_modules/npm'
+                    '      && find /usr/bin /usr/sbin /bin /sbin -xdev -type f -perm /6000 -exec chmod a-s {} +'
+                    '      && install -d -o node -g node /src/web'),
+            ("web", 'USER node'),
+            ("web", 'WORKDIR /src/web'),
+            ("web", 'COPY scripts/install-web-pnpm /usr/local/bin/install-web-pnpm'),
+            ("web", 'COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./'),
+            ("web", 'COPY --chown=node:node artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz /tmp/pnpm-linux-x64-musl.tar.gz'),
+            ("web", 'RUN SECPAL_PNPM_LIBC=musl SECPAL_PNPM_ARCHIVE=/tmp/pnpm-linux-x64-musl.tar.gz install-web-pnpm package.json /home/node/.local/pnpm'
+                    '      && rm -- /tmp/pnpm-linux-x64-musl.tar.gz'),
+            ("web", 'ENV PATH=/home/node/.local/pnpm:$PATH'),
+            ("web", 'RUN pnpm install --frozen-lockfile --ignore-scripts'),
+            ("web", 'COPY web/index.html web/tsconfig.json web/vite.config.ts ./'),
+            ("web", 'COPY LICENSES/Apache-2.0.txt /src/LICENSES/'),
+            ("web", 'COPY web/src/ ./src/'),
+            ("web", 'COPY web/public/brand/ ./public/brand/'),
+            ("web", 'RUN --network=none pnpm run build'),
+            *([] if historical else [("backend", REFRESH)]),
+            ("backend", 'WORKDIR /src'),
+            ("backend", 'ENV DOTNET_CLI_TELEMETRY_OPTOUT=1'),
+            ("backend", 'COPY global.json ./'),
+            ("backend", 'COPY src/SecPal/SecPal.csproj src/SecPal/packages.lock.json src/SecPal/'),
+            ("backend", 'RUN dotnet restore src/SecPal --locked-mode -r linux-x64 -p:SelfContained=false -p:UseAppHost=false'),
+            ("backend", 'COPY src/SecPal/ src/SecPal/'),
+            ("backend", 'COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/'),
+            ("backend", 'COPY --from=web /src/web/dist web/dist'),
+            ("backend", 'RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out'),
+            ("guard-validator", 'COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
+            ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
+            ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
+            ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
+            ("guard-validator", 'RUN bash /usr/local/src/stage-validator'),
+            ("runtime", 'WORKDIR /app'),
+            ("runtime", 'ARG REVISION'),
+            ("runtime", 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
+                        '      org.opencontainers.image.revision="${REVISION}"  '
+                        '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
+            ("runtime", 'ENV ASPNETCORE_HTTP_PORTS=8080'),
+            ("runtime", 'COPY --from=backend /out ./'),
+            ("runtime", 'COPY --from=guard-validator /ship/ /'),
+            ("runtime", 'COPY LICENSE ./'),
+            ("runtime", 'COPY LICENSES/ ./LICENSES/'),
+            ("runtime", 'USER 1654'),
+            ("runtime", 'EXPOSE 8080'),
+            ("runtime", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+    ]:
+        raise ValueError("Unexpected build instructions or stage order")
     return bases
 
 
+def verify_recipe(revision, build, member):
+    validate_bases(revision, build["bases"])
+    files = checked_inputs(revision)
+    inputs = build["inputs"]
+    if set(inputs) != {*files, PNPM_ARCHIVE}:
+        raise ValueError("Unexpected effective build inputs")
+    for source, name in files.items():
+        if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
+            raise ValueError("Effective-stage inputs differ from the assessed source")
+    if revision not in THREE_BASES:
+        if recipe(*(member("inputs/" + files[path]).decode() for path in
+                    ("Dockerfile", "docker-bake.hcl", "global.json")), revision=revision) != build["bases"]:
+            raise ValueError("Attested bases differ from the recipe")
+    checksum = member("inputs/effective-build-pnpm.sha256").decode("ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", checksum) or checksum != inputs[PNPM_ARCHIVE]:
+        raise ValueError("The acquired pnpm archive differs from the attested build input")
+
+
 def resolved_packages(data):
-    return {(row["Type"], package["Name"].lower(), package["Version"])
+    return {(row["Type"], package["Name"].lower(), NATIVE["package_version"](package))
             for row in data["Results"] for package in row.get("Packages") or []}
 
 
-def package_scan(data, identity, stage):
+def verify_manifests(sbom, scan, stage):
+    applications = [c for c in sbom["components"] if c.get("type") == "application"]
+    if not applications:
+        if stage in ("backend", "runtime"):
+            raise ValueError("Missing .NET manifests")
+        return
+    graph = {edge["ref"]: edge.get("dependsOn", []) for edge in sbom["dependencies"]}
+    packages = {c["bom-ref"]: c for c in sbom["components"] if c.get("purl")}
+    for application in applications:
+        pending = set(graph[application["bom-ref"]])
+        reached = set()
+        while pending:
+            ref = pending.pop()
+            if ref not in reached:
+                reached.add(ref)
+                pending.update(graph.get(ref, []))
+        refs = reached.intersection(packages)
+        target, = [row for row in scan["Results"] if row["Target"] == application["name"] and row.get("Packages")]
+        if stage == "runtime":
+            # A direct image scan has no CycloneDX references.
+            expected = Counter(packages[ref]["purl"] for ref in refs)
+            actual = Counter(pkg["Identifier"]["PURL"] for pkg in target["Packages"])
+        else:
+            expected = Counter(refs)
+            actual = Counter(pkg["Identifier"]["BOMRef"] for pkg in target["Packages"])
+        if not refs or actual != expected:
+            raise ValueError("Incomplete manifest package inventory")
+
+
+def package_scan(data, identity, stage, sbom=None):
     metadata = data["Metadata"]
     os = metadata.get("OS") or {}
     if (metadata.get("ImageID") != identity or not os.get("Family") or os.get("EOSL") or os.get("Eosl")
@@ -55,39 +318,129 @@ def package_scan(data, identity, stage):
         raise ValueError(f"Missing effective {stage} image identity or OS inventory")
     if stage == "web" and not any(row.get("Type") == "node-pkg" and row.get("Packages") for row in data["Results"]):
         raise ValueError("Missing effective frontend language inventory")
+    if sbom is not None:
+        family = "ubuntu" if stage in ("guard-validator", "runtime") else "alpine"
+        # The same package can occur in multiple SDK tools and application manifests.
+        expected = Counter()
+        for component in sbom["components"]:
+            if not component.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/")):
+                if component.get("type") not in {"operating-system", "application"} or component.get("purl"):
+                    raise ValueError("Unsupported or unidentified package in stage inventory")
+                continue
+            identity = NATIVE["component_identity"](component)
+            expected[identity if stage == "runtime" else (*identity, component["bom-ref"])] += 1
+        actual = Counter(NATIVE["package_identities"](data, references=stage != "runtime"))
+        verify_manifests(sbom, data, stage)
+        required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
+                    "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
+                    "runtime": {"libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "npgsql"}}[stage]
+        if (os["Family"] != family or not required <= {item[1].lower() for item in expected}
+                or expected != actual):
+            raise ValueError(f"Incomplete {stage} inventory")
+        return {(item[0], item[1].lower(), item[2]) for item in actual}
     return resolved_packages(data)
 
 
+def verify_busybox(stage, base, entry):
+    sbom = entry["sbom"]
+    digest, prefix = BUILDER_ROOTFS[stage]
+    # Trivy sorts DiffIDs. Take the order from the same image inspection
+    # that records the image ID and check the complete inventory against it.
+    layers = entry["image"].get("layers")
+    inventory = [p["value"] for p in sbom["metadata"]["component"]["properties"]
+                 if p["name"] == "aquasecurity:trivy:DiffID"]
+    if (base.partition("@")[2] != digest or not isinstance(layers, list)
+            or len(layers) <= len(prefix) or layers[:len(prefix)] != prefix
+            or any(not isinstance(layer, str) or not re.fullmatch(DIGEST, layer) for layer in layers)
+            or len(set(layers)) != len(layers) or Counter(layers) != Counter(inventory)):
+        raise ValueError(f"Unverified {stage} root filesystem")
+    upgrade = layers[len(prefix)]
+    names = {"busybox", "busybox-binsh", "ssl_client"}
+    packages = [c for c in sbom["components"] if c["name"] in names and c.get("purl", "").startswith("pkg:apk/")]
+    if Counter(c["name"] for c in packages) != Counter(names):
+        raise ValueError("Incomplete BusyBox package set")
+    versions = set()
+    for package in packages:
+        kind, name, version, purl = NATIVE["component_identity"](package)
+        properties = package["properties"]
+
+        def prop(key):
+            value, = [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:" + key]
+            return value
+
+        # Regression floor from the Alpine advisory in assessment 50263202174.
+        # apk selects the current signed release, including later revisions.
+        release = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-r(\d+)", version)
+        if (kind != "alpine" or prop("SrcName") != "busybox" or prop("SrcVersion") != version
+                or not release or tuple(map(int, release.groups())) < (1, 38, 0, 12)
+                or not re.fullmatch(re.escape(f"pkg:apk/alpine/{name}@{version}") + r"\?arch=x86_64&distro=3\.25\.\d+", purl)
+                or prop("LayerDiffID") != upgrade
+                or package.get("licenses") != [{"license": {"id": "GPL-2.0-only"}}]):
+            raise ValueError("Unverified BusyBox upgrade")
+        versions.add(version)
+    if len(versions) != 1:
+        raise ValueError("Mixed BusyBox source versions")
+    return versions.pop()
+
+
+def verify_images(build, *, revision=None):
+    identities = set()
+    for stage in (*STAGES, "runtime"):
+        entry = build["runtime"] if stage == "runtime" else build["stages"][stage]
+        image = entry["image"]
+        properties = entry["sbom"]["metadata"]["component"]["properties"]
+        identity = image["id"]
+        if (image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, identity)
+                or identity in identities or (stage == "web" and image["user"] != "node")
+                or (stage == "runtime" and image["user"] != "1654")
+                or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
+            raise ValueError(f"Different {stage} image identity, platform or user")
+        identities.add(identity)
+    if revision != BEFORE_REFRESH:
+        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage])
+                    for index, stage in enumerate(("web", "backend"))}
+        if len(versions) != 1:
+            raise ValueError("Different BusyBox versions across builders")
+
+
+def verify_current(build, spdx, member, revision):
+    verify_images(build, revision=revision)
+    files = checked_inputs(revision)
+    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
+
+
 def record(directory, revision):
-    inputs = {path: digest(Path(path)) for path in INPUTS}
+    inputs = {path: digest(Path(path)) for path in (*checked_inputs(revision), PNPM_ARCHIVE)}
     stages = {}
-    for stage in STAGES:
+    for stage in (*STAGES, "runtime"):
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
         image = json.loads((directory / f"{stage}-identity.json").read_bytes())
-        if (image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, image["id"])
-                or (stage == "web" and image["user"].partition(":")[0] in ("", "0", "root"))):
-            raise ValueError(f"Unexpected effective {stage} image identity or user")
-        properties = sbom["metadata"]["component"]["properties"]
-        if [item["value"] for item in properties if item["name"] == "aquasecurity:trivy:ImageID"] != [image["id"]]:
-            raise ValueError(f"The effective {stage} SBOM is not bound to its image")
         stages[stage] = {"image": image, "sbom": sbom}
-        if stage == "guard-validator":
-            headers = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
-            if headers:
-                version, checksum = headers
-                if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
-                    raise ValueError("Invalid installed Linux header inventory")
-                stages[stage]["linux_headers"] = {"version": version, "payload_sha256": checksum}
-    return {"revision": revision, "inputs": inputs, "bases": base_images(Path("Dockerfile")), "stages": stages}
+    version, checksum = (directory / "guard-validator-linux-libc-dev.txt").read_text().splitlines()
+    if not re.fullmatch(r"[a-zA-Z0-9.+~:-]+", version) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+        raise ValueError("Invalid installed Linux header inventory")
+    stages["guard-validator"]["linux_headers"] = {"version": version, "payload_sha256": checksum}
+    bases = recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json")))
+    runtime = stages.pop("runtime")
+    build = dict(revision=revision, inputs=inputs, bases=bases, stages=stages, runtime=runtime,
+                 native=NATIVE["capture"](directory, linux_x64))
+    verify_images(build)
+    NATIVE["bindings"](build, lambda path: Path(path).read_text())
+    return build
 
 
 def coverage(directory, revision, publication, targets, inventory):
     evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
-    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != set(INPUTS)
+    published = publication["revision"]
+    validate_bases(published, evidence["bases"])
+    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
             or evidence["revision"] != publication["revision"]):
         raise ValueError("Invalid attested effective-stage inputs")
-    if any(target not in targets for target in TARGETS):
+    if (len(set(targets)) != len(targets)
+            or {t for t in targets if t.startswith("effective-")} != set(TARGETS)
+            or {t for t in targets if t.startswith("base-image-")} !=
+            {f"base-image-{n+1}" for n in range(base_count(revision))}):
         raise ValueError("Incomplete effective-stage scan")
     installed = set()
     stages = {}
@@ -96,27 +449,92 @@ def coverage(directory, revision, publication, targets, inventory):
         scan = json.loads((directory / f"{target}.json").read_bytes())
         if image["platform"] != "linux/amd64" or not re.fullmatch(DIGEST, image["id"]):
             raise ValueError(f"Invalid effective {stage} image")
-        installed.update(package_scan(scan, image["id"], stage))
+        sbom = None
+        if published not in THREE_BASES:
+            sbom = evidence["stages"][stage]["sbom"]
+            if json.loads((directory / f"inputs/{target}-sbom.json").read_bytes()) != sbom:
+                raise ValueError("Different attested stage inventory")
+        installed.update(package_scan(scan, image["id"], stage, sbom))
         stages[target] = image["id"]
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
-    if matched and any(digest(directory / "inputs" / archived) != evidence["inputs"][source]
-                       for source, archived in CHECKED_INPUTS.items()):
-        raise ValueError("Effective-stage inputs differ from the assessed source")
+    if published not in THREE_BASES:
+        verify_images(evidence, revision=published)
+        final = evidence["runtime"]
+        document = json.loads((directory / "inputs/spdx.json").read_bytes())
+        decoded = json.loads((directory / "spdx.json").read_bytes())
+        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
+        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded)
+        runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
+                                        final["image"]["id"], "runtime", final["sbom"])
+    if revision == published and not matched:
+        raise ValueError("Wrong base image list")
     if matched:
-        checked_archive = (directory / "inputs/effective-build-pnpm.sha256").read_text().strip()
-        if checked_archive != evidence["inputs"][PNPM_ARCHIVE]:
-            raise ValueError("The acquired pnpm archive differs from the attested build input")
+        verify_recipe(published, evidence, lambda path: (directory / path).read_bytes())
+        if published not in THREE_BASES:
+            verify_current(evidence, json.loads((directory / "inputs/spdx.json").read_bytes()),
+                           lambda path: (directory / path).read_bytes(), published)
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
             raise ValueError("Missing exact effective runtime inventory")
-        installed.update(resolved_packages(runtime))
+        installed.update(resolved_packages(runtime) if published in THREE_BASES else runtime_packages)
     return {"revision": evidence["revision"], "image": publication["image"], "stages": stages,
             "matched_upstream_inputs": matched,
             "linux_headers": evidence["stages"]["guard-validator"].get("linux_headers"),
             "evidence_sha256": digest(directory / "inputs/effective-build.json")}, installed
 
 
+def linux_x64(deps, paths):
+    framework = ".NETCoreApp,Version=v11.0"
+    target = framework + "/linux-x64"
+    sodium = NATIVE["SODIUM"]
+    native = {path for path in paths if "/native/" in "/" + path or re.search(r"\.(so(\..*)?|dylib|a|node)$", path)}
+    if (deps["runtimeTarget"]["name"] != target or set(deps["targets"]) != {framework, target}
+            or deps["targets"][framework] or "SecPal.dll" not in paths or paths & {"SecPal", "SecPal.exe", "packages.work-qualification.lock.json"}
+            or native != set(NATIVE["ASSETS"])
+            or deps["libraries"][sodium]["sha512"] != "sha512-" + NATIVE["CONTENT_HASH"]):
+        raise ValueError("Expected framework-dependent linux-x64 output and the locked libsodium asset")
+    packages = deps["targets"][target]
+    source = "runtimes/linux-x64/native/libsodium.so"
+    if (any(item.get("runtimeTargets") for item in packages.values())
+            or {key for key, item in packages.items() if item.get("native")} != {sodium}
+            or set(packages[sodium]["native"]) != {source}
+            or packages[sodium]["native"][source]["localPath"] != "libsodium.so"):
+        raise ValueError("Unexpected native runtime asset")
+
+
 if __name__ == "__main__":
-    print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))
+    if sys.argv[1] == "--linux-x64":
+        for directory in map(Path, sys.argv[2:]):
+            linux_x64(json.loads((directory / "SecPal.deps.json").read_bytes()),
+                     {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()})
+            for name, checksum in NATIVE["SODIUM_FILES"].items():
+                if digest(directory / name.removeprefix("app/")) != checksum:
+                    raise ValueError(f"Different NuGet asset {name}")
+    elif sys.argv[1] == "--archive":
+        from shutil import copyfile
+        directory = Path(sys.argv[2])
+        for source, name in checked_inputs(sys.argv[3]).items():
+            (directory / name).parent.mkdir(exist_ok=True, parents=True)
+            copyfile(source, directory / name)
+    elif sys.argv[1] == "--bases":
+        dockerfile = Path(sys.argv[3])
+        if sys.argv[2] in THREE_BASES:
+            sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
+                       if line.startswith("FROM ")]
+            if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
+                                                ["AS", "guard-validator"], []]
+                    or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
+                raise ValueError("Unexpected historical graph")
+            bases = [row[0] for row in sources[:3]]
+            validate_bases(sys.argv[2], bases)
+        else:
+            bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
+                           dockerfile.with_name("global.json").read_text(), revision=sys.argv[2])
+        print(*bases, sep="\n")
+    elif sys.argv[1] == "--check":
+        fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
+        print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
+    else:
+        print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))

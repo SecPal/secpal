@@ -24,6 +24,7 @@ on:
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/effective_build.py'
+      - 'scripts/native_inventory.py'
       - 'scripts/linux_headers.py'
       - 'scripts/linux-header-dispositions.json'
       - 'scripts/record-effective-build'
@@ -33,6 +34,14 @@ on:
       - 'scripts/dependabot-automerge'
       - 'scripts/tests/test_vulnerability_*.py'
       - 'Dockerfile'
+      - '.dockerignore'
+      - 'global.json'
+      - 'src/SecPal/SecPal.csproj'
+      - 'scripts/tests/test_container.py'
+      - 'scripts/guard-validator.c'
+      - 'scripts/build-guard-pdf-validator'
+      - 'scripts/install-validator-dependencies'
+      - 'scripts/stage-validator'
       - 'deploy/quadlet/secpal-db.container'
       - 'deploy/guard-opentimestamps-requirements.txt'
       - 'src/SecPal/packages.lock.json'
@@ -120,7 +129,7 @@ jobs:
               # Keep the reviewed reporting tools. All assessed inputs come from the published tree.
               git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
               mkdir "$RUNNER_TEMP/assessment-tools"
-              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,effective_build.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
+              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,vulnerability-gradle.init.gradle,effective_build.py,native_inventory.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
               ASSESSMENT="$RUNNER_TEMP/assessment-tools/scan-vulnerabilities"
               printf 'ASSESSMENT=%s\n' "$ASSESSMENT" >> "$GITHUB_ENV"
               git switch --detach "$revision"
@@ -205,7 +214,7 @@ jobs:
       - name: Resolve Android and verifier dependencies without building
         run: |
           sdkmanager 'platforms;android-37.0'
-          init="$PWD/scripts/vulnerability-gradle.init.gradle"
+          init="$(dirname "$ASSESSMENT")/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
@@ -280,7 +289,7 @@ jobs:
           effective=()
           if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
             effective=(effective-web effective-backend effective-guard-validator)
-            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
+            python3 "$(dirname "$ASSESSMENT")/effective_build.py" --archive "$REPORT/inputs" "$(git rev-parse HEAD)"
           fi
           revision="$(git rev-parse HEAD)"
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$revision" == "$GITHUB_SHA" ]]
@@ -336,6 +345,7 @@ jobs:
             ${{ env.REPORT }}/inputs/*.json
             ${{ env.REPORT }}/inputs/Dockerfile
             ${{ env.REPORT }}/inputs/docker-bake.hcl
+            ${{ env.REPORT }}/inputs/recipe/
             ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/guard-opentimestamps-requirements.txt

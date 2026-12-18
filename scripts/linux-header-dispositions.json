@@ -14,6 +14,904 @@
   },
   "archive_replay": [
     {
+      "assessment": "https://github.com/SecPal/secpal/actions/runs/50263202174/attempts/1",
+      "archive_sha256": "0fa60ca12fff438766b58492703d8cdbe5cfab840bd39d933492c4658a04f272",
+      "affected_file_evidence_sha256": "667f2e572efb7629d394a3f4ca2cba46f324ba3c322e7e1409d8710782782d64",
+      "revisions": [
+        "851c9cd473da7a3ffc1154119b23941b2d665731",
+        "71a58e3d7edc940b277ae13ceb50a3ea872bf363",
+        "da73ed204f890d7cf9301ae6df05f1f3ecf64112",
+        "a578b14393b6c03b0bfb09fc332d36a9e62b9c37",
+        "e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7"
+      ],
+      "pairs": {
+        "CVE-2026-139103": {
+          "previous": "89e8d521993fecb7668b7ae4cee4486e4c05e67a208a1da4f4cc5a70c77c362c",
+          "current": "06787df1bfd3a733eeb90074a33c7c71995042e576635bbc0b958789c244628b"
+        },
+        "CVE-2026-139115": {
+          "previous": "e463b5d1047debf860b131618877b1d2f089f4c0fdd010d7304af9861f070a18",
+          "current": "8761df1f9fd6b9a07d86645af217adce80c0944223db9550f62f848760add1a6"
+        },
+        "CVE-2026-139131": {
+          "previous": "b1a4acea18d7bebddbe0359ab19a71c87933de2eeca5983a8317ff588f0ead9d",
+          "current": "e484a0fa34df88d5554636d0b5ba2cc57fd9ca42afc8651833163ccc04cde070"
+        },
+        "CVE-2026-139145": {
+          "previous": "3bc0b0ca13abfd65b9eb8b76174d920883ea59cb6ff51b7c53d1a1806f78f876",
+          "current": "de200db2646429c7dd66e08893780b7ec55d6719c7a259935514b7a14fba9d01"
+        },
+        "CVE-2026-139149": {
+          "previous": "dcc28105ffa6315660277c4280468a764f9ae6dbba3ce7d715a80e4b871a4ac5",
+          "current": "8bc06c0e3c94f13375a5555291fd1007118444622519091711602527e452459a"
+        },
+        "CVE-2026-139159": {
+          "previous": "122924ab6fbfc50fe74d18ba065ef6bc9e9b938826cdc2b0d96eef00876dbe3f",
+          "current": "18a4a989a31c395c80dff352565cbb94916b18d45636ec3371517583bc945307"
+        },
+        "CVE-2026-139267": {
+          "previous": "136826aac60cb181ecac116da13f9648d684d8795bcd2d72e9be57684a815614",
+          "current": "be0445e2168330aa5b9de955f7a392210e6ccee0ef39d5632fc5cd9398e2dc91"
+        },
+        "CVE-2026-139281": {
+          "previous": "2fc2fb7f9d15b5de65a08e1d0cecf505917d3bd731dd1fc6f3f9cbdc6aa46d72",
+          "current": "77d12652dc801263065394cb8875dd5beecc2d633fffc2de959170ba56fd8407"
+        },
+        "CVE-2026-139293": {
+          "previous": "1e94445fbab514b50b94e2b7276167df16899395499fabbd80659746a39706e7",
+          "current": "ad62265867cd8e3fdcc44c54bf7b1b4720198fee68a1a71c413aeaa806b4eb6c"
+        },
+        "CVE-2026-139303": {
+          "previous": "59790a993e42188d5873b69d804a0af3da26921006b3402663518678bc7f62b6",
+          "current": "91d9533e3a378026f8419a307dfea090420c481c75d33daa47a4ac500c3fe796"
+        },
+        "CVE-2026-139326": {
+          "previous": "de7e1da221aad2e72fbde7c6c764e749fedcd248b2ecc680012df3ad24ccbd50",
+          "current": "19d7821250d4b16a0044dfdf5784dbeda61f4fc6aa0893bc19b49ce68a2ecc29"
+        },
+        "CVE-2026-139348": {
+          "previous": "199e4fcfa2425dac3ffe032cca12f28c2b0d745658cece6bc8d282caa303d27c",
+          "current": "b33b4e89042a08440be8a93c52c6bc2be2de037bc2a0a77dc7841fe53f29e876"
+        },
+        "CVE-2026-139361": {
+          "previous": "20f3565107103c9365e898c9dd02604b9b0fbadb464760488c3eb4c2abde1a6a",
+          "current": "49c2adae89194f11ecdbf960c3b5b6619b24d2bcb3a5da3e9d6eac877ebdadd1"
+        },
+        "CVE-2026-139400": {
+          "previous": "3e7d0ccba44ca62d455b27f1ca5225ba2bd57e7fc1c033a11445505916d95551",
+          "current": "5e392d4bf9c6b1a2d925c20bb3edca41de4fc5e9b40386181dbc9d9b93d89b6a"
+        },
+        "CVE-2026-139621": {
+          "previous": "32ed1c4034f41331bad2ef447861abd959fd87773f271b89e934f01b2be3d019",
+          "current": "4449a7a135d96e1904cc66484d048090bc745e6a16d1f08181e775fc1605b19b"
+        },
+        "CVE-2026-139653": {
+          "previous": "37901bfbf4b26e72ddc740059365485659085a010c240c47683c47b5ae3b95bf",
+          "current": "174a379193d9bd2158684c4f06728390945a6fbd4c6fc937789915ef9e4f5829"
+        },
+        "CVE-2026-139739": {
+          "previous": "9e6b063a6c8f62e03b9857ffd514169b94b82b440d2423d2603ff3620c66358a",
+          "current": "0665410a641675fc10be41fab8eed7c0e4ea10885dcc6d9df598ec255090dc6d"
+        },
+        "CVE-2026-139786": {
+          "previous": "a3360183f92ad9550d3862d075a06b72ad56e3e6b3378084f627aaa2f2a5862b",
+          "current": "bbddf83a4a5fd96e0cf88ec6bc22db0f18522d60aa7b0ed3ec5fe97b6dd846da"
+        },
+        "CVE-2026-139795": {
+          "previous": "752ef98447d48927b1fca637c08f2bdd43c30d6636910847f888698b573e4081",
+          "current": "a2a3a33325055c6551e87d1afb84d60029ed78aa5385dca14082c3086ce844ff"
+        },
+        "CVE-2026-142910": {
+          "previous": "1101ab406e246def7a3b482821bee703c4ab9496d544d1e2d6e4905149f90e11",
+          "current": "c5b12ac4aee93fd52f84b2e740348d21479a396e459794d9664619a6a3b907a8"
+        },
+        "CVE-2026-142913": {
+          "previous": "29356962a943833085527f7f2ac92ea4150b548f96fe8b923812c8f417ae8d27",
+          "current": "72483dce373cf523c03bf6f6882b1e5d9b91f4a8f72143ca4604ef15951bc318"
+        },
+        "CVE-2026-142965": {
+          "previous": "eb809492957f3a554351b662c9a02b354b748917ed8050bc9d2f482564563c0e",
+          "current": "18e324788acd6d9f546a4ea7c208cc53561d9ad582c518d5c8828f8f5aa6a1c9"
+        },
+        "CVE-2026-142967": {
+          "previous": "a0c1e6aecbf38159d73776a28ff17655a647b10ca4bd48d63431a8f7aad16f42",
+          "current": "7dc101c037382ea68eef2761131e83b6f156b13eee2ea2715b1c7b71166b75be"
+        },
+        "CVE-2026-143002": {
+          "previous": "f4f364d6d723510255f55b813ef1eed45090ddf20719dd17242a43f03bd95d7d",
+          "current": "6d842618ec173ecfd2677de14790447cb4c2c3fb4e65f1ecf11a524e8c447ccf"
+        },
+        "CVE-2026-143009": {
+          "previous": "dee612e043f533e6c559dfe55cc8e666e9ad1d5f0dec2414a160167ce5e4286f",
+          "current": "2ae342763eb82652dc392c67823b096fd121217aad537ebc809ddeecb7e051fa"
+        },
+        "CVE-2026-143036": {
+          "previous": "dbbecacab34ab5c0699b2435cba4d2a72790fa94cc0a33028e7dc1ff061ce5a7",
+          "current": "fcd3ca841a1b973ca7da1c17401535546e09d25e2e8f1e7c688ab3445ccd294c"
+        },
+        "CVE-2026-143041": {
+          "previous": "e37f5c75504d36b4533ae516bd12551f22f1a759e8225e01c23284bbdf9ef12f",
+          "current": "459254f2ab2ea9f875e36f16153957a26b2fd189a8eb43ceeae7f926bf2eb081"
+        },
+        "CVE-2026-143042": {
+          "previous": "a04906554fc4a63f7f89a3610ab27a452465db64df38d7a71e9eb79b7a076a92",
+          "current": "13ee129ebb654f164652db04e2a63c4083dbe4a6fb50beea50d316aa8db7bba6"
+        },
+        "CVE-2026-143047": {
+          "previous": "5cdcc6359aa639091f98db00e010127be5d8b65aa6624879fa8543b78f9c825a",
+          "current": "9658d345a661b5bf2507599ac62dcacb3c74909c0d9c9e961bbf5dd88b987b85"
+        },
+        "CVE-2026-143061": {
+          "previous": "0da75b3ce2860f53205565724243e939c2bcf11d323de31f0296592a4755a928",
+          "current": "c94ee5ab79116793cd65e1eca0738e5e0f1986095d0e59d584edb3640bb8c2fb"
+        },
+        "CVE-2026-143062": {
+          "previous": "07bc581129824eb3bd1d31ee6f1bf6c9366d9af16437669a42133ab8b47b9d1e",
+          "current": "0b9bc10fb3c8982fced8cbe01d0994d9bc77e040b2da1773736ae62440a2d2bf"
+        },
+        "CVE-2026-143066": {
+          "previous": "99bcec930b86d2e1b96ce34e56676e8f4c10d63cfe23ce1d5d3ba80fa3807f5b",
+          "current": "997e2eee76b88dbd709bcb35a865d083a19990b4171380738c1475b6ed77e487"
+        },
+        "CVE-2026-143067": {
+          "previous": "77a2fec423dc4e1f6299e233212cc4c68ed7885785dc62f944e55f3d745121ea",
+          "current": "a0c1acd5e98aa8e655b49395821398efac76223299446b71cbc6e74ee1aa988f"
+        },
+        "CVE-2026-143068": {
+          "previous": "082b49141f6178e9c1f52f467c89885db07a10926368c0eeb88ca9d693a06123",
+          "current": "87271d7bbfeb5569f8a6c4108c2aab02bdfa6c918790d401d0a1efd471ceed96"
+        },
+        "CVE-2026-143069": {
+          "previous": "b32ab5f8a982d6bb8ea46994e68c67d2fff8b5bf51241a1c2e84625aece90bce",
+          "current": "c7d3d8baf08064465506769b697646413a869a0829840fc3049a09352baf14b8"
+        },
+        "CVE-2026-143070": {
+          "previous": "25e96e79d43ed46b6cc7fffa00ac6297d7e4b12eb5a2fff8b5f50862c22e95dc",
+          "current": "110c7439d8d2c67152f15c2ea50245cce8d5130b0af3189bc6cb3d8c77dde8dd"
+        },
+        "CVE-2026-143082": {
+          "previous": "8f8ee48db6e67d56686fc1b3c7eea8bb4cf2fcc5e55bfc7029f3e02eeb3259ba",
+          "current": "79d197fd24b8661e553b85ef2c71717091acbd4171e3d311b6fa2f1453874db7"
+        },
+        "CVE-2026-143083": {
+          "previous": "8ffb28fb3d33cb1c29b8734cecc5b738819d930b0f72eb79d70a4e4e984d53f8",
+          "current": "3f9aafa238a694ff9864ee7fd5b1f6ba647c9ee4029a7ea76751352accb9f767"
+        },
+        "CVE-2026-143089": {
+          "previous": "ff24af1879d875254c09558f9093d4292f52aee0f4a90ebf96169bdfbc01d8c7",
+          "current": "5df157e372d53343ad90874a6b7b49d6554a1fbe40b60333ac8c2836bb772cd8"
+        },
+        "CVE-2026-143090": {
+          "previous": "2bbfec38bd7871a97b1fe3220fb03ae7b3257248593e4e2698323bbb3e586f98",
+          "current": "82c1801a76b0161e9f17264345f33cd1343aea03e4f9bd7bf932c1344f2cbbca"
+        },
+        "CVE-2026-143093": {
+          "previous": "a7919460b990c7f6d92b51d96ac4dbf6c5326820187f47628d9cc4fc84f2776b",
+          "current": "12a0c05cad49e7e6b75b3a700eb5535d65e4296efbcbda14180c57f2e5d40ae5"
+        },
+        "CVE-2026-143099": {
+          "previous": "c308bb96d73cae10397fde2d7fa5408c6de6544a82bbe0250543f47ea099c159",
+          "current": "58739ece012d67cbb17762e68db8382cb99acefd15a254e7382f1cad857cb9d8"
+        },
+        "CVE-2026-143107": {
+          "previous": "cd605f8496a63ebd3c2188b5e16817708274d479822e17a709edc4c56cf0edcb",
+          "current": "6ffb662b53a0f1ea28c94c68445e634aa29a7506fddfa67adcf148a28cc99e24"
+        },
+        "CVE-2026-143108": {
+          "previous": "ddef22c7db275482764616436ae3faec04f94c5cd3d87c1b41f9fa2c20e69039",
+          "current": "bdc52a6be4222a5f4c173ef82c3216f98b46448421eeca9676835ea2256ae145"
+        },
+        "CVE-2026-143112": {
+          "previous": "262637d65e96884bcdbe7aca7e6143b36e08132851197a7297e517a691bb2a8e",
+          "current": "1d9c04dd87a1eacb55f09ed7d7c79136543b2e20e6ded7d0aa02f79b5acf0372"
+        },
+        "CVE-2026-143113": {
+          "previous": "22865f59c4ede1a05bc1d631ec0866be0fff1752e3cd75b2301999ce8eccb58e",
+          "current": "350ff2a1a79129eb5fd2bc651edd90bfd1c3c131fb8b255211234e310ce2351d"
+        },
+        "CVE-2026-143122": {
+          "previous": "d3ba01b344a92c6b74055b999c68ab3c17698e6fdfb55b8e6e6e7a45f341ffe7",
+          "current": "bfe8a5a67da41576eb6e980f17b5c15b672990ff6e556ea0f12a9fa945439829"
+        },
+        "CVE-2026-143128": {
+          "previous": "425c79d5eea43c11337f64bb4af9332166fa6941c26538dde9c9c11b52c634d5",
+          "current": "5a4a3ea35aff3dd5c1ea3e26ac751361a2b0694f5dbe5539f2256c4e35d24ecf"
+        },
+        "CVE-2026-143137": {
+          "previous": "070d231294078e2e46fa6b2e65adc3232b1dc620ac29336a0892be37f543e7dc",
+          "current": "585a7c1624e64d6c620cc0c357fbabd180d42d73c6dbcce8f4ccb2228c5ff62a"
+        },
+        "CVE-2026-143142": {
+          "previous": "29e8419332eddcc70fe11f7652af9b543a28c73b54ab65ee56cdefc18989bf12",
+          "current": "edb493d4855e9bf9702972e04fe064e26d17f31587a691e94a4c4fb7ad1ab22a"
+        },
+        "CVE-2026-143147": {
+          "previous": "b210259d9af8ee9c32ec0e60faca9cf7eae90ce1c7f1cf8c4b97c1dbcc10cd0b",
+          "current": "b6ef6de95a764fba503afe5a1dd424ad00252c360f4d6b0b50d440e929fce00c"
+        },
+        "CVE-2026-143148": {
+          "previous": "c218de7cd950b06a6790ca86fb8eb63dd84612b095b931f16b21a0613bf291e2",
+          "current": "58c74e94ec6ef52bafbeb4a833166c1d29bb160823e96c91fbc78e304f0e88b9"
+        },
+        "CVE-2026-143149": {
+          "previous": "78ccb0f095445ba44a7deb2e565d61185dbcab8b36f114ced0ff287f32a7c136",
+          "current": "9fb479a0cd6514d8e2b25d03e7c393ea350a449edbbc922ebd207e4da2f9966d"
+        },
+        "CVE-2026-143150": {
+          "previous": "d755e7fda402423bc60974f6769e31841da9a7fc332af0fb0b9ae5d9c2b3c3a4",
+          "current": "5e46e652c3eae99574ce263b13f61033fb5091f3fed7237bc5827d1b214eaa46"
+        },
+        "CVE-2026-143152": {
+          "previous": "543aa9cf6022b6d38ffa7a92d9b80d2c7e028cfb888dcb0defb6db938b173fa3",
+          "current": "d79cd668f77af85903ec3c460d2859a26a7897e903de6d62f8746f669e11769d"
+        },
+        "CVE-2026-143158": {
+          "previous": "aa641b668b8230b5e325d0a8b052b172927bd78f897f9092db30af8ca9c483d9",
+          "current": "7fede39a04bd81e568993fab19eb64942409c21f719a5c5089fa2bd7db7261b4"
+        },
+        "CVE-2026-143159": {
+          "previous": "4fcd865e143ef1d4c04b14229d9eecfa7616c2351a56448fcf6cca8b2e034e99",
+          "current": "9f8b4db3d1c931ed5c1ea161414e5fc0ccd94ba2b298dbf950f4c989edf78b97"
+        },
+        "CVE-2026-143160": {
+          "previous": "859cec482469b90094e0cdfa338f306196bba6712d1e204355f42229cabd0731",
+          "current": "daa1f10bfad36517c9887ff8cc846827099b4bd87d350c10e59a543100b281fe"
+        },
+        "CVE-2026-143161": {
+          "previous": "36570b5fc7ba26154f958bf26ed5d2109d795e5a61764bcfe60900b2178ef79c",
+          "current": "a7f9f6e81cf845709903fca903dffcbf5a59ddbe639501b19c8b4f0412d7c66a"
+        },
+        "CVE-2026-143165": {
+          "previous": "666ce87fd8006822cc3b117b427ebadf39d460bfca0abdbff3bf3bcf5d5d4d4f",
+          "current": "0afbd815c16c95ac585802eb765ed750abd79bfd3ebb5e7262943af046b7e096"
+        },
+        "CVE-2026-143173": {
+          "previous": "35f15d55ce066575b695d5a7defc171fad0099f219bf8675c94d03e26b67eb22",
+          "current": "9735e843e18244cd1b8439f546188192f97a93ca47b666a89db148e9f8295d38"
+        },
+        "CVE-2026-143197": {
+          "previous": "1d8316f5ceba0e63b7f66ddc2d4211efead4a542415fc9f1a7492aae9fecee7d",
+          "current": "2c2ff13d10504c5705adcdf1aa839c755668b1e67704960167cd866e94c343c9"
+        },
+        "CVE-2026-143198": {
+          "previous": "47ee3222b2cf5c5e0547025ab35c5543e65f1c9b22ffec0499f7ae4cd398ec8f",
+          "current": "75729d9d93286c3bdfd139107b22497fee310103b801c7f221a7da7a71ef2a2b"
+        },
+        "CVE-2026-143201": {
+          "previous": "9eaaec95abdcca5f0588f5b8593c6951b7757c7c111d5822d6f8b8472ec6dbd9",
+          "current": "abcc856bf72bdd32bf34992ec97e56ed62180a289fdce2d3d094a539dfd931a9"
+        },
+        "CVE-2026-143202": {
+          "previous": "728dbd4954cce78552015882ad747933628ab0cdd7a4e49dc689a07166f079e3",
+          "current": "198bb182a14bf96f7cce006f54613eb26b20546d64a9a85ba2a39da8ae0d9b12"
+        },
+        "CVE-2026-143205": {
+          "previous": "ed61fce83d7f30d1e865723baa034b9ee7e3239f58ac68727ef7d496bb612b46",
+          "current": "d4d536afff081f90ba977cd36db583c21aff59437852cada404476c4a96ae2c3"
+        },
+        "CVE-2026-143216": {
+          "previous": "1bd7b04c395517410626239398adea03337ab3e4b564fcd4d8e901dce77d9680",
+          "current": "8287d57c10895ea28e75c570a929e03902ef26eaffcdf9628cc34d4ac4e5db86"
+        },
+        "CVE-2026-143217": {
+          "previous": "b407974dc300cc847ea478491625c0e982a16f74d19fbaf186d3858f89d76106",
+          "current": "8ecaefc5ddb50de98eb7c4f053c235b617c3fc0374a5105f72122bbba540684a"
+        },
+        "CVE-2026-143219": {
+          "previous": "cbe9a6181b77adc8c2518e986c1630e5b3725b5836fea3ea77c28c547aa01613",
+          "current": "ca889857c8f889c6fbbc478480e2ea2dc85d2b8d3873240e7a130fbb09775c15"
+        },
+        "CVE-2026-143222": {
+          "previous": "78c28616fec21595881f34066869f75a8e0620cd609f1539a67aaa70c3389f4b",
+          "current": "7c6d664e725e971940c3c8e8231c642464e6c7beffc0849ad6f29228532ff031"
+        },
+        "CVE-2026-143228": {
+          "previous": "3248e1b6d1f712d49997e415385f071833aba8fff19ee925b4569fa4a0bcbf30",
+          "current": "e0ac329e756e93d5c722a2be042d2f26f97a6fa5afece4ab93cf9eb333cba850"
+        },
+        "CVE-2026-143235": {
+          "previous": "149d4fa5cb223b1007e90e842bf66b7f5cf6ba3463a811b1f14f687bfe96c7cb",
+          "current": "11db7d1bf1b6823d7981b3b656f8eb9fa5a70a7472368a530c1097ca3d85f2b7"
+        },
+        "CVE-2026-143253": {
+          "previous": "667a69a5b5924e3b3cd8b363dfc97bd5cb2025820399eec097ccb25fc0dca1b0",
+          "current": "a98265887978373c7fa36f06253ae3b097751eda55301b1b6226ce8abc828a20"
+        },
+        "CVE-2026-143254": {
+          "previous": "d008fb3339b7fc2dc7bee41dfd681f706186749ab2ee1cb40ec39b74fbc9a72d",
+          "current": "a7e0fa34454ceaa451b6aa21879db1bf0d07349ea0fe78b80e8252322f7c7851"
+        },
+        "CVE-2026-143256": {
+          "previous": "fd65f8258b82e4a94039333797fd26bf144ad990ae6ab7287d097aa83ce60a65",
+          "current": "30e3587c7ce18f508780f6f0b013c5da760b903d8af453078853af335b8a6ecb"
+        },
+        "CVE-2026-143262": {
+          "previous": "7f6a83fdd9f1c3e0891b75f9bcc6ddc47195b5fbcc5ed7ed70f7b24d12b76bde",
+          "current": "bc6b585b4b6e635d44943a504f0ac01ac3e81f48927ae490bc078b4a24b563ba"
+        },
+        "CVE-2026-143267": {
+          "previous": "27171e27e5547bb5a3a5973dd3110e253b30030385609f54533cb79249ee73ef",
+          "current": "39baf0037f7a7a1f41afe243eae5c23954a477527abdc39d6e402960f9af9bca"
+        },
+        "CVE-2026-143270": {
+          "previous": "b06f6431dd7b77e3cea193d46b055a8765e0ec71c5f1ad704b4791d799813745",
+          "current": "3e1418ddc818451fa1c7d51969013214676e579fb83d60a634158e0d71b79b72"
+        },
+        "CVE-2026-143272": {
+          "previous": "0a587b802060c6309449128c04699127b6dc653210e39e9321c31810897e12ad",
+          "current": "65c551bc71d77e054f680cfe99b039aff7045be0449e3377ab3327390203d5b6"
+        },
+        "CVE-2026-143273": {
+          "previous": "9000fca55f32fbe9f9056e69a1a8b88218598767d40445ddf2973d4345295775",
+          "current": "7b11d3409bb57410d13b78411441deb9162f490735f44c303d087222c5ae4997"
+        },
+        "CVE-2026-143277": {
+          "previous": "942d508772e2203f3376d114bb67b047f3fd8786be5eec2fca232ec5c0a8dd10",
+          "current": "90591a4bb7cd8824e14a8ca87b77427a518b8efde2e18349a6a5f6e3efaf216b"
+        },
+        "CVE-2026-143284": {
+          "previous": "9f1381d3fdbc87bb75a3778244acf76fb707842688f1db9da738c48e1d60fe82",
+          "current": "a5a10e6b46c40db58dbf71477fc96f4a4588753a68a028bf2752d9b4a148ee62"
+        },
+        "CVE-2026-143285": {
+          "previous": "82ca5f274ca0c95ffbd26bc7509affad396aaec5ac6160f8963e8f978326d9a4",
+          "current": "39b0d646ebfdc28dba8b2f4485852ed8d9a28ee8020dad5f6302b2446d2d2775"
+        },
+        "CVE-2026-143287": {
+          "previous": "44c532e841d9d98d305b58cd85662afaecd59a4eac1af4fad4b71651b25acb9c",
+          "current": "e8308862bd3890ee85e0922c84cade587f7bbaace51560d8e7a8b4cf56397534"
+        },
+        "CVE-2026-143290": {
+          "previous": "27e5972bbfa760b1790cee19f9f0c9fe1658fc703f68f6d4bb291fbbd6b64c26",
+          "current": "2a53a161f0a99da0e9edcfa24f2b61286648074bbc35a63a16281a3ea2f27bbe"
+        },
+        "CVE-2026-143292": {
+          "previous": "6488c839ac9f0f499a720297fd83db584872d2ea73799a2bb5d38cc5b8ff6267",
+          "current": "656462ec4bd85d174c3195422d7bbafc3313e3d00f4149e64544c4ef746914ff"
+        },
+        "CVE-2026-143300": {
+          "previous": "cd72eb899b4603c63399bf54f6615b7fa6c0c3e9fe99272f2cc09f9765d72bc9",
+          "current": "40aad08a23c9b9b90dac7f0792934dd66cda4efe9a255225eb0ff7ae5a0a506c"
+        },
+        "CVE-2026-143309": {
+          "previous": "8ed132a4782a1b3d26ab4110840d9ca5f4725f2bd402d72e75ce8c3667137a04",
+          "current": "683e74089faad0df60e9b717f6344e02fd32c2fc3d9e43a0f295e4379d7db38f"
+        },
+        "CVE-2026-143314": {
+          "previous": "6aa81ade485034511e755558f24079df03d647b439aa135463bd6e02664412ea",
+          "current": "9447f164203e4de5a53ee0ac7e36c188be3fe5091e3d1eb1e0c034cb56c26fb0"
+        },
+        "CVE-2026-143332": {
+          "previous": "46c8b6e3b8a7aca92f07bb07875d426b74d8a4b0733dc83929a2290221d4ebfd",
+          "current": "fcb92017d3b64f48af22f54edc7c3e3498f7b38be224e73f78a24a0f4212a207"
+        },
+        "CVE-2026-143345": {
+          "previous": "c6a6ec5f6e442ae5965dd7709478a55c2b5d3cd63fc5a3449588a84dd2039fee",
+          "current": "80ae95c25972e5aa7e34b819dab84eec54893e27e3b32c79ab45548caae328bf"
+        },
+        "CVE-2026-143354": {
+          "previous": "c1737235680d94b0c32f3e8872a8bd8649e88c7cb2e87df06d28c3f643d8567c",
+          "current": "0a052c8b6496330938400b3d0cafe0d2ccadc240da179343578be389d441e931"
+        },
+        "CVE-2026-143355": {
+          "previous": "20ae458e979a7983bf410f4a608ede020f94ecefb81b5e880a4a8b3d02651a51",
+          "current": "6e5027ba5bf2cf2f8106eb92ee952b1767ee657e64022d35ed4f7b8e9787fdef"
+        },
+        "CVE-2026-143356": {
+          "previous": "d5d5d12411ca50e6ef038522f13701c6c073948b08baab355090f3995d96da94",
+          "current": "c6aa3ae6e04ad53caeab492bed707f14fd1b1b52091714c42fc3b165718acea1"
+        },
+        "CVE-2026-143359": {
+          "previous": "4bf241d6b8f3e9624ced081f39a093ea9df53149c1fe5c5989a8c3becc874d7b",
+          "current": "cf3600d91ffcda9fa3c16e6e20c13f130c7657da53ae0117232870a2aafe3efa"
+        },
+        "CVE-2026-143382": {
+          "previous": "a70d3a08f5202774af18a313dce4cf4969d96411e5e4d9309e36068b88ebe577",
+          "current": "5c47fe51b809e319da5b78aab7a74330462b8c05b8427d599758d6a601d431da"
+        },
+        "CVE-2026-143399": {
+          "previous": "88fb8de856ca702ead86bc76639b229db5d12a45f1f8034c0b4ec2e47a051f88",
+          "current": "9ff62ec0e5ca95f3d6a23aa9859316677ac7c4224476b0977bc094578781ff9c"
+        },
+        "CVE-2026-143400": {
+          "previous": "cb72a9ce1ad4a621868edcfbc678fe24c7718b3ed47c94e42431be1b2e0bfec3",
+          "current": "db68dbb5f3b632b9663c7b2cf55aceb9317c171f1818375d85a3c44231778e27"
+        },
+        "CVE-2026-143466": {
+          "previous": "f616d33a8278e8520503a79451abc1c0e67a993aa89644297c5266651b15b7de",
+          "current": "505a2bd54c354736dd7b725f9d10c8b02782ec923584a2f96d51a2c2e5310681"
+        },
+        "CVE-2026-143477": {
+          "previous": "ff1235f40ebfa97b295a09fdd7a367c95ae8d2282e982259d842f7064020e34f",
+          "current": "a48ade79686c4a69d51d47400df1cc64fad5d0d6f9f84cc10c892d0e579d6392"
+        },
+        "CVE-2026-143489": {
+          "previous": "68942c993fd04ec561492297919c0efbbdba7d1adc6988cd93ea8970d3b05443",
+          "current": "675132314f337e04c3306feab8a6b5bd6a0773d170c124e455058bda36b42e5d"
+        },
+        "CVE-2026-143507": {
+          "previous": "ea104b90a64b9070249450943f2072db3e3e35c543b4432535a49c98c711220f",
+          "current": "636cc590bb7c76d53e537382ce042f058be6b26700d17926330046c90a7ea785"
+        },
+        "CVE-2026-143514": {
+          "previous": "db873c3966d26e42fe3bda895eca52dc5b0a495941fc8f676fa7ea8e93411eb5",
+          "current": "aeb70093425013386980af4fded817243964f0977e488fd78bd27078b5618b66"
+        },
+        "CVE-2026-143516": {
+          "previous": "5743b4306ed2a45b71287698793468a6eb39acb1066cbc71f1abe37c26885444",
+          "current": "4163ffc63c7044323a53d695132c75fabbb3086fac9cc8fda917ca36f11ec220"
+        },
+        "CVE-2026-143522": {
+          "previous": "654ece33bf4a47a64a3055a090c04684cd6e38b5a3fd8a98e1733c59a358e8ae",
+          "current": "dd0850f5ad73d63086ce04f556201d6ff49abc6532761fc4c29d0111d062cefc"
+        },
+        "CVE-2026-143524": {
+          "previous": "de0df81078c2ac71b3e6bc36a31ddeb995ee147f9070661f8d9166a863d5caf2",
+          "current": "a151e18e25a223e9e213fee13ac6a0e33fae7f0331e840d115fb543022c81c30"
+        },
+        "CVE-2026-143528": {
+          "previous": "a3fd5d309d2dda0f3e3f67522ac58ae3c9d914d56c6b9109b9a85fc918486fbf",
+          "current": "c2dbc75a727208cfdc9b03b3c1266307ba2adf541590f3a7baaa7175fff85c4e"
+        },
+        "CVE-2026-143532": {
+          "previous": "cb5ee2586f0d40efac851db0cc9af1011b4171bd6b8db59afa57b25108d37a62",
+          "current": "b7b2d280497b417d7e635120e9a12934dc15833565ce32b175e9738730586dc5"
+        },
+        "CVE-2026-143534": {
+          "previous": "f0a15500bdfa9be24425a532f7c08eda59bc3a634ff9f299a4c5992d82485409",
+          "current": "5c995e319f16a551a41316b36d45168624c3ea6f56cec089f4efbcab75dc83cd"
+        },
+        "CVE-2026-143542": {
+          "previous": "5679263a3750af549b1ba1d585af93f1279cc12d250b7e98cf89d4e7955cb4f4",
+          "current": "16f9cb162c80dbcf2b7dfdb07d981d0f58d522c4497b504a26017174bac84b9e"
+        },
+        "CVE-2026-143551": {
+          "previous": "70b66667bc36a32a1379e0a92b8c7a3437f670e348315ae4494fdc04784a85e0",
+          "current": "ace2df21ec5de4a80625d2e429b9d0af84ffcee8bda43d68d9907430d862f22d"
+        },
+        "CVE-2026-143552": {
+          "previous": "dfe0e2c9213bb92e9473d43f9e1ef2c73e2ebba6c3f0c4ee76c66590488c763c",
+          "current": "c2d9951a485a6965131c833dc42505ae491df80a6b717d218b3184e2c875848c"
+        },
+        "CVE-2026-143553": {
+          "previous": "07962714f948c14e2795fe7ec1ab687278bc940a8bfeea4e012efae2d5a650cd",
+          "current": "6e3158e6c97a7d3a0a0b1646afe68af085778224f1e83c9395474db30bb72ef7"
+        },
+        "CVE-2026-143554": {
+          "previous": "cc1e474146ec4c1fc4b432130ef6db7a299207fc0f5f31f241f2af48e52b5186",
+          "current": "fcb0fd41cf49d5cb87c2a99217d63071d03737ba3f2fde4664ea852f0a703adb"
+        },
+        "CVE-2026-143571": {
+          "previous": "4063cdd6ea86198abc31f79b012e29decc3cd130b060dc5d2cad70fee518cbf2",
+          "current": "e810ab731cda643695839484b97453c014a4cd2c8572456f1bb2fd435a0b8096"
+        },
+        "CVE-2026-143572": {
+          "previous": "bf7b43f5ab6ef83291ca9fa0718cd3d5ed358dc311eccb27e7a2efac799cfe1a",
+          "current": "c9aece82ab50dd44e6112aa6f2630ad2327280d96f4b75ff663a94ab194506a1"
+        },
+        "CVE-2026-143575": {
+          "previous": "9d8fa84763ab3fefe90f4f2ea98248f3fcb1a91efc98b40905dc1b9e1cd22c8c",
+          "current": "4b66e3ef1ec7c1304d534bb3a79d80dd39fe9523b8ba4063958fd08f9120b7e9"
+        },
+        "CVE-2026-143578": {
+          "previous": "38deecfa72badaccdb6140737b25eb0a6dfef643eeb73fe783e3a0565adbb917",
+          "current": "258c583635bb5d215e08a13fd9aedd2767f22d366332ffc2a674efc9546b2b88"
+        },
+        "CVE-2026-143582": {
+          "previous": "0b64c7a552160c6f28b80517913a086f9e980e02276dbc515aad2d8a6bfa8952",
+          "current": "af8d62f0c9753117d822842a20a2a613879e3c3b1c904315cc324cecfc87fe39"
+        },
+        "CVE-2026-143604": {
+          "previous": "4f42469b82b2bfeffcef92a81be04ffad2103d7409dd43fb64f1b910c8f7830c",
+          "current": "a98b1de84a5183dc8f748a358a8379b8e033b70161c9e199354c656397fad2eb"
+        },
+        "CVE-2026-143606": {
+          "previous": "e75bcbe58c54b3d5a692decf5406ec4c2314c8751d7c15322f04eb11e5e514a1",
+          "current": "cee79cddcf551c5652c98e4c2cdfe9cf83931c92888c2dcba84a6d12a98514fc"
+        },
+        "CVE-2026-143620": {
+          "previous": "8342800d6b1024b2990e5d334dba40c1912548b4f12fa647f28a27258bae7755",
+          "current": "81a5395e4c65f44a201f85ed3d0001261153ce0ee188e5a4a94812a634edf1c4"
+        },
+        "CVE-2026-143624": {
+          "previous": "0232e98a3a61b8c366844a3965040ff15f2718160308c88cb308504f01b61353",
+          "current": "8f46f36c71ba21a3fe043b9ec4bbcd41a0bc8ab795de4afa8554624aebe49e83"
+        },
+        "CVE-2026-143625": {
+          "previous": "ad2c34bb2067544734167532f438a64b86061838f6abd89c29266d184ac80f5b",
+          "current": "0a18839ad4e7accc1e9629d7b79ba98093593f7477b04ac457155599b46a98a3"
+        },
+        "CVE-2026-143630": {
+          "previous": "f594a03d9c8c984f11cc99a222bee2a4ad98e9c5e3faf29acad30e3680946e90",
+          "current": "273ccce8c9e1ee9509064541aa61182a1f0e984d78c2446e45e1919642a87da2"
+        },
+        "CVE-2026-143632": {
+          "previous": "901f681aa0d2f101889d1604938b425b817ba33784be56a0f88a93c5574ce25b",
+          "current": "9073d418af97a9d47121a210e6df7b833ebba3b0e1207dca7631c77b6c3e9eec"
+        },
+        "CVE-2026-143633": {
+          "previous": "b4f94f6d072446e96161b268c098f0469de396e301a4f3c8209a36cfaf94776c",
+          "current": "0e6aab355b27c4c3ac788e8081ba907a40f2d5306887f90b3b348248289a5229"
+        },
+        "CVE-2026-143638": {
+          "previous": "2a681e1b6abcd4fe29e879c16dbe4a5710d6713ab3f9076920e3f0cbf41713d6",
+          "current": "a646297ff05d520ee715aa497aa46a9491a59862939c98e7e1c0469a4c98f198"
+        },
+        "CVE-2026-143639": {
+          "previous": "768d41eb806d4bf48ca8791485ec542cc86425fb2a4ec5e495acdcbf40f9d1c1",
+          "current": "7ba7d16c9988a8f7247fb7b935ed65505f86d1beaf19afdfa0150a0dd6bdf0b0"
+        },
+        "CVE-2026-143642": {
+          "previous": "6a2b29367c5f07177f8ab09a01f109f26c3882ba05b6f29ac2bbb7774de48776",
+          "current": "0d95802d03b4da61c345be8455fce66f910e49795de1bbe87001837a246f42bb"
+        },
+        "CVE-2026-143663": {
+          "previous": "db926f9128cf1930966d5a55351a45b7cc7351f19762c1768fa2260ef7297bf2",
+          "current": "4f4997de69cfcf194cf080bf167d6fd33f7a9e5c2762c7b02392de1ec2c15775"
+        },
+        "CVE-2026-143675": {
+          "previous": "ff21b13c2dc61e063dddb636b407142fe7f67b838f5fe9cb30b04581b7b2d320",
+          "current": "b6a1f6aa343014e1ec829a04f55569013533065abf4d825ff746d839095a0a77"
+        },
+        "CVE-2026-143705": {
+          "previous": "842a2a49b40828dfa61a2ba11207f0308f8e569f437dd5656cb8658448f82314",
+          "current": "0ac8668ba8710b05d0779e99a06c817b874624e5658a4ddbe04f3e86ad0aebc1"
+        },
+        "CVE-2026-143717": {
+          "previous": "9e489f7221360a913f2afc2ea25b67947c1132283d7d0c326f44ab5e64a1c6e9",
+          "current": "79ff7d58e420bbf03d4aa2bf412b9b8461352b8a5e98cbf997b5d417fb54e128"
+        },
+        "CVE-2026-143725": {
+          "previous": "b44a052f909bca9f1311cd10268cb0615d0d54ca6b4c2cb7608bc4ca3a080fb2",
+          "current": "f0aa10d34b53600d001bf45d025eefc8af3d5790d2474210ed0950750c3cb13c"
+        },
+        "CVE-2026-143726": {
+          "previous": "8fcb9ce9c1d80e1e8644a2e0a8592d1d53676720be9390d9d0e23f06a4aebe7d",
+          "current": "1837027571c890be4e7391d25acce9b443bc28008138000c647a957a27790834"
+        },
+        "CVE-2026-143754": {
+          "previous": "8f6314df54028ae74da434bda37a1a95bfd267b7350b3e0ea51ae8564b06deb8",
+          "current": "db6a2e4d00136bfd8426fa625b92ac3bd6ac2eefdfa39cb20fa80177f759be08"
+        },
+        "CVE-2026-143755": {
+          "previous": "9bf453eaf03bb4322faaeb8d333b6c5ba36880d43657c0c659aac55561d0acc4",
+          "current": "b651435035848ea8342e7c8b21b9bfd9ceedd479800294faf03d31c9c1b048b6"
+        },
+        "CVE-2026-143758": {
+          "previous": "ce66cfb0a7cd7b2cf6342aa26f6b2b8121409eed1488f7e8acd8baa8bcf80f59",
+          "current": "fc1c6e7c4da20a72782ffc0f7691e5082eb1d46080cb42c5f94d8dfe510b83b6"
+        },
+        "CVE-2026-143765": {
+          "previous": "69419680f6c5c608c0747f82857a62f53238e9cbebd18d8a54ea268da3b345cd",
+          "current": "76bb8430f1ea1c11d8011c3119d4d31d6191f814ea9634d5aae783c99a523ef6"
+        },
+        "CVE-2026-143777": {
+          "previous": "b2a33ba362baec9d957d1f45887cbc52bd13e76e0a27ffcfb17e7fac668ead3e",
+          "current": "d96ed45b4a5e1bcd3696dd12701ed11c42374bec533afa7d3c554ee5e36f35bc"
+        },
+        "CVE-2026-143780": {
+          "previous": "d16421b67f4899adbc9a9ac081b70d24801fccda06ced3f64e6ac3dd8382df28",
+          "current": "e0bc46a404f802c513178a4f38e064b3f8047130662d34e1015bfb30e5f408f4"
+        },
+        "CVE-2026-143781": {
+          "previous": "06b7f89e46471f01e2aa00850b2a0cc02a22d6d2cbe3c756fa627aa4bcc25e4e",
+          "current": "9b7eb0627a3ec5d5ffa5c9136daa54a142f042c1e1039ecafc5b7c5fb266821f"
+        },
+        "CVE-2026-145903": {
+          "previous": "02d823d37b8bc9400a6bdcf0863607ce5c6fc89184ee430b3069b808bfd9230f",
+          "current": "cfcb5bd73d2cf47a1910690d76157936466cea101bc826d23f446af338328b5d"
+        },
+        "CVE-2026-145913": {
+          "previous": "28dd874c43bcc435aa0c24c5f20fe7da313a74b0e34e20cd7f0c47e4cd76c0ef",
+          "current": "e58bef30ada52b5b1f3b38acccee5813da7eaf78d013f216b702fc8c8fd02466"
+        },
+        "CVE-2026-145919": {
+          "previous": "42ee8a9ed3ab41e53d6e4ca9d20a6083fa4b4f5c3ba477030f8b92aa3b1572c9",
+          "current": "07974629bd52b8f68abdd7671c0b3e46f6887b944076f9bd5f37b2e3781e1957"
+        },
+        "CVE-2026-145923": {
+          "previous": "52d252f7323115bd804ad35f9223e014cea5fc3055df10cfedba62410249f74f",
+          "current": "e46050494e03465706102cb39ad6cba6e912e66c47cb5f7d64857a4136362767"
+        },
+        "CVE-2026-145924": {
+          "previous": "c4bdb9a46f0e65b4f76edc45e3557bd4352a7baa217fa707fe0328214fffcdb6",
+          "current": "014a6e885a6dbe175114fc64af563c64d2a5efcb2c1f10885735fc4135fd1f57"
+        },
+        "CVE-2026-145925": {
+          "previous": "8b8fd684d1875bf69475a3f1514a4b6c620d783b4bf6649724e2935ef4882bc0",
+          "current": "cbcded31c465645ee7c632775a7f9e835ec383c0b144ba448a3ebf1293704d70"
+        },
+        "CVE-2026-145927": {
+          "previous": "a279dbfe23757548097433894c8ce42dd4513fcebcb0aaa3d934f95ab378b704",
+          "current": "00ed315283faafb34677d57ccce2b5e67fc1d4e2e12a17ff0c5feade30d1d96f"
+        },
+        "CVE-2026-145930": {
+          "previous": null,
+          "current": "1beed910d6b477f68f8dad60fac32e6007220d1d8d01104b0cd788a352a159ae"
+        },
+        "CVE-2026-145931": {
+          "previous": null,
+          "current": "a513be4acc8baf5aac400f2af49937b3994db3743d98f1b2949aa9ef387907f4"
+        },
+        "CVE-2026-145951": {
+          "previous": null,
+          "current": "b7860b9165c9137598051983f3381b5dd20972b94cc89b53eec55e9dbff16e02"
+        },
+        "CVE-2026-145964": {
+          "previous": null,
+          "current": "4e6503752862f30c51a138c06b728df66a428549dd64ef5723e1c8499f4b3961"
+        },
+        "CVE-2026-145967": {
+          "previous": null,
+          "current": "8010f394f64ceaff385c0d0cceac69821b19a1744718a824be4641536c1d3457"
+        },
+        "CVE-2026-145989": {
+          "previous": null,
+          "current": "71c78d1c9cbded1f2c12c96eab3f129673781bdc0f48d50a4e5c6d3047f6ae5f"
+        },
+        "CVE-2026-145992": {
+          "previous": null,
+          "current": "910bec3f9437dc667e3547bb895b1a353a070027c97bbac8f810a7f37c39869b"
+        },
+        "CVE-2026-145997": {
+          "previous": null,
+          "current": "ea8de1b8cca7b474b4498604454070fa5b8809e58c5dfc82677509b83cf3b19e"
+        },
+        "CVE-2026-146010": {
+          "previous": null,
+          "current": "4dfe7ce579fbbf63a2c7934e5cfc13c001ec462e9eff90dffd0af2b52f316ec3"
+        },
+        "CVE-2026-146014": {
+          "previous": null,
+          "current": "cd847dfe94a78e3bb236fd6f84f2baf827b6321da2ceb3f696a17afcaab06f83"
+        },
+        "CVE-2026-146021": {
+          "previous": null,
+          "current": "e863b920f180ea2accf4ec75229ffa4895fe111d8498b7a6f048d1b94d53c258"
+        },
+        "CVE-2026-146025": {
+          "previous": null,
+          "current": "80605af0f7dc53a45f45bd4b3c41c2da5a83f705aeed0ba4b2485eb2aa3a98c4"
+        },
+        "CVE-2026-146027": {
+          "previous": null,
+          "current": "a6dc407cc5a8df1c9b51f77d1fa61388ac36f9563b226a4655675fa016e24cb2"
+        },
+        "CVE-2026-146036": {
+          "previous": null,
+          "current": "0f08ba9dc0b09699b2cc8d580c48b82ba2261f0ee56f4885f497c4ae3d07dcf7"
+        },
+        "CVE-2026-146038": {
+          "previous": null,
+          "current": "6325164f332c0f412ce643e4bf9c2638e72f457752e2161d441977754d7c03eb"
+        },
+        "CVE-2026-146045": {
+          "previous": null,
+          "current": "a397981e6b4c017a7a02ea46871378fdc9f7c36a560908d64055e6033e2fbfb0"
+        },
+        "CVE-2026-146050": {
+          "previous": null,
+          "current": "1949705e555fd0f6b867b10030e2cd499dd0bfa7c1226db152bd2ab81c167f4d"
+        },
+        "CVE-2026-146055": {
+          "previous": null,
+          "current": "e01283cfd1864b3b407588fa14e722746f4eb2f06ba83a3a5bc6fe5848db1bb2"
+        },
+        "CVE-2026-146062": {
+          "previous": null,
+          "current": "4befab34693de0d728dd9d0bc6895934a88150fd8dfff01779becaa0770c0217"
+        },
+        "CVE-2026-146063": {
+          "previous": null,
+          "current": "34163b60cc827ef0f1ad875d383eefa5a01de938489fa1bc24844846cc89eede"
+        },
+        "CVE-2026-146066": {
+          "previous": null,
+          "current": "3d0927b80cadda1fe8f80f00999b1a1902917a59c9d4f3d97abe9681b4db99a3"
+        },
+        "CVE-2026-146074": {
+          "previous": null,
+          "current": "41682a6c14b98f42c4fc1354d43f22c250a620e4aefb3fe5e434b21e42d60d44"
+        },
+        "CVE-2026-146079": {
+          "previous": null,
+          "current": "227273b2cd3a29284d659abb1e6f02686df5c0475877767719353c2397dba86d"
+        },
+        "CVE-2026-146082": {
+          "previous": null,
+          "current": "b062b32a21059a3f1b338712b839bfb74d827d9ee89c787f8bc8f65a1a650763"
+        },
+        "CVE-2026-146083": {
+          "previous": null,
+          "current": "736b070b00f43d7fef80abc9c4cdc1c6043e546ed4a0450297830262e3f5b2e3"
+        },
+        "CVE-2026-146090": {
+          "previous": null,
+          "current": "c08429c3395a1dbdf2d0a38599b4e06300b5eb8ae9033b3cc4c635255b194117"
+        },
+        "CVE-2026-146100": {
+          "previous": null,
+          "current": "6ddd75aaf9b16acfec101f637139244fae0dc057306ee2b99d4b6b663de23d30"
+        },
+        "CVE-2026-146105": {
+          "previous": null,
+          "current": "6339cf6496effb57931d34d733907f199361308b1f41465e6c621779b25f610d"
+        },
+        "CVE-2026-146107": {
+          "previous": null,
+          "current": "d25d2039df29c083d2ea8b6c0f5e2ff6c32fc5389e462649c41c14b95c0ab042"
+        },
+        "CVE-2026-146116": {
+          "previous": null,
+          "current": "b2d386b87a0c072d758b2662cf4cfadb7b7f48d22f912603aaafd4f2a6dd9777"
+        },
+        "CVE-2026-146117": {
+          "previous": null,
+          "current": "9d02889ab5f9986d5b38d1c579f9ae681536388db13cb798cb3424e9cdb38485"
+        },
+        "CVE-2026-146123": {
+          "previous": null,
+          "current": "05faab28d0068dbcb56048ac850d51c2bab649e9acf705d08cbb78b8ea809ab3"
+        },
+        "CVE-2026-146131": {
+          "previous": null,
+          "current": "a64694ab640dd6e21aa622a1d297dacdd374c38091f0a58a5fc700d6903c9a63"
+        },
+        "CVE-2026-146132": {
+          "previous": null,
+          "current": "b0c9f0abedf90170e6ae651341f10349715e35e1a7bee5cdb0520e389ffbf340"
+        },
+        "CVE-2026-146140": {
+          "previous": null,
+          "current": "aa465dd421028a9706762afb4f54b8cfd5f55b78de2db1aff8fcbe76bea949be"
+        },
+        "CVE-2026-146141": {
+          "previous": null,
+          "current": "9b25e49fc962d073955b37a158fd3d6e5bb291400d0055b5e0c99d1791a69996"
+        },
+        "CVE-2026-146147": {
+          "previous": null,
+          "current": "60a4da34484cf3c15f4d771121d3e1d08240e706a17ea1a00fdd5b50f153584e"
+        },
+        "CVE-2026-146151": {
+          "previous": null,
+          "current": "35eda827fa9e3018a7b16203699a3bdf80be2e0626c3b002a92c5b1274bbe9a5"
+        },
+        "CVE-2026-146152": {
+          "previous": null,
+          "current": "91293bd948260746f38286d71950d0e71eb814e973a466440a48feb745e68d6c"
+        },
+        "CVE-2026-146153": {
+          "previous": null,
+          "current": "c220e4b2a485f32c8bdb77b531df77662bead508a5ad9570bb911d870c608dc4"
+        },
+        "CVE-2026-146163": {
+          "previous": null,
+          "current": "2d68bc5f6d2a5155d6711cba15f33ae00271ca690ab4addc3328db7540cd18a2"
+        },
+        "CVE-2026-146166": {
+          "previous": null,
+          "current": "db06954635855d8b377e708123b333a741bb386f055ce6880c96d874210c7d3d"
+        },
+        "CVE-2026-146167": {
+          "previous": null,
+          "current": "1968f11e065b0ddf1d7ed44c84640da08fa00aaca99dfea7f5ed674b6232d1d4"
+        },
+        "CVE-2026-146174": {
+          "previous": null,
+          "current": "75bee514d73b34bd12bafb213f4fbbc12d4015c19cb93a7ac29928d6d2c0bd6c"
+        },
+        "CVE-2026-146177": {
+          "previous": null,
+          "current": "434461a5e036ccc61feae464946645482307fa4f221cd44e60f3eb5369231f1b"
+        },
+        "CVE-2026-146178": {
+          "previous": null,
+          "current": "cfef6d2d6e758199a8259579ceae25d6eb86fb264d549751b072fb1ce0851713"
+        },
+        "CVE-2026-146179": {
+          "previous": null,
+          "current": "70df9fc2f867e5cdc0c7f8aad7c425a04b1b59aeb351c408c0731e6f75c3162a"
+        },
+        "CVE-2026-146180": {
+          "previous": null,
+          "current": "2365892b4f18ea98b7a19b1917ec10ce461be8c1323873cca0d84fd839d360d1"
+        },
+        "CVE-2026-146182": {
+          "previous": null,
+          "current": "bec1068e391e771e7fdd5a74c2ad5296d40269bb7c718ef684d488fea7a2b481"
+        },
+        "CVE-2026-146183": {
+          "previous": null,
+          "current": "85b5c9b935bf9d2a2c62636bec2b6761a174b7d8374b250bb3ced5f93b1a9180"
+        },
+        "CVE-2026-146195": {
+          "previous": null,
+          "current": "a34d43f9127c3da46a3d0a5b65c0bcab2fecac002cf19dc462533d160a4aa97a"
+        },
+        "CVE-2026-146197": {
+          "previous": null,
+          "current": "cfbc16e80e080de6dd53f830fbae82a4a561fbb6fba3f5a73dc6915ba18c318a"
+        },
+        "CVE-2026-146199": {
+          "previous": null,
+          "current": "79ca30710954cbb97db098191be768a737559465bd58980bece6d6f550410469"
+        },
+        "CVE-2026-146206": {
+          "previous": null,
+          "current": "01c1bc5ae8d3558c41ae9a8d78d7a3fe72f9811905984dd5d60aee6bb6ef7e69"
+        },
+        "CVE-2026-146209": {
+          "previous": null,
+          "current": "ec49c6d88b6ff423da403420f77741b91a932ad4ddaf88c9a4045dc33dd44d2f"
+        },
+        "CVE-2026-146212": {
+          "previous": null,
+          "current": "57d3386997bda5dd23bbbe8dc311cb62378a0228ff75c540f7b3f28b6516da67"
+        },
+        "CVE-2026-146213": {
+          "previous": null,
+          "current": "66b4f2f1543bca029b2133063f7ab2a8d3560b1f0acbb06ef81820a2122f6742"
+        },
+        "CVE-2026-146217": {
+          "previous": null,
+          "current": "ff5930180c7c7c33acc32a0030a26851c66a13d2f90f5a4485f7235ef404a056"
+        },
+        "CVE-2026-146218": {
+          "previous": null,
+          "current": "c960193ecfd82df5601f924230196813ea785542b55412a5d6a6138941cef594"
+        },
+        "CVE-2026-146221": {
+          "previous": null,
+          "current": "1b168449a75d366cfd343891518d28c3f40620c6cccd57954596a07c5f64f233"
+        },
+        "CVE-2026-146224": {
+          "previous": null,
+          "current": "f20fa43b9ab22a29eb258e78ba3779013bf5b6986592f8ef4cda6d8d39545bc2"
+        },
+        "CVE-2026-146226": {
+          "previous": null,
+          "current": "6a42fd625964c4e4889628e4d382213a0d75d1dc3875998e6e1a1457a279447f"
+        },
+        "CVE-2026-146227": {
+          "previous": null,
+          "current": "45fb4d10726abac8f0b2f9d6623b7c699511431460d406318ca0e5d81c128e97"
+        },
+        "CVE-2026-68103": {
+          "previous": "436075ddd2b6d0ff98c5eee8f1de4e26e8dbe72f836d97e0fa618c189a8ac7fa",
+          "current": "25c24dd294de17d33d89062d66f8e77f1b7a4c432f4f5e3adaaa88d5f4af1470"
+        },
+        "CVE-2026-74578": {
+          "previous": "feb821c33a007ea40489e6deb2433f34778a59e0c832db79faedcbf380998ff0",
+          "current": "1b901d4fd1e0a8afe3f1aee3bc0912c84e85d58cda22bc3dff962b0465fc14c7"
+        },
+        "CVE-2026-99590": {
+          "previous": "4d747d459f49a315c61f9ba70cbda1a527647a6b5a76d3dab5e24d6316076570",
+          "current": "4636da638f56271625edec8367c6b91e4318c9273ffd23d4b082e56e8702a6d7"
+        },
+        "CVE-2026-99659": {
+          "previous": "1b1c6e074a7cfc0bea7f211293b7924cfa413a5efaf143d86f0ebd13443437d6",
+          "current": "b3b998e6255c436d146f4885311e43fbc2b60cca88a5011f42cccc8515ea3e87"
+        },
+        "CVE-2026-99661": {
+          "previous": "0bc720ae088042752208a2e4c38a0d86c747c29f54e598796c15568e9db8be24",
+          "current": "061049a602f999b270aa789b13035dec84b02740d43ae6404d9b5bf1e167c91d"
+        },
+        "CVE-2026-99677": {
+          "previous": "f1ce9a560eb5b8bc24334bd2c10fd16f69ceb87c89d9e079e6d7696336972f10",
+          "current": "352205cbead0df1d3c216c5228c93795a6e3212990f053ddc8842c19ec81ff35"
+        },
+        "CVE-2026-99679": {
+          "previous": "1d2efe477758633d2bd928da15789fa09a9984218e242be3e4172e9e14693979",
+          "current": "cb7986fa656bc6b05d671c0e957b04741b7dce428025ed532d8eedf3ba5a1c04"
+        },
+        "CVE-2026-99707": {
+          "previous": "b50a6d57d6fcb007763ed17664579f3d28736d4f73ce296f92e6c65900aaf4ae",
+          "current": "9822a6e886d3ba2c535d7b72efe80b1c543e199249932c1df1996aa6473be744"
+        }
+      }
+    },
+    {
       "revisions": [
         "da73ed204f890d7cf9301ae6df05f1f3ecf64112",
         "a578b14393b6c03b0bfb09fc332d36a9e62b9c37",
@@ -199,21 +1097,21 @@
     "CVE-2026-139100": "eb169c75f647ac280542468a1b70634ebb448aff84c5fbb07918beb67a50e5c5",
     "CVE-2026-139101": "eb3649605712a0c234c96d806d4c795f7a33a27df2679dc063a97c96af88ae15",
     "CVE-2026-139102": "3065fe53f28b9db434b866d0fc7a13a7b43026a95dbc3500a804906d110bcd7c",
-    "CVE-2026-139103": "89e8d521993fecb7668b7ae4cee4486e4c05e67a208a1da4f4cc5a70c77c362c",
+    "CVE-2026-139103": "06787df1bfd3a733eeb90074a33c7c71995042e576635bbc0b958789c244628b",
     "CVE-2026-139104": "80aeee8a3d36f25ea8e98e881a2f70b33fa01a1b56745b96cbf708ad8d2a0686",
     "CVE-2026-139112": "2be97c60faf0cca7e739f2b52a2581ef2aafc0a2aa4f6eb6951b3fd7b3a0b9a7",
     "CVE-2026-139113": "b1678f6563c5343128d2a930fdd138427a88a24a0f4ecce374dc752f0e7a32df",
     "CVE-2026-139114": "147fce0ad12d4262bf6ba6bc6ac28c3bd689b27bcc141dd7cf64938abe38e7e6",
-    "CVE-2026-139115": "e463b5d1047debf860b131618877b1d2f089f4c0fdd010d7304af9861f070a18",
+    "CVE-2026-139115": "8761df1f9fd6b9a07d86645af217adce80c0944223db9550f62f848760add1a6",
     "CVE-2026-139116": "4fcb27bd0f41d30faa930eb4c381c182f15e96f56c537b26bcda6b364487c21d",
     "CVE-2026-139117": "be12f7f576a6d388224a79cf47e2a4d4d8655cd519c17f6daef3e33b503c0f97",
     "CVE-2026-139124": "11cbc37d931a99cbe8a4bb4b3b04787d12b5888c36596f6f0c5db22fa7084f73",
-    "CVE-2026-139131": "b1a4acea18d7bebddbe0359ab19a71c87933de2eeca5983a8317ff588f0ead9d",
-    "CVE-2026-139145": "3bc0b0ca13abfd65b9eb8b76174d920883ea59cb6ff51b7c53d1a1806f78f876",
-    "CVE-2026-139149": "dcc28105ffa6315660277c4280468a764f9ae6dbba3ce7d715a80e4b871a4ac5",
+    "CVE-2026-139131": "e484a0fa34df88d5554636d0b5ba2cc57fd9ca42afc8651833163ccc04cde070",
+    "CVE-2026-139145": "de200db2646429c7dd66e08893780b7ec55d6719c7a259935514b7a14fba9d01",
+    "CVE-2026-139149": "8bc06c0e3c94f13375a5555291fd1007118444622519091711602527e452459a",
     "CVE-2026-139150": "d5f7a57121618b10d19696d32714d9cb2c33a9593d2ccac23a8301e42bfe6f73",
     "CVE-2026-139151": "517e802b94380ef5efe1ba5f659e23fbc192aae176d16d6661258eabe049b2d6",
-    "CVE-2026-139159": "122924ab6fbfc50fe74d18ba065ef6bc9e9b938826cdc2b0d96eef00876dbe3f",
+    "CVE-2026-139159": "18a4a989a31c395c80dff352565cbb94916b18d45636ec3371517583bc945307",
     "CVE-2026-139165": "b83cced1917a62f08ea3d48eb02c4ea82e12bc11ee7ce945500d1f67d83dc156",
     "CVE-2026-139167": "62d8da29d89e9938f4b032c7af5503859087261d2c88008ee9bc256c7468b189",
     "CVE-2026-139168": "94621fdbbea9a4d4f6df2f6b232ef2f07a578f4f8c89628d798dc1bea0d51981",
@@ -230,20 +1128,20 @@
     "CVE-2026-139242": "0a493e6555c9217d501c427e29e91c974888708ba80d4f4d1804f2adfcf0ceef",
     "CVE-2026-139244": "97500a7224ee95478cc4eae293f8e590ac31a595e290746eae473eef1ff6f845",
     "CVE-2026-139254": "5cf71aaeed543f541376072b639b0a3e9503f3ce539b51d68686ee87f2bd2cab",
-    "CVE-2026-139267": "136826aac60cb181ecac116da13f9648d684d8795bcd2d72e9be57684a815614",
+    "CVE-2026-139267": "be0445e2168330aa5b9de955f7a392210e6ccee0ef39d5632fc5cd9398e2dc91",
     "CVE-2026-139268": "e81e889cf33f213c1a0eab179bd60557aeb1da1f1654de298da6ec76259a98c2",
     "CVE-2026-139273": "5c5976d8bbd90a378430fe67df957ad0455f8df68dece1226f1eb8420e63279f",
-    "CVE-2026-139281": "2fc2fb7f9d15b5de65a08e1d0cecf505917d3bd731dd1fc6f3f9cbdc6aa46d72",
+    "CVE-2026-139281": "77d12652dc801263065394cb8875dd5beecc2d633fffc2de959170ba56fd8407",
     "CVE-2026-139282": "09836d9f9dcd9c3a5413c3590f9c0ab1fefa3bbb6f3d2f84c72b73673d777473",
     "CVE-2026-139288": "53f18e55f0da1b91ef639a4cf13ce753f371e8872daeb39618d82a074b3af849",
     "CVE-2026-139291": "ac889c04461c4ad6ec5ee57dd2a27cd9c50bcc999dda7040a7710e4fc8a424ff",
     "CVE-2026-139292": "c2b5c02e632f302f028a0419670bdec28ee3f9e238aa968ee97dc1e95ad98710",
-    "CVE-2026-139293": "1e94445fbab514b50b94e2b7276167df16899395499fabbd80659746a39706e7",
+    "CVE-2026-139293": "ad62265867cd8e3fdcc44c54bf7b1b4720198fee68a1a71c413aeaa806b4eb6c",
     "CVE-2026-139294": "5a933a8d790a1128e2b8e948a6276344437654d69a9f6103e70ec0b8b26b7ac3",
     "CVE-2026-139296": "1e96ed3af830c8cab04f9eec7c863c60cc921bd84a0eb7e8fef92d55e8240db0",
     "CVE-2026-139300": "185233e3fc7c56d656b8fc7e0c9db3f8dbd808fd49b17d7716a92cf8bcaa74c8",
     "CVE-2026-139302": "e341b26d09797ad8ca54fe65be59e17bec819a1c3732f63681ea718ab87def02",
-    "CVE-2026-139303": "59790a993e42188d5873b69d804a0af3da26921006b3402663518678bc7f62b6",
+    "CVE-2026-139303": "91d9533e3a378026f8419a307dfea090420c481c75d33daa47a4ac500c3fe796",
     "CVE-2026-139304": "d71492a1c105de676631e6e0f10b00599fbab7b66aff4d96841220c96f908553",
     "CVE-2026-139305": "ac0fabb4bf54476cb97ca9db4d1da9e899dea8a68349ce9caedf2b5073c9eb87",
     "CVE-2026-139306": "dfbfb1b5fd08e4dfde0949b1bbda58f1b52775dd0af5d7421ceac5bf393607c2",
@@ -255,13 +1153,13 @@
     "CVE-2026-139316": "bf4d63fcb2ecb9a9d73fe4b63b3f2d1af1ea237f2ce4c0d3bb157cded0c7272e",
     "CVE-2026-139320": "3ea457b9077d0b613504890a9a70f99b3386ad64009b8551f1e4bf00ea37a195",
     "CVE-2026-139325": "65f54e9dc100c0a92538e106cbc89a71df5fb7ba6655074b5a09c9a2abfccb77",
-    "CVE-2026-139326": "de7e1da221aad2e72fbde7c6c764e749fedcd248b2ecc680012df3ad24ccbd50",
-    "CVE-2026-139348": "199e4fcfa2425dac3ffe032cca12f28c2b0d745658cece6bc8d282caa303d27c",
+    "CVE-2026-139326": "19d7821250d4b16a0044dfdf5784dbeda61f4fc6aa0893bc19b49ce68a2ecc29",
+    "CVE-2026-139348": "b33b4e89042a08440be8a93c52c6bc2be2de037bc2a0a77dc7841fe53f29e876",
     "CVE-2026-139355": "027791c3682ab0bbf9e31c3e0f9ee7c4ad92806ed010000fc8d5c5ff64fcd6de",
     "CVE-2026-139357": "c07768c4c7d004a4f65fb52257a9809ae2d4d373c9ba6f6e434962f56eddbae9",
     "CVE-2026-139358": "bfd8a1778e6314e12c17c5b1ddce744ec3f9fec19370b4500a789ed965e9e444",
     "CVE-2026-139359": "e8e3b1d02dbf926218d397de767d951420d54f4bfd67d53fb07f14d29c78430d",
-    "CVE-2026-139361": "20f3565107103c9365e898c9dd02604b9b0fbadb464760488c3eb4c2abde1a6a",
+    "CVE-2026-139361": "49c2adae89194f11ecdbf960c3b5b6619b24d2bcb3a5da3e9d6eac877ebdadd1",
     "CVE-2026-139365": "0d975ed257a9b4464a73051628baf410da6f629f59138f3ea76651e6dc3e6b96",
     "CVE-2026-139368": "a5c36d890bd62cd2c6ca2ec23fdde9feface63f59e7a533aa3a5cf28502cfd9a",
     "CVE-2026-139371": "0e78903d91e3d2b880d5e47d87e710911a43e4c246dd67d980547acb4e2847cb",
@@ -271,7 +1169,7 @@
     "CVE-2026-139384": "f4a71e55e1ecc0c7015b6e625eb670325311c791b91eafd3fe21219396d84cb2",
     "CVE-2026-139386": "470bea914ce5544e2bea37dfedce67c411dbb358d75b3f31e5f5f0beee34d365",
     "CVE-2026-139389": "37d0faeb486b793b5956006af840979c3ca0dd0209c100c3f9dc661306a3248b",
-    "CVE-2026-139400": "3e7d0ccba44ca62d455b27f1ca5225ba2bd57e7fc1c033a11445505916d95551",
+    "CVE-2026-139400": "5e392d4bf9c6b1a2d925c20bb3edca41de4fc5e9b40386181dbc9d9b93d89b6a",
     "CVE-2026-139415": "f983360b9d29a03640296b6fe4c06ddbbeb65a1043fe3d92ece91f3ac8b2ae0a",
     "CVE-2026-139416": "274785317ef50b85a2724bc59b9d3080cc6ec6b285239d031f60f47e6da3facf",
     "CVE-2026-139422": "ce8b96899848e0c421ce8bac6be3c0e1013917cca1bf8df0aff74b36c7bc923d",
@@ -301,7 +1199,7 @@
     "CVE-2026-139586": "0e85ab6d4244fbe1eb714f807c9766c629df4867e34a4f7d8da7eac074d0e0d1",
     "CVE-2026-139590": "e34a17fef45c06fbccfca29c15706ca35a15a57c2a00e74471f0ae2ba00dc126",
     "CVE-2026-139604": "7225edabc72c809d6d8ed95dcca613d6ca61d456f958b4239507717bf21769c9",
-    "CVE-2026-139621": "32ed1c4034f41331bad2ef447861abd959fd87773f271b89e934f01b2be3d019",
+    "CVE-2026-139621": "4449a7a135d96e1904cc66484d048090bc745e6a16d1f08181e775fc1605b19b",
     "CVE-2026-139622": "6327479aca4be79d2053039f2df08e93f6a993b320fbcef7b3096f411c72d2e7",
     "CVE-2026-139623": "f79afdb0cdfb40bf42b8249abc8278139564920b6bf3451b3b48bc00f41e807f",
     "CVE-2026-139628": "dc811ef412793f2a0b15b8eeb1fb535bb7cee3dceb77052f32b0014a82fd7047",
@@ -311,7 +1209,7 @@
     "CVE-2026-139643": "680b961cd1e7b1f595467f60ecc9910d18dd9c461246d7183425daa5261f9f98",
     "CVE-2026-139649": "817df75505ac26da37a128e82fd95065e3c772a17a2a3ba67a435321f9350d2d",
     "CVE-2026-139651": "25a69879b45f95182a827d59a92b80c4168689e43bf25888c0a6689aa155aaf7",
-    "CVE-2026-139653": "37901bfbf4b26e72ddc740059365485659085a010c240c47683c47b5ae3b95bf",
+    "CVE-2026-139653": "174a379193d9bd2158684c4f06728390945a6fbd4c6fc937789915ef9e4f5829",
     "CVE-2026-139661": "7e8a5ce490bca1b7cf178003be2ab20268df38394c912d34f47a88c5fa509c5d",
     "CVE-2026-139673": "e250d4e2a5e15de5a02aa29bc2b25b74c78401ffb3f5bf8f62fccdbdde95e43b",
     "CVE-2026-139674": "ae5cc3ff9a995d792e50d44334a7c8c3f96e1f0a100cd815b70952101c4a89e6",
@@ -323,17 +1221,17 @@
     "CVE-2026-139718": "28952a57ad4a15e74c37cacef7291189c61f98c1608f464880edf7ed661742fb",
     "CVE-2026-139724": "69d7c1a398d33f066ddca600e0843c78972b23d43c262708ae807322633362e8",
     "CVE-2026-139728": "49a2e1beb4f24bd177e68a8ebbdca2d554be9158070a8ee19f7b1ffc76fbfc3c",
-    "CVE-2026-139739": "9e6b063a6c8f62e03b9857ffd514169b94b82b440d2423d2603ff3620c66358a",
+    "CVE-2026-139739": "0665410a641675fc10be41fab8eed7c0e4ea10885dcc6d9df598ec255090dc6d",
     "CVE-2026-139742": "8a8dc1f2978b056151e99f6c5b0c52d69f5c1482cb7c01c073fdabb22d294537",
     "CVE-2026-139769": "a74651ebbd1ebd5da698b654e2269786138ac93175fc253ab91ef34c53020993",
     "CVE-2026-139770": "a3618df70eee2873b2f72b740f82e7f63ce84810f6a2d26833a1f5c8c6be182a",
     "CVE-2026-139774": "8494b3509509ee617ec6bd780acc8b0cfaca3aeabca62d430a423196d6b38062",
     "CVE-2026-139775": "28e977618770fd72cf16d93b439cba39e94650ba4d02ea3633d8c878fd367c6e",
     "CVE-2026-139782": "6b4ac462760ee4d128dd5c4824ad48901da6767cb67ff52d7177da1c79f108c0",
-    "CVE-2026-139786": "a3360183f92ad9550d3862d075a06b72ad56e3e6b3378084f627aaa2f2a5862b",
+    "CVE-2026-139786": "bbddf83a4a5fd96e0cf88ec6bc22db0f18522d60aa7b0ed3ec5fe97b6dd846da",
     "CVE-2026-139788": "7e69b2e56f9e9159aba083e0041075b8f53fa9335f09939762e63096f3360589",
     "CVE-2026-139792": "5647ca757bc06a1df4eed825bc16326c407394681a2d810185be9b8e9b4a02c7",
-    "CVE-2026-139795": "752ef98447d48927b1fca637c08f2bdd43c30d6636910847f888698b573e4081",
+    "CVE-2026-139795": "a2a3a33325055c6551e87d1afb84d60029ed78aa5385dca14082c3086ce844ff",
     "CVE-2026-139799": "e3c7af4854fc84931e34eca88b18890a828069e426bfd18a199281b475355c38",
     "CVE-2026-139801": "5d26730100bb666fbd58bae650da6dea7b491ea20052af88130b6bacf01f53eb",
     "CVE-2026-142814": "e8ca9a7b55288c9a8b4d02c11a800a91cd07c83bd0ffbb752a06a38fa45fef99",
@@ -341,119 +1239,119 @@
     "CVE-2026-142870": "27bc2f3b9594b971145d52647c85670ba11a0b4f12eff426d34af59bda52569f",
     "CVE-2026-142901": "763ae96ca2f62ea7da691737ab8cedbce1e3bb1ec827a87e5cf22272a6421ddc",
     "CVE-2026-142907": "3d6a0cd517e3be5108a07df92bb8d43d7e23524897fe5c8b47beab99d99d1d55",
-    "CVE-2026-142910": "1101ab406e246def7a3b482821bee703c4ab9496d544d1e2d6e4905149f90e11",
-    "CVE-2026-142913": "29356962a943833085527f7f2ac92ea4150b548f96fe8b923812c8f417ae8d27",
+    "CVE-2026-142910": "c5b12ac4aee93fd52f84b2e740348d21479a396e459794d9664619a6a3b907a8",
+    "CVE-2026-142913": "72483dce373cf523c03bf6f6882b1e5d9b91f4a8f72143ca4604ef15951bc318",
     "CVE-2026-142918": "c9cf2675b8db125e01844e2caead099ede0667ac46ce3eebf5780793c64bf701",
     "CVE-2026-142924": "1e85a8bfe208ad1b3ba2aa57f01fb5c9c9cc3235d6e9fd051066dccc3009573c",
     "CVE-2026-142930": "8c46a606216bf4a2c5dd70fc9d3a6dff8d4cfac2663b843a26527d4bfba60a0b",
-    "CVE-2026-142965": "eb809492957f3a554351b662c9a02b354b748917ed8050bc9d2f482564563c0e",
-    "CVE-2026-142967": "a0c1e6aecbf38159d73776a28ff17655a647b10ca4bd48d63431a8f7aad16f42",
-    "CVE-2026-143002": "f4f364d6d723510255f55b813ef1eed45090ddf20719dd17242a43f03bd95d7d",
-    "CVE-2026-143009": "dee612e043f533e6c559dfe55cc8e666e9ad1d5f0dec2414a160167ce5e4286f",
+    "CVE-2026-142965": "18e324788acd6d9f546a4ea7c208cc53561d9ad582c518d5c8828f8f5aa6a1c9",
+    "CVE-2026-142967": "7dc101c037382ea68eef2761131e83b6f156b13eee2ea2715b1c7b71166b75be",
+    "CVE-2026-143002": "6d842618ec173ecfd2677de14790447cb4c2c3fb4e65f1ecf11a524e8c447ccf",
+    "CVE-2026-143009": "2ae342763eb82652dc392c67823b096fd121217aad537ebc809ddeecb7e051fa",
     "CVE-2026-143030": "ccbf0bec681f71d5c1db07cbd3124e23eef6611885b7f5ef8d48227794c6b4bc",
     "CVE-2026-143033": "cbac895802b7920fabaed1e57cc2ded2455d2979b80c9af6637e049182f67a33",
-    "CVE-2026-143036": "dbbecacab34ab5c0699b2435cba4d2a72790fa94cc0a33028e7dc1ff061ce5a7",
-    "CVE-2026-143041": "e37f5c75504d36b4533ae516bd12551f22f1a759e8225e01c23284bbdf9ef12f",
-    "CVE-2026-143042": "a04906554fc4a63f7f89a3610ab27a452465db64df38d7a71e9eb79b7a076a92",
+    "CVE-2026-143036": "fcd3ca841a1b973ca7da1c17401535546e09d25e2e8f1e7c688ab3445ccd294c",
+    "CVE-2026-143041": "459254f2ab2ea9f875e36f16153957a26b2fd189a8eb43ceeae7f926bf2eb081",
+    "CVE-2026-143042": "13ee129ebb654f164652db04e2a63c4083dbe4a6fb50beea50d316aa8db7bba6",
     "CVE-2026-143044": "77922cf48a52d2cbbb9471799b3d61c526491f4b7aa2803426f552823d02819a",
-    "CVE-2026-143047": "5cdcc6359aa639091f98db00e010127be5d8b65aa6624879fa8543b78f9c825a",
+    "CVE-2026-143047": "9658d345a661b5bf2507599ac62dcacb3c74909c0d9c9e961bbf5dd88b987b85",
     "CVE-2026-143060": "1378713666b91a3e6bacf3ace1721faaa3b85574b1253d37701ba848d6ad4074",
-    "CVE-2026-143061": "0da75b3ce2860f53205565724243e939c2bcf11d323de31f0296592a4755a928",
-    "CVE-2026-143062": "07bc581129824eb3bd1d31ee6f1bf6c9366d9af16437669a42133ab8b47b9d1e",
+    "CVE-2026-143061": "c94ee5ab79116793cd65e1eca0738e5e0f1986095d0e59d584edb3640bb8c2fb",
+    "CVE-2026-143062": "0b9bc10fb3c8982fced8cbe01d0994d9bc77e040b2da1773736ae62440a2d2bf",
     "CVE-2026-143063": "b7da471ddcfc55f1c1bafe60b75eadc3c7ba16eb6e8de9c08c55cc895dbfd7eb",
-    "CVE-2026-143066": "99bcec930b86d2e1b96ce34e56676e8f4c10d63cfe23ce1d5d3ba80fa3807f5b",
-    "CVE-2026-143067": "77a2fec423dc4e1f6299e233212cc4c68ed7885785dc62f944e55f3d745121ea",
-    "CVE-2026-143068": "082b49141f6178e9c1f52f467c89885db07a10926368c0eeb88ca9d693a06123",
-    "CVE-2026-143069": "b32ab5f8a982d6bb8ea46994e68c67d2fff8b5bf51241a1c2e84625aece90bce",
-    "CVE-2026-143070": "25e96e79d43ed46b6cc7fffa00ac6297d7e4b12eb5a2fff8b5f50862c22e95dc",
+    "CVE-2026-143066": "997e2eee76b88dbd709bcb35a865d083a19990b4171380738c1475b6ed77e487",
+    "CVE-2026-143067": "a0c1acd5e98aa8e655b49395821398efac76223299446b71cbc6e74ee1aa988f",
+    "CVE-2026-143068": "87271d7bbfeb5569f8a6c4108c2aab02bdfa6c918790d401d0a1efd471ceed96",
+    "CVE-2026-143069": "c7d3d8baf08064465506769b697646413a869a0829840fc3049a09352baf14b8",
+    "CVE-2026-143070": "110c7439d8d2c67152f15c2ea50245cce8d5130b0af3189bc6cb3d8c77dde8dd",
     "CVE-2026-143077": "764baf78b7edbd7b6a7f1e1fa30e59054daaa2ab8f7d61824ed5b2358dae2076",
-    "CVE-2026-143082": "8f8ee48db6e67d56686fc1b3c7eea8bb4cf2fcc5e55bfc7029f3e02eeb3259ba",
-    "CVE-2026-143083": "8ffb28fb3d33cb1c29b8734cecc5b738819d930b0f72eb79d70a4e4e984d53f8",
-    "CVE-2026-143089": "ff24af1879d875254c09558f9093d4292f52aee0f4a90ebf96169bdfbc01d8c7",
-    "CVE-2026-143090": "2bbfec38bd7871a97b1fe3220fb03ae7b3257248593e4e2698323bbb3e586f98",
-    "CVE-2026-143093": "a7919460b990c7f6d92b51d96ac4dbf6c5326820187f47628d9cc4fc84f2776b",
+    "CVE-2026-143082": "79d197fd24b8661e553b85ef2c71717091acbd4171e3d311b6fa2f1453874db7",
+    "CVE-2026-143083": "3f9aafa238a694ff9864ee7fd5b1f6ba647c9ee4029a7ea76751352accb9f767",
+    "CVE-2026-143089": "5df157e372d53343ad90874a6b7b49d6554a1fbe40b60333ac8c2836bb772cd8",
+    "CVE-2026-143090": "82c1801a76b0161e9f17264345f33cd1343aea03e4f9bd7bf932c1344f2cbbca",
+    "CVE-2026-143093": "12a0c05cad49e7e6b75b3a700eb5535d65e4296efbcbda14180c57f2e5d40ae5",
     "CVE-2026-143096": "6db9fc9126f9a3f1ca883b8fb67ae6a29161abeb42d8e62f40c3e6b0e3a48124",
-    "CVE-2026-143099": "c308bb96d73cae10397fde2d7fa5408c6de6544a82bbe0250543f47ea099c159",
-    "CVE-2026-143107": "cd605f8496a63ebd3c2188b5e16817708274d479822e17a709edc4c56cf0edcb",
-    "CVE-2026-143108": "ddef22c7db275482764616436ae3faec04f94c5cd3d87c1b41f9fa2c20e69039",
+    "CVE-2026-143099": "58739ece012d67cbb17762e68db8382cb99acefd15a254e7382f1cad857cb9d8",
+    "CVE-2026-143107": "6ffb662b53a0f1ea28c94c68445e634aa29a7506fddfa67adcf148a28cc99e24",
+    "CVE-2026-143108": "bdc52a6be4222a5f4c173ef82c3216f98b46448421eeca9676835ea2256ae145",
     "CVE-2026-143109": "62d39b72e01cacda023c9a5e1719fc039e5b22cc15c404d1bf37c826eefa0f35",
-    "CVE-2026-143112": "262637d65e96884bcdbe7aca7e6143b36e08132851197a7297e517a691bb2a8e",
-    "CVE-2026-143113": "22865f59c4ede1a05bc1d631ec0866be0fff1752e3cd75b2301999ce8eccb58e",
-    "CVE-2026-143122": "d3ba01b344a92c6b74055b999c68ab3c17698e6fdfb55b8e6e6e7a45f341ffe7",
-    "CVE-2026-143128": "425c79d5eea43c11337f64bb4af9332166fa6941c26538dde9c9c11b52c634d5",
+    "CVE-2026-143112": "1d9c04dd87a1eacb55f09ed7d7c79136543b2e20e6ded7d0aa02f79b5acf0372",
+    "CVE-2026-143113": "350ff2a1a79129eb5fd2bc651edd90bfd1c3c131fb8b255211234e310ce2351d",
+    "CVE-2026-143122": "bfe8a5a67da41576eb6e980f17b5c15b672990ff6e556ea0f12a9fa945439829",
+    "CVE-2026-143128": "5a4a3ea35aff3dd5c1ea3e26ac751361a2b0694f5dbe5539f2256c4e35d24ecf",
     "CVE-2026-143136": "96b11331ea513f5a339ea789f9b46a5b0c1ac848ed49ddbbade20d1bba510e99",
-    "CVE-2026-143137": "070d231294078e2e46fa6b2e65adc3232b1dc620ac29336a0892be37f543e7dc",
+    "CVE-2026-143137": "585a7c1624e64d6c620cc0c357fbabd180d42d73c6dbcce8f4ccb2228c5ff62a",
     "CVE-2026-143138": "724fc95480d9e2e90a2402b28c5490869930c8ae3ec343fce0c4e0885307877a",
-    "CVE-2026-143142": "29e8419332eddcc70fe11f7652af9b543a28c73b54ab65ee56cdefc18989bf12",
-    "CVE-2026-143147": "b210259d9af8ee9c32ec0e60faca9cf7eae90ce1c7f1cf8c4b97c1dbcc10cd0b",
-    "CVE-2026-143148": "c218de7cd950b06a6790ca86fb8eb63dd84612b095b931f16b21a0613bf291e2",
-    "CVE-2026-143149": "78ccb0f095445ba44a7deb2e565d61185dbcab8b36f114ced0ff287f32a7c136",
-    "CVE-2026-143150": "d755e7fda402423bc60974f6769e31841da9a7fc332af0fb0b9ae5d9c2b3c3a4",
+    "CVE-2026-143142": "edb493d4855e9bf9702972e04fe064e26d17f31587a691e94a4c4fb7ad1ab22a",
+    "CVE-2026-143147": "b6ef6de95a764fba503afe5a1dd424ad00252c360f4d6b0b50d440e929fce00c",
+    "CVE-2026-143148": "58c74e94ec6ef52bafbeb4a833166c1d29bb160823e96c91fbc78e304f0e88b9",
+    "CVE-2026-143149": "9fb479a0cd6514d8e2b25d03e7c393ea350a449edbbc922ebd207e4da2f9966d",
+    "CVE-2026-143150": "5e46e652c3eae99574ce263b13f61033fb5091f3fed7237bc5827d1b214eaa46",
     "CVE-2026-143151": "c01b4f1cc9a270abb0bcd6a64e27f6fec25c0e48e39d2a6208cc8583c9fdcabb",
-    "CVE-2026-143152": "543aa9cf6022b6d38ffa7a92d9b80d2c7e028cfb888dcb0defb6db938b173fa3",
-    "CVE-2026-143158": "aa641b668b8230b5e325d0a8b052b172927bd78f897f9092db30af8ca9c483d9",
-    "CVE-2026-143159": "4fcd865e143ef1d4c04b14229d9eecfa7616c2351a56448fcf6cca8b2e034e99",
-    "CVE-2026-143160": "859cec482469b90094e0cdfa338f306196bba6712d1e204355f42229cabd0731",
-    "CVE-2026-143161": "36570b5fc7ba26154f958bf26ed5d2109d795e5a61764bcfe60900b2178ef79c",
-    "CVE-2026-143165": "666ce87fd8006822cc3b117b427ebadf39d460bfca0abdbff3bf3bcf5d5d4d4f",
-    "CVE-2026-143173": "35f15d55ce066575b695d5a7defc171fad0099f219bf8675c94d03e26b67eb22",
+    "CVE-2026-143152": "d79cd668f77af85903ec3c460d2859a26a7897e903de6d62f8746f669e11769d",
+    "CVE-2026-143158": "7fede39a04bd81e568993fab19eb64942409c21f719a5c5089fa2bd7db7261b4",
+    "CVE-2026-143159": "9f8b4db3d1c931ed5c1ea161414e5fc0ccd94ba2b298dbf950f4c989edf78b97",
+    "CVE-2026-143160": "daa1f10bfad36517c9887ff8cc846827099b4bd87d350c10e59a543100b281fe",
+    "CVE-2026-143161": "a7f9f6e81cf845709903fca903dffcbf5a59ddbe639501b19c8b4f0412d7c66a",
+    "CVE-2026-143165": "0afbd815c16c95ac585802eb765ed750abd79bfd3ebb5e7262943af046b7e096",
+    "CVE-2026-143173": "9735e843e18244cd1b8439f546188192f97a93ca47b666a89db148e9f8295d38",
     "CVE-2026-143188": "07398288332b6aa3262c9897c7805e198239d1a1fb5affb2d5d514100c7235f8",
-    "CVE-2026-143197": "1d8316f5ceba0e63b7f66ddc2d4211efead4a542415fc9f1a7492aae9fecee7d",
-    "CVE-2026-143198": "47ee3222b2cf5c5e0547025ab35c5543e65f1c9b22ffec0499f7ae4cd398ec8f",
-    "CVE-2026-143201": "9eaaec95abdcca5f0588f5b8593c6951b7757c7c111d5822d6f8b8472ec6dbd9",
-    "CVE-2026-143202": "728dbd4954cce78552015882ad747933628ab0cdd7a4e49dc689a07166f079e3",
+    "CVE-2026-143197": "2c2ff13d10504c5705adcdf1aa839c755668b1e67704960167cd866e94c343c9",
+    "CVE-2026-143198": "75729d9d93286c3bdfd139107b22497fee310103b801c7f221a7da7a71ef2a2b",
+    "CVE-2026-143201": "abcc856bf72bdd32bf34992ec97e56ed62180a289fdce2d3d094a539dfd931a9",
+    "CVE-2026-143202": "198bb182a14bf96f7cce006f54613eb26b20546d64a9a85ba2a39da8ae0d9b12",
     "CVE-2026-143203": "313ba6ab0130738f6b290e408cbcb12db9c7d4e4d716b294165ad38b941d780f",
-    "CVE-2026-143205": "ed61fce83d7f30d1e865723baa034b9ee7e3239f58ac68727ef7d496bb612b46",
+    "CVE-2026-143205": "d4d536afff081f90ba977cd36db583c21aff59437852cada404476c4a96ae2c3",
     "CVE-2026-143207": "b3a551f59fd3f72a97b17e52d055ec0963f3895c4335ce864d72bda7c509c25f",
     "CVE-2026-143210": "0a774b34a8ac190ab565ace17469e6f942abe7e012e0cc3f5639d458bd5fa6b2",
-    "CVE-2026-143216": "1bd7b04c395517410626239398adea03337ab3e4b564fcd4d8e901dce77d9680",
-    "CVE-2026-143217": "b407974dc300cc847ea478491625c0e982a16f74d19fbaf186d3858f89d76106",
-    "CVE-2026-143219": "cbe9a6181b77adc8c2518e986c1630e5b3725b5836fea3ea77c28c547aa01613",
-    "CVE-2026-143222": "78c28616fec21595881f34066869f75a8e0620cd609f1539a67aaa70c3389f4b",
+    "CVE-2026-143216": "8287d57c10895ea28e75c570a929e03902ef26eaffcdf9628cc34d4ac4e5db86",
+    "CVE-2026-143217": "8ecaefc5ddb50de98eb7c4f053c235b617c3fc0374a5105f72122bbba540684a",
+    "CVE-2026-143219": "ca889857c8f889c6fbbc478480e2ea2dc85d2b8d3873240e7a130fbb09775c15",
+    "CVE-2026-143222": "7c6d664e725e971940c3c8e8231c642464e6c7beffc0849ad6f29228532ff031",
     "CVE-2026-143226": "9aca3d30ae1764b60e36a6c2446211bc86c50beeb330cf46832f6d1e187f18fc",
-    "CVE-2026-143228": "3248e1b6d1f712d49997e415385f071833aba8fff19ee925b4569fa4a0bcbf30",
+    "CVE-2026-143228": "e0ac329e756e93d5c722a2be042d2f26f97a6fa5afece4ab93cf9eb333cba850",
     "CVE-2026-143229": "7ce38ae9e5cd9a80303e8a83715b0dcea3cb75c67d27a0f052feeeee0b9ba64a",
     "CVE-2026-143232": "09dd510b7e2908e3127215e254489e1616f838f37d332bc2db45431fcc76df40",
     "CVE-2026-143234": "bc3373283b7649cdba462a3f85114e575b1dcca08d03cc4655b595705c8f8f6a",
-    "CVE-2026-143235": "149d4fa5cb223b1007e90e842bf66b7f5cf6ba3463a811b1f14f687bfe96c7cb",
+    "CVE-2026-143235": "11db7d1bf1b6823d7981b3b656f8eb9fa5a70a7472368a530c1097ca3d85f2b7",
     "CVE-2026-143240": "3e700b46dbd4899136c8f5757b3ef07d323c9f87fda85273a7a5d6c1d958d50c",
     "CVE-2026-143242": "71eca5da3d813757651a2f9b9c7e753d6204cd426717149d5db4a212a3e165e9",
-    "CVE-2026-143253": "667a69a5b5924e3b3cd8b363dfc97bd5cb2025820399eec097ccb25fc0dca1b0",
-    "CVE-2026-143254": "d008fb3339b7fc2dc7bee41dfd681f706186749ab2ee1cb40ec39b74fbc9a72d",
-    "CVE-2026-143256": "fd65f8258b82e4a94039333797fd26bf144ad990ae6ab7287d097aa83ce60a65",
-    "CVE-2026-143262": "7f6a83fdd9f1c3e0891b75f9bcc6ddc47195b5fbcc5ed7ed70f7b24d12b76bde",
-    "CVE-2026-143267": "27171e27e5547bb5a3a5973dd3110e253b30030385609f54533cb79249ee73ef",
-    "CVE-2026-143270": "b06f6431dd7b77e3cea193d46b055a8765e0ec71c5f1ad704b4791d799813745",
-    "CVE-2026-143272": "0a587b802060c6309449128c04699127b6dc653210e39e9321c31810897e12ad",
-    "CVE-2026-143273": "9000fca55f32fbe9f9056e69a1a8b88218598767d40445ddf2973d4345295775",
+    "CVE-2026-143253": "a98265887978373c7fa36f06253ae3b097751eda55301b1b6226ce8abc828a20",
+    "CVE-2026-143254": "a7e0fa34454ceaa451b6aa21879db1bf0d07349ea0fe78b80e8252322f7c7851",
+    "CVE-2026-143256": "30e3587c7ce18f508780f6f0b013c5da760b903d8af453078853af335b8a6ecb",
+    "CVE-2026-143262": "bc6b585b4b6e635d44943a504f0ac01ac3e81f48927ae490bc078b4a24b563ba",
+    "CVE-2026-143267": "39baf0037f7a7a1f41afe243eae5c23954a477527abdc39d6e402960f9af9bca",
+    "CVE-2026-143270": "3e1418ddc818451fa1c7d51969013214676e579fb83d60a634158e0d71b79b72",
+    "CVE-2026-143272": "65c551bc71d77e054f680cfe99b039aff7045be0449e3377ab3327390203d5b6",
+    "CVE-2026-143273": "7b11d3409bb57410d13b78411441deb9162f490735f44c303d087222c5ae4997",
     "CVE-2026-143276": "b56ded9b86095b7eba6e4c712030e5171c14984c6c2af4c3e7f666a8b02f22e2",
-    "CVE-2026-143277": "942d508772e2203f3376d114bb67b047f3fd8786be5eec2fca232ec5c0a8dd10",
-    "CVE-2026-143284": "9f1381d3fdbc87bb75a3778244acf76fb707842688f1db9da738c48e1d60fe82",
-    "CVE-2026-143285": "82ca5f274ca0c95ffbd26bc7509affad396aaec5ac6160f8963e8f978326d9a4",
-    "CVE-2026-143287": "44c532e841d9d98d305b58cd85662afaecd59a4eac1af4fad4b71651b25acb9c",
-    "CVE-2026-143290": "27e5972bbfa760b1790cee19f9f0c9fe1658fc703f68f6d4bb291fbbd6b64c26",
-    "CVE-2026-143292": "6488c839ac9f0f499a720297fd83db584872d2ea73799a2bb5d38cc5b8ff6267",
+    "CVE-2026-143277": "90591a4bb7cd8824e14a8ca87b77427a518b8efde2e18349a6a5f6e3efaf216b",
+    "CVE-2026-143284": "a5a10e6b46c40db58dbf71477fc96f4a4588753a68a028bf2752d9b4a148ee62",
+    "CVE-2026-143285": "39b0d646ebfdc28dba8b2f4485852ed8d9a28ee8020dad5f6302b2446d2d2775",
+    "CVE-2026-143287": "e8308862bd3890ee85e0922c84cade587f7bbaace51560d8e7a8b4cf56397534",
+    "CVE-2026-143290": "2a53a161f0a99da0e9edcfa24f2b61286648074bbc35a63a16281a3ea2f27bbe",
+    "CVE-2026-143292": "656462ec4bd85d174c3195422d7bbafc3313e3d00f4149e64544c4ef746914ff",
     "CVE-2026-143298": "ae92547f820ea3b8052aa7f40d50056bbaaff5b1c46efdcf77e4a904e7dc86b2",
-    "CVE-2026-143300": "cd72eb899b4603c63399bf54f6615b7fa6c0c3e9fe99272f2cc09f9765d72bc9",
+    "CVE-2026-143300": "40aad08a23c9b9b90dac7f0792934dd66cda4efe9a255225eb0ff7ae5a0a506c",
     "CVE-2026-143302": "be380ea60be5015a5c23036e3515aff7c5b8a7a5415354df1b57eb19826fe664",
     "CVE-2026-143306": "632b592f0db5cf77f6f2310907857efd72eee3b99120899f0d5ba2b5a3519670",
-    "CVE-2026-143309": "8ed132a4782a1b3d26ab4110840d9ca5f4725f2bd402d72e75ce8c3667137a04",
+    "CVE-2026-143309": "683e74089faad0df60e9b717f6344e02fd32c2fc3d9e43a0f295e4379d7db38f",
     "CVE-2026-143311": "fa2e7b1f20b4f530048d0254fc772c993b296d918e14d2a717968923cda43093",
-    "CVE-2026-143314": "6aa81ade485034511e755558f24079df03d647b439aa135463bd6e02664412ea",
+    "CVE-2026-143314": "9447f164203e4de5a53ee0ac7e36c188be3fe5091e3d1eb1e0c034cb56c26fb0",
     "CVE-2026-143315": "3ef7c082ec1e85f7bbd61c33e148861a77ffd6a3bbcdb5ff4dab57ba4231e6cf",
-    "CVE-2026-143332": "46c8b6e3b8a7aca92f07bb07875d426b74d8a4b0733dc83929a2290221d4ebfd",
+    "CVE-2026-143332": "fcb92017d3b64f48af22f54edc7c3e3498f7b38be224e73f78a24a0f4212a207",
     "CVE-2026-143344": "3884615c89c99731e1a9a0c6b15cfb40044febebd744b824bb5bd7dd48a1ec6a",
-    "CVE-2026-143345": "c6a6ec5f6e442ae5965dd7709478a55c2b5d3cd63fc5a3449588a84dd2039fee",
+    "CVE-2026-143345": "80ae95c25972e5aa7e34b819dab84eec54893e27e3b32c79ab45548caae328bf",
     "CVE-2026-143346": "48e302603aff4d1830043b9af12bc6c2a1514f1279f7ddeec5516d8be305e596",
-    "CVE-2026-143354": "c1737235680d94b0c32f3e8872a8bd8649e88c7cb2e87df06d28c3f643d8567c",
-    "CVE-2026-143355": "20ae458e979a7983bf410f4a608ede020f94ecefb81b5e880a4a8b3d02651a51",
-    "CVE-2026-143356": "d5d5d12411ca50e6ef038522f13701c6c073948b08baab355090f3995d96da94",
-    "CVE-2026-143359": "4bf241d6b8f3e9624ced081f39a093ea9df53149c1fe5c5989a8c3becc874d7b",
+    "CVE-2026-143354": "0a052c8b6496330938400b3d0cafe0d2ccadc240da179343578be389d441e931",
+    "CVE-2026-143355": "6e5027ba5bf2cf2f8106eb92ee952b1767ee657e64022d35ed4f7b8e9787fdef",
+    "CVE-2026-143356": "c6aa3ae6e04ad53caeab492bed707f14fd1b1b52091714c42fc3b165718acea1",
+    "CVE-2026-143359": "cf3600d91ffcda9fa3c16e6e20c13f130c7657da53ae0117232870a2aafe3efa",
     "CVE-2026-143363": "6484f87cf08a42bbf3bc6915cf450874d38b5ec534b35c5b42f64051cdb93e8f",
     "CVE-2026-143365": "6dac77e8380a3cce999373e37c576a7bafd82b25cec8404539ca83b73cea929c",
-    "CVE-2026-143382": "a70d3a08f5202774af18a313dce4cf4969d96411e5e4d9309e36068b88ebe577",
-    "CVE-2026-143399": "88fb8de856ca702ead86bc76639b229db5d12a45f1f8034c0b4ec2e47a051f88",
-    "CVE-2026-143400": "cb72a9ce1ad4a621868edcfbc678fe24c7718b3ed47c94e42431be1b2e0bfec3",
+    "CVE-2026-143382": "5c47fe51b809e319da5b78aab7a74330462b8c05b8427d599758d6a601d431da",
+    "CVE-2026-143399": "9ff62ec0e5ca95f3d6a23aa9859316677ac7c4224476b0977bc094578781ff9c",
+    "CVE-2026-143400": "db68dbb5f3b632b9663c7b2cf55aceb9317c171f1818375d85a3c44231778e27",
     "CVE-2026-143426": "a0413cc76b3ae31e0f6c318b2dd86f978aa57a9d85ffdef366c7915178c116fe",
     "CVE-2026-143434": "055a49ab0133f00f7e11f66ac3a7ed82ff85c94baf93ed3fc3761e28afa03cab",
     "CVE-2026-143440": "392d4a819b8e742b8d3d35ca2101618b6f8e3af8b84317d37ad2b966fa488606",
@@ -461,58 +1359,58 @@
     "CVE-2026-143448": "fe7857147026d7b509eb9165c0fd4fbd35fc956534a304b45bacd4635f6651d6",
     "CVE-2026-143449": "6da60013a1da53c438272efb11b5eede39f2d43ecc80341cc6ddc0ccd5f6d30d",
     "CVE-2026-143461": "5703746997f9cef494641bd7ae1e4ffd50b75f7d5902c18d5a2627dc69c1acb0",
-    "CVE-2026-143466": "f616d33a8278e8520503a79451abc1c0e67a993aa89644297c5266651b15b7de",
+    "CVE-2026-143466": "505a2bd54c354736dd7b725f9d10c8b02782ec923584a2f96d51a2c2e5310681",
     "CVE-2026-143471": "889bbb9fb74c188a56e16a4b3a2a1b063086e61545d5dcef279729499427d3e6",
     "CVE-2026-143475": "54d1d3a35e6505835356839fc44689a4a738c85cca56d61f62b4c546bc51a8c9",
-    "CVE-2026-143477": "ff1235f40ebfa97b295a09fdd7a367c95ae8d2282e982259d842f7064020e34f",
+    "CVE-2026-143477": "a48ade79686c4a69d51d47400df1cc64fad5d0d6f9f84cc10c892d0e579d6392",
     "CVE-2026-143483": "76f99927ed6f0ca2c662e0020395cd4fd78c27b8355d06efda5bdce927927890",
-    "CVE-2026-143489": "68942c993fd04ec561492297919c0efbbdba7d1adc6988cd93ea8970d3b05443",
+    "CVE-2026-143489": "675132314f337e04c3306feab8a6b5bd6a0773d170c124e455058bda36b42e5d",
     "CVE-2026-143490": "a5f13144e1bf464cfbde4c0c6a308331317fa820366a79f36eeba9ff25273643",
     "CVE-2026-143504": "52760824b2bdfd0b24a38c6420e4a1fe3a1a06bdbded6f0d023a1f01974ffa0a",
     "CVE-2026-143506": "1742d344bc2a4705586a3e8f10c58832b05245d92841c7e2b72eb605417e9cf8",
-    "CVE-2026-143507": "ea104b90a64b9070249450943f2072db3e3e35c543b4432535a49c98c711220f",
+    "CVE-2026-143507": "636cc590bb7c76d53e537382ce042f058be6b26700d17926330046c90a7ea785",
     "CVE-2026-143510": "ea66f263c902437e0c3d9d4786d3bad8aed65bb0058c1bdc66b1ef5d0b3d792a",
     "CVE-2026-143512": "a22735d9c91ee0b88010d10cf17bd9234e018fc6ff19ed96d70a19874c1d1b0c",
-    "CVE-2026-143514": "db873c3966d26e42fe3bda895eca52dc5b0a495941fc8f676fa7ea8e93411eb5",
-    "CVE-2026-143516": "5743b4306ed2a45b71287698793468a6eb39acb1066cbc71f1abe37c26885444",
+    "CVE-2026-143514": "aeb70093425013386980af4fded817243964f0977e488fd78bd27078b5618b66",
+    "CVE-2026-143516": "4163ffc63c7044323a53d695132c75fabbb3086fac9cc8fda917ca36f11ec220",
     "CVE-2026-143519": "88196199908d194a43946db4e68001832d0577d50db53f078f498fafbb0ebcca",
-    "CVE-2026-143522": "654ece33bf4a47a64a3055a090c04684cd6e38b5a3fd8a98e1733c59a358e8ae",
-    "CVE-2026-143524": "de0df81078c2ac71b3e6bc36a31ddeb995ee147f9070661f8d9166a863d5caf2",
-    "CVE-2026-143528": "a3fd5d309d2dda0f3e3f67522ac58ae3c9d914d56c6b9109b9a85fc918486fbf",
-    "CVE-2026-143532": "cb5ee2586f0d40efac851db0cc9af1011b4171bd6b8db59afa57b25108d37a62",
-    "CVE-2026-143534": "f0a15500bdfa9be24425a532f7c08eda59bc3a634ff9f299a4c5992d82485409",
-    "CVE-2026-143542": "5679263a3750af549b1ba1d585af93f1279cc12d250b7e98cf89d4e7955cb4f4",
-    "CVE-2026-143551": "70b66667bc36a32a1379e0a92b8c7a3437f670e348315ae4494fdc04784a85e0",
-    "CVE-2026-143552": "dfe0e2c9213bb92e9473d43f9e1ef2c73e2ebba6c3f0c4ee76c66590488c763c",
-    "CVE-2026-143553": "07962714f948c14e2795fe7ec1ab687278bc940a8bfeea4e012efae2d5a650cd",
-    "CVE-2026-143554": "cc1e474146ec4c1fc4b432130ef6db7a299207fc0f5f31f241f2af48e52b5186",
+    "CVE-2026-143522": "dd0850f5ad73d63086ce04f556201d6ff49abc6532761fc4c29d0111d062cefc",
+    "CVE-2026-143524": "a151e18e25a223e9e213fee13ac6a0e33fae7f0331e840d115fb543022c81c30",
+    "CVE-2026-143528": "c2dbc75a727208cfdc9b03b3c1266307ba2adf541590f3a7baaa7175fff85c4e",
+    "CVE-2026-143532": "b7b2d280497b417d7e635120e9a12934dc15833565ce32b175e9738730586dc5",
+    "CVE-2026-143534": "5c995e319f16a551a41316b36d45168624c3ea6f56cec089f4efbcab75dc83cd",
+    "CVE-2026-143542": "16f9cb162c80dbcf2b7dfdb07d981d0f58d522c4497b504a26017174bac84b9e",
+    "CVE-2026-143551": "ace2df21ec5de4a80625d2e429b9d0af84ffcee8bda43d68d9907430d862f22d",
+    "CVE-2026-143552": "c2d9951a485a6965131c833dc42505ae491df80a6b717d218b3184e2c875848c",
+    "CVE-2026-143553": "6e3158e6c97a7d3a0a0b1646afe68af085778224f1e83c9395474db30bb72ef7",
+    "CVE-2026-143554": "fcb0fd41cf49d5cb87c2a99217d63071d03737ba3f2fde4664ea852f0a703adb",
     "CVE-2026-143556": "06e8ad1913d383c58d53e3577dec78944e89f1ccccc56405441508af5a68c627",
     "CVE-2026-143557": "de8b5139d990f24ade6d6a4ca40a9706e41a24d18e6aa5af84ee4ef5e612eaec",
     "CVE-2026-143558": "5325bb5daf370e11410deff3ed8cce5cfd9d04bfa339c2e7b14164f5078c2bb2",
     "CVE-2026-143559": "6f49351cdaa2f83fde651af54972ef0bb91d6ab0ff83684740d96c04ade1a5ef",
     "CVE-2026-143561": "32a1ff027eac59c20cf7027c95667ffb7b2ce2092603d6edd9337d9627a43cea",
     "CVE-2026-143564": "5a35abc138970711b45d5d550e4e359389ad09fe502919982ed3128391f12dab",
-    "CVE-2026-143571": "4063cdd6ea86198abc31f79b012e29decc3cd130b060dc5d2cad70fee518cbf2",
-    "CVE-2026-143572": "bf7b43f5ab6ef83291ca9fa0718cd3d5ed358dc311eccb27e7a2efac799cfe1a",
+    "CVE-2026-143571": "e810ab731cda643695839484b97453c014a4cd2c8572456f1bb2fd435a0b8096",
+    "CVE-2026-143572": "c9aece82ab50dd44e6112aa6f2630ad2327280d96f4b75ff663a94ab194506a1",
     "CVE-2026-143574": "bbb57546f412a065235d38dff03847a8bb735e9b6a9362fe57debdf36cd02b08",
-    "CVE-2026-143575": "9d8fa84763ab3fefe90f4f2ea98248f3fcb1a91efc98b40905dc1b9e1cd22c8c",
-    "CVE-2026-143578": "38deecfa72badaccdb6140737b25eb0a6dfef643eeb73fe783e3a0565adbb917",
+    "CVE-2026-143575": "4b66e3ef1ec7c1304d534bb3a79d80dd39fe9523b8ba4063958fd08f9120b7e9",
+    "CVE-2026-143578": "258c583635bb5d215e08a13fd9aedd2767f22d366332ffc2a674efc9546b2b88",
     "CVE-2026-143579": "82f6905099be58d2752f4031533e35f9dd7edf5c4dac1d7cbfdd56141d455ed4",
-    "CVE-2026-143582": "0b64c7a552160c6f28b80517913a086f9e980e02276dbc515aad2d8a6bfa8952",
+    "CVE-2026-143582": "af8d62f0c9753117d822842a20a2a613879e3c3b1c904315cc324cecfc87fe39",
     "CVE-2026-143584": "79f5eea8bd2276ab80a35b6c40fbdfafa0e188036c28ea58a15d1ef00a1116e4",
-    "CVE-2026-143604": "4f42469b82b2bfeffcef92a81be04ffad2103d7409dd43fb64f1b910c8f7830c",
-    "CVE-2026-143606": "e75bcbe58c54b3d5a692decf5406ec4c2314c8751d7c15322f04eb11e5e514a1",
+    "CVE-2026-143604": "a98b1de84a5183dc8f748a358a8379b8e033b70161c9e199354c656397fad2eb",
+    "CVE-2026-143606": "cee79cddcf551c5652c98e4c2cdfe9cf83931c92888c2dcba84a6d12a98514fc",
     "CVE-2026-143619": "37176358384f3f3f1c2efb007e311aad54e41021cb6f8263d3dccebb7a887f75",
-    "CVE-2026-143620": "8342800d6b1024b2990e5d334dba40c1912548b4f12fa647f28a27258bae7755",
-    "CVE-2026-143624": "0232e98a3a61b8c366844a3965040ff15f2718160308c88cb308504f01b61353",
-    "CVE-2026-143625": "ad2c34bb2067544734167532f438a64b86061838f6abd89c29266d184ac80f5b",
-    "CVE-2026-143630": "f594a03d9c8c984f11cc99a222bee2a4ad98e9c5e3faf29acad30e3680946e90",
-    "CVE-2026-143632": "901f681aa0d2f101889d1604938b425b817ba33784be56a0f88a93c5574ce25b",
-    "CVE-2026-143633": "b4f94f6d072446e96161b268c098f0469de396e301a4f3c8209a36cfaf94776c",
+    "CVE-2026-143620": "81a5395e4c65f44a201f85ed3d0001261153ce0ee188e5a4a94812a634edf1c4",
+    "CVE-2026-143624": "8f46f36c71ba21a3fe043b9ec4bbcd41a0bc8ab795de4afa8554624aebe49e83",
+    "CVE-2026-143625": "0a18839ad4e7accc1e9629d7b79ba98093593f7477b04ac457155599b46a98a3",
+    "CVE-2026-143630": "273ccce8c9e1ee9509064541aa61182a1f0e984d78c2446e45e1919642a87da2",
+    "CVE-2026-143632": "9073d418af97a9d47121a210e6df7b833ebba3b0e1207dca7631c77b6c3e9eec",
+    "CVE-2026-143633": "0e6aab355b27c4c3ac788e8081ba907a40f2d5306887f90b3b348248289a5229",
     "CVE-2026-143636": "4e4818c1814b3380664d5f749e663f42900f4468d3ae00161843f64a63f2006a",
-    "CVE-2026-143638": "2a681e1b6abcd4fe29e879c16dbe4a5710d6713ab3f9076920e3f0cbf41713d6",
-    "CVE-2026-143639": "768d41eb806d4bf48ca8791485ec542cc86425fb2a4ec5e495acdcbf40f9d1c1",
-    "CVE-2026-143642": "6a2b29367c5f07177f8ab09a01f109f26c3882ba05b6f29ac2bbb7774de48776",
+    "CVE-2026-143638": "a646297ff05d520ee715aa497aa46a9491a59862939c98e7e1c0469a4c98f198",
+    "CVE-2026-143639": "7ba7d16c9988a8f7247fb7b935ed65505f86d1beaf19afdfa0150a0dd6bdf0b0",
+    "CVE-2026-143642": "0d95802d03b4da61c345be8455fce66f910e49795de1bbe87001837a246f42bb",
     "CVE-2026-143643": "ea7ce7a90eaf7d603b1e9b76f794c0c09f5c9d622a5b7664f0c627f141a4adb2",
     "CVE-2026-143645": "104ad00e1554304191a7dcf90bab9ca60835a7df70bf6db7189220b556a57fe3",
     "CVE-2026-143647": "a6eb05a46ac7e9205f6e14c56b615863d8d1b122fe0fd52b3ef5062b0a060454",
@@ -520,50 +1418,113 @@
     "CVE-2026-143651": "1423c664bce12528fb622b46886d4e0fb8bf0ac8421fc98a23ebd88d485831f3",
     "CVE-2026-143655": "383f0cde8ecd9179e468efecf63d2dfe180f47536a0b82847e5be86562bf6340",
     "CVE-2026-143661": "605539ec6a654e026310e4b0c4e36982675f04b42447b6b0fe1c3347d800d1b1",
-    "CVE-2026-143663": "db926f9128cf1930966d5a55351a45b7cc7351f19762c1768fa2260ef7297bf2",
+    "CVE-2026-143663": "4f4997de69cfcf194cf080bf167d6fd33f7a9e5c2762c7b02392de1ec2c15775",
     "CVE-2026-143669": "a0aa7581678c2002cd3d6fa748432a759cd8757b34f657467cb3762ea484bed3",
     "CVE-2026-143674": "0c0bd259eb2bb78280ff498d75470e03c5da7a041ad4823bb873f2d5d7f76397",
-    "CVE-2026-143675": "ff21b13c2dc61e063dddb636b407142fe7f67b838f5fe9cb30b04581b7b2d320",
+    "CVE-2026-143675": "b6a1f6aa343014e1ec829a04f55569013533065abf4d825ff746d839095a0a77",
     "CVE-2026-143678": "61184b95bd0d3e92da028c6a477eebbf70a03006e305fc5473e43f2949046854",
     "CVE-2026-143681": "d5b0732be8693da26ae29f146142322760d3ebc8e1620513099e8c023b358a15",
     "CVE-2026-143697": "fe230b0b435987b27483fb3454beb6367d406a0ffd88458b9bcc8d820b43c94f",
     "CVE-2026-143700": "724c791f966fa7170ccbb7610f90710358e88d103e2b71069ac7318a4c04e0a4",
     "CVE-2026-143702": "2ae9864c53757c43663ff28dfed4978c0b8b4c4c0070a4a7469c1c79b5940435",
     "CVE-2026-143703": "67bcceb900c523f88afb776ed398d833ad1d6b38947b6591abf35d03af64088d",
-    "CVE-2026-143705": "842a2a49b40828dfa61a2ba11207f0308f8e569f437dd5656cb8658448f82314",
-    "CVE-2026-143717": "9e489f7221360a913f2afc2ea25b67947c1132283d7d0c326f44ab5e64a1c6e9",
+    "CVE-2026-143705": "0ac8668ba8710b05d0779e99a06c817b874624e5658a4ddbe04f3e86ad0aebc1",
+    "CVE-2026-143717": "79ff7d58e420bbf03d4aa2bf412b9b8461352b8a5e98cbf997b5d417fb54e128",
     "CVE-2026-143718": "ca5c3e5ee64fda3e43956c24e2d2f38f4777f134dacba2bb089f874d6a17b1e8",
     "CVE-2026-143720": "a6e61739eb5bc40845e610e6368947fd2744be09b40db55c176da2f8a0b1d48c",
     "CVE-2026-143724": "164bc4aa2601d60e66ffbd27ffb80b7e9c464ddae26f5b62eb90983ac07aef0e",
-    "CVE-2026-143725": "b44a052f909bca9f1311cd10268cb0615d0d54ca6b4c2cb7608bc4ca3a080fb2",
-    "CVE-2026-143726": "8fcb9ce9c1d80e1e8644a2e0a8592d1d53676720be9390d9d0e23f06a4aebe7d",
+    "CVE-2026-143725": "f0aa10d34b53600d001bf45d025eefc8af3d5790d2474210ed0950750c3cb13c",
+    "CVE-2026-143726": "1837027571c890be4e7391d25acce9b443bc28008138000c647a957a27790834",
     "CVE-2026-143727": "7c3930eab007d161e142754daa0ba6d32522b61e290c4ad8a502c2ece8984627",
     "CVE-2026-143740": "708ae54166f4d573f71e41b9762b2e71d07cf2d384a252a37c82a5b10d014a00",
     "CVE-2026-143743": "af41a4f9e4ee148748ef0b3b4f15f972aea9fc730b8fcb735439c45f57e61cfb",
     "CVE-2026-143753": "b003d69262e062a2c596bacd7bc902bb69ca0a52294fe1dd1d92c4869fb1e248",
-    "CVE-2026-143754": "8f6314df54028ae74da434bda37a1a95bfd267b7350b3e0ea51ae8564b06deb8",
-    "CVE-2026-143755": "9bf453eaf03bb4322faaeb8d333b6c5ba36880d43657c0c659aac55561d0acc4",
-    "CVE-2026-143758": "ce66cfb0a7cd7b2cf6342aa26f6b2b8121409eed1488f7e8acd8baa8bcf80f59",
+    "CVE-2026-143754": "db6a2e4d00136bfd8426fa625b92ac3bd6ac2eefdfa39cb20fa80177f759be08",
+    "CVE-2026-143755": "b651435035848ea8342e7c8b21b9bfd9ceedd479800294faf03d31c9c1b048b6",
+    "CVE-2026-143758": "fc1c6e7c4da20a72782ffc0f7691e5082eb1d46080cb42c5f94d8dfe510b83b6",
     "CVE-2026-143763": "270a819d36b3ed8580075c89da81973a363658c8c48acf8a16e9a0cbccc77bb1",
-    "CVE-2026-143765": "69419680f6c5c608c0747f82857a62f53238e9cbebd18d8a54ea268da3b345cd",
-    "CVE-2026-143777": "b2a33ba362baec9d957d1f45887cbc52bd13e76e0a27ffcfb17e7fac668ead3e",
-    "CVE-2026-143780": "d16421b67f4899adbc9a9ac081b70d24801fccda06ced3f64e6ac3dd8382df28",
-    "CVE-2026-143781": "06b7f89e46471f01e2aa00850b2a0cc02a22d6d2cbe3c756fa627aa4bcc25e4e",
+    "CVE-2026-143765": "76bb8430f1ea1c11d8011c3119d4d31d6191f814ea9634d5aae783c99a523ef6",
+    "CVE-2026-143777": "d96ed45b4a5e1bcd3696dd12701ed11c42374bec533afa7d3c554ee5e36f35bc",
+    "CVE-2026-143780": "e0bc46a404f802c513178a4f38e064b3f8047130662d34e1015bfb30e5f408f4",
+    "CVE-2026-143781": "9b7eb0627a3ec5d5ffa5c9136daa54a142f042c1e1039ecafc5b7c5fb266821f",
     "CVE-2026-145896": "bf99faf469be3728fc1918b5debfcdb1a3e2846581b7cc70ee665424798b716e",
     "CVE-2026-145898": "8161603d5eee6a4d1ff41140419d12b0650737f2a789b0d27c78b7e428ecb4fe",
     "CVE-2026-145899": "5d1b56da21269d0f87d8cddb30cdc620976ac453817106d68b999876b87d7104",
-    "CVE-2026-145903": "02d823d37b8bc9400a6bdcf0863607ce5c6fc89184ee430b3069b808bfd9230f",
-    "CVE-2026-145913": "28dd874c43bcc435aa0c24c5f20fe7da313a74b0e34e20cd7f0c47e4cd76c0ef",
+    "CVE-2026-145903": "cfcb5bd73d2cf47a1910690d76157936466cea101bc826d23f446af338328b5d",
+    "CVE-2026-145913": "e58bef30ada52b5b1f3b38acccee5813da7eaf78d013f216b702fc8c8fd02466",
     "CVE-2026-145915": "b74cf7ffc011453636c6ad8501f91c4cf511326dff1d3769bae69512e1847bae",
-    "CVE-2026-145919": "42ee8a9ed3ab41e53d6e4ca9d20a6083fa4b4f5c3ba477030f8b92aa3b1572c9",
-    "CVE-2026-145923": "52d252f7323115bd804ad35f9223e014cea5fc3055df10cfedba62410249f74f",
-    "CVE-2026-145924": "c4bdb9a46f0e65b4f76edc45e3557bd4352a7baa217fa707fe0328214fffcdb6",
-    "CVE-2026-145925": "8b8fd684d1875bf69475a3f1514a4b6c620d783b4bf6649724e2935ef4882bc0",
+    "CVE-2026-145919": "07974629bd52b8f68abdd7671c0b3e46f6887b944076f9bd5f37b2e3781e1957",
+    "CVE-2026-145923": "e46050494e03465706102cb39ad6cba6e912e66c47cb5f7d64857a4136362767",
+    "CVE-2026-145924": "014a6e885a6dbe175114fc64af563c64d2a5efcb2c1f10885735fc4135fd1f57",
+    "CVE-2026-145925": "cbcded31c465645ee7c632775a7f9e835ec383c0b144ba448a3ebf1293704d70",
     "CVE-2026-145926": "58100dadc4897adab7421dbf76fb0f7c5800549675043d9f3037c7916422b0f3",
-    "CVE-2026-145927": "a279dbfe23757548097433894c8ce42dd4513fcebcb0aaa3d934f95ab378b704",
-    "CVE-2026-68103": "436075ddd2b6d0ff98c5eee8f1de4e26e8dbe72f836d97e0fa618c189a8ac7fa",
+    "CVE-2026-145927": "00ed315283faafb34677d57ccce2b5e67fc1d4e2e12a17ff0c5feade30d1d96f",
+    "CVE-2026-145930": "1beed910d6b477f68f8dad60fac32e6007220d1d8d01104b0cd788a352a159ae",
+    "CVE-2026-145931": "a513be4acc8baf5aac400f2af49937b3994db3743d98f1b2949aa9ef387907f4",
+    "CVE-2026-145951": "b7860b9165c9137598051983f3381b5dd20972b94cc89b53eec55e9dbff16e02",
+    "CVE-2026-145964": "4e6503752862f30c51a138c06b728df66a428549dd64ef5723e1c8499f4b3961",
+    "CVE-2026-145967": "8010f394f64ceaff385c0d0cceac69821b19a1744718a824be4641536c1d3457",
+    "CVE-2026-145989": "71c78d1c9cbded1f2c12c96eab3f129673781bdc0f48d50a4e5c6d3047f6ae5f",
+    "CVE-2026-145992": "910bec3f9437dc667e3547bb895b1a353a070027c97bbac8f810a7f37c39869b",
+    "CVE-2026-145997": "ea8de1b8cca7b474b4498604454070fa5b8809e58c5dfc82677509b83cf3b19e",
+    "CVE-2026-146010": "4dfe7ce579fbbf63a2c7934e5cfc13c001ec462e9eff90dffd0af2b52f316ec3",
+    "CVE-2026-146014": "cd847dfe94a78e3bb236fd6f84f2baf827b6321da2ceb3f696a17afcaab06f83",
+    "CVE-2026-146021": "e863b920f180ea2accf4ec75229ffa4895fe111d8498b7a6f048d1b94d53c258",
+    "CVE-2026-146025": "80605af0f7dc53a45f45bd4b3c41c2da5a83f705aeed0ba4b2485eb2aa3a98c4",
+    "CVE-2026-146027": "a6dc407cc5a8df1c9b51f77d1fa61388ac36f9563b226a4655675fa016e24cb2",
+    "CVE-2026-146036": "0f08ba9dc0b09699b2cc8d580c48b82ba2261f0ee56f4885f497c4ae3d07dcf7",
+    "CVE-2026-146038": "6325164f332c0f412ce643e4bf9c2638e72f457752e2161d441977754d7c03eb",
+    "CVE-2026-146045": "a397981e6b4c017a7a02ea46871378fdc9f7c36a560908d64055e6033e2fbfb0",
+    "CVE-2026-146050": "1949705e555fd0f6b867b10030e2cd499dd0bfa7c1226db152bd2ab81c167f4d",
+    "CVE-2026-146055": "e01283cfd1864b3b407588fa14e722746f4eb2f06ba83a3a5bc6fe5848db1bb2",
+    "CVE-2026-146062": "4befab34693de0d728dd9d0bc6895934a88150fd8dfff01779becaa0770c0217",
+    "CVE-2026-146063": "34163b60cc827ef0f1ad875d383eefa5a01de938489fa1bc24844846cc89eede",
+    "CVE-2026-146066": "3d0927b80cadda1fe8f80f00999b1a1902917a59c9d4f3d97abe9681b4db99a3",
+    "CVE-2026-146074": "41682a6c14b98f42c4fc1354d43f22c250a620e4aefb3fe5e434b21e42d60d44",
+    "CVE-2026-146079": "227273b2cd3a29284d659abb1e6f02686df5c0475877767719353c2397dba86d",
+    "CVE-2026-146082": "b062b32a21059a3f1b338712b839bfb74d827d9ee89c787f8bc8f65a1a650763",
+    "CVE-2026-146083": "736b070b00f43d7fef80abc9c4cdc1c6043e546ed4a0450297830262e3f5b2e3",
+    "CVE-2026-146090": "c08429c3395a1dbdf2d0a38599b4e06300b5eb8ae9033b3cc4c635255b194117",
+    "CVE-2026-146100": "6ddd75aaf9b16acfec101f637139244fae0dc057306ee2b99d4b6b663de23d30",
+    "CVE-2026-146105": "6339cf6496effb57931d34d733907f199361308b1f41465e6c621779b25f610d",
+    "CVE-2026-146107": "d25d2039df29c083d2ea8b6c0f5e2ff6c32fc5389e462649c41c14b95c0ab042",
+    "CVE-2026-146116": "b2d386b87a0c072d758b2662cf4cfadb7b7f48d22f912603aaafd4f2a6dd9777",
+    "CVE-2026-146117": "9d02889ab5f9986d5b38d1c579f9ae681536388db13cb798cb3424e9cdb38485",
+    "CVE-2026-146123": "05faab28d0068dbcb56048ac850d51c2bab649e9acf705d08cbb78b8ea809ab3",
+    "CVE-2026-146131": "a64694ab640dd6e21aa622a1d297dacdd374c38091f0a58a5fc700d6903c9a63",
+    "CVE-2026-146132": "b0c9f0abedf90170e6ae651341f10349715e35e1a7bee5cdb0520e389ffbf340",
+    "CVE-2026-146140": "aa465dd421028a9706762afb4f54b8cfd5f55b78de2db1aff8fcbe76bea949be",
+    "CVE-2026-146141": "9b25e49fc962d073955b37a158fd3d6e5bb291400d0055b5e0c99d1791a69996",
+    "CVE-2026-146147": "60a4da34484cf3c15f4d771121d3e1d08240e706a17ea1a00fdd5b50f153584e",
+    "CVE-2026-146151": "35eda827fa9e3018a7b16203699a3bdf80be2e0626c3b002a92c5b1274bbe9a5",
+    "CVE-2026-146152": "91293bd948260746f38286d71950d0e71eb814e973a466440a48feb745e68d6c",
+    "CVE-2026-146153": "c220e4b2a485f32c8bdb77b531df77662bead508a5ad9570bb911d870c608dc4",
+    "CVE-2026-146163": "2d68bc5f6d2a5155d6711cba15f33ae00271ca690ab4addc3328db7540cd18a2",
+    "CVE-2026-146166": "db06954635855d8b377e708123b333a741bb386f055ce6880c96d874210c7d3d",
+    "CVE-2026-146167": "1968f11e065b0ddf1d7ed44c84640da08fa00aaca99dfea7f5ed674b6232d1d4",
+    "CVE-2026-146174": "75bee514d73b34bd12bafb213f4fbbc12d4015c19cb93a7ac29928d6d2c0bd6c",
+    "CVE-2026-146177": "434461a5e036ccc61feae464946645482307fa4f221cd44e60f3eb5369231f1b",
+    "CVE-2026-146178": "cfef6d2d6e758199a8259579ceae25d6eb86fb264d549751b072fb1ce0851713",
+    "CVE-2026-146179": "70df9fc2f867e5cdc0c7f8aad7c425a04b1b59aeb351c408c0731e6f75c3162a",
+    "CVE-2026-146180": "2365892b4f18ea98b7a19b1917ec10ce461be8c1323873cca0d84fd839d360d1",
+    "CVE-2026-146182": "bec1068e391e771e7fdd5a74c2ad5296d40269bb7c718ef684d488fea7a2b481",
+    "CVE-2026-146183": "85b5c9b935bf9d2a2c62636bec2b6761a174b7d8374b250bb3ced5f93b1a9180",
+    "CVE-2026-146195": "a34d43f9127c3da46a3d0a5b65c0bcab2fecac002cf19dc462533d160a4aa97a",
+    "CVE-2026-146197": "cfbc16e80e080de6dd53f830fbae82a4a561fbb6fba3f5a73dc6915ba18c318a",
+    "CVE-2026-146199": "79ca30710954cbb97db098191be768a737559465bd58980bece6d6f550410469",
+    "CVE-2026-146206": "01c1bc5ae8d3558c41ae9a8d78d7a3fe72f9811905984dd5d60aee6bb6ef7e69",
+    "CVE-2026-146209": "ec49c6d88b6ff423da403420f77741b91a932ad4ddaf88c9a4045dc33dd44d2f",
+    "CVE-2026-146212": "57d3386997bda5dd23bbbe8dc311cb62378a0228ff75c540f7b3f28b6516da67",
+    "CVE-2026-146213": "66b4f2f1543bca029b2133063f7ab2a8d3560b1f0acbb06ef81820a2122f6742",
+    "CVE-2026-146217": "ff5930180c7c7c33acc32a0030a26851c66a13d2f90f5a4485f7235ef404a056",
+    "CVE-2026-146218": "c960193ecfd82df5601f924230196813ea785542b55412a5d6a6138941cef594",
+    "CVE-2026-146221": "1b168449a75d366cfd343891518d28c3f40620c6cccd57954596a07c5f64f233",
+    "CVE-2026-146224": "f20fa43b9ab22a29eb258e78ba3779013bf5b6986592f8ef4cda6d8d39545bc2",
+    "CVE-2026-146226": "6a42fd625964c4e4889628e4d382213a0d75d1dc3875998e6e1a1457a279447f",
+    "CVE-2026-146227": "45fb4d10726abac8f0b2f9d6623b7c699511431460d406318ca0e5d81c128e97",
+    "CVE-2026-68103": "25c24dd294de17d33d89062d66f8e77f1b7a4c432f4f5e3adaaa88d5f4af1470",
     "CVE-2026-72198": "f35c16983100cd0e4fb5346741a8af6c70c8c2436d17ea619eb8e6da3af321db",
-    "CVE-2026-74578": "feb821c33a007ea40489e6deb2433f34778a59e0c832db79faedcbf380998ff0",
+    "CVE-2026-74578": "1b901d4fd1e0a8afe3f1aee3bc0912c84e85d58cda22bc3dff962b0465fc14c7",
     "CVE-2026-89805": "1a02dba70c62dc49b0008873fa80fc8e295050247650bf1f4eb428d88c4ce857",
     "CVE-2026-98376": "1c6267b8a1a913b013f58f63fb47be74414591d47987849763b778cd3c7662dd",
     "CVE-2026-98420": "c9a65eee3d6649fc5c9b012171b23bacdc35640a3758358739727111cd4b3f00",
@@ -581,28 +1542,28 @@
     "CVE-2026-99582": "426af6916addc436ce9936a66249ac9ea21d0319a9b8d0d92d1916914a6a3f8c",
     "CVE-2026-99583": "aaec69c88906f7da61afc7ef1f344ffa0bd50d0d2cea148850f45517fef81dd7",
     "CVE-2026-99586": "dc5e9245408294f1ba1a5d9f0b46ce5849ce4e498f2043e208838c7db9f20c9f",
-    "CVE-2026-99590": "4d747d459f49a315c61f9ba70cbda1a527647a6b5a76d3dab5e24d6316076570",
+    "CVE-2026-99590": "4636da638f56271625edec8367c6b91e4318c9273ffd23d4b082e56e8702a6d7",
     "CVE-2026-99591": "06916ced3f548b5e07e262b18924c2979682364debb8d08ceccfd4c038eb3176",
     "CVE-2026-99592": "9d01a42f60afb79d012842ffbd0d95f8a7850f5d17abac55f327a2b7e47a5298",
     "CVE-2026-99599": "5f00c8cbd71f51903a0cd38da651dc2efeee3d3f163fbe780947844de9785229",
     "CVE-2026-99601": "f1a7a359e713511b185fdd462b2ff5fd371e42d61ae274d20dbd6c117c0ee29f",
     "CVE-2026-99602": "a05c005aa3aab15ef147581e6b256f86f0f4fbd174f4ae0226b97ad83d85ea7d",
     "CVE-2026-99657": "aa79b24840e52b58278eddec1d1df97975e11568fd9ffda2248b85eaa1544933",
-    "CVE-2026-99659": "1b1c6e074a7cfc0bea7f211293b7924cfa413a5efaf143d86f0ebd13443437d6",
-    "CVE-2026-99661": "0bc720ae088042752208a2e4c38a0d86c747c29f54e598796c15568e9db8be24",
+    "CVE-2026-99659": "b3b998e6255c436d146f4885311e43fbc2b60cca88a5011f42cccc8515ea3e87",
+    "CVE-2026-99661": "061049a602f999b270aa789b13035dec84b02740d43ae6404d9b5bf1e167c91d",
     "CVE-2026-99667": "eb6be9253600a5c57bf9c21737041e21b52c4c9646bff7d051fe684a1f8534c0",
     "CVE-2026-99668": "0dbce675a57cd853679417f68c817c0a93ba8df5a13d01aa6369932aefd32ab6",
     "CVE-2026-99672": "eb782198be8ff8f01bf5208ca8094383a65e7272051183825b3e16eb4a257353",
     "CVE-2026-99675": "bcaa061d36b0e5ff8742bd416fc9ceda82509ec52901083526b677ae53501e69",
     "CVE-2026-99676": "45c0c646edd95df08ec533e28f5c7397bfa932b56b7f7ebeea5b362e0a8ce59c",
-    "CVE-2026-99677": "f1ce9a560eb5b8bc24334bd2c10fd16f69ceb87c89d9e079e6d7696336972f10",
+    "CVE-2026-99677": "352205cbead0df1d3c216c5228c93795a6e3212990f053ddc8842c19ec81ff35",
     "CVE-2026-99678": "9925af8e20ac3315e2e48cf6a87eeb96908b666511879323afb6659f019ccfba",
-    "CVE-2026-99679": "1d2efe477758633d2bd928da15789fa09a9984218e242be3e4172e9e14693979",
+    "CVE-2026-99679": "cb7986fa656bc6b05d671c0e957b04741b7dce428025ed532d8eedf3ba5a1c04",
     "CVE-2026-99688": "4d92fc92e149847934928d328d4ef96f6f8defeab7ba521fedf3e65d03c4420a",
     "CVE-2026-99690": "29b487c9bb0cfe9ceb63480cfb083d3bc494c561299dd70b2d075d9c1d005b0f",
     "CVE-2026-99697": "7824c7bae77769f53444bf7c12968d707772d85e90a0c703071e3444e1fdeb5d",
     "CVE-2026-99706": "a6d18b0e02f2b2bbdf20735cb9e398aaf7a8ebe7a6f368b01e348399fd9b92ee",
-    "CVE-2026-99707": "b50a6d57d6fcb007763ed17664579f3d28736d4f73ce296f92e6c65900aaf4ae",
+    "CVE-2026-99707": "9822a6e886d3ba2c535d7b72efe80b1c543e199249932c1df1996aa6473be744",
     "CVE-2026-99709": "827407cd571cb078a945805f3db06f272747c04106fe0137d5bb2429970bc156",
     "CVE-2026-99710": "6a29e416899b9f9ea3b1b278460f889061eb8fa8d395c62f82a5e25a4ce9dedf",
     "CVE-2026-99722": "3f3ec977a5d3a8f054f268c56266983551cd66e22f51a9bf59fca56a7a418cfe",
