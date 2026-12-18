@@ -7,6 +7,17 @@ using System.Text.Json;
 namespace SecPal.Tenants;
 
 [Flags]
+internal enum DutyAction
+{
+    ReceiveReport = 1,
+    SendReport = 2,
+    Clarify = 4,
+    Hold = 8,
+    Delete = 16,
+    RouteReport = 32
+}
+
+[Flags]
 internal enum TenantPermission : long
 {
     ReadProfile = 1,
@@ -63,15 +74,26 @@ internal enum TenantPermission : long
     EquipmentExport = 1L << 51,
     EquipmentRetention = 1L << 52,
     EquipmentMask = ((1L << 53) - 1) ^ ((1L << 41) - 1),
+    ReadDuty = 1L << 53,
+    DeclareDuty = 1L << 54,
+    WriteDutyNotice = 1L << 55,
+    ManageDuty = 1L << 56,
+    AmendDuty = 1L << 57,
+    DutyEvidence = 1L << 58,
+    ExportDuty = 1L << 59,
+    DutyRetention = 1L << 60,
+    ResolveDuty = 1L << 61,
+    DutyMask = 511L << 53,
     GuardLog = ReadGuardLog | CreateGuardEntry | CorrectOwnGuardEntry | CorrectOtherGuardEntry | CancelGuardEntry
         | FlagGuardEntry | ManageGuardMatters | CreateConfidentialGuardEntry | ReadConfidentialGuardEntry | ManageGuardBooks
         | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes | ReviewOfflineGuardEntry | ArchiveConfidentialGuardEntry,
     SiteOperations = ReadSites | ManageSites | ManageSiteActivities,
-    SiteScoped = SiteOperations | GuardLog | EquipmentMask,
+    SiteScoped = SiteOperations | GuardLog | EquipmentMask | DutyMask,
     EstablishmentScoped = ReadOrganization | ManageOrganization | ReadPersonnel | ManagePersonnel
         | ReadEmployment | ManageEmployment | ReadQualifications | ManageQualifications | VerifyQualifications | SiteScoped,
     EmploymentDependent = EstablishmentScoped | ReadProfile,
-    Catalog = (1L << 53) - 1
+    BaseCatalog = (1L << 53) - 1,
+    Catalog = BaseCatalog | DutyMask
 }
 
 internal sealed record TenantProfile(string LegalName, string LegalForm, string? TradingName, string Street,
@@ -117,8 +139,16 @@ internal sealed record PersonalTenant(Guid MembershipId, string LegalName, strin
 internal sealed record TenantMembership(Guid Id, Guid AccountId, string DisplayName, string State);
 internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);
-internal sealed record TenantRole(Guid Id, string Name, long Permissions);
-internal sealed record DefineTenantRole(string Name, long Permissions);
+internal sealed record TenantRole(Guid Id, string Name, long Permissions, int DutyPermissions)
+{
+    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
+}
+internal sealed record DefineTenantRole(string Name, long Permissions, int DutyPermissions = 0)
+{
+    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
+}
 internal sealed record RenameTenantRole(string Name);
 internal sealed record TenantAssignment(Guid Id, Guid MembershipId, Guid RoleId, string MembershipName, string RoleName,
     DateTime ValidFrom, DateTime? ValidUntil, string Status, Guid? EstablishmentId, Guid? EmploymentPeriodId, Guid? SiteId);
@@ -126,15 +156,16 @@ internal sealed record CreateTenantAssignment(Guid MembershipId, Guid RoleId, Da
     Guid? EstablishmentId, Guid? EmploymentPeriodId, Guid? SiteId);
 internal sealed record TenantAssignmentDirectory(TenantMembership[] Memberships, TenantRole[] Roles, TenantAssignment[] Assignments,
     EstablishmentSummary[] Establishments, SiteOption[] Sites);
-internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites);
+internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites, int DutyPermissions);
 internal sealed record TenantDenial(string Reason);
 
 internal sealed record TenantGrant(long Permissions, DateTime ValidFrom, DateTime? ValidUntil,
-    Guid? EstablishmentId, Guid? EmploymentPeriodId, bool EmploymentActive, Guid? SiteId)
+    Guid? EstablishmentId, Guid? EmploymentPeriodId, bool EmploymentActive, Guid? SiteId, DutyAction Actions = 0)
 {
     internal bool IsActive(DateTime now) => ValidFrom <= now && EmploymentActive;
 
-    internal bool Covers(TenantPermission operation, long permissions, DateTime from, DateTime? until) =>
+    internal bool Covers(TenantPermission operation, long permissions, DateTime from, DateTime? until, DutyAction actions) =>
+        (Actions & actions) == actions &&
         EstablishmentId is null && SiteId is null && EmploymentPeriodId is null && (Permissions & (permissions | (long)operation)) == (permissions | (long)operation)
         && ValidFrom <= from && (ValidUntil is null || until is not null && ValidUntil >= until);
 }

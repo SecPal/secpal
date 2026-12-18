@@ -20,6 +20,86 @@ verifier = importlib.util.module_from_spec(spec)
 loader.exec_module(verifier)
 
 
+class WithheldDutyTests(unittest.TestCase):
+    def test_receiptless_original_and_review_have_independent_custody(self):
+        key = bytes(32)
+        state = {"heads": {}, "retired": [], "pending": None, "tenant": str(uuid.uuid4())}
+        original = {"binding": "a" * 64, "capture": "b" * 64, "photos": "c" * 64}
+        reviewed = dict(original, review="d" * 64)
+
+        def advance(previous, *rows):
+            streams = verifier.identify_streams({"evidence": [], "dutyHeld": rows}, previous, key)
+            return verifier.transition(previous, streams)
+
+        pending = advance(state, original)
+        done = advance(pending, reviewed)
+        self.assertEqual(len(done["heads"]), 3)
+        self.assertEqual(advance(done, reviewed), done)
+        for part in reviewed:
+            for changed in [{k: v for k, v in reviewed.items() if k != part}, dict(reviewed, **{part: "e" * 64})]:
+                with self.assertRaises(ValueError):
+                    advance(done, changed)
+        with self.assertRaises(ValueError):
+            advance(done)
+        with self.assertRaises(ValueError):
+            advance(done, reviewed, reviewed)
+        with self.assertRaises(ValueError):
+            advance(done, dict(reviewed, reason="private"))
+        with self.assertRaises(ValueError):
+            verifier.duty_reference(done, key, str(uuid.uuid4()), str(uuid.uuid4()), False)
+
+
+class DutyPhotoTests(unittest.TestCase):
+    def test_partial_erasure_closes_only_the_originals(self):
+        tenant, site, entry, rule = [str(uuid.uuid4()) for _ in range(4)]
+        nonce = bytes(range(32))
+        photo = b"synthetic photo commitment"
+        body = json.dumps({"format": "secpal-duty-v1", "tenant": tenant, "site": site,
+                           "id": entry, "statement": {"confirmed": True},
+                           "photos": [{"type": "image/jpeg", "length": str(len(photo)),
+                                       "sha256": verifier.sha(photo).hex()}]})
+        leaf = verifier.sha(b"SecPal guard request v1\0" + nonce + verifier.canonical(body))
+        row = {"tenant": tenant, "site": site, "id": entry, "position": "1",
+               "bound": True, "browser": True, "leaf": leaf.hex(), "predecessor": verifier.GENESIS.hex(),
+               "checkpoint": verifier.checkpoint(site, 1, leaf, verifier.GENESIS).hex(),
+               "photoState": "live", "photoBound": True}
+        package = {"format": "secpal-duty-proof-v4", "tenant": tenant, "site": site, "nonce": nonce.hex(),
+                   "document": body, "photos": [base64.b64encode(photo).decode()]}
+        verifier.check_duty(package, leaf.hex())
+        key = bytes(32)
+        state = {"heads": {}, "retired": [], "pending": None, "tenant": tenant, "authority": "synthetic"}
+        live = verifier.duty_streams([row], tenant, key)
+        state = verifier.transition(state, live)
+        approved = [[site, "photo", 2, rule]]
+        order = {"site": site, "original": entry, "members": [entry], "purposes": ["photo"],
+                 "held": False, "pending": False, "latest": "2026-10-25T00:25:00.000000Z"}
+        snapshot = {"duty": [row], "dutyPolicies": approved, "dutyOrders": [order]}
+        erased = "2026-10-27T00:25:00.000000Z"
+        self.assertEqual([], verifier.duty_targets(snapshot, approved,
+                         verifier.parse_instant("2026-10-27T00:24:59.999999Z"), 1))
+        targets = verifier.duty_targets(snapshot, approved, verifier.parse_instant(erased), 1)
+        self.assertEqual(targets, [{"checkpoint": verifier.photo_head(leaf.hex(), "live")}])
+        pending = verifier.prepare_deletion(state, key, targets, "7")
+        closed = verifier.duty_streams([dict(row, photoState=erased)], tenant, key)
+        with self.assertRaises(ValueError):
+            verifier.transition(state, closed)
+        aborted = verifier.transition(pending, live, transaction_status="aborted", live_authority="synthetic")
+        self.assertEqual(aborted["heads"], state["heads"])
+        done = verifier.transition(pending, closed, transaction_status="committed", live_authority="synthetic")
+        self.assertEqual(done["heads"][verifier.duty_handle(key, tenant, site, entry)], leaf.hex())
+        with self.assertRaises(ValueError):
+            verifier.transition(done, live)
+        with self.assertRaises(ValueError):
+            verifier.duty_streams([dict(row, photoBound=False)], tenant, key)
+        closure = done["heads"][verifier.photo_handle(key, tenant, site, entry, True)]
+        receipt = dict(package, format="secpal-duty-proof-v5", photosErased=erased, photos=[])
+        verifier.check_duty(receipt, leaf.hex(), closure)
+        for changed, supplied in [(receipt, None), (receipt, leaf.hex()), (dict(receipt, photos=package["photos"]), closure),
+                                  (dict(package, photos=[]), None), (dict(receipt, photosErased=order["latest"]), closure)]:
+            with self.assertRaises(ValueError):
+                verifier.check_duty(changed, leaf.hex(), supplied)
+
+
 class MovementProofTests(unittest.TestCase):
     def test_receipt_disclosure_and_expiry(self):
         nonce = bytes(range(32))

@@ -220,6 +220,679 @@ export type DefineTenantRole = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions?: number | string;
+};
+
+export type DutyBooking = {
+  movement: string;
+  item: string;
+  book: string;
+  entry: string;
+  version: string;
+  occurred: string;
+};
+
+export type GuardLabel = {
+  original: string;
+  /** @nullable */
+  de?: string | null;
+  /** @nullable */
+  en?: string | null;
+};
+
+export type DutySource = {
+  entry: string;
+  version: string;
+  title: string;
+  occurred: string;
+  open: boolean;
+  /** @nullable */
+  knownFor?: string[] | null;
+  standalone?: boolean;
+  category?: null | GuardLabel;
+  /** @nullable */
+  parent?: string | null;
+};
+
+export type DutyNotice = {
+  id: string;
+  text: string;
+  published: string;
+  /** @nullable */
+  until: string | null;
+};
+
+export type DutyJournalRule = {
+  kind: string;
+  category: string;
+  version: string;
+  label: string;
+};
+
+export type DutyReportRule = {
+  purpose: string;
+  required: boolean;
+  urgent: boolean;
+};
+
+export type DutyPoint = {
+  id: string;
+  label: string;
+  required: boolean;
+  collective: boolean;
+  allowNa: boolean;
+  photo: boolean;
+  /** @nullable */
+  action: string | null;
+  journal?: null | DutyJournalRule;
+  report?: null | DutyReportRule;
+};
+
+export type DutyPlan = {
+  version: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  company: boolean;
+  inherit: boolean;
+  effective: string;
+  points: DutyPoint[];
+  /** @nullable */
+  functionKinds?: string[] | null;
+};
+
+export type Place = {
+  id: string;
+  name: string;
+  control: string;
+};
+
+export type DutyUnit = {
+  item: string;
+  revision: string;
+  name: string;
+  kind: string;
+  /** @nullable */
+  inventory: string | null;
+  /** @nullable */
+  mark: string | null;
+  status: string;
+  /** @nullable */
+  place: string | null;
+  /** @nullable */
+  parent: string | null;
+  /** @nullable */
+  last: string | null;
+  condition: string;
+  usable: boolean;
+  incomplete: boolean;
+  /** @nullable */
+  case: string | null;
+  /** @nullable */
+  balance: string | null;
+  /** @nullable */
+  unit: string | null;
+  indivisible: boolean;
+  /** @nullable */
+  seal: string | null;
+  /** @nullable */
+  integrity: string | null;
+  /** @nullable */
+  sealVersion: string | null;
+  /** @nullable */
+  sealCase: string | null;
+  uncertain: boolean;
+  pending?: boolean;
+  /** @nullable */
+  basis?: string | null;
+  /** @nullable */
+  sealBasis?: string | null;
+  unresolved?: boolean;
+  /** @nullable */
+  opening?: string | null;
+};
+
+export type DutyMovement = {
+  id: string;
+  item: string;
+  kind: string;
+  /** @nullable */
+  previous: string | null;
+  /** @nullable */
+  material: string | null;
+  /** @nullable */
+  stockPrevious: string | null;
+  /** @nullable */
+  from: string | null;
+  /** @nullable */
+  destination: string | null;
+  seal: boolean;
+  /** @nullable */
+  sealPrevious: string | null;
+  digest: string;
+  /** @nullable */
+  amount: string | null;
+};
+
+export type DutyInventory = {
+  policy: string;
+  checks: string[];
+  places: Place[];
+  units: DutyUnit[];
+  /** @nullable */
+  movements?: DutyMovement[] | null;
+  /** @nullable */
+  bookings?: DutyBooking[] | null;
+  /** @nullable */
+  journalBook?: string | null;
+};
+
+export type DutyBrief = {
+  company: string;
+  site: string;
+  /** @nullable */
+  book: string | null;
+  zone: string;
+  sources: DutySource[];
+  /** @nullable */
+  notices?: DutyNotice[] | null;
+  plan?: null | DutyPlan;
+  stock?: null | DutyInventory;
+  /** @nullable */
+  journalReady?: string[] | null;
+};
+
+export type DutyObservation = {
+  request: string;
+  text: string;
+  /** @nullable */
+  action?: string | null;
+  /** @nullable */
+  target?: string | null;
+  /** @nullable */
+  until?: string | null;
+};
+
+export type DutyOrigin = {
+  decision: string;
+  localTime: string;
+};
+
+export type DutyChange = {
+  original: string;
+  head: string;
+  digest: string;
+  /** @nullable */
+  book: string | null;
+  revision: string;
+  stock: boolean;
+  origin: DutyOrigin;
+};
+
+export type DutyCapture = {
+  earliest: string;
+  latest: string;
+  prepared: string;
+  evidence: string;
+  shared?: boolean;
+  /** @nullable */
+  provisional?: DutyObservation[] | null;
+  /** @nullable */
+  attestation?: string | null;
+  outdatedNotices?: boolean;
+  change?: null | DutyChange;
+};
+
+export type DutyCheck = {
+  point: string;
+  state: string;
+  collective: boolean;
+  /** @nullable */
+  observation: string | null;
+  /** @nullable */
+  photo: string | null;
+  /** @nullable */
+  source: string | null;
+  /** @nullable */
+  journal?: string | null;
+  /** @nullable */
+  report?: boolean | null;
+  /** @nullable */
+  movement?: string | null;
+};
+
+export type DutyPriorScope = {
+  /** @nullable */
+  book: string | null;
+};
+
+export type DutyContext = {
+  /** @nullable */
+  book: string | null;
+  /** @nullable */
+  before?: string | null;
+  priorTasks?: null | DutyPriorScope;
+};
+
+export type DutyPeriod = {
+  version: string;
+  company: boolean;
+  purpose: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  days: number | string | null;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  effective: string;
+};
+
+export type DutyDeadline = {
+  purpose: string;
+  period: null | DutyPeriod;
+  /** @nullable */
+  until: string | null;
+};
+
+export type DutyDisposal = {
+  /** @nullable */
+  revision: string | null;
+  pending: boolean;
+  ordered: boolean;
+  authorityPending: boolean;
+  photosOnly: boolean;
+};
+
+export type DutyReading = {
+  item: string;
+  /** @nullable */
+  place: string | null;
+  /** @nullable */
+  identity?: string | null;
+  /** @nullable */
+  other?: string | null;
+  /** @nullable */
+  found?: string | null;
+  /** @nullable */
+  access?: string | null;
+  /** @nullable */
+  condition?: string | null;
+  /** @nullable */
+  function?: string | null;
+  /** @nullable */
+  usability?: string | null;
+  /** @nullable */
+  integrity?: string | null;
+  /** @nullable */
+  number?: string | null;
+  /** @nullable */
+  quantity?: string | null;
+  /** @nullable */
+  note?: string | null;
+};
+
+export type DutyInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  revision: string;
+  decision: string;
+  /** @nullable */
+  note: string | null;
+  confirmed: boolean;
+  /** @nullable */
+  target?: string | null;
+  /** @nullable */
+  reason?: string | null;
+  /** @nullable */
+  minutes?: string | null;
+  /** @nullable */
+  checks?: DutyCheck[] | null;
+  /** @nullable */
+  readings?: DutyReading[] | null;
+};
+
+export type GuardAttachmentOriginal = {
+  id: string;
+  type: string;
+  length: string;
+  sha256: string;
+  source: string;
+  /** @nullable */
+  capturedAt: string | null;
+};
+
+export type DutyPosting = {
+  declaration: string;
+  point: string;
+  entry: string;
+  version: string;
+  posted: string;
+  /** @nullable */
+  movement?: string | null;
+};
+
+export type DutyDocument = {
+  format: string;
+  tenant: string;
+  site: string;
+  membership: string;
+  account: string;
+  /** @nullable */
+  endpoint: string | null;
+  id: string;
+  received: string;
+  localTime: string;
+  brief: DutyBrief;
+  statement: DutyInput;
+  origin?: null | DutyOrigin;
+  capture?: null | DutyCapture;
+  /** @nullable */
+  photos?: GuardAttachmentOriginal[] | null;
+  /** @nullable */
+  journal?: DutyPosting[] | null;
+};
+
+export type DutyErasureInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  original: string;
+  revision: string;
+  confirmed: boolean;
+  withheld?: boolean;
+};
+
+export type DutyHold = {
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  ordinal: number | string;
+  recorded: string;
+  /** @nullable */
+  reviewAt: string | null;
+  /** @nullable */
+  reason: string | null;
+};
+
+export type DutyNoticeLife = {
+  state: string;
+  /** @nullable */
+  end: string | null;
+  version: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  count: number | string;
+};
+
+export type DutyGroup = {
+  original: string;
+  started: string;
+  /** @nullable */
+  latest: string | null;
+  deadlines: DutyDeadline[];
+  holds: DutyHold[];
+  disposal: null | DutyDisposal;
+  notice: null | DutyNoticeLife;
+  awaitingReceipt: boolean;
+  stockPending: boolean;
+  /** @nullable */
+  photosErased: string | null;
+  withheld?: boolean;
+};
+
+export type DutyResolution = {
+  outcome: string;
+  reason: string;
+  recorded: string;
+};
+
+export type DutyHeld = {
+  digest: string;
+  /** @nullable */
+  book: string | null;
+  zone: string;
+  decision: string;
+  cause: string;
+  earliest: string;
+  latest: string;
+  expires: string;
+  received: string;
+  resolution: null | DutyResolution;
+};
+
+export type DutyHoldInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  original: string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  previous: number | string;
+  reason: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  reviewDays: number | string | null;
+  withheld?: boolean;
+};
+
+export type DutyJournalTarget = {
+  declaration: string;
+  point: string;
+};
+
+export type DutyJournalTask = {
+  target: DutyJournalTarget;
+  label: string;
+  observation: string;
+  /** @nullable */
+  book: string | null;
+  rule: DutyJournalRule;
+  received: string;
+  /** @nullable */
+  earliest: string | null;
+  /** @nullable */
+  latest: string | null;
+  ready: boolean;
+  matchMovement: boolean;
+};
+
+export type DutyJournalQueue = {
+  entries: boolean;
+  matters: boolean;
+  movements: boolean;
+  unstaffed: boolean;
+  tasks: DutyJournalTask[];
+};
+
+export type DutyPeriodInput = {
+  requestId: string;
+  company: boolean;
+  purpose: string;
+  /**
+   * @nullable
+   * @pattern ^-?(?:0|[1-9]\d*)$
+   */
+  days: number | string | null;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  previous: number | string;
+};
+
+export type DutyPhotoClosure = {
+  declaration: string;
+  erased: string;
+};
+
+export type GuardAttachmentInput = {
+  source: string;
+  bytes: string;
+  /** @nullable */
+  capturedAt?: string | null;
+};
+
+export type DutyPhotoRequest = {
+  statement: DutyInput;
+  attachments: GuardAttachmentInput[];
+};
+
+export type DutyPhotoTarget = {
+  declaration: string;
+  photo: string;
+};
+
+export type DutyPlanInput = {
+  /** @nullable */
+  book: string | null;
+  company: boolean;
+  /** @nullable */
+  previous: string | null;
+  /** @nullable */
+  standard: string | null;
+  inherit: boolean;
+  points: DutyPoint[];
+  /** @nullable */
+  functionKinds?: string[] | null;
+  journalRules?: boolean;
+  reportRules?: boolean;
+};
+
+export type DutyPlans = {
+  standard: null | DutyPlan;
+  direct: null | DutyPlan;
+  manageCompany: boolean;
+};
+
+export type DutyProof = {
+  format: string;
+  tenant: string;
+  site: string;
+  nonce: string;
+  document: string;
+  photos: string[];
+  /** @nullable */
+  offline: string | null;
+  /** @nullable */
+  photosErased?: string | null;
+};
+
+export type DutyProofTarget = {
+  id: string;
+};
+
+export type DutyReportCommand = {
+  declaration: string;
+  point: string;
+  requestId: string;
+  acknowledge: boolean;
+};
+
+export type DutyReportStatus = {
+  declaration: string;
+  point: string;
+  state: string;
+  recorded: string;
+};
+
+export type DutyReportTask = {
+  status: DutyReportStatus;
+  label: string;
+  observation: string;
+  /** @nullable */
+  book: string | null;
+  rule: DutyReportRule;
+  created: string;
+  cancelled: boolean;
+};
+
+export type DutyReports = {
+  senders: boolean;
+  recipients: boolean;
+  unstaffed: boolean;
+  personal: DutyReportStatus[];
+  outgoing: DutyReportTask[];
+  incoming: DutyReportTask[];
+  receipts: DutyReportStatus[];
+};
+
+export type DutyReviewInput = {
+  requestId: string;
+  /** @nullable */
+  book: string | null;
+  digest: string;
+  outcome: string;
+  reason: string;
+};
+
+export type DutySchedule = {
+  company: boolean;
+  periods: DutyPeriod[];
+  groups: DutyGroup[];
+};
+
+export type GuardChoice = {
+  key: string;
+  label: GuardLabel;
+};
+
+export type GuardField = {
+  key: string;
+  label: GuardLabel;
+  kind: string;
+  required: boolean;
+  choices: GuardChoice[];
+};
+
+export type GuardForm = {
+  label: GuardLabel;
+  fields: GuardField[];
+  attachmentsRequired?: boolean;
+};
+
+export type JsonElement = unknown;
+
+export type GuardContent = {
+  title: string;
+  /** @nullable */
+  notes: string | null;
+  answers: JsonElement;
+};
+
+export type DutySourceDetail = {
+  form: GuardForm;
+  content: GuardContent;
+};
+
+export type DutySourceTarget = {
+  book: string;
+  entry: string;
+  version: string;
+};
+
+export type DutyStockReview = {
+  declaration: string;
+  item: string;
+  /** @nullable */
+  place: string | null;
+  reason: string;
+};
+
+export type DutyView = {
+  brief: DutyBrief;
+  revision: string;
+  asOf: string;
+  history: DutyDocument[];
+  /** @nullable */
+  next: string | null;
+  plans: null | DutyPlans;
+  linkedStock: string[];
+  stockReviews: DutyStockReview[];
+  posted: DutyPosting[];
+  stockAccess: boolean;
+  stockHistory: boolean;
+  journalQueue: DutyJournalQueue;
+  reports: DutyReports;
+  routeCompanyReports: boolean;
+  cancelled: string[];
+  photoClosures: DutyPhotoClosure[];
 };
 
 export type PersonnelScope = {
@@ -227,6 +900,8 @@ export type PersonnelScope = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type EffectiveTenantPermission = {
@@ -237,6 +912,8 @@ export type EffectiveTenantPermission = {
   nextChange: string | null;
   establishments: PersonnelScope[];
   sites: PersonnelScope[];
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type RecipientWindow = {
@@ -411,12 +1088,6 @@ export type EmploymentInput = {
   /** @nullable */
   endsBefore: string | null;
   terms: EmploymentTermsInput;
-};
-
-export type Place = {
-  id: string;
-  name: string;
-  control: string;
 };
 
 export type Party = {
@@ -639,13 +1310,6 @@ export type GuardAttachmentContent = {
   bytes: string;
 };
 
-export type GuardAttachmentInput = {
-  source: string;
-  bytes: string;
-  /** @nullable */
-  capturedAt?: string | null;
-};
-
 export type GuardAttachmentTarget = {
   entryId: string;
   version: string;
@@ -674,33 +1338,6 @@ export type GuardBookInput = {
   archived?: boolean;
 };
 
-export type GuardLabel = {
-  original: string;
-  /** @nullable */
-  de?: string | null;
-  /** @nullable */
-  en?: string | null;
-};
-
-export type GuardChoice = {
-  key: string;
-  label: GuardLabel;
-};
-
-export type GuardField = {
-  key: string;
-  label: GuardLabel;
-  kind: string;
-  required: boolean;
-  choices: GuardChoice[];
-};
-
-export type GuardForm = {
-  label: GuardLabel;
-  fields: GuardField[];
-  attachmentsRequired?: boolean;
-};
-
 export type GuardTemplate = {
   categoryId: string;
   /** @nullable */
@@ -713,15 +1350,6 @@ export type GuardTemplate = {
 
 export type GuardCatalog = {
   templates: GuardTemplate[];
-};
-
-export type JsonElement = unknown;
-
-export type GuardContent = {
-  title: string;
-  /** @nullable */
-  notes: string | null;
-  answers: JsonElement;
 };
 
 export type GuardChange = {
@@ -1016,6 +1644,8 @@ export type GuardSetup = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   companyPermissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
   membershipId: string;
   canReadConfidential: boolean;
   criticalHardwareVerified: boolean;
@@ -1336,6 +1966,8 @@ export type SiteDetails = {
   site: SiteInput;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
   activities: SiteActivity[];
   establishments: OperationalHistory[];
   responsibilities: OperationalHistory[];
@@ -1395,6 +2027,8 @@ export type TenantRole = {
   name: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type TenantAssignmentDirectory = {

@@ -8,6 +8,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using SecPal.GuardLog;
 using SecPal.Work;
+using SecPal.Tenants;
 
 internal static class OfflineUploadFixture
 {
@@ -50,6 +51,98 @@ internal static class OfflineUploadFixture
         {
             if (!condition) throw new InvalidOperationException("Offline upload admission invariant failed");
         }
+
+        var expires = DateTimeOffset.FromUnixTimeMilliseconds(16_006).UtcDateTime;
+        var expiring = new DutyNotice(Guid.NewGuid(), "First gate", expires.AddMinutes(-1), expires);
+        var permanent = expiring with { Id = Guid.NewGuid(), Text = "Second gate", Until = null };
+        var brief = new DutyBrief("Company", "Site", null, "Europe/Berlin", [], [permanent, expiring]);
+        var point = new DutyPoint(Guid.NewGuid(), "Gate", true, false, false, true, "Notify supervisor");
+        var planned = brief with { Plan = new DutyPlan(Guid.NewGuid(), 1, true, false, expires, [point]) };
+        var answer = new DutyCheck(point.Id, "exception", false, "Hinge damaged", "1", null);
+        DutyBrief Report(bool required) => planned with
+        {
+            Plan = planned.Plan! with { Points = [point with { Report = new("Alarm", required, true) }] }
+        };
+        Check(!DutyCheck.Valid(planned, [answer with { Report = true }], 1));
+        Check(!DutyCheck.Valid(Report(true), [answer with { Report = false }], 1));
+        Check(!DutyCheck.Valid(Report(false), [answer], 1));
+        Check(DutyCheck.Valid(Report(true), [answer with { Report = true }], 1));
+        Check(DutyCheck.Valid(Report(false), [answer with { Report = false }], 1));
+        Check(DutyCheck.Valid(Report(false), [answer with { Report = true }], 1));
+        Check(DutyCheck.Valid(planned, [answer], 1));
+        Check(!DutyCheck.Valid(planned, [answer], 0));
+        Check(!DutyCheck.Valid(planned, [answer with { Observation = null }], 1));
+        Check(!DutyCheck.Valid(planned, [answer with { Source = Guid.NewGuid() }], 1));
+        Check(DutyCheck.Valid(planned, [answer with { Photo = null }], 0));
+        Check(!DutyCheck.Valid(planned, [new(point.Id, "na", false, null, null, null)], 0));
+        Check(!DutyCheck.Valid(planned, [new(point.Id, "ok", true, null, null, null)], 0));
+        Check(!DutyCheck.Valid(planned, [], 0));
+        var issue = Guid.NewGuid();
+        var linked = planned with
+        {
+            Plan = planned.Plan! with { Points = [point with { Collective = true }] },
+            Sources = [new(issue, Guid.NewGuid(), "Gate", "2026-10-25T02:25:00+02:00", true, [point.Id])]
+        };
+        Check(!DutyCheck.Valid(linked, [new(point.Id, "ok", true, null, null, null)], 0));
+        Check(DutyCheck.Valid(linked, [answer with { Source = issue }], 1));
+        var posting = point with { Journal = new("matter", Guid.NewGuid(), Guid.NewGuid(), "Inspection") };
+        var obligated = linked with { Plan = linked.Plan! with { Points = [posting] } };
+        Check(!DutyCheck.Valid(obligated, [answer], 1));
+        Check(DutyCheck.Valid(obligated, [answer with { Journal = "matter" }], 1));
+        Check(!DutyCheck.Valid(obligated, [answer with { Journal = "entry" }], 1));
+        Check(DutyCheck.Valid(obligated, [answer with { Source = issue }], 1));
+        Check(!DutyCheck.Valid(obligated, [answer with { Journal = "matter", Source = issue }], 1));
+        var functional = planned with { Plan = planned.Plan! with { Points = [], FunctionKinds = ["radio"] } };
+        var functionArea = OfflineDutyArea.Prepare(null, functional);
+        var functionId = Guid.NewGuid();
+        var rule = new OfflineDutyAuthority("function", 19_000, [functionArea.Revision!]);
+        var functionInput = new OfflineDutyInput(new(functionId, null, functionArea.Revision!, "accepted", null, true),
+            functional, [permanent.Id]);
+        Check(functionInput.Valid(rule, functionId, 16_006));
+        var different = functional with { Plan = functional.Plan! with { FunctionKinds = ["key"] } };
+        Check(!(functionInput with { Brief = different }).Valid(rule, functionId, 16_006));
+        Check(OfflineDutyArea.Digest(null, functional) != OfflineDutyArea.Digest(null, different));
+        var area = OfflineDutyArea.Prepare(null, brief);
+        var authority = new OfflineDutyAuthority("current", 19_000, [area.Revision!]);
+        var declaration = new DutyInput(Guid.NewGuid(), null, area.Revision!, "refused", "Observed", true);
+        var originalDuty = new OfflineDutyInput(declaration, brief, [permanent.Id]);
+        Check(originalDuty.Valid(authority, declaration.RequestId, 16_006));
+        Check(!originalDuty.Valid(authority, declaration.RequestId, 16_005));
+        var writer = authority with { ExpiresAt = 0, NoticeRevision = "writer", NoticeUntil = 16_007 };
+        var replacement = declaration with { Decision = "notice", Note = "Replacement", Target = permanent.Id, Minutes = "1" };
+        bool WriterCan(DutyInput statement) => (originalDuty with { Statement = statement }).Valid(writer, statement.RequestId, 16_006);
+        Check(!WriterCan(declaration) && !WriterCan(replacement));
+        replacement = replacement with { Reason = "Private reason" };
+        Check(WriterCan(replacement) && WriterCan(replacement with { Target = null, Reason = null }));
+        Check(!WriterCan(replacement with { Reason = " " }) && !WriterCan(replacement with { Target = expiring.Id }));
+        Check(!WriterCan(replacement with { Minutes = "0" }) && !WriterCan(replacement with { Minutes = "525601" }));
+        var withdrawal = replacement with { Decision = "withdrawn", Note = null, Minutes = null };
+        Check(WriterCan(withdrawal) && !WriterCan(withdrawal with { Reason = null }));
+        var correction = originalDuty with { Statement = replacement };
+        Check(!correction.Valid(writer, declaration.RequestId, 16_007) && !correction.Valid(authority, declaration.RequestId, 16_006));
+        Check(!(correction with { Shared = true }).Valid(writer, declaration.RequestId, 16_006));
+        Check(correction.EffectiveBrief() is { Notices: [], Sources: [], Plan: null, Stock: null });
+        var shared = originalDuty with { Shared = true };
+        Check(!shared.Valid(authority, declaration.RequestId, 16_006));
+        Check(!shared.Valid(authority with { ShareUntil = 16_006 }, declaration.RequestId, 16_006));
+        Check(shared.Valid(authority with { ShareUntil = 16_007 }, declaration.RequestId, 16_006));
+        var observation = new DutyObservation(Guid.NewGuid(), "Side gate closed");
+        Check((originalDuty with { Provisional = [observation] }).Valid(authority, declaration.RequestId, 16_006));
+        var proposal = observation with { Action = "notice", Target = permanent.Id, Until = DateTime.UnixEpoch.AddMilliseconds(16_007) };
+        var retract = new DutyObservation(Guid.NewGuid(), "", "withdrawn", permanent.Id);
+        bool Presented(params DutyObservation[] rows) => (originalDuty with { Provisional = rows }).Valid(authority, declaration.RequestId, 16_006);
+        Check(Presented(proposal, retract) && Presented(proposal with { Target = null }));
+        Check(!Presented(proposal with { Target = Guid.NewGuid() }) && !Presented(retract with { Target = expiring.Id }));
+        Check(!Presented(retract with { Text = "Private reason" }) && !Presented(observation with { Target = permanent.Id }));
+        var elapsed = proposal with { Until = DateTime.UnixEpoch.AddMilliseconds(16_006) };
+        Check(!Presented(elapsed) && !Presented(elapsed with { Action = "lapsed" }));
+        Check(Presented(elapsed with { Action = "lapsed", Text = "" }, retract));
+        Check(!(originalDuty with { Provisional = [observation, observation] }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Brief = brief with { Site = "Changed" } }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Active = [permanent.Id, expiring.Id] }).Valid(authority, declaration.RequestId, 16_006));
+        Check(!(originalDuty with { Statement = declaration with { Book = Guid.NewGuid() } }).Valid(authority, declaration.RequestId, 16_006));
+        var oversized = OfflineDutyArea.Prepare(null, brief with { Notices = Enumerable.Repeat(permanent, 500).ToArray() });
+        Check(oversized.Revision == null && oversized.Brief.Site == brief.Site && oversized.Brief.Notices is []);
 
         // The same millisecond vector is exercised by Android and the proof reader.
         var timing = new OfflineTiming(100, 2000, 5000);

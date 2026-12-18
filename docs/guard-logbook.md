@@ -5,6 +5,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Guard logbook
 
+See [Duty handover in WORK](duty-handover.md) for personal declarations and their separate permissions.
+
 The online workflow belongs to WORK. The Android qualification build uses the existing certificate-bound transport and checks the live endpoint, membership, grants and site on each request. The ordinary reference artifact keeps WORK closed. The separate loopback integration build exercises the same logbook handlers through the existing synthetic browser authority.
 
 ## Authority and visibility

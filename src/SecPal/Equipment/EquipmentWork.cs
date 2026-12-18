@@ -117,7 +117,7 @@ internal sealed partial class TenantWork
         var admin = browser && Allows(mask, EquipmentRetention);
         var rules = browser && (mask & (long)(ManageEquipmentRules | ApproveEquipmentException)) != 0;
         var revision = new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { config.Revision, policy })).AsSpan(0, 16));
-        return new(mask, new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
+        return new(BaseRights(mask), new DateTimeOffset(now).ToUnixTimeMilliseconds(), config.Zone, revision,
             admin || processing || managingLabels ? policy : policy is null ? null : new(policy.Receipt, null, null, "", policy.Journal, policy.Checks ?? []), places,
             rules || Allows(mask, IssueEquipment) ? parties : [], items, admin ? config.Standard : null, admin ? config.Local : null,
             LabelScope: site, Labels: labels, StockEnabled: true);

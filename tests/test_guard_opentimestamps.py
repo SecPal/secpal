@@ -3,6 +3,7 @@
 
 """Exercise actual OTS serialization with simulated calendar and Bitcoin observations."""
 
+from argparse import Namespace
 import importlib.machinery
 import importlib.util
 import json
@@ -102,6 +103,57 @@ class OpenTimestampsTests(unittest.TestCase):
 
     def run_batch(self, now):
         ots.run_batch(self.state, self.heads, self.calendar, self.bitcoin, self.save, now)
+
+    def test_duty_calendar_requires_opt_in_and_releases_one_opening_after_delay(self):
+        tenant, site, first, second = [str(guard.uuid.UUID(int=i)) for i in range(1, 5)]
+        key = bytes(32)
+        state = {"heads": {}, "retired": [], "pending": None, "tenant": tenant}
+        previous = guard.GENESIS
+        rows = []
+        for i, (entry, leaf) in enumerate(((first, HEAD), (second, OTHER)), 1):
+            checkpoint = guard.checkpoint(site, i, guard.digest(leaf), previous)
+            rows.append({"tenant": tenant, "site": site, "id": entry, "position": str(i),
+                         "bound": True, "browser": i == 1, "leaf": leaf,
+                         "predecessor": previous.hex(), "checkpoint": checkpoint.hex()})
+            previous = checkpoint
+        snapshot = {"evidence": [], "duty": rows}
+        args = Namespace(backup_service="fixture", calendar=ORIGIN, bitcoin_datadir=None,
+                         publisher_service=None, include_duty=False)
+        handle = guard.duty_handle(key, tenant, site, first)
+        extension = self.directory / "opening"
+        reference = self.directory / "reference.json"
+        with patch.object(guard, "checked_snapshot", return_value=(snapshot, None)), \
+                patch.object(ots, "Calendar", return_value=self.calendar):
+            guard.anchor_batch(self.directory, state, key, args)
+            self.assertEqual(self.remote.submissions, [])
+            state = guard.read(reference)
+            self.assertEqual(len(state["heads"]), 3)
+            args.include_duty = True
+            guard.anchor_batch(self.directory, state, key, args)
+            state = guard.read(reference)
+            self.assertEqual(list(state["anchors"]["records"]), [handle])
+            self.assertEqual(len(self.remote.submissions), 1)
+            with self.assertRaises(ValueError):
+                guard.duty_reference(state, key, site, first, extension)
+            self.assertFalse(extension.exists())
+            self.remote.confirm = True
+            with patch.object(guard.time, "time", return_value=START + ots.HOUR):
+                args.include_duty = False
+                guard.anchor_batch(self.directory, state, key, args)
+                self.assertEqual(self.remote.upgrades, [])
+                args.include_duty = True
+                guard.anchor_batch(self.directory, guard.read(reference), key, args)
+        state = guard.read(reference)
+        guard.duty_reference(state, key, site, first, extension)
+        opening = guard.read(extension)
+        self.assertEqual(set(opening), {"format", "nonce", "proof"})
+        self.bitcoin.root = ots.OpSHA256()(self.remote.submissions[0] + b"synthetic-calendar")
+        ots.verify_extension(opening, HEAD, self.bitcoin)
+        with self.assertRaises(ValueError):
+            guard.duty_reference(state, key, site, second, self.directory / "offline")
+        with patch.object(guard.subprocess, "run") as run:
+            guard.publish_anchors(self.directory, state, snapshot, "fixture")
+            run.assert_not_called()
 
     def test_calendar_delay_restart_and_confirmed_proof(self):
         self.run_batch(START)

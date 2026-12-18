@@ -7,6 +7,80 @@ using SecPal.Tenants;
 
 internal static class EquipmentFixture
 {
+    private static void CheckDutyStock(EquipmentView empty, Place a)
+    {
+        static void Check(bool ok)
+        {
+            if (!ok) throw new InvalidOperationException("Duty stock source or location mismatch");
+        }
+        var b = new Place(Guid.NewGuid(), "B", "shared");
+        var first = Guid.NewGuid();
+        var last = Guid.NewGuid();
+        var item = new EquipmentItem(Guid.NewGuid(), new("Paper", "material", a.Id, Unit: "kg"),
+            Guid.NewGuid(), IssueRule.Closed, new(Last: last, Levels: [new(a.Id, "20", first), new(b.Id, "9", last)]));
+        var stock = DutyInventory.Project(empty with { Places = [a, b], Items = [item] })!;
+        var changed = stock.Units.Single(u => u.Place == a.Id);
+        var unchanged = stock.Units.Single(u => u.Place == b.Id);
+        var source = new DutyMovement(Guid.NewGuid(), item.Id, "consume", last, item.Id, last, a.Id, null, false, null, new string('a', 64), "2");
+        var next = changed with { Last = source.Id, Balance = "18", Pending = true, Uncertain = true };
+        Check(stock.Accepts([next], [source]));
+        Check(!stock.Accepts([next]));
+        Check(!stock.Accepts([next, next], [source]));
+        Check(!stock.Accepts([next], [source with { Destination = b.Id }]));
+        var projected = stock.WithPending([next], [source]);
+        Check(projected.Linked() && projected.Units.Length == 2 && projected.Units.Contains(unchanged));
+        var book = Guid.NewGuid();
+        var catalog = projected with { JournalBook = book };
+        var point = new DutyPoint(Guid.NewGuid(), "Consumption", true, false, false, false, null,
+            new("entry", Guid.NewGuid(), Guid.NewGuid(), "Observation"));
+        var plan = new DutyPlan(Guid.NewGuid(), 1, false, false, DateTime.UtcNow, [point]);
+        var brief = new DutyBrief("Company", "Site", "General", "UTC", [], Plan: plan, Stock: catalog.ForBook(book));
+        var finding = new DutyCheck(point.Id, "exception", false, "Replacement", null, null, "entry", Movement: source.Id);
+        Check(DutyCheck.Valid(brief, [finding], 0));
+        Check(!DutyCheck.Valid(brief, [finding with { Journal = null }], 0));
+        Check(!DutyCheck.Valid(brief, [finding with { Movement = last }], 0));
+        Check(!DutyCheck.Valid(brief with { Stock = catalog.ForBook(Guid.NewGuid()) }, [finding], 0));
+        Check(!DutyCheck.Valid(brief with { Stock = projected }, [finding], 0));
+        Check(projected.Units.Single(u => u.Place == a.Id) is { Balance: "18", Pending: true, Uncertain: true });
+        Check(!stock.WithPending([next with { Balance = "17" }], [source]).Linked());
+        Check(!stock.WithPending([next with { Unresolved = true }], [source]).Linked());
+        Check(!stock.WithPending([next], [source with { Previous = Guid.NewGuid() }]).Linked());
+        var transfer = source with { Kind = "relocate", Destination = b.Id };
+        var incoming = unchanged with { Last = source.Id, Balance = "11", Pending = true, Uncertain = true };
+        Check(stock.Accepts([incoming, next], [transfer]) && stock.WithPending([incoming, next], [transfer]).Linked());
+        Check(!stock.WithPending([incoming with { Balance = "10" }, next], [transfer]).Linked());
+        Check(stock.Units.Contains(changed) && stock.Units.Contains(unchanged));
+        var later = source with { Id = Guid.NewGuid(), Previous = source.Id, StockPrevious = source.Id, From = b.Id, Amount = "1" };
+        var other = unchanged with { Last = later.Id, Balance = "8", Pending = true, Uncertain = true };
+        Check(!stock.WithPending([other], [later]).Linked());
+        Check(stock.WithPending([other, next], [later, source]).Linked());
+        var ordered = stock.WithPending([other, next], [later, source]) with { JournalBook = book };
+        Check(ordered.BookingChain(source.Id).SequenceEqual([source]));
+        Check(ordered.BookingChain(later.Id).ToHashSet().SetEquals([source, later]));
+        Check((ordered with { Movements = [later] }).BookingChain(later.Id).Length == 0);
+        var fork = later with { Previous = last, StockPrevious = last };
+        Check((ordered with { Movements = [fork, source] }).BookingChain(source.Id).Length == 0);
+        var cycle = source with { Previous = later.Id, StockPrevious = later.Id };
+        Check((ordered with { Movements = [later, cycle] }).BookingChain(later.Id).Length == 0);
+        Check(!stock.WithPending([other, next], [later with { StockPrevious = last }, source]).Linked());
+        Check(!stock.WithPending([other, next], [later, source with { StockPrevious = later.Id }]).Linked());
+        Check(!stock.WithPending([changed with { Pending = true, Uncertain = true }]).Linked());
+        Check(DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "18.0001"), new(item.Id, b.Id, Quantity: "9")]));
+        Check(!DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "-1")]));
+        Check(!DutyReading.Valid(projected, [new(item.Id, a.Id, Quantity: "1.0000001")]));
+        var set = changed with { Kind = "keyset", Status = "stored", Unit = null, Balance = null };
+        var key = set with { Kind = "key", Item = Guid.NewGuid(), Parent = set.Item, Status = "contained", Place = null };
+        var required = stock with { Units = [set, key], Checks = ["identity", "quantity"] };
+        DutyReading count = new(set.Item, set.Place, Quantity: "1");
+        Check(DutyReading.Valid(required, [count]));
+        Check(!DutyReading.Valid(required, [count with { Quantity = "1.5" }]));
+        Check(!DutyReading.Valid(required with { Checks = ["identity"] }, [count]));
+        Check(!DutyReading.Valid(required, [new(key.Item, null, Quantity: "1")]));
+        Check(!DutyReading.Valid(required with { Units = [set with { Status = "personal", Place = null }] },
+            [count with { Place = null }]));
+        Check(DutyReading.Valid(required, [new(key.Item, null, Identity: "seen")]));
+    }
+
     internal static void Exercise()
     {
         static void Check(bool ok)
@@ -46,6 +120,7 @@ internal static class EquipmentFixture
         Check(policy?.Categories?["signature"] == 7 && policy.Categories["proof"] == 90);
         var view = new EquipmentView((long)TenantPermission.EquipmentMask, 100, "Europe/Berlin", site, policy,
             [place], [company, person], []);
+        CheckDutyStock(view, place);
         // A later physical assembly is an observation, not an implicit return.
         // An offline issue from before that boundary belongs to its old set.
         var boundary = 150L;

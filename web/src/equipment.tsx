@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { SiteTime } from "./site-time";
 import {
   Alert,
   Button,
@@ -15,7 +16,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   EquipmentItem,
@@ -34,7 +35,7 @@ import {
   sealActions,
 } from "./equipment-seals";
 import { LabelAdmin } from "./equipment-labels";
-import { EquipmentAdmin, History } from "./equipment-admin";
+import { EquipmentAdmin, History, movementName } from "./equipment-admin";
 import {
   CompositionAdmin,
   Contents,
@@ -64,6 +65,7 @@ import styles from "./tenants.module.css";
 
 export const equipmentMask = ((1n << 53n) - 1n) ^ ((1n << 41n) - 1n);
 export type View = EquipmentView & {
+  prepared?: number;
   validForMillis?: number;
   latest?: number;
   movementBytes?: number;
@@ -865,6 +867,7 @@ function Confirmation({
   setBusy: (busy: boolean) => void;
 }) {
   const l = useLanguage();
+  const saving = useRef(false);
   const { name, issue, out } = lines[0]!;
   const { i18n } = useTranslation();
   const [ink, setInk] = useState<string | null>(null);
@@ -1049,6 +1052,8 @@ function Confirmation({
           disabled={!ready || !confirmed}
           loading={busy}
           onClick={async () => {
+            if (saving.current) return;
+            saving.current = true;
             setBusy(true);
             try {
               await save(m);
@@ -1056,6 +1061,7 @@ function Confirmation({
             } catch (error) {
               fail(error instanceof Error ? guardStatus(error) : 0);
             } finally {
+              saving.current = false;
               setBusy(false);
             }
           }}
@@ -1330,6 +1336,8 @@ type Focus = {
 };
 
 export function EquipmentPanel({
+  initialItem,
+  onMovement,
   onReceiptStop,
   scope,
   nfc,
@@ -1338,6 +1346,8 @@ export function EquipmentPanel({
   focus,
 }: {
   scope: string;
+  initialItem?: string;
+  onMovement?: () => Promise<unknown>;
   onReceiptStop?: ReceiptStop;
   nfc?: EquipmentNfc;
   request: GuardRequest;
@@ -1358,11 +1368,13 @@ export function EquipmentPanel({
   async function refresh() {
     await q.refetch();
     await focus?.refresh();
+    await onMovement?.();
   }
   return (
     <ReceiptChannel.Provider value={{ request, onStop: onReceiptStop }}>
       <Stock
         view={q.data}
+        initialItem={initialItem}
         focus={focus}
         nfc={nfc}
         reload={async () => (await q.refetch({ throwOnError: true })).data}
@@ -1407,6 +1419,7 @@ export function EquipmentPanel({
 }
 
 export function Stock({
+  initialItem,
   nfc,
   reload,
   view,
@@ -1421,18 +1434,23 @@ export function Stock({
   nfc?: EquipmentNfc;
   reload: () => Promise<View | undefined>;
   admin?: ReactNode;
+  initialItem?: string;
   focus?: Focus;
   request?: GuardRequest;
   refresh: () => Promise<void>;
 }) {
   const l = useLanguage();
   const [filter, search] = useState("");
-  const [selected, select] = useState(focus?.item ?? "");
+  const [selected, select] = useState(focus?.item ?? initialItem ?? "");
+  const resultRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<{
-    issue: boolean;
+    kind: string;
     items: { id: string; state: string }[];
   }>();
   const [kind, pick] = useState("");
+  useEffect(() => {
+    if (result && !kind) resultRef.current?.focus();
+  }, [result, kind]);
   const [binding, bind] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [sealVersion, setSealVersion] = useState<string>();
@@ -1514,7 +1532,34 @@ export function Stock({
       !!c?.case && view.validForMillis == null,
     ],
   ] as const;
+  const conditionLabel = (condition?: string | null) =>
+    (
+      ({
+        good: l("Intakt", "Good"),
+        damaged: l("Beschädigt", "Damaged"),
+        defective: l("Defekt", "Defective"),
+        unchecked: l("Zustand ungeprüft", "Condition unchecked"),
+      }) as Record<string, string>
+    )[condition ?? "unchecked"];
   const online = view.validForMillis == null;
+  // The outcome belongs to this booking. Even a recorded finding may
+  // leave the current stock projection uncertain.
+  const saveCapture: Save = async (movement, proof) => {
+    const receipt = await save(movement, proof);
+    const all = [movement, ...(movement.additional ?? [])];
+    const states = new Map(
+      receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),
+    );
+    setResult({
+      kind: movement.kind,
+      items: all.map((line) => ({
+        id: line.item,
+        state: online
+          ? (states.get(line.id) ?? receipt?.state ?? "unknown")
+          : "pending",
+      })),
+    });
+  };
   const checkBlocked = item && cannotCheck(item, view);
   const allowed = [
     ...(!grouped && !place && !material ? actions : []),
@@ -1579,20 +1624,7 @@ export function Stock({
           reload={reload}
           focused={!!focus}
           save={async (movement, proof) => {
-            const receipt = await save(movement, proof);
-            const all = [movement, ...(movement.additional ?? [])];
-            const states = new Map(
-              receipt?.outcomes?.map((outcome) => [outcome.id, outcome.state]),
-            );
-            setResult({
-              issue: kind === "issue",
-              items: all.map((line) => ({
-                id: line.item,
-                state: online
-                  ? (states.get(line.id) ?? receipt?.state ?? "unknown")
-                  : "pending",
-              })),
-            });
+            await saveCapture(movement, proof);
             if (movement.item !== selected || movement.additional) select("");
             if (
               movement.label !== binding ||
@@ -1627,6 +1659,9 @@ export function Stock({
       )}
       {result && (
         <Alert
+          role="status"
+          tabIndex={-1}
+          ref={resultRef}
           color={
             !online
               ? "blue"
@@ -1636,8 +1671,7 @@ export function Stock({
           }
         >
           <Text fw={600}>
-            {result.issue ? l("Ausgabe", "Issue") : l("Rücknahme", "Receive")} ·{" "}
-            {result.items.length}
+            {movementName(l, result.kind)} · {result.items.length}
           </Text>
           {result.items.map(({ id, state }) => (
             <Text key={id}>
@@ -1670,7 +1704,7 @@ export function Stock({
             <Group>
               {guardCan(view.permissions, 42) && (
                 <Button variant="light" onClick={() => start("issue")}>
-                  {result?.issue
+                  {result?.kind === "issue"
                     ? l("Nächster Empfänger", "Next recipient")
                     : l("Sammelausgabe", "Issue multiple items")}
                 </Button>
@@ -1780,9 +1814,10 @@ export function Stock({
             {!place && (
               <Text size="sm">
                 {[
-                  l("Üblicher Ort", "Usual storage") +
-                    " · " +
-                    view.places.find((p) => p.id === item.details.home)?.name,
+                  item.details.home &&
+                    l("Üblicher Ort", "Usual storage") +
+                      " · " +
+                      view.places.find((p) => p.id === item.details.home)?.name,
                   item.details.owner &&
                     l("Eigentum", "Owner") + " · " + item.details.owner,
                   item.details.managedBy &&
@@ -1897,53 +1932,77 @@ export function Stock({
                   refresh={refresh}
                 />
               )}
-            {!grouped && !place && !material && (
-              <Text>
-                {[
-                  (
-                    {
-                      retired: l("Ausgemustert", "Removed from stock"),
-                      issued: l("Ausgegeben", "Issued"),
-                      stored: l("Verwahrt", "Stored"),
-                      unchecked: l("Ungeprüft", "Unchecked"),
-                      uncertain: l("Unklar", "Uncertain"),
-                    } as Record<string, string>
-                  )[c.status ?? ""],
-                  view.places.find((p) => p.id === c.place)?.name,
-                  item.recipient,
-                  c.personal &&
-                    l("Persönliche Überlassung", "Personal assignment"),
-                  (
-                    {
-                      good: l("Intakt", "Good"),
-                      damaged: l("Beschädigt", "Damaged"),
-                      defective: l("Defekt", "Defective"),
-                      unchecked: l("Zustand ungeprüft", "Condition unchecked"),
-                    } as Record<string, string>
-                  )[c.condition ?? "unchecked"],
-                  c.usable && !c.incomplete
-                    ? l("nutzbar", "usable")
-                    : l("gesperrt", "blocked"),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+            {!grouped &&
+              !place &&
+              !material &&
+              (c.status === "uncertain" ? (
+                <Alert>
+                  <Text fw={700}>
+                    {l(
+                      "Ungeklärter Verbleib · Ausgabe gesperrt",
+                      "Custody uncertain · Issue blocked",
+                    )}
+                  </Text>
+                  <Text>
+                    {l("Bestandsabgleich erforderlich.", "Reconcile stock.")}
+                  </Text>
+                  <Text>
+                    {l(
+                      "Zuletzt dokumentierter Zustand",
+                      "Last recorded condition",
+                    )}{" "}
+                    · {conditionLabel(c.condition)}
+                  </Text>
+                </Alert>
+              ) : (
+                <Text>
+                  {[
+                    (
+                      {
+                        retired: l("Ausgemustert", "Removed from stock"),
+                        issued: l("Ausgegeben", "Issued"),
+                        stored: l("Verwahrt", "Stored"),
+                        unchecked: l("Ungeprüft", "Unchecked"),
+                        uncertain: l("Unklar", "Uncertain"),
+                      } as Record<string, string>
+                    )[c.status ?? ""],
+                    view.places.find((p) => p.id === c.place)?.name,
+                    item.recipient,
+                    c.personal &&
+                      l("Persönliche Überlassung", "Personal assignment"),
+                    conditionLabel(c.condition),
+                    c.usable && !c.incomplete
+                      ? l("nutzbar", "usable")
+                      : l("gesperrt", "blocked"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              ))}
+            {view.prepared != null && (
+              <Text size="sm">
+                {l("Datenstand", "Snapshot")} ·{" "}
+                <SiteTime
+                  iso={new Date(view.prepared).toISOString()}
+                  zone={view.zone}
+                />
               </Text>
             )}
-            {!material && (
+            {!material && c.status !== "uncertain" && (
               <Text>
                 {(item as EquipmentItem & { pending?: boolean }).pending
                   ? l("Lokal gespeichert", "Saved locally")
                   : l("Serverbestätigt", "Server confirmed")}
               </Text>
             )}
-            {!grouped && c.due && (
+            {!grouped && c.status !== "uncertain" && c.due && (
               <Text>
                 {instant(c.due, view.zone)}{" "}
                 {Number(c.due) <= Number(view.now) &&
                   l("Überfällig", "Overdue")}
               </Text>
             )}
-            {!grouped && c.case && (
+            {!grouped && c.status !== "uncertain" && c.case && (
               <Alert color="orange">
                 {l("Klärung offen", "Review pending")} · {c.case}
               </Alert>
@@ -1978,7 +2037,7 @@ export function Stock({
                 view={view}
                 save={async (movement) => {
                   try {
-                    await save(movement);
+                    await saveCapture(movement);
                     if (movement.seal && binding === item.seal?.id)
                       bind(undefined);
                   } catch (error) {

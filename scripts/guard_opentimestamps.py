@@ -214,7 +214,7 @@ def update_record(checkpoint, record, calendar, bitcoin, now):
     record["proof"] = encode(portable) if portable is not None else None
 
 
-def run_batch(anchors, heads, calendar, bitcoin, persist, now):
+def run_batch(anchors, heads, calendar, bitcoin, persist, now, *, eligible=None):
     # Snapshot heads are already independently validated. Each submitted value
     # has its own opening. The upstream calendar batches them for Bitcoin.
     records = anchors["records"]
@@ -230,7 +230,8 @@ def run_batch(anchors, heads, calendar, bitcoin, persist, now):
     persist()
 
     work = sorted(
-        ((record["due"], checkpoint, record) for stream in records.values() for checkpoint, record in stream.items()
+        ((record["due"], checkpoint, record) for handle, stream in records.items()
+         if eligible is None or handle in eligible for checkpoint, record in stream.items()
          if record["due"] <= now),
         key=lambda job: job[:2],
     )

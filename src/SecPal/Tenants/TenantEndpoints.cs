@@ -98,9 +98,11 @@ internal static partial class TenantEndpoints
             Run(http, store, membershipId, TenantPermission.ManageRoles, true, scope => scope.ListRolesAsync()))
             .Produces<TenantRole[]>();
         writes.MapPost("/roles", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, DefineTenantRole request) =>
-            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 1 and <= (long)TenantPermission.Catalog
+            TenantProfile.Label(request.Name, 80) is { } name && request.Permissions is >= 0 and <= (long)TenantPermission.BaseCatalog
+                && request.DutyPermissions is >= 0 and <= 32767 && (request.Combined > 0 || request.Actions != 0)
+                && (request.Actions == 0 || request.Combined is not (31 or 65535 or 16777215))
                 ? Run(http, store, membershipId, TenantPermission.ManageRoles, true,
-                    scope => scope.DefineRoleAsync(name, request.Permissions))
+                    scope => scope.DefineRoleAsync(name, request.Combined, request.Actions))
                 : Task.FromResult(Results.BadRequest())).Produces(StatusCodes.Status204NoContent);
         writes.MapPost("/roles/{target:guid}", (HttpContext http, [FromServices] TenantStore store, Guid membershipId,
             Guid target, RenameTenantRole request) =>

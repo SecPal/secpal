@@ -28,7 +28,6 @@ import net.openid.appauth.ResponseTypeValues
 import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -139,8 +138,8 @@ internal class WorkSession {
 class WorkPlugin : Plugin() {
     // Keep endpoint transitions serialized across Activity recreation.
     private companion object {
-        val executor = Executors.newSingleThreadExecutor()
-        val recovery = Executors.newSingleThreadExecutor()
+        val executor = DutyTransferJob.transport
+        val recovery = DutyTransferJob.recovery
         val recovering = AtomicBoolean()
     }
     private val enrollment by lazy {
@@ -214,15 +213,32 @@ class WorkPlugin : Plugin() {
         )
     }
 
+    private val dutyJob = DutyJobPlan { newCapture ->
+        DutyTransferJob.schedule(context.applicationContext, newCapture)
+    }
+
+    private fun resumeDutyJob() {
+        dutyJob.resume {
+            val app = context.applicationContext
+            enrollment.active()?.let { OfflineWorkStore.hasPending(app, it.id) } == true ||
+                enrollment.history().any { OfflineWorkStore.hasPending(app, it.id) }
+        }
+    }
+
+    override fun load() {
+        super.load()
+        executor.execute { resumeDutyJob() }
+    }
+
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
         val binding = enrollment.active()
         val access = session.access
         val status = JSONObject().put("enrollmentPending", enrollment.pending())
+            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
         if (binding == null) status else status
             .put("id", binding.id.toString()).put("fingerprint", binding.fingerprint)
             .put("signedIn", access != null).put("sessionId", access?.id?.toString())
-            .put("noDefaultNetwork", context.hasNoDefaultNetwork())
             .put("offline", offlineStatus())
     }
 
@@ -237,6 +253,10 @@ class WorkPlugin : Plugin() {
 
     private fun beginEnrollment(call: PluginCall, replacing: Boolean) {
         activity.runOnUiThread {
+            if (context.hasNoDefaultNetwork()) {
+                call.reject("Network unavailable", "work_no_network")
+                return@runOnUiThread
+            }
             if (enrolling || !signedOut()) {
                 call.reject("End the current WORK session first", "work_unavailable")
                 return@runOnUiThread
@@ -296,6 +316,11 @@ class WorkPlugin : Plugin() {
         activity.runOnUiThread {
             try {
                 check(!destroyed && !enrolling && flow == null && !offlineSigningIn && offlineSession == null)
+                // The network may have disappeared after the last localStatus poll.
+                if (context.hasNoDefaultNetwork()) {
+                    call.reject("Network unavailable", "work_no_network")
+                    return@runOnUiThread
+                }
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
                 val transport = transport()
@@ -323,6 +348,7 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!destroyed && !enrolling && !offlineSigningIn)
+        resumeDutyJob()
         // Historical work never runs on the interactive queue or returns a
         // status, count or completion signal to the current session.
         val history = enrollment.history()
@@ -350,7 +376,12 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun signInOffline(call: PluginCall) {
         activity.runOnUiThread {
-            if (destroyed || enrolling || flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
+            val draft = call.getObject("dutyDraft")
+            val view = if (draft != null) runCatching { guardView(call) }.getOrNull() else null
+            val continuation = draft != null && view != null && context.hasNoDefaultNetwork() && !stopped &&
+                !pickerOpen && !offlineDocumentOpen && pendingExport == null && receipt == null
+            if (destroyed || enrolling || flow != null || (!continuation && (session.access != null || draft != null)) ||
+                offlineSigningIn || offlineSession != null) {
                 call.reject("End the current WORK session first", "offline_session")
                 return@runOnUiThread
             }
@@ -368,11 +399,19 @@ class WorkPlugin : Plugin() {
                         offlineReader = null
                         executor.execute {
                             try {
-                                check(generation == offlineGeneration.get() && session.access == null && assertion != null)
+                                check(generation == offlineGeneration.get() && assertion != null)
+                                check(if (view == null) session.access == null else session.allows(view))
                                 val status = offline().finish(attempt, assertion)
                                 val id = status.getString("sessionId")
                                 synchronized(offlineTransition) {
                                     check(generation == offlineGeneration.get())
+                                    if (view != null) {
+                                        check(!stopped && context.hasNoDefaultNetwork())
+                                        session.handoff(view) {
+                                            offline().resumeDuty(id, checkNotNull(view.authorization.access.membership), view.site, checkNotNull(draft))
+                                            session.clear()
+                                        }
+                                    }
                                     offlineSession = id
                                     offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
                                 }
@@ -404,7 +443,11 @@ class WorkPlugin : Plugin() {
     fun recordOfflineGuardEntry(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        offline().record(id, checkNotNull(call.getObject("record"))) { persist ->
+        val input = checkNotNull(call.getObject("record"))
+        // Queue before the durable append. The job runs on this same executor.
+        if (input.has("duty") || input.has("movement") && !input.isNull("dutyRevision"))
+            dutyJob.beforeCapture()
+        offline().record(id, input) { persist ->
             synchronized(offlineTransition) {
                 check(id == offlineSession && !offlineDocumentOpen)
                 persist()
@@ -612,11 +655,13 @@ class WorkPlugin : Plugin() {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
         }
         if (!picking) closeOfflineSession()
+        executor.execute { resumeDutyJob() }
         super.handleOnStop()
     }
 
     override fun handleOnResume() {
         super.handleOnResume()
+        if (stopped) executor.execute { resumeDutyJob() }
         stopped = false
         // A task switch back to WORK without a picker result ends this excursion.
         // The returned URI must then be discarded even if Android delivers it later.
@@ -769,7 +814,7 @@ class WorkPlugin : Plugin() {
             company -> name in setOf("templates", "retention")
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("duty-view", "duty-source", "duty-report", "duty-journal", "duty-plans", "duty", "duty-photo", "duty-with-attachments", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)

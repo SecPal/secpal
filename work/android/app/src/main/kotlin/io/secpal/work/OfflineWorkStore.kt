@@ -9,6 +9,8 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
@@ -27,6 +29,7 @@ internal class OfflineSnapshotTooLarge : java.io.IOException()
 internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
     private val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
     private val authority = File(directory, "authority")
+    private val dutyRefresh = File(directory, "duty-refresh")
     private val authorityKey = "secpal.offline.$endpoint.authority"
     private val pendingKey = "secpal.offline.$endpoint.pending"
 
@@ -54,6 +57,55 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
 
     fun invalidateAuthority() {
         keyStore().deleteEntry(authorityKey)
+        if (dutyRefresh.exists()) {
+            check(dutyRefresh.delete())
+            syncDirectory(directory)
+        }
+    }
+
+    // The active preparation bounds both area and private refresh markers.
+    // No original, text or transfer result. The next grant rotates this key.
+    fun markNoticeTransfer(item: JSONObject) {
+        val statement = item.optJSONObject("duty") ?: return
+        val notice = statement.field("decision") in setOf("notice", "withdrawn")
+        val encoded = readAuthority() ?: return
+        try {
+            val grant = JSONObject(encoded.toString(Charsets.UTF_8)).getJSONObject("grant")
+            if (listOf("installation", "endpoint", "tenant", "site").any { item.field(it) != grant.field(it) }) return
+            val book = statement.field("book")
+            val affected = outdatedNotices()
+            val updated = affected.toMutableSet()
+            if (notice && !grant.isNull("duty") && grant.rows("duty").any { !it.isNull("revision") && it.field("book") == book })
+                updated.add(book.orEmpty())
+            val member = item.field("membership")
+            if (member != null && !grant.isNull("credentials") && grant.rows("credentials").any {
+                    it.field("membership") == member && !it.isNull("dutyHistory")
+                }) {
+                updated.add("history/$member")
+                if (statement.field("decision") in dutyChanges)
+                    updated.add("target/$member/" + statement.getString("target"))
+            }
+            if (updated == affected) return
+            val bytes = JSONArray(updated).toString().toByteArray()
+            try {
+                write(dutyRefresh, bytes, checkNotNull(key(authorityKey)))
+            } finally {
+                bytes.fill(0)
+            }
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    fun outdatedNotices(): Set<String> {
+        if (!dutyRefresh.isFile) return emptySet()
+        val bytes = read(dutyRefresh, checkNotNull(key(authorityKey)), MAX_AUTHORITY)
+        try {
+            val areas = JSONArray(bytes.toString(Charsets.UTF_8))
+            return (0 until areas.length()).map { areas.getString(it) }.toSet()
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     fun readAuthority(): ByteArray? {
@@ -183,13 +235,20 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         }
     }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val CIPHER = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-        const val TAG_BYTES = 16
-        const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
-        const val PENDING_BUDGET = 64L * 1024 * 1024
-        const val PENDING_PREFIX = "pending-"
+    internal companion object {
+        // Check names only. Constructing a historical store here could clean up
+        // temporary files while the recovery executor is writing a receipt.
+        fun hasPending(context: Context, endpoint: UUID): Boolean {
+            val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
+            return directory.exists() && checkNotNull(directory.list()).any { it.startsWith(PENDING_PREFIX) }
+        }
+
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val CIPHER = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val TAG_BYTES = 16
+        private const val MAX_PENDING = OfflineGuardFiles.TOTAL_BYTES * 8 / 3 + 524_288
+        private const val PENDING_BUDGET = 64L * 1024 * 1024
+        private const val PENDING_PREFIX = "pending-"
     }
 }

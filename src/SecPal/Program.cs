@@ -83,7 +83,7 @@ if (args is ["--recovery", .. var recoveryArgs])
     }
 }
 
-if (args is ["--verify-equipment" or "--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
+if (args is ["--verify-duty" or "--verify-equipment" or "--verify-guard-attachments" or "--prune-guard-attachments", var tenantArgument])
 {
     try
     {
@@ -95,6 +95,12 @@ if (args is ["--verify-equipment" or "--verify-guard-attachments" or "--prune-gu
             var settings = IdentitySettings.Read(config)
                 ?? throw new InvalidOperationException("The installation identity settings are required.");
             var keys = IdentityKeyBinding.OpenKeyRing(settings);
+            if (args[0] == "--verify-duty")
+            {
+                await using var backup = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");
+                Console.WriteLine(await TenantWork.VerifyDutyAsync(backup, keys, Guid.Parse(tenantArgument)));
+                return 0;
+            }
             if (args[0] == "--verify-equipment")
             {
                 await using var backup = OpenDatabase("SECPAL_GUARD_BACKUP_CONNECTION_FILE");

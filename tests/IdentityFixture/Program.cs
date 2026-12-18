@@ -48,6 +48,19 @@ if (args is ["exercise-seal-reconciliation"])
     return 0;
 }
 
+if (args is ["exercise-duty-link" or "exercise-duty-arrival", var declaration])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(declaration), movementFile: Path.Combine(directory, "duty-movement.json"),
+        deliver: args[0] == "exercise-duty-arrival");
+    return 0;
+}
+
+if (args is ["exercise-duty-stock"])
+{
+    await StockFixture.ExerciseAsync(Path.Combine(directory, "duty-stock.json"), dutyOnly: true);
+    return 0;
+}
+
 if (args is ["exercise-stock"])
 {
     await StockFixture.ExerciseAsync(Path.Combine(directory, "stock.json"));
@@ -57,6 +70,25 @@ if (args is ["exercise-stock"])
 if (args is ["exercise-equipment"])
 {
     EquipmentFixture.Exercise();
+    return 0;
+}
+
+if (args is ["exercise-duty-expiry", var order, var role])
+{
+    await DutyRecoveryFixture.ExerciseExpiryAsync(Guid.Parse(order), Guid.Parse(role));
+    return 0;
+}
+
+if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-duty-held" or "exercise-duty-aged" or "exercise-duty-notice" or "exercise-duty-photo" or "exercise-duty-change", var receipt])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending", args[0] == "exercise-duty-held", args[0] == "exercise-duty-aged", args[0] == "exercise-duty-notice", args[0] == "exercise-duty-photo", amend: args[0] == "exercise-duty-change");
+    return 0;
+}
+
+if (args is ["exercise-reviewed-duty" or "exercise-reviewed-photo", var original, var reviewer])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(original), held: true, aged: args[0] == "exercise-reviewed-duty",
+        photo: args[0] == "exercise-reviewed-photo", historicalReviewer: Guid.Parse(reviewer));
     return 0;
 }
 

@@ -16,6 +16,23 @@ export type EquipmentNfc = {
   cancel: (request: string) => Promise<void>;
 };
 
+// Wait for a newly presented frame. Polling a stalled video must never
+// turn a single observation into a stable reading.
+function nextFrame(video: HTMLVideoElement, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const id = video.requestVideoFrameCallback(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    });
+    function cancel() {
+      video.cancelVideoFrameCallback(id);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
 async function camera(video: HTMLVideoElement, signal: AbortSignal) {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
@@ -35,8 +52,14 @@ async function camera(video: HTMLVideoElement, signal: AbortSignal) {
   const reader = await import("./equipment-reader");
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  // Retain only the first candidate for this attempt. Loss of focus
+  // restarts the stability check without forgetting conflicting evidence.
+  let candidate: { kind: string; value: string } | undefined;
+  let consecutive = 0;
+  let since = 0;
   try {
     while (!signal.aborted) {
+      const now = performance.now();
       const scale = Math.min(
         1,
         1440 / Math.max(video.videoWidth, video.videoHeight),
@@ -47,8 +70,20 @@ async function camera(video: HTMLVideoElement, signal: AbortSignal) {
       const result = await reader.decodeLabel(
         ctx.getImageData(0, 0, canvas.width, canvas.height),
       );
-      if (result) return result;
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      signal.throwIfAborted();
+      if (result) {
+        if (
+          candidate &&
+          (candidate.kind !== result.kind || candidate.value !== result.value)
+        )
+          throw Error();
+        candidate = result;
+        if (!consecutive) since = now;
+        if (++consecutive >= 4 && now - since >= 600) return result;
+      } else {
+        consecutive = 0;
+      }
+      await nextFrame(video, signal);
     }
     throw Error();
   } finally {
@@ -94,13 +129,13 @@ export function EquipmentScan(props: Scan) {
   const l = useLanguage();
   const [mode, setMode] = useState<"camera" | "nfc">();
   const [repeat, compare] = useState<string>();
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState<"camera" | "nfc">();
   const [matched, setMatched] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const active = useRef<AbortController | null>(null);
-  function finish(readFailed: boolean) {
+  function finish(readFailed?: "camera" | "nfc") {
     if (active.current) {
-      seal?.block(readFailed);
+      seal?.block(!!readFailed);
       fail(readFailed);
     }
     compare(undefined);
@@ -109,7 +144,7 @@ export function EquipmentScan(props: Scan) {
     setMode(undefined);
   }
   function cancel() {
-    finish(false);
+    finish();
   }
   useLayoutEffect(() => {
     function hide() {
@@ -127,16 +162,17 @@ export function EquipmentScan(props: Scan) {
     if (active.current || !view.labelScope) return;
     if (seal) seal.block(true);
     else props.select();
-    fail(false);
+    fail(undefined);
     setMatched(false);
     compare(undefined);
-    setMode(method === "register" ? "nfc" : method);
+    const source = method === "register" ? "nfc" : method;
+    setMode(source);
     const attempt = new AbortController();
     active.current = attempt;
     const { signal } = attempt;
     let firstRead: string | undefined;
     const timeout = setTimeout(() => {
-      if (!signal.aborted) finish(true);
+      if (!signal.aborted) finish(source);
     }, 20000);
     try {
       let kind: string, digest: string, value: string | undefined;
@@ -231,7 +267,7 @@ export function EquipmentScan(props: Scan) {
         throw Error();
       props.select(match);
     } catch {
-      if (!signal.aborted) finish(true);
+      if (!signal.aborted) finish(source);
     } finally {
       clearTimeout(timeout);
       if (!signal.aborted) {
@@ -299,8 +335,8 @@ export function EquipmentScan(props: Scan) {
                 "Present one static NFC tag.",
               )
             : l(
-                "Nur ein Kennzeichen ins Bild halten.",
-                "Show one label at a time.",
+                "Ein Kennzeichen vollständig zeigen. Andere Kennzeichen und Streifen abdecken. Kamera ruhig halten.",
+                "Show one complete label. Cover other labels and stripes. Hold the camera steady.",
               )}
         </Text>
       )}
@@ -336,13 +372,21 @@ export function EquipmentScan(props: Scan) {
                 "Kennzeichen nicht eindeutig lesbar oder nicht zugeordnet. Erneut versuchen oder manuell wählen.",
                 "Label unreadable, ambiguous or unassigned. Retry or select manually.",
               )}
+          {failed === "camera" && (
+            <Text size="sm">
+              {l(
+                "Andere Kennzeichen und gestreifte Flächen im Bild abdecken.",
+                "Cover other labels and striped surfaces in view.",
+              )}
+            </Text>
+          )}
         </Alert>
       )}
       {failed && seal && !seal.readTwice && (
         <Button
           variant="default"
           onClick={() => {
-            fail(false);
+            fail(undefined);
             seal.block(false);
           }}
         >
