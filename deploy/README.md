@@ -182,6 +182,10 @@ The [signed Resolute security release file](https://security.ubuntu.com/ubuntu/d
 
 Keep `linux_headers.py` and its review table at the same revision when updating the dispatcher. Archive replay reverses the listed reviews in order, newest first, only for the exact revisions named in each group. [Assessment 49928272104/1](https://github.com/SecPal/secpal/actions/runs/49928272104/attempts/1) (ZIP SHA-256 `f4a061a8b949a9b75eb02df3a3036c5c9c40e01ac60b5081e85129696df28545`) at `a578b14393b6c03b0bfb09fc332d36a9e62b9c37` and 49935924771/1 at `da73ed204f890d7cf9301ae6df05f1f3ecf64112` share the same 443 prior fingerprints. Undoing the 33 changes restores zero actionable findings for each. For the two earlier attempts at `e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7`, also undo the six changes above. Five records overlap. Each intermediate fingerprint must match the next pair before it can be replaced. The earlier attempts retain zero and six actionable findings respectively. New assessments use only the current fingerprints.
 
+#### Validator header review on 18 December 2026
+
+The [per-record comparison](validator-headers-20261218.md) covers 158 changed and 63 additional Linux CNA records from assessment 50263202174/1, the installed Ubuntu payload and the replay rules for the first four-base publication.
+
 ### Historical PostgreSQL helper review
 
 [Assessment 49787704179](https://github.com/SecPal/secpal/actions/runs/49787704179) recorded the same Go library twice, once in `usr/bin/gosu` and once in `var/lib/db/sbom/gosu-1.20-r1.spdx.json`. Both files belong to Wolfi gosu 1.20-r1. The reviewed public PostgreSQL index is `sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256`, Linux amd64 manifest `sha256:7759d94313dc150f7e446982c32e969a2db3750d7e9375d569ff6986d6a96332`. The static executable SHA-256 is `71bdae3dc9ff876bbc3c7b047511a452cee3f448f9766fd72a16a436fe104bf4`.

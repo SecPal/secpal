@@ -69,9 +69,13 @@ def apply_dispositions(package, findings, *, archive_revision=None):
             if any("legacy_sha256" in finding for finding in findings):
                 raise ValueError("Header replay requires full advisory hashes")
             for cve, pair in review["pairs"].items():
-                if advisories.get(cve) != pair["current"]:
+                if cve not in advisories or advisories[cve] != pair["current"]:
                     raise ValueError(f"Stale header review for {cve}")
-                advisories[cve] = pair["previous"]
+                if pair["previous"] is None:
+                    # The review did not exist at this revision.
+                    del advisories[cve]
+                else:
+                    advisories[cve] = pair["previous"]
     for finding in findings:
         fingerprint = advisories.get(finding["id"])
         if (finding["input"] == "effective-guard-validator" and finding["type"] == "ubuntu"
