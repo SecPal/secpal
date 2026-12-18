@@ -1,0 +1,342 @@
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from datetime import datetime, timezone
+from pathlib import Path
+import json
+import runpy
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = runpy.run_path(str(ROOT / "scripts/effective_build.py"))
+
+
+class ContainerTests(unittest.TestCase):
+    def setUp(self):
+        self.dockerfile = (ROOT / "Dockerfile").read_text()
+        self.bake = (ROOT / "docker-bake.hcl").read_text()
+        self.sdk = (ROOT / "global.json").read_text()
+
+    def test_graph(self):
+        bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        self.assertEqual(len(set(bases)), 4)
+        version = json.loads(self.sdk)["sdk"]["version"]
+        patch_number = int(version.rsplit(".", 1)[1])
+        other = f"11.0.{patch_number + 1 if patch_number < 999 else 100}"
+        changed = self.dockerfile.replace(f"sdk:{version}-", f"sdk:{other}-")
+        BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
+        for old, new in (
+                ("AS guard-validator", "AS other"),
+                ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
+                ("RUN bash /usr/local/src/stage-validator", "RUN true"),
+                ("--network=none ", ""),
+                ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
+                ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
+                ("--from=backend /etc", "--from=runtime /etc"),
+                ("--from=guard-validator /ship/", "--from=web /ship/"),
+                ("--from=web /src/web/dist", "--from=web /src/web"),
+                ("--from=backend /out", "--from=0 /out"),
+                ("--locked-mode", ""), ("UseAppHost=false", "UseAppHost=true"),
+                ("USER 1654", "USER root"), ("alpine3.25", "alpine3.24"),
+                ("@sha256:", "@md5:"), (f"sdk:{version}-", f"sdk:{other}-")):
+            with self.subTest(old=old):
+                self.assertIn(old, self.dockerfile)
+                with self.assertRaises(ValueError):
+                    BUILD["recipe"](self.dockerfile.replace(old, new), self.bake, self.sdk)
+        for extra in ("FROM runtime", "COPY --from=web / /", "COPY LICENSE /usr/bin/foo", "ADD foo /", "RUN --mount=from=web true",
+                      "RUN true", "ONBUILD COPY x y", "coPY --from=0 / /"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile + extra, self.bake, self.sdk)
+        for bake in (self.bake.replace("linux/amd64", "linux/arm64"), self.bake.replace("backend", "web"),
+                     self.bake + 'target "extra" {}'):
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile, bake, self.sdk)
+        with self.assertRaises(ValueError):
+            BUILD["recipe"](self.dockerfile, self.bake, self.sdk.replace("disable", "latestPatch"))
+
+    def test_revision_selects_contract(self):
+        previous = "71a58e3d7edc940b277ae13ceb50a3ea872bf363"
+        current = "a" * 40
+        self.assertEqual(BUILD["base_count"](previous), 3)
+        self.assertEqual(BUILD["base_count"](current), 4)
+        self.assertNotIn("global.json", BUILD["checked_inputs"](previous))
+        self.assertIn("global.json", BUILD["checked_inputs"](current))
+        for revision, count in ((previous, 4), (current, 3), (current, 5)):
+            with self.assertRaises(ValueError):
+                BUILD["validate_bases"](revision, ["base@sha256:" + str(i) * 64 for i in range(count)])
+
+    def test_inventory_cannot_omit_packages(self):
+        identity = "sha256:" + "1" * 64
+        for stage, family, packages in [
+                ("backend", "alpine", [
+                    ("alpine", "musl", "pkg:apk/alpine/musl@1", 0),
+                    ("nuget", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                    ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0),
+                    ("dotnet-core", "Npgsql", "pkg:nuget/Npgsql@1", 0)]),
+                ("guard-validator", "ubuntu", [
+                    ("ubuntu", "linux-libc-dev", "pkg:deb/ubuntu/linux-libc-dev@1", 0),
+                    ("ubuntu", "libjpeg-turbo-progs", "pkg:deb/ubuntu/libjpeg-turbo-progs@1", 0),
+                    ("ubuntu", "libjpeg-turbo8", "pkg:deb/ubuntu/libjpeg-turbo8@1", 0),
+                    ("ubuntu", "g++", "pkg:deb/ubuntu/g%2B%2B@1?epoch=4", 4)])]:
+            sbom = {"components": []}
+            data = {"Metadata": {"ImageID": identity, "OS": {"Family": family}}, "Results": []}
+            for kind, name, purl, epoch in packages:
+                sbom["components"].append(dict(name=name, version="4:1" if epoch else "1", purl=purl,
+                                               properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+                reference = str(len(sbom["components"]))
+                sbom["components"][-1]["bom-ref"] = reference
+                package = dict(Name=name, Version="1", Identifier=dict(PURL=purl, BOMRef=reference), Epoch=epoch)
+                data["Results"].append({"Class": "os-pkgs" if kind == family else "lang-pkgs",
+                                        "Type": kind, "Packages": [package]})
+
+            if stage == "backend":
+                sbom["dependencies"] = []
+                for i, row in enumerate(data["Results"]):
+                    row["Target"] = f"tool-{i}/SecPal.deps.json"
+                    if i:
+                        sbom["components"].append({"name": row["Target"], "type": "application", "bom-ref": f"app{i}"})
+                        sbom["dependencies"].append({"ref": f"app{i}", "dependsOn": [str(i + 1)]})
+
+            def check():
+                return BUILD["package_scan"](data, identity, stage, sbom)
+
+            actual = check()
+            for index in range(len(data["Results"])):
+                row = data["Results"].pop(index)
+                with self.subTest(stage=stage, index=index), self.assertRaises(ValueError):
+                    check()
+                data["Results"].insert(index, row)
+            if stage == "backend":
+                moved = data["Results"].pop()
+                data["Results"][-1]["Packages"].extend(moved["Packages"])
+                with self.assertRaises(ValueError):
+                    check()
+                data["Results"][-1]["Packages"].pop()
+                data["Results"].append(moved)
+                data["Results"][-1]["Packages"][0]["Identifier"]["BOMRef"] = "3"
+                with self.assertRaises(ValueError):
+                    check()
+            if stage == "guard-validator":
+                self.assertIn(("ubuntu", "g++", "4:1"), actual)
+                for override in ({"Epoch": 1}, {"Epoch": 0}, {"Identifier": {"PURL": "pkg:deb/ubuntu/g%2B%2B@1", "BOMRef": reference}}):
+                    data["Results"][-1]["Packages"] = [package | override]
+                    with self.assertRaises(ValueError):
+                        check()
+
+    def test_direct_runtime_scan_requires_release_and_epoch(self):
+        names = ("libc6", "tzdata", "libjpeg-turbo-progs", "libjpeg-turbo8", "libsodium", "Npgsql")
+        identity = "sha256:" + "1" * 64
+        sbom = {"components": []}
+        data = {"Metadata": {"ImageID": identity, "OS": {"Family": "ubuntu"}}, "Results": []}
+        for name in names:
+            deb = name not in ("libsodium", "Npgsql")
+            kind = "ubuntu" if deb else "dotnet-core"
+            purl = f"pkg:deb/ubuntu/{name}@2-3?epoch=1" if deb else f"pkg:nuget/{name}@2"
+            sbom["components"].append(dict(name=name, version="1:2-3" if deb else "2", purl=purl,
+                                           properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+            package = dict(Name=name, Version="2", Identifier=dict(PURL=purl))
+            if deb:
+                package.update(Epoch=1, Release="3")
+            data["Results"].append({"Class": "os-pkgs" if deb else "lang-pkgs",
+                                    "Type": kind, "Packages": [package]})
+        sbom["dependencies"] = []
+        for i, row in enumerate(data["Results"]):
+            row["Target"] = f"group-{i}"
+            sbom["components"][i]["bom-ref"] = str(i)
+            if row["Class"] == "lang-pkgs":
+                sbom["components"].append({"name": row["Target"], "type": "application", "bom-ref": f"app{i}"})
+                sbom["dependencies"].append({"ref": f"app{i}", "dependsOn": [str(i)]})
+        actual = BUILD["package_scan"](data, identity, "runtime", sbom)
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), actual)
+        original = data["Results"][0]["Packages"][0]
+        for override in ({"Epoch": 0}, {"Release": ""}, {"Release": "4"}, {"Version": "2-3"}):
+            data["Results"][0]["Packages"] = [original | override]
+            with self.assertRaises(ValueError):
+                BUILD["package_scan"](data, identity, "runtime", sbom)
+        data["Results"][0]["Packages"] = [original]
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), BUILD["resolved_packages"](data))
+        self.assertIn(("ubuntu", "libc6", "1:2-3"), BUILD["package_scan"](data, identity, "runtime"))
+
+    def test_linux_x64(self):
+        framework = ".NETCoreApp,Version=v11.0"
+        target = framework + "/linux-x64"
+        native = BUILD["NATIVE"]
+        sodium = native["SODIUM"]
+        asset = {"runtimes/linux-x64/native/libsodium.so": {"localPath": "libsodium.so"}}
+        packages = {sodium: {"native": asset}}
+        deps = {"runtimeTarget": {"name": target}, "targets": {framework: {}, target: packages},
+                "libraries": {sodium: {"sha512": "sha512-" + native["CONTENT_HASH"]}}}
+        paths = {"SecPal.dll", "libsodium.so"}
+        BUILD["linux_x64"](deps, paths)
+        with self.assertRaises(ValueError):
+            BUILD["linux_x64"](deps, paths - {"libsodium.so"})
+        for extra in ("SecPal", "SecPal.exe", "packages.work-qualification.lock.json",
+                      "runtimes/linux-musl-x64/native/tool", "libfoo.so.8"):
+            with self.assertRaises(ValueError):
+                BUILD["linux_x64"](deps, paths | {extra})
+        for rid in (framework + "/linux-musl-x64", framework):
+            with self.assertRaises(ValueError):
+                BUILD["linux_x64"](deps | {"runtimeTarget": {"name": rid}}, paths)
+        packages["example"] = {"runtimeTargets": {"foo": {"assetType": "native"}}}
+        with self.assertRaises(ValueError):
+            BUILD["linux_x64"](deps, paths)
+
+    def test_snapshot_window(self):
+        now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        BUILD["fresh_snapshot"]("snapshot=20261216T080000Z", now)
+        for stamp in ("20261218T080000Z", "20261209T080000Z", "latest"):
+            with self.assertRaises(ValueError):
+                BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
+
+    def test_reject_omitted_validator_file(self):
+        native = BUILD["NATIVE"]
+        files = native["VALIDATOR_FILES"] | native["SECRETS"]
+        for path in files:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
+                native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
+
+    def test_current_contract_never_uses_archived_stage_count(self):
+        from hashlib import sha256
+        revision = "f" * 40
+        bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        paths = BUILD["checked_inputs"](revision)
+        contents = {"inputs/" + name: (ROOT / source).read_bytes() for source, name in paths.items()}
+        inputs = {source: sha256(contents["inputs/" + name]).hexdigest() for source, name in paths.items()}
+        inputs[BUILD["PNPM_ARCHIVE"]] = "a" * 64
+        contents["inputs/effective-build-pnpm.sha256"] = b"a" * 64
+        evidence = {"bases": bases, "inputs": inputs}
+        BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
+        for key in inputs:
+            reduced = {name: value for name, value in inputs.items() if name != key}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                BUILD["verify_recipe"](revision, evidence | {"inputs": reduced}, contents.__getitem__)
+        for wrong in (bases[:3], bases[::-1], bases + bases[:1]):
+            with self.assertRaises(ValueError):
+                BUILD["verify_recipe"](revision, evidence | {"bases": wrong}, contents.__getitem__)
+
+    def test_runtime_packages_must_reach_spdx_and_scanner(self):
+        verify = BUILD["NATIVE"]["verify_runtime_packages"]
+        sbom = {"components": []}
+        packages, scan = [], []
+        for kind, name, version, purl in [
+                ("dotnet-core", "Fido2", "4.3.3", "pkg:nuget/Fido2@4.3.3"),
+                ("ubuntu", "libc6", "2.43", "pkg:deb/ubuntu/libc6@2.43"),
+                ("ubuntu", "libicu78", "78.2", "pkg:deb/ubuntu/libicu78@78.2")]:
+            sbom["components"].append(dict(name=name, version=version, purl=purl,
+                                           properties=[dict(name="aquasecurity:trivy:PkgType", value=kind)]))
+            packages.append(dict(name=name, versionInfo=version,
+                                 externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+            scan.append(dict(Type=kind, Packages=[dict(Name=name, Version=version, Identifier=dict(PURL=purl))]))
+        verify(sbom, {"packages": packages}, {"Results": scan})
+        for field in ("versionInfo", "name"):
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": [packages[0] | {field: "wrong"}, *packages[1:]]})
+        for field in ("Name", "Version"):
+            first = scan[0] | {"Packages": [scan[0]["Packages"][0] | {field: "wrong"}]}
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages}, {"Results": [first, *scan[1:]]})
+        with self.assertRaises(ValueError):
+            verify(sbom, {"packages": packages}, {"Results": [scan[0] | {"Type": "wrong"}, *scan[1:]]})
+        for i in range(len(packages)):
+            short = {"Results": scan[:i] + scan[i+1:]}
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages[:i] + packages[i+1:]}, short)
+            with self.assertRaises(ValueError):
+                verify(sbom, {"packages": packages}, short)
+
+    def test_source_build_verification_codes_and_archive_origins(self):
+        import hashlib
+        native = BUILD["NATIVE"]
+        files = native["OWNERS"]
+        sources = {owner: ("1", "f" * 64, "archive") for owner in set(files.values())}
+        sha1 = {path: hashlib.sha1(path.encode(), usedforsecurity=False).hexdigest() for path in files}
+        build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64},
+                 "native": {"sha1": sha1, "files": dict.fromkeys(files, "3" * 64)}}
+        packages = [dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False)
+                    for name in (*native["JPEG"], "libsodium")]
+        records = native["spdx_records"]
+        with patch.dict(records.__globals__, bindings=lambda *_: sources):
+            result = records(build, {"packages": packages}, None)
+            info = {item["fileName"]: item["licenseInfoInFiles"] for item in result["files"]}
+            self.assertEqual(info["./app/guard-validator"], ["NONE"])
+            self.assertEqual(info["./opt/secpal/qpdf/bin/qpdf"], ["NONE"])
+            self.assertEqual(info["./opt/secpal/qpdf/lib/libqpdf.so.30"], ["Apache-2.0", "Artistic-2.0"])
+            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/COPYING"], ["Apache-2.0"])
+            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/NOTICE.md"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+            self.assertEqual(info["./app/libsodium.LICENSE"], ["ISC"])
+            for package in result["packages"]:
+                self.assertTrue(package["filesAnalyzed"])
+                if package["name"] == "qpdf":
+                    self.assertEqual(package["licenseConcluded"], "Apache-2.0")
+                    self.assertEqual(package["licenseInfoFromFiles"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+                else:
+                    self.assertEqual(package["licenseConcluded"], "AGPL-3.0-or-later")
+                    self.assertEqual(package["licenseInfoFromFiles"], ["NONE"])
+                digests = sorted(sha1[path] for path, owner in files.items() if owner == package["name"])
+                code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
+                self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
+            contains = [link for link in result["relationships"] if link["relationshipType"] == "CONTAINS"]
+            self.assertEqual(len(contains), 5)
+            self.assertTrue(all(link["spdxElementId"].startswith("SPDXRef-SourceBuild-") for link in contains))
+            for package in packages:
+                package["filesAnalyzed"] = True
+                with self.assertRaises(ValueError):
+                    records(build, {"packages": packages}, None)
+                package["filesAnalyzed"] = False
+
+    def test_changed_binary_notices_require_review(self):
+        check = BUILD["NATIVE"]["check_binary_notices"]
+        for path in ("app/guard-validator", "opt/secpal/qpdf/bin/qpdf"):
+            check(path, b"binary")
+            with self.assertRaises(ValueError):
+                check(path, b"new license")
+        with self.assertRaises(ValueError):
+            check("opt/secpal/qpdf/lib/libqpdf.so.30", b"Apache License, Version 2.0")
+
+    def test_jpeg_file_origin_and_license(self):
+        native = BUILD["NATIVE"]
+        build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64}}
+        source = ("1", "3" * 64, "jpeg.deb")
+        notice = native["file_origin"](build, "app/JPEG-NOTICE", source)
+        self.assertIn("scripts/stage-validator", notice)
+        self.assertIn("2" * 64, notice)
+        self.assertNotIn("jpeg.deb", notice)
+        self.assertIn("jpeg.deb", native["file_origin"](build, "usr/bin/djpeg", source))
+        self.assertIn("NTP", native["FILE_LICENSES"]["usr/bin/djpeg"])
+
+    def test_native_spdx_coverage_includes_source_builds_and_requires_package_scans(self):
+        native = BUILD["NATIVE"]
+        document = {"packages": [], "relationships": [], "files": []}
+        packages = []
+        scan = {"Results": packages}
+        for name in sorted(set(native["OWNERS"].values())):
+            purl = f"pkg:generic/{name}@1"
+            if name in native["JPEG"]:
+                purl = f"pkg:deb/ubuntu/{name}@1?arch=amd64&distro=ubuntu-26.04"
+            if name == "libsodium":
+                purl = "pkg:nuget/libsodium@1"
+            if name in (*native["JPEG"], "libsodium"):
+                packages.append(dict(Type="ubuntu" if name in native["JPEG"] else "dotnet-core",
+                                     Packages=[dict(Name=name, Version="1", Identifier=dict(PURL=purl))]))
+            document["packages"].append(dict(name=name, SPDXID=name, versionInfo="1",
+                                              externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+        for index, (path, owner) in enumerate(native["OWNERS"].items()):
+            file_id = f"SPDXRef-File-{index}"
+            document["files"].append(dict(SPDXID=file_id, fileName="./" + path,
+                                          checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
+            document["relationships"].append(native["file_relationship"](path, owner, file_id))
+        result = native["inventory"](document, scan)
+        self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
+        self.assertFalse(result["qpdf"]["in_scanner_inventory"])
+        self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])
+        for index in range(len(packages)):
+            with self.assertRaises(ValueError):
+                native["inventory"](document, {"Results": packages[:index] + packages[index+1:]})
+        with self.assertRaises(ValueError):
+            native["inventory"](document, {"Results": [packages[0] | {"Type": "wrong"}, *packages[1:]]})
+        for key in document:
+            for index in range(len(document[key])):
+                short = document[key][:index] + document[key][index+1:]
+                with self.subTest(key=key, index=index), self.assertRaises(ValueError):
+                    native["inventory"](document | {key: short}, scan)

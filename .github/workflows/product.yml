@@ -72,7 +72,7 @@ jobs:
           git diff --exit-code -- web/src/api.schema.ts web/src/api.installation.ts
           pnpm --dir web run typecheck
           pnpm --dir web run build
-          dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o artifacts/app
       - name: Check REUSE compliance
         run: pipx run --spec 'reuse==6.3.0' reuse lint
       # The reference verifier matches this step name in the publication evidence.
@@ -91,15 +91,19 @@ jobs:
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
-          dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          python3 scripts/effective_build.py --linux-x64 artifacts/app artifacts/synthetic
           tests/guard-validator artifacts/synthetic/guard-validator
           scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference
-          docker buildx bake --load
+          python3 -B -m unittest discover -s scripts/tests -p test_container.py
+          python3 scripts/effective_build.py --check
+          docker buildx bake -f docker-bake.hcl --load
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
+          scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
             sed -n 's/^qpdf version //p')
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -116,11 +120,8 @@ jobs:
           db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
           scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
           scan image --input /workspace/artifacts/reference/image.tar --format spdx-json |
-            jq --arg version "$qpdf_version" '.packages += [{SPDXID:"SPDXRef-QPDF-SourceBuild", name:"qpdf",
-                versionInfo:$version, downloadLocation:("https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v" + $version),
-                filesAnalyzed:false, licenseDeclared:"Apache-2.0"}]
-              | .relationships += [{spdxElementId:"SPDXRef-DOCUMENT", relationshipType:"DESCRIBES",
-                relatedSpdxElement:"SPDXRef-QPDF-SourceBuild"}]' > artifacts/reference/sbom.spdx.json
+            python3 scripts/native_inventory.py artifacts/reference/effective-build.json > artifacts/reference/sbom.spdx.json
+          jq -e --arg version "$qpdf_version" 'any(.packages[]; .name == "qpdf" and .versionInfo == $version)' artifacts/reference/sbom.spdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

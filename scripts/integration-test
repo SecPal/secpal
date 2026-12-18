@@ -14,11 +14,16 @@ db="secpal-${scratch##*.}"
 base="https://localhost:${SECPAL_TEST_PORT:-18080}"
 app_pid=
 isolated_pid=
+reference=
 cleanup() {
   local result=$?
   if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2; fi
   if [[ -n $isolated_pid ]]; then kill "$isolated_pid" 2>/dev/null || true; wait "$isolated_pid" 2>/dev/null || true; fi
   if [[ -n $app_pid ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
+  if [[ -n $reference ]]; then
+    if [[ $result != 0 ]]; then "$engine" logs "$reference" >&2 || true; fi
+    "$engine" rm -fv "$reference" >/dev/null 2>&1 || true
+  fi
   "$engine" rm -fv "$db" >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
@@ -36,10 +41,12 @@ wait_for() {
   return 1
 }
 
+ports=(-p 127.0.0.1::5432)
+if [[ ${3:-} ]]; then ports+=(-p 127.0.0.1::8080); fi
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-"$engine" run -d --name "$db" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" >/dev/null
+"$engine" run -d --name "$db" "${ports[@]}" -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" >/dev/null
 unset POSTGRES_PASSWORD
 db_port=$("$engine" port "$db" 5432/tcp)
 db_port=${db_port##*:}
@@ -56,6 +63,39 @@ for authority in migration runtime backup fido_updater guard_retention; do
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$authority" "$password" > "$scratch/$authority"
 done
+
+# Repeat the database setup above for the image, without sharing state with the host tests.
+if [[ ${3:-} ]]; then
+  reference="$db-reference"
+  flags=(--read-only --cap-drop=ALL --security-opt=no-new-privileges)
+  for role in runtime migration; do
+    sed -i "s/;Port=$db_port;/;Port=5432;/" "$scratch/$role"
+    # The enclosing directory stays private. Only the selected file is mounted for UID 1654.
+    chmod 444 "$scratch/$role"
+  done
+  reference_image=$3
+  migrate() {
+    "$engine" run --rm "${flags[@]}" --network "container:$db" \
+      -v "$scratch/$1:/secrets/migration:ro,z" -e SECPAL_MIGRATION_CONNECTION_FILE=/secrets/migration "$reference_image" --migrate
+  }
+  if migrate runtime; then echo 'Runtime role applied migrations' >&2; exit 1; fi
+  migrate migration
+  migrate migration
+  "$engine" run -d --name "$reference" "${flags[@]}" --network "container:$db" \
+    -v "$scratch/runtime:/secrets/runtime:ro,z" -e SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime "$reference_image" >/dev/null
+  port=$("$engine" port "$db" 8080/tcp)
+  ready="http://127.0.0.1:${port##*:}/health/ready"
+  wait_for curl --fail --silent "$ready"
+  [[ $(curl -sS -o /dev/null -w '%{http_code}' "$ready") == 204 ]]
+  fixture=$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)
+  cp "$fixture" "$scratch/probe.dll"
+  chmod 444 "$scratch/probe.dll"
+  "$engine" run --rm "${flags[@]}" --network none -v "$scratch/probe.dll:/app/probe.dll:ro,z" \
+    --entrypoint dotnet "$reference_image" exec --depsfile /app/SecPal.deps.json --runtimeconfig /app/SecPal.runtimeconfig.json \
+    /app/probe.dll exercise-image-crypto
+  echo 'Reference image migration, readiness and Ed25519 verification passed.'
+  exit 0
+fi
 
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater"

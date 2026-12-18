@@ -10,6 +10,7 @@ group "default" {
 }
 
 target "reference" {
+  target = "runtime"
   platforms = ["linux/amd64"]
   args = { REVISION = GITHUB_SHA }
   tags = ["secpal-reference:checked"]
