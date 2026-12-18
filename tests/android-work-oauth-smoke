@@ -4,10 +4,12 @@
 
 set -euo pipefail
 app=$(realpath "${1:?Supply the Android qualification publish output}")
+source scripts/test-containers
 umask 077
 scratch=$(mktemp -d)
 pid=
-db="secpal-android-oauth-${scratch##*/}"
+db_label=
+db=
 engine=${CONTAINER_ENGINE:-docker}
 stop_server() {
   if [[ -n $pid ]]; then
@@ -18,13 +20,23 @@ stop_server() {
   fi
 }
 cleanup() {
+  local result=$? failed=0
+  trap '' HUP INT TERM
   # Raw fixture logs can contain credential-shaped values, especially in the
   # sensitivity control. Keep them out of CI diagnostics.
-  stop_server
-  "$engine" rm -fv "$db" > /dev/null 2>&1 || true
-  rm -rf "$scratch"
+  stop_server || failed=1
+  if [[ -n $db_label ]] && ! remove_test_container "$db_label" "$db"; then
+    echo "PostgreSQL container cleanup failed ($db_label)" >&2
+    failed=1
+  fi
+  rm -rf -- "$scratch" || failed=1
+  if [[ $result != 0 ]]; then exit "$result"; fi
+  exit "$failed"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'printf "::error file=tests/android-work-oauth-smoke,line=%s::OAuth smoke assertion failed.\n" "$LINENO" >&2' ERR
 
 host=android.product.preview.secpal.dev
@@ -60,7 +72,7 @@ openssl pkcs12 -export -in "$scratch/oauth.crt" -inkey "$scratch/oauth.key" \
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-"$engine" run -d --name "$db" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" > /dev/null
+start_test_container db -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image"
 unset POSTGRES_PASSWORD
 db_port=$("$engine" port "$db" 5432/tcp)
 db_port=${db_port##*:}
