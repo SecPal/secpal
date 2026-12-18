@@ -55,6 +55,85 @@ class ContainerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BUILD["recipe"](self.dockerfile, self.bake, self.sdk.replace("disable", "latestPatch"))
 
+    def test_only_the_first_four_base_revision_can_omit_the_refresh(self):
+        refresh = BUILD["REFRESH"] + "\n"
+        self.assertEqual(self.dockerfile.count(refresh), 2)
+        old = self.dockerfile.replace(refresh, "")
+        previous = self.bake.replace('  no-cache-filter = ["web", "backend"]\n', "")
+        historical = BUILD["BEFORE_REFRESH"]
+        for dockerfile, bake, revision in (
+                (old, previous, None), (old, previous, "0" * 40), (old, self.bake, None),
+                (self.dockerfile, previous, None), (self.dockerfile, self.bake, historical),
+                (old + "RUN true", previous, historical),
+                (self.dockerfile.replace(refresh, "", 1), self.bake, None),
+                ("".join(self.dockerfile.rsplit(refresh, 1)), self.bake, None),
+                (self.dockerfile.replace("ssl_client", ""), self.bake, None),
+                (self.dockerfile.replace("--no-cache", "--allow-untrusted"), self.bake, None),
+                (self.dockerfile.replace("v3.25/main", "edge/main"), self.bake, None),
+                (self.dockerfile.replace("upgrade busybox", "upgrade"), self.bake, None)):
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
+
+    def test_busybox_requires_all_three_refreshed_alpine_packages(self):
+        bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        updated = "sha256:" + "1" * 64
+        other = "sha256:" + "2" * 64
+        foreign = "sha256:" + "3" * 64
+
+        def verify(packages, stage="web", *, layers=None, inventory=None, base=None):
+            index = ("web", "backend").index(stage)
+            if layers is None:
+                layers = BUILD["BUILDER_ROOTFS"][stage][1] + [updated, other]
+            if inventory is None:
+                inventory = sorted(layers)
+            properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in inventory]
+            entry = {"image": {"layers": layers},
+                     "sbom": {"components": packages, "metadata": {"component": {"properties": properties}}}}
+            return BUILD["verify_busybox"](stage, base or bases[index], entry)
+
+        def component(name, version="1.38.0-r13", **changes):
+            fields = dict(LayerDiffID=updated, PkgType="alpine", SrcName="busybox",
+                          SrcVersion=version) | changes
+            return dict(name=name, version=version, licenses=[{"license": {"id": "GPL-2.0-only"}}],
+                        properties=[dict(name="aquasecurity:trivy:" + k, value=v) for k, v in fields.items()],
+                        purl=f"pkg:apk/alpine/{name}@{version}?arch=x86_64&distro=3.25.1")
+
+        packages = [component(name) for name in ("busybox", "busybox-binsh", "ssl_client")]
+        for index, stage in enumerate(("web", "backend")):
+            prefix = BUILD["BUILDER_ROOTFS"][stage][1]
+            layers = prefix + [updated, other]
+            self.assertEqual(verify(packages, stage), "1.38.0-r13")
+            for inventory in ([], [foreign], prefix, layers[:-1], layers + [updated], layers + [foreign]):
+                with self.subTest(stage=stage, inventory=inventory), self.assertRaises(ValueError):
+                    verify(packages, stage, inventory=inventory)
+            for changed in ([], prefix, layers[1:], prefix[::-1] + [updated, other], layers + [updated],
+                            [foreign] + layers[1:], prefix + [other, updated], layers + ["invalid"]):
+                with self.subTest(stage=stage, layers=changed), self.assertRaises(ValueError):
+                    verify(packages, stage, layers=changed)
+            with self.assertRaises(ValueError):
+                verify(packages, stage, base=bases[1 - index])
+            for layer in (*prefix, other, foreign):
+                with self.subTest(stage=stage, layer=layer), self.assertRaises(ValueError):
+                    verify([component(c["name"], LayerDiffID=layer) for c in packages], stage)
+        for version in ("1.38.0-r12", "1.38.0-r100", "1.38.1-r0", "1.39.0-r1"):
+            self.assertEqual(verify([component(c["name"], version) for c in packages]), version)
+        for version in ("1.37.1-r100", "1.38.0-r9", "1.38.0-r11", "1.38.0-r12_rc1"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                verify([component(c["name"], version) for c in packages])
+        for index, package in enumerate(packages):
+            rest = packages[:index] + packages[index + 1:]
+            for change in ([], [package, package], [package | {"licenses": []}],
+                           [package | {"purl": package["purl"].replace("x86_64", "aarch64")}],
+                           [component(package["name"], version="1.38.0-r14")],
+                           [component(package["name"], PkgType="ubuntu")],
+                           [component(package["name"], SrcVersion="1.38.0-r0")],
+                           [component(package["name"], SrcName="other")],
+                           [component(package["name"], LayerDiffID=other)],
+                           [package | {"properties": package["properties"][1:]}],
+                           [package | {"properties": package["properties"] + package["properties"][:1]}]):
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    verify(rest + change)
+
     def test_revision_selects_contract(self):
         previous = "71a58e3d7edc940b277ae13ceb50a3ea872bf363"
         current = "a" * 40

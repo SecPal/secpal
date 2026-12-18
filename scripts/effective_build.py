@@ -128,10 +128,42 @@ def fresh_snapshot(script, now):
         raise ValueError("Renew the validator snapshot before building")
 
 
-def recipe(dockerfile, bake, sdk):
+# First four-base publication, before the two Alpine upgrades. Only a
+# verified historical revision can use this Dockerfile and Bake graph.
+BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
+# Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
+# The APK transaction is the first filesystem change after this prefix.
+BUILDER_ROOTFS = {
+    "web": ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+        "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+        "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
+        "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+    ]),
+    "backend": ("sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4", [
+        "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+        "sha256:79ff539917f9f8ed61d90a4ab08e07cad87cb26e7f2476ff91a20b619256f244",
+        "sha256:c8f2b5b54b1509876fab94fd92103c11d14c8e8b5993a1f793036948fc857ec0",
+        "sha256:e0d7fa07c25224aafa630f40ac67617f25f288476dae11563f69e87952c8aa9f",
+        "sha256:2ce5c58fcbdd90b08c1c36892ea1694fdb9ff37f58f0b8049fc069cc689683aa",
+        "sha256:2626ce6dc229f12de6abdd42b86d0a1995c47b5545e4fb21e19de112144c46f9",
+        "sha256:07163a5ac56b8a2fb66e52a40d314ade938fe2fd1659aea85986b7ae0df42d9d",
+        "sha256:723cb21233e406f2efa14b1d1b776ab2fe1b9257399cd6695e6d224e46c55008",
+        "sha256:5b6bb552bdaffcbac8dad3b49f798f61b0adefbf33d92cfee9d7b0f4df45470c",
+        "sha256:e4eef3194b5df97169a7ec338f3048b0221fad7199170a4da719390b4a666217",
+        "sha256:605e13e65bb1bf0a34ba19207ff3b68040e0d445a852962ef4a0deec751fca36",
+    ]),
+}
+REFRESH = ("RUN apk --no-cache --repositories-file /dev/null --repository "
+           "https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client")
+
+
+def recipe(dockerfile, bake, sdk, *, revision=None):
     # The reviewed Bake file fixes platform, revision argument, tags and target
     # inheritance. Use an explicit -f to prevent discovery of override files.
-    if hashlib.sha256(bake.encode()).hexdigest() != "eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0":
+    historical = revision == BEFORE_REFRESH
+    bake_hash = ("eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0" if historical else
+                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e")
+    if hashlib.sha256(bake.encode()).hexdigest() != bake_hash:
         raise ValueError("Unreviewed Bake graph")
     version = json.loads(sdk)["sdk"]["version"]
     if (not re.fullmatch(r"11\.0\.\d{3}", version)
@@ -168,7 +200,11 @@ def recipe(dockerfile, bake, sdk):
             instructions.append((stages[len(bases)-1], line))
     validate_bases(None, bases)
     # The order matters: a user switch, working directory or COPY can change the next RUN.
+    if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+            "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
+        raise ValueError("Unexpected historical Dockerfile")
     if instructions != [
+            *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
                     '      && rm -rf /usr/local/lib/node_modules/npm'
                     '      && for tool in npm npx; do ! command -v "$tool" || exit 1; done'
@@ -189,6 +225,7 @@ def recipe(dockerfile, bake, sdk):
             ("web", 'COPY web/src/ ./src/'),
             ("web", 'COPY web/public/brand/ ./public/brand/'),
             ("web", 'RUN --network=none pnpm run build'),
+            *([] if historical else [("backend", REFRESH)]),
             ("backend", 'WORKDIR /src'),
             ("backend", 'ENV DOTNET_CLI_TELEMETRY_OPTOUT=1'),
             ("backend", 'COPY global.json ./'),
@@ -232,7 +269,7 @@ def verify_recipe(revision, build, member):
             raise ValueError("Effective-stage inputs differ from the assessed source")
     if revision not in THREE_BASES:
         if recipe(*(member("inputs/" + files[path]).decode() for path in
-                    ("Dockerfile", "docker-bake.hcl", "global.json"))) != build["bases"]:
+                    ("Dockerfile", "docker-bake.hcl", "global.json")), revision=revision) != build["bases"]:
             raise ValueError("Attested bases differ from the recipe")
     checksum = member("inputs/effective-build-pnpm.sha256").decode("ascii").strip()
     if not re.fullmatch("[0-9a-f]{64}", checksum) or checksum != inputs[PNPM_ARCHIVE]:
@@ -304,7 +341,49 @@ def package_scan(data, identity, stage, sbom=None):
     return resolved_packages(data)
 
 
-def verify_images(build):
+def verify_busybox(stage, base, entry):
+    sbom = entry["sbom"]
+    digest, prefix = BUILDER_ROOTFS[stage]
+    # Trivy sorts DiffIDs. Take the order from the same image inspection
+    # that records the image ID and check the complete inventory against it.
+    layers = entry["image"].get("layers")
+    inventory = [p["value"] for p in sbom["metadata"]["component"]["properties"]
+                 if p["name"] == "aquasecurity:trivy:DiffID"]
+    if (base.partition("@")[2] != digest or not isinstance(layers, list)
+            or len(layers) <= len(prefix) or layers[:len(prefix)] != prefix
+            or any(not isinstance(layer, str) or not re.fullmatch(DIGEST, layer) for layer in layers)
+            or len(set(layers)) != len(layers) or Counter(layers) != Counter(inventory)):
+        raise ValueError(f"Unverified {stage} root filesystem")
+    upgrade = layers[len(prefix)]
+    names = {"busybox", "busybox-binsh", "ssl_client"}
+    packages = [c for c in sbom["components"] if c["name"] in names and c.get("purl", "").startswith("pkg:apk/")]
+    if Counter(c["name"] for c in packages) != Counter(names):
+        raise ValueError("Incomplete BusyBox package set")
+    versions = set()
+    for package in packages:
+        kind, name, version, purl = NATIVE["component_identity"](package)
+        properties = package["properties"]
+
+        def prop(key):
+            value, = [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:" + key]
+            return value
+
+        # Regression floor from the Alpine advisory in assessment 50263202174.
+        # apk selects the current signed release, including later revisions.
+        release = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-r(\d+)", version)
+        if (kind != "alpine" or prop("SrcName") != "busybox" or prop("SrcVersion") != version
+                or not release or tuple(map(int, release.groups())) < (1, 38, 0, 12)
+                or not re.fullmatch(re.escape(f"pkg:apk/alpine/{name}@{version}") + r"\?arch=x86_64&distro=3\.25\.\d+", purl)
+                or prop("LayerDiffID") != upgrade
+                or package.get("licenses") != [{"license": {"id": "GPL-2.0-only"}}]):
+            raise ValueError("Unverified BusyBox upgrade")
+        versions.add(version)
+    if len(versions) != 1:
+        raise ValueError("Mixed BusyBox source versions")
+    return versions.pop()
+
+
+def verify_images(build, *, revision=None):
     identities = set()
     for stage in (*STAGES, "runtime"):
         entry = build["runtime"] if stage == "runtime" else build["stages"][stage]
@@ -317,11 +396,16 @@ def verify_images(build):
                 or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
+    if revision != BEFORE_REFRESH:
+        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage])
+                    for index, stage in enumerate(("web", "backend"))}
+        if len(versions) != 1:
+            raise ValueError("Different BusyBox versions across builders")
 
 
-def verify_current(build, spdx, member):
-    verify_images(build)
-    files = checked_inputs(build["revision"])
+def verify_current(build, spdx, member, revision):
+    verify_images(build, revision=revision)
+    files = checked_inputs(revision)
     NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
 
 
@@ -375,7 +459,7 @@ def coverage(directory, revision, publication, targets, inventory):
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
-        verify_images(evidence)
+        verify_images(evidence, revision=published)
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
@@ -389,7 +473,7 @@ def coverage(directory, revision, publication, targets, inventory):
         verify_recipe(published, evidence, lambda path: (directory / path).read_bytes())
         if published not in THREE_BASES:
             verify_current(evidence, json.loads((directory / "inputs/spdx.json").read_bytes()),
-                           lambda path: (directory / path).read_bytes())
+                           lambda path: (directory / path).read_bytes(), published)
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
@@ -447,7 +531,7 @@ if __name__ == "__main__":
             validate_bases(sys.argv[2], bases)
         else:
             bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
-                           dockerfile.with_name("global.json").read_text())
+                           dockerfile.with_name("global.json").read_text(), revision=sys.argv[2])
         print(*bases, sep="\n")
     elif sys.argv[1] == "--check":
         fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
