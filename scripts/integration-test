@@ -10,24 +10,53 @@ synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
 engine=${CONTAINER_ENGINE:-podman}
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
-db="secpal-${scratch##*.}"
 base="https://localhost:${SECPAL_TEST_PORT:-18080}"
 app_pid=
 isolated_pid=
+db_label=
+db=
+reference_label=
 reference=
+
+# A failed or interrupted run can leave a container without returning its ID.
+# Only remove a single full ID carrying this run's label, never a reusable name.
+remove_container() {
+  local label=$1 expected=$2 test_status=$3 id remaining
+  local list=(ps -aq --no-trunc --filter "label=$label")
+  id=$("$engine" "${list[@]}") || return 1
+  if [[ -z $id ]]; then return 0; fi
+  if [[ ! $id =~ ^[0-9a-f]{64}$ || ( -n $expected && $id != "$expected" ) ]]; then
+    echo "Refusing to remove an unidentified container for $label" >&2
+    return 1
+  fi
+  if [[ $label == "$reference_label" && $test_status != 0 ]]; then "$engine" logs "$id" >&2 || true; fi
+  "$engine" rm -fv "$id" >/dev/null || return 1
+  remaining=$("$engine" "${list[@]}") || return 1
+  [[ -z $remaining ]]
+}
+
 cleanup() {
-  local result=$?
-  if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2; fi
+  local result=$? failed=0
+  trap '' HUP INT TERM
+  if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2 || true; fi
   if [[ -n $isolated_pid ]]; then kill "$isolated_pid" 2>/dev/null || true; wait "$isolated_pid" 2>/dev/null || true; fi
   if [[ -n $app_pid ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
-  if [[ -n $reference ]]; then
-    if [[ $result != 0 ]]; then "$engine" logs "$reference" >&2 || true; fi
-    "$engine" rm -fv "$reference" >/dev/null 2>&1 || true
+  if [[ -n $reference_label ]] && ! remove_container "$reference_label" "$reference" "$result"; then
+    echo "Reference container cleanup failed ($reference_label)" >&2
+    failed=1
   fi
-  "$engine" rm -fv "$db" >/dev/null 2>&1 || true
-  rm -rf "$scratch"
+  if [[ -n $db_label ]] && ! remove_container "$db_label" "$db" "$result"; then
+    echo "PostgreSQL container cleanup failed ($db_label)" >&2
+    failed=1
+  fi
+  rm -rf -- "$scratch" || failed=1
+  if [[ $result != 0 ]]; then exit "$result"; fi
+  exit "$failed"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   trap 'printf "::error file=scripts/integration-test,line=%s::Integration test failed at this command.\n" "$LINENO" >&2' ERR
 fi
@@ -44,10 +73,14 @@ wait_for() {
 ports=(-p 127.0.0.1::5432)
 if [[ ${3:-} ]]; then ports+=(-p 127.0.0.1::8080); fi
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
+run_id=$(openssl rand -hex 16)
+[[ $run_id =~ ^[0-9a-f]{32}$ ]]
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-"$engine" run -d --name "$db" "${ports[@]}" -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" >/dev/null
+db_label="app.secpal.integration=db-$run_id"
+db=$("$engine" run -d --label "$db_label" "${ports[@]}" -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image")
 unset POSTGRES_PASSWORD
+[[ $db =~ ^[0-9a-f]{64}$ ]]
 db_port=$("$engine" port "$db" 5432/tcp)
 db_port=${db_port##*:}
 pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal "$@"; }
@@ -66,7 +99,6 @@ done
 
 # Repeat the database setup above for the image, without sharing state with the host tests.
 if [[ ${3:-} ]]; then
-  reference="$db-reference"
   flags=(--read-only --cap-drop=ALL --security-opt=no-new-privileges)
   for role in runtime migration; do
     sed -i "s/;Port=$db_port;/;Port=5432;/" "$scratch/$role"
@@ -81,8 +113,10 @@ if [[ ${3:-} ]]; then
   if migrate runtime; then echo 'Runtime role applied migrations' >&2; exit 1; fi
   migrate migration
   migrate migration
-  "$engine" run -d --name "$reference" "${flags[@]}" --network "container:$db" \
-    -v "$scratch/runtime:/secrets/runtime:ro,z" -e SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime "$reference_image" >/dev/null
+  reference_label="app.secpal.integration=reference-$run_id"
+  reference=$("$engine" run -d --label "$reference_label" "${flags[@]}" --network "container:$db" \
+    -v "$scratch/runtime:/secrets/runtime:ro,z" -e SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime "$reference_image")
+  [[ $reference =~ ^[0-9a-f]{64}$ ]]
   port=$("$engine" port "$db" 8080/tcp)
   ready="http://127.0.0.1:${port##*:}/health/ready"
   wait_for curl --fail --silent "$ready"
