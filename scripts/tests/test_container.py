@@ -75,16 +75,21 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
-        original = "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
-
+        bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         updated = "sha256:" + "1" * 64
         other = "sha256:" + "2" * 64
         foreign = "sha256:" + "3" * 64
 
-        def verify(packages, layers=(original, updated, other)):
-            properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in layers]
-            return BUILD["verify_busybox"]({"components": packages,
-                                            "metadata": {"component": {"properties": properties}}})
+        def verify(packages, stage="web", *, layers=None, inventory=None, base=None):
+            index = ("web", "backend").index(stage)
+            if layers is None:
+                layers = BUILD["BUILDER_ROOTFS"][stage][1] + [updated, other]
+            if inventory is None:
+                inventory = sorted(layers)
+            properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in inventory]
+            entry = {"image": {"layers": layers},
+                     "sbom": {"components": packages, "metadata": {"component": {"properties": properties}}}}
+            return BUILD["verify_busybox"](stage, base or bases[index], entry)
 
         def component(name, version="1.38.0-r13", **changes):
             fields = dict(LayerDiffID=updated, PkgType="alpine", SrcName="busybox",
@@ -94,13 +99,22 @@ class ContainerTests(unittest.TestCase):
                         purl=f"pkg:apk/alpine/{name}@{version}?arch=x86_64&distro=3.25.1")
 
         packages = [component(name) for name in ("busybox", "busybox-binsh", "ssl_client")]
-        self.assertEqual(verify(packages), "1.38.0-r13")
-        for layers in ((), (foreign,), (original, other), (updated, updated)):
-            with self.subTest(layers=layers), self.assertRaises(ValueError):
-                verify(packages, layers)
-        for layer in (original, foreign):
-            with self.subTest(layer=layer), self.assertRaises(ValueError):
-                verify([component(c["name"], LayerDiffID=layer) for c in packages])
+        for index, stage in enumerate(("web", "backend")):
+            prefix = BUILD["BUILDER_ROOTFS"][stage][1]
+            layers = prefix + [updated, other]
+            self.assertEqual(verify(packages, stage), "1.38.0-r13")
+            for inventory in ([], [foreign], prefix, layers[:-1], layers + [updated], layers + [foreign]):
+                with self.subTest(stage=stage, inventory=inventory), self.assertRaises(ValueError):
+                    verify(packages, stage, inventory=inventory)
+            for changed in ([], prefix, layers[1:], prefix[::-1] + [updated, other], layers + [updated],
+                            [foreign] + layers[1:], prefix + [other, updated], layers + ["invalid"]):
+                with self.subTest(stage=stage, layers=changed), self.assertRaises(ValueError):
+                    verify(packages, stage, layers=changed)
+            with self.assertRaises(ValueError):
+                verify(packages, stage, base=bases[1 - index])
+            for layer in (*prefix, other, foreign):
+                with self.subTest(stage=stage, layer=layer), self.assertRaises(ValueError):
+                    verify([component(c["name"], LayerDiffID=layer) for c in packages], stage)
         for version in ("1.38.0-r12", "1.38.0-r100", "1.38.1-r0", "1.39.0-r1"):
             self.assertEqual(verify([component(c["name"], version) for c in packages]), version)
         for version in ("1.37.1-r100", "1.38.0-r9", "1.38.0-r11", "1.38.0-r12_rc1"):

@@ -23,7 +23,9 @@ for stage in web backend guard-validator runtime; do
     docker rm -v "$container" >/dev/null
     container=
   fi
-  docker image inspect "$image" | jq -e '.[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)}' \
+  docker image inspect "$image" | jq -e --arg stage "$stage" '
+    .[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)} +
+    (if $stage == "web" or $stage == "backend" then {layers:.RootFS.Layers} else {} end)' \
     > "$scratch/$stage-identity.json"
   docker save --output "$scratch/stage.tar" "$image"
   docker run --rm --network none --volume "$scratch:/stages:ro" "$TRIVY_IMAGE" \
