@@ -23,6 +23,7 @@ import {
   TenantFeedback,
   useTenantQuery,
   useTenantWrite,
+  workApprovalAvailable,
 } from "./tenant-client";
 import {
   TenantAuthorityReview,
@@ -160,6 +161,11 @@ export function TenantEstablishment() {
       )}
       {access.isSuccess && (
         <>
+          {workApprovalAvailable && (
+            <Anchor component={Link} to="/work/endpoint-approval">
+              {t("workApprovalTitle")}
+            </Anchor>
+          )}
           <TenantAuthorityReview recovery={false} />
           <TenantAuthorityReview recovery />
         </>
@@ -231,6 +237,9 @@ export function PersonalTenants() {
                     {t("tenantSelect")}
                   </Button>
                 ))}
+              {tenant.operationsAuthorityAvailable && (
+                <Text>{t("tenantBeforeField")}</Text>
+              )}
               {tenant.personnelAuthorityAvailable && (
                 <TenantRecoveryAction
                   membershipId={tenant.membershipId}

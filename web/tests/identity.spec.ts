@@ -5219,13 +5219,45 @@ test("first duty through independent approval and scoped delegation", async ({
     expect((await readOperations(person, path + "/effective")).sites).toEqual(
       [],
     );
-    await post("/assignments", {
-      membershipId: member,
-      roleId,
-      siteId: site,
-      employmentPeriodId,
-      validUntil: new Date(Date.now() + 3600000).toISOString(),
-    });
+    const validUntil = new Date(Date.now() + 3600000).toISOString();
+    if (locale === "en-US") {
+      await page.goto("/work/" + membershipId);
+      await page.getByRole("tab", { name: "Zugriffszuweisungen" }).click();
+      await page.locator('select[name="membershipId"]').selectOption(member);
+      await page.locator('select[name="roleId"]').selectOption(roleId);
+      const scope = page.locator('select[name="scope"]');
+      const period = page.locator('select[name="employmentPeriodId"]');
+      for (const choice of [scope, period]) {
+        await expect(choice).toHaveValue("");
+        await expect(choice).toHaveJSProperty("required", true);
+      }
+      await scope.selectOption("site:" + site);
+      await period.selectOption(employmentPeriodId);
+      await page
+        .locator('input[name="validUntil"]')
+        .fill(validUntil.slice(0, 16));
+      const saved = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith(work + "/assignments"),
+      );
+      await page.getByRole("button", { name: "Zugriff zuweisen" }).click();
+      expect((await saved).status()).toBe(204);
+      expect((await saved).request().postDataJSON()).toMatchObject({
+        membershipId: member,
+        roleId,
+        siteId: site,
+        employmentPeriodId,
+      });
+    } else {
+      await post("/assignments", {
+        membershipId: member,
+        roleId,
+        siteId: site,
+        employmentPeriodId,
+        validUntil,
+      });
+    }
     expect(
       (
         await person.request.get(path + "/sites/" + other + "/guard-log/setup")

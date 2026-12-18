@@ -12,6 +12,9 @@ import {
   IdentityFeedback,
 } from "./identity-client";
 
+export const workApprovalAvailable =
+  window.location.hostname === "android.product.preview.secpal.dev";
+
 export function useTenantQuery<T>(
   path: string,
   enabled = true,

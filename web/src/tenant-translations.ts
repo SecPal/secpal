@@ -41,6 +41,19 @@ export const tenantTranslations = {
     tenantRecoveryRole: "Proposed tenant-wide administrator role {{role}}",
     tenantFieldLocked:
       "Field access is locked. The recovery operator must reconcile evidence, revocations and retention before admitting this company. A role request cannot unlock it.",
+    tenantBeforeField:
+      "For the first duty, request customer and site authority first. It includes personnel administration. After approval, return here to choose field permissions.",
+    tenantFirstDuty: "Prepare the first duty",
+    tenantFirstDutySteps:
+      "Verify your hardware key to manage memberships, roles and assignments. Link invited workers to their employment records. Set up a customer, site and responsibilities. In the logbook, create a book, review categories and set retention. Set a stock policy before registering storage and items. Configure checks under Take over duty. Request missing field permissions in My tenants. Have the WORK device approved separately before signing in.",
+    tenantFieldAssignment:
+      "Choose the site and, for employees, the linked employment period. If it is missing, check the personnel record before assigning access. Independent access is only for a separate, verified basis.",
+    tenantFieldWide:
+      "This role cannot be limited to a site. For site staff, define a separate role with site permissions only.",
+    tenantCreateSite:
+      "No active site is available here. Check Customers and Sites before continuing.",
+    tenantAskSite:
+      "No active site is available here. Ask your company administrator to check your site and employment assignment.",
     tenantFieldRequest: "Request field permissions",
     tenantFieldScope:
       "For the standing company administrator only. This separate, company-wide role has no end date. It includes managing memberships, roles and assignments and reading sites. Select only the additional permissions needed for the logbook, inventory and handover. Use site and employment limits for staff in WORK.",
@@ -202,6 +215,19 @@ export const tenantTranslations = {
       "Vorgeschlagene Rolle für den gesamten Mandanten {{role}}",
     tenantFieldLocked:
       "Der operative Zugang ist gesperrt. Die Wiederherstellungsverantwortlichen müssen Nachweise, Entzüge und Aufbewahrung vor der Freigabe abgleichen. Ein Rollenantrag hebt diese Sperre nicht auf.",
+    tenantBeforeField:
+      "Für den ersten Dienst zunächst die Berechtigung für Kunden und Objekte anfordern. Sie umfasst die Personalverwaltung. Nach Freigabe hier die operativen Rechte auswählen.",
+    tenantFirstDuty: "Ersten Dienst vorbereiten",
+    tenantFirstDutySteps:
+      "Bestätigen Sie den Hardware-Schlüssel für Mitgliedschaften, Rollen und Zuweisungen. Verknüpfen Sie eingeladene Beschäftigte mit ihren Personalakten. Richten Sie Kunde, Objekt und Zuständigkeiten ein. Legen Sie im Wachbuch ein Buch an, prüfen Sie Kategorien und bestimmen Sie die Aufbewahrung. Legen Sie vor Orten und Bestand die Bestandsregeln fest. Richten Sie Prüfungen unter Dienst übernehmen ein. Fehlende operative Rechte unter Meine Mandanten beantragen. Lassen Sie das WORK-Gerät vor der Anmeldung separat freigeben.",
+    tenantFieldAssignment:
+      "Wählen Sie das Objekt und für Beschäftigte den verknüpften Beschäftigungszeitraum. Fehlt er, prüfen Sie vor der Zuweisung die Personalakte. Unabhängiger Zugang erfordert eine eigene geprüfte Grundlage.",
+    tenantFieldWide:
+      "Diese Rolle lässt sich nicht auf ein Objekt begrenzen. Legen Sie für den Objektdienst eine eigene Rolle mit reinen Objektrechten an.",
+    tenantCreateSite:
+      "Hier ist kein aktives Objekt verfügbar. Prüfen Sie zuerst Kunden und Objekte.",
+    tenantAskSite:
+      "Hier ist kein aktives Objekt verfügbar. Lassen Sie Objekt- und Beschäftigungszuweisung durch die Unternehmensadministration prüfen.",
     tenantFieldRequest: "Operative Rechte beantragen",
     tenantFieldScope:
       "Nur für die dauerhaft berechtigte Unternehmensadministration. Diese eigene Rolle gilt unbefristet im gesamten Unternehmen. Sie umfasst die Verwaltung von Mitgliedschaften, Rollen und Zuweisungen sowie das Lesen von Objekten. Wählen Sie nur die zusätzlich benötigten Rechte für Wachbuch, Bestand und Übergabe. Begrenzen Sie die Rechte der Beschäftigten in WORK nach Objekt und Beschäftigung.",
