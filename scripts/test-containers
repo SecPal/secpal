@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Set the caller's label before run. A failed or interrupted launch can leave
+# a container even when the engine never returns its ID.
+start_test_container() {
+  local -n container=$1 label=${1}_label
+  local token output status=0
+  token=$(openssl rand -hex 16) || return 1
+  [[ $token =~ ^[0-9a-f]{32}$ ]] || return 1
+  label="app.secpal.integration=$1-$token"
+  shift
+  output=$("$engine" run -d --label "$label" "$@" 2>/dev/null) || status=$?
+  if [[ $output =~ ^[0-9a-f]{64}$ ]]; then
+    container=$output
+  elif [[ $status == 0 ]]; then
+    status=1
+  fi
+  if [[ $status != 0 ]]; then
+    printf 'Test container launch failed (%s, status %s)\n' "$label" "$status" >&2
+  fi
+  return "$status"
+}
+
+# Keep raw engine diagnostics out of the OAuth fixture logs. Only the product
+# image test requests container logs, after ownership has been checked.
+remove_test_container() {
+  local label=$1 expected=$2 test_status=${3:-0} id remaining
+  local list=(ps -aq --no-trunc --filter)
+  id=$("$engine" "${list[@]}" "label=$label" 2>/dev/null) || return 1
+  if [[ -n $id ]]; then
+    if [[ ! $id =~ ^[0-9a-f]{64}$ || ( -n $expected && $id != "$expected" ) ]]; then
+      echo "Refusing to remove an unidentified container for $label" >&2
+      return 1
+    fi
+    if [[ $test_status != 0 ]]; then "$engine" logs "$id" >&2 || true; fi
+    if ! "$engine" rm -fv "$id" >/dev/null 2>&1; then
+      echo "Container removal failed for $id" >&2
+      return 1
+    fi
+  fi
+  # An empty label query alone cannot establish that a known ID is gone.
+  id=${id:-$expected}
+  if [[ -n $id ]]; then
+    remaining=$("$engine" "${list[@]}" "id=$id" 2>/dev/null) || return 1
+    if [[ -n $remaining ]]; then
+      echo "Container $id is still present" >&2
+      return 1
+    fi
+  fi
+}
