@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 FROM docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS web
+RUN apk --no-cache --repositories-file /dev/null --repository https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client
 # pnpm is acquired separately. The frontend build needs no root privileges.
 RUN rm -f /usr/local/bin/npm /usr/local/bin/npx \
     && rm -rf /usr/local/lib/node_modules/npm \
@@ -25,6 +26,7 @@ COPY web/public/brand/ ./public/brand/
 RUN --network=none pnpm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.25@sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4 AS backend
+RUN apk --no-cache --repositories-file /dev/null --repository https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client
 WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 COPY global.json ./
