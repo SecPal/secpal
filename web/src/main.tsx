@@ -40,6 +40,7 @@ import {
   TenantHardware,
 } from "./tenant-account";
 import { PersonalEmployment } from "./personnel";
+import { workApprovalAvailable } from "./tenant-client";
 import { TenantWorkArea } from "./tenant-work";
 import {
   PersonalAccount,
@@ -223,8 +224,7 @@ function App() {
               path="/account/tenants/security"
               element={<TenantHardware />}
             />
-            {window.location.hostname ===
-              "android.product.preview.secpal.dev" && (
+            {workApprovalAvailable && (
               <>
                 <Route path="/work/sign-in" element={<WorkBrowserSignIn />} />
                 <Route

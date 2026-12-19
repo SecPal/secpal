@@ -135,7 +135,7 @@ internal sealed record TenantEstablishmentProof(TenantEstablishment Request, Jso
 internal sealed record TenantReference(Guid Id);
 internal sealed record TenantSelection(Guid MembershipId);
 internal sealed record PersonalTenant(Guid MembershipId, string LegalName, string State, bool Selected, bool RecoveryAvailable,
-    bool PersonnelAuthorityAvailable, bool OperationsAuthorityAvailable);
+    bool PersonnelAuthorityAvailable, bool OperationsAuthorityAvailable, bool FieldAuthorityAvailable, bool FieldLocked);
 internal sealed record TenantMembership(Guid Id, Guid AccountId, string DisplayName, string State);
 internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);

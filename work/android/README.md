@@ -44,6 +44,8 @@ The earlier online qualification covers its recorded build and scope only. Use s
 
 ### Current checks
 
+Build code `2026121901` identifies the [first-duty](../../deploy/README.md#first-guard-duty) qualification candidate. Two earlier archives used `2026121728` with different packaged web assets. Neither archive qualifies this candidate. Verify the source revision, unsigned APK digest and manifest version against the new workflow run. Before any handset change, complete independent review and preserve the existing registration and pending originals. For an approved test, verify the exact attested version and signer, then check scoped access, the change of worker and offline restart separately from browser approval.
+
 Build code `2026121728` uses Android's network status on the signed-out screen. With no default network, a prepared personal offline sign-in is the first and only action. Without a usable preparation, read the status and reconnect. Network availability permits starting the online flow and does not establish server availability or authorization.
 
 Run `SignInWebViewTest.packagedSignInUsesNativeAvailabilityWithoutMovingFocus` with the debug instrumentation. It uses the packaged page, Android WebView and Capacitor dispatcher with a synthetic status plugin in a non-exported debug activity. The browser cases exercise both languages, narrow and wide layouts, tab order, interrupted launches and active input during polling. Neither test establishes spoken output or a personal authentication result.
