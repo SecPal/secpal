@@ -186,6 +186,10 @@ Keep `linux_headers.py` and its review table at the same revision when updating 
 
 The [per-record comparison](validator-headers-20261218.md) covers 158 changed and 63 additional Linux CNA records from assessment 50263202174/1, the installed Ubuntu payload and the replay rules for the first four-base publication.
 
+#### Validator header review on 19 December 2026
+
+The [per-record comparison](validator-headers-20261219.md) covers 41 changed fingerprints between App assessment 50304234831/1 and scheduled assessment 50354410095/1 of the same publication. Replay must preserve zero and 41 actionable findings respectively.
+
 ### Historical PostgreSQL helper review
 
 [Assessment 49787704179](https://github.com/SecPal/secpal/actions/runs/49787704179) recorded the same Go library twice, once in `usr/bin/gosu` and once in `var/lib/db/sbom/gosu-1.20-r1.spdx.json`. Both files belong to Wolfi gosu 1.20-r1. The reviewed public PostgreSQL index is `sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256`, Linux amd64 manifest `sha256:7759d94313dc150f7e446982c32e969a2db3750d7e9375d569ff6986d6a96332`. The static executable SHA-256 is `71bdae3dc9ff876bbc3c7b047511a452cee3f448f9766fd72a16a436fe104bf4`.
