@@ -677,6 +677,51 @@ class MergeTests(unittest.TestCase):
         self.command.assert_not_called()
         self.assertEqual(list(self.state.iterdir()), [])
 
+    def test_npm_rechecks_complete_history_after_ordinary_job_success(self):
+        for change in ("manual-second", "eligible-second", "replacement", "type", "older", "unchanged"):
+            with self.subTest(change=change):
+                self.command.reset_mock()
+                (self.state / f"merge-{BASE}-{HEAD}").unlink(missing_ok=True)
+                self.paired()
+                first, second = self.runs
+                self.runs = [first]
+                if change == "manual-second":
+                    steps = self.workflow_jobs["actions/runs/21/attempts/1/jobs"][0]["steps"]
+                    for step in steps:
+                        if step["name"] == MARKER:
+                            step["conclusion"] = "skipped"
+                        elif step["name"] == "Individual qualification required":
+                            step["conclusion"] = "success"
+                if change == "older":
+                    self.runs.append(second | {"created_at": "2026-12-16T09:00:00Z",
+                                               "run_started_at": "2026-12-16T09:00:00Z"})
+                self.base_revisions = [BASE, BASE]
+                calls = []
+
+                def during_jobs(gh, path):
+                    if path.startswith(f"actions/workflows/{POLICY['WORKFLOW']}/"):
+                        calls.append("list")
+                    if path.startswith("actions/runs/20/attempts/1/jobs"):
+                        calls.append("jobs")
+                        if change in ("manual-second", "eligible-second"):
+                            self.runs = [first, second]
+                        elif change == "replacement":
+                            self.runs = [first | {"id": 29}]
+                        elif change == "type":
+                            self.runs = [first | {"run_attempt": True}]
+                        elif change == "older":
+                            self.runs = [first, self.runs[1] | {"conclusion": "failure"}]
+                    return self.api(gh, path)
+
+                with patch.dict(POLICY["merge"].__globals__, {"api": during_jobs}):
+                    self.invoke_merge()
+                if change == "unchanged":
+                    self.command.assert_called_once_with(self.expected_merge, check=True)
+                else:
+                    self.command.assert_not_called()
+                    self.assertEqual(list(self.state.iterdir()), [])
+                self.assertEqual(calls, ["list", "jobs", "list"])
+
     def test_current_qualification_submits_only_the_expected_head(self):
         self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)

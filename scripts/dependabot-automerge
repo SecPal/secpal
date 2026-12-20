@@ -405,17 +405,26 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
             or any(r["workflow_id"] != WORKFLOW_IDS[workflow] for r in runs)):
         return ambiguous
     run = runs[0]
-    # Do not elect a winner by API order, run number, ID or finish time.
-    if (npm and workflow == WORKFLOW and len(runs) == 2
-            and runs[1]["created_at"] == run["created_at"]
+    npm_qualification = npm and workflow == WORKFLOW
+    # Snapshot before reading jobs. Python dict equality treats True, 1 and 1.0 as equal.
+    if npm_qualification:
+        expected = {json.dumps(response, sort_keys=True)}
+    if (npm_qualification and len(runs) == 2 and runs[1]["created_at"] == run["created_at"]
             and runs[1]["run_started_at"] == run["run_started_at"]):
-        return paired_npm_qualification(response, path, number, base, head, required)
-    # A later retry of an older run is not a replacement run.
-    if any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
-           or r["run_started_at"] >= run["run_started_at"] for r in runs[1:]):
+        # Only a proven simultaneous pair can arrive in either order. Never elect a winner.
+        expected.add(json.dumps(response | {"workflow_runs": runs[::-1]}, sort_keys=True))
+        result = paired_npm_qualification(runs, number, base, head, required)
+    else:
+        # A later retry of an older run is not a replacement run.
+        if any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
+               or r["run_started_at"] >= run["run_started_at"] for r in runs[1:]):
+            return ambiguous
+        jobs = attempt_jobs(run, workflow, number, base, head, require_workflow_success)
+        result = jobs if isinstance(jobs, str) else required_jobs(run, jobs, required)
+    # Even a single eligible run may have gained a sibling while its jobs were read.
+    if npm_qualification and result == "qualified" and json.dumps(api(APP_GH, path), sort_keys=True) not in expected:
         return ambiguous
-    jobs = attempt_jobs(run, workflow, number, base, head, require_workflow_success)
-    return jobs if isinstance(jobs, str) else required_jobs(run, jobs, required)
+    return result
 
 
 def attempt_jobs(run, workflow, number, base, head, require_workflow_success):
@@ -460,10 +469,9 @@ def required_jobs(run, jobs, required):
     return "qualified"
 
 
-def paired_npm_qualification(response, path, number, base, head, required):
+def paired_npm_qualification(runs, number, base, head, required):
     """Two independent, mandatory event roles. Neither can supply evidence for the other."""
     ambiguous = "ambiguous or incomplete CI history"
-    runs = response["workflow_runs"]
     for field in ("id", "check_suite_id"):
         if (any(type(r.get(field)) is not int or r[field] <= 0 for r in runs)
                 or runs[0][field] == runs[1][field]):
@@ -499,16 +507,7 @@ def paired_npm_qualification(response, path, number, base, head, required):
             if [(s["status"], s["conclusion"]) for s in job["steps"] if s["name"] == other] != [
                     ("completed", "skipped")]:
                 return ambiguous
-    if actions != activities:
-        return ambiguous
-    # GitHub can return simultaneous runs in either order on the second read.
-    # Require the same complete pair, not the same position in the response.
-    # Compare JSON types too: Python dict equality treats True, 1 and 1.0 as equal.
-    current = json.dumps(api(APP_GH, path), sort_keys=True)
-    if not any(current == json.dumps(response | {"workflow_runs": order}, sort_keys=True)
-               for order in (runs, runs[::-1])):
-        return ambiguous
-    return "qualified"
+    return "qualified" if actions == activities else ambiguous
 
 
 def main_has_merge_queue():
