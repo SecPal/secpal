@@ -506,6 +506,37 @@ class MergeTests(unittest.TestCase):
                 "head_sha": HEAD, "conclusion": "success", "steps": steps,
             }]
 
+    def test_paired_evidence_matches_the_live_qualification_workflow(self):
+        import yaml
+
+        path = SCRIPT.parent.parent / ".github/workflows" / POLICY["WORKFLOW"]
+        workflow = yaml.safe_load(path.read_text())
+        # YAML 1.1 readers can resolve the unquoted key 'on' as True.
+        trigger = workflow.get("on", workflow.get(True))["pull_request"]
+        self.assertIn("main", trigger["branches"])
+        job = workflow["jobs"]["qualify"]
+        steps = job["steps"]
+        metadata, = [step for step in steps if step.get("id") == "metadata"]
+        self.assertTrue(metadata["uses"].startswith("dependabot/fetch-metadata@"))
+        self.assertIn("${{ github.event.action }}", metadata["name"])
+        self.paired()
+        for action, run in zip(("edited", "synchronize"), self.runs, strict=True):
+            with self.subTest(action=action):
+                self.assertIn(action, trigger["types"])
+                fixture, = self.workflow_jobs[f"actions/runs/{run['id']}/attempts/1/jobs"]
+                self.assertEqual(job["name"], fixture["name"])
+                self.assertEqual(
+                    [step["name"].replace("${{ github.event.action }}", action) for step in steps],
+                    [step["name"] for step in fixture["steps"]],
+                )
+        for name, condition in (
+            (MARKER, "steps.policy.outputs.eligible == 'true'"),
+            ("Android buildscript candidate identified", "steps.policy.outputs.qualification == 'gradle_candidate'"),
+            ("Individual qualification required", "steps.policy.outputs.qualification == 'manual_review'"),
+        ):
+            marker, = [step for step in steps if step["name"] == name]
+            self.assertEqual(marker["if"], condition)
+
     def test_paired_qualification_requires_both_events_in_either_order(self):
         for reverse in (False, True):
             with self.subTest(reverse=reverse):
