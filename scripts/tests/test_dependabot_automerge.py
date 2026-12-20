@@ -499,7 +499,7 @@ class MergeTests(unittest.TestCase):
                 "Review dependency advisories and licenses", "Install system YAML reader for the pnpm lockfile",
                 "Qualify the exact signed change", MARKER)]
             steps.extend(self.step | {"name": name, "conclusion": "skipped"} for name in (
-                "Individual qualification required", "Android buildscript candidate identified"))
+                "Android buildscript candidate identified", "Individual qualification required"))
             self.workflow_jobs[f"actions/runs/{run['id']}/attempts/1/jobs"] = [{
                 "id": 800 + i, "started_at": run["run_started_at"], "status": "completed",
                 "name": "Qualify dependency update", "run_id": run["id"], "run_attempt": 1,
@@ -611,9 +611,11 @@ class MergeTests(unittest.TestCase):
                     elif fault == "job-run-type":
                         job["run_id"] = float(run["id"])
                     elif fault == "conflict":
-                        steps[-1]["conclusion"] = "success"
+                        gradle, = [s for s in steps if s["name"] == "Android buildscript candidate identified"]
+                        gradle["conclusion"] = "success"
                     elif fault == "manual":
-                        steps[4]["conclusion"], steps[5]["conclusion"] = "skipped", "success"
+                        manual, = [s for s in steps if s["name"] == "Individual qualification required"]
+                        steps[4]["conclusion"], manual["conclusion"] = "skipped", "success"
                     elif fault == "ambiguous":
                         steps.append(steps[4])
                     elif fault == "missing":
