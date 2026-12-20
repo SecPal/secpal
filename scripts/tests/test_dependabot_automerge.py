@@ -489,6 +489,146 @@ class MergeTests(unittest.TestCase):
                           "conclusion": "success", "steps": [self.step, {"status": "completed", "name": "Qualify the exact signed change",
                                                                       "conclusion": "success"}]}]}
 
+    def paired(self):
+        self.runs = []
+        for i, action in enumerate(("edited", "synchronize")):
+            run = self.run | {"id": 20 + i, "check_suite_id": 301 + i, "triggering_actor": DEPENDABOT}
+            self.runs.append(run)
+            steps = [self.step | {"name": name} for name in (
+                f"Fetch verified Dependabot metadata ({action})",
+                "Review dependency advisories and licenses", "Install system YAML reader for the pnpm lockfile",
+                "Qualify the exact signed change", MARKER)]
+            steps.extend(self.step | {"name": name, "conclusion": "skipped"} for name in (
+                "Individual qualification required", "Android buildscript candidate identified"))
+            self.workflow_jobs[f"actions/runs/{run['id']}/attempts/1/jobs"] = [{
+                "id": 800 + i, "started_at": run["run_started_at"], "status": "completed",
+                "name": "Qualify dependency update", "run_id": run["id"], "run_attempt": 1,
+                "head_sha": HEAD, "conclusion": "success", "steps": steps,
+            }]
+
+    def test_paired_qualification_requires_both_events_in_either_order(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.paired()
+                if reverse:
+                    self.runs.reverse()
+                self.base_revisions = [BASE, BASE, BASE]
+                self.invoke_merge()
+                self.command.assert_called_once_with(self.expected_merge, check=True)
+                self.invoke_merge()
+                self.command.assert_called_once()
+                self.command.reset_mock()
+                (self.state / f"merge-{BASE}-{HEAD}").unlink()
+
+    def test_paired_qualification_cannot_borrow_evidence(self):
+        for index in (0, 1):
+            for fault in ("legacy", "same-action", "extra-action", "unknown", "job-id", "suite", "run",
+                          "workflow", "base", "actor", "trigger", "pr", "failed", "pending", "retry", "third",
+                          "attempt", "stale", "partial", "wrong-job", "conflict", "manual", "ambiguous",
+                          "missing", "later-retry", "duplicate", "android", "assessment", "product",
+                          "missing-date", "mixed-action", "partial-jobs", "wrong-parent", "wrong-pr", "yaml"):
+                with self.subTest(index=index, fault=fault):
+                    self.base_revisions = [BASE, BASE]
+                    self.set_workflow_evidence()
+                    self.paired()
+                    run, other = self.runs[index], self.runs[1-index]
+                    jobs = self.workflow_jobs[f"actions/runs/{run['id']}/attempts/1/jobs"]
+                    job, = jobs
+                    steps = job["steps"]
+                    if fault == "legacy":
+                        steps[0]["name"] = "Fetch verified Dependabot metadata"
+                    elif fault == "same-action":
+                        sibling, = self.workflow_jobs[f"actions/runs/{other['id']}/attempts/1/jobs"]
+                        steps[0]["name"] = sibling["steps"][0]["name"]
+                    elif fault == "extra-action":
+                        steps.append(steps[0])
+                    elif fault == "unknown":
+                        steps[0]["name"] = "Fetch verified Dependabot metadata (reopened)"
+                    elif fault == "job-id":
+                        job["id"] = 801 - index
+                    elif fault == "suite":
+                        run["check_suite_id"] = other["check_suite_id"]
+                    elif fault == "run":
+                        run["id"] = other["id"]
+                    elif fault == "workflow":
+                        run["workflow_id"] = 442071482
+                    elif fault == "base":
+                        run["display_title"] = run["display_title"].replace(BASE, NEXT_BASE)
+                    elif fault in ("actor", "trigger"):
+                        run["actor" if fault == "actor" else "triggering_actor"] = {"id": 1}
+                    elif fault == "pr":
+                        run["pull_requests"] = []
+                    elif fault == "failed":
+                        run["conclusion"] = "failure"
+                    elif fault == "pending":
+                        run["status"] = "in_progress"
+                    elif fault == "retry":
+                        run["run_attempt"] = 2
+                    elif fault == "third":
+                        self.runs.append(run | {"id": 22})
+                    elif fault == "attempt":
+                        job["run_attempt"] = 2
+                    elif fault == "stale":
+                        job["head_sha"] = NEXT_BASE
+                    elif fault == "partial":
+                        job["started_at"] = "2026-12-16T09:00:00Z"
+                    elif fault == "wrong-job":
+                        job["run_id"] = other["id"]
+                    elif fault == "conflict":
+                        steps[-1]["conclusion"] = "success"
+                    elif fault == "manual":
+                        steps[4]["conclusion"], steps[5]["conclusion"] = "skipped", "success"
+                    elif fault == "ambiguous":
+                        steps.append(steps[4])
+                    elif fault == "missing":
+                        del steps[1]
+                    elif fault == "later-retry":
+                        run["run_started_at"] = "2026-12-16T10:01:00Z"
+                    elif fault == "duplicate":
+                        jobs.append(job)
+                    elif fault == "missing-date":
+                        run["created_at"] = other["created_at"] = None
+                    elif fault == "mixed-action":
+                        steps.append(self.step | {"name": "Fetch verified Dependabot metadata"})
+                    elif fault == "partial-jobs":
+                        jobs.clear()
+                    elif fault in ("wrong-parent", "wrong-pr"):
+                        pr, = run["pull_requests"]
+                        change = {"number": PR + 1} if fault == "wrong-pr" else {"base": pr["base"] | {"sha": NEXT_BASE}}
+                        run["pull_requests"] = [pr | change]
+                    elif fault == "yaml":
+                        steps[2]["conclusion"] = "skipped"
+                    else:
+                        workflow = {"product": "product.yml", "android": "android-work.yml",
+                                    "assessment": "vulnerabilities.yml"}[fault]
+                        self.workflow_runs[workflow][0]["conclusion"] = "failure"
+                    self.invoke_merge()
+                    self.command.assert_not_called()
+                    self.assertEqual(list(self.state.iterdir()), [])
+
+    def test_paired_qualification_rechecks_history_and_rejects_non_npm(self):
+        self.paired()
+        workflow = POLICY["WORKFLOW"]
+        check = POLICY["exact_workflow_jobs"]
+        required = {"Qualify dependency update": {"Qualify the exact signed change", MARKER}}
+        self.assertNotEqual(check(workflow, PR, BASE, HEAD, required), "qualified")
+        reads = 0
+
+        def changed(gh, path):
+            nonlocal reads
+            data = self.api(gh, path)
+            if path.startswith(f"actions/workflows/{workflow}/"):
+                reads += 1
+                if reads == 2:
+                    return data | {"total_count": 3}
+            return data
+
+        with patch.dict(check.__globals__, {"api": changed}):
+            self.invoke_merge()
+        self.assertEqual(reads, 2)
+        self.command.assert_not_called()
+        self.assertEqual(list(self.state.iterdir()), [])
+
     def test_current_qualification_submits_only_the_expected_head(self):
         self.invoke_merge()
         self.command.assert_called_once_with(self.expected_merge, check=True)

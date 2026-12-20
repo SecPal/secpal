@@ -24,7 +24,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Fetch verified Dependabot metadata
+      # Record the native activity without using PR-controlled text or changing the run title.
+      - name: Fetch verified Dependabot metadata (${{ github.event.action }})
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Review dependency advisories and licenses

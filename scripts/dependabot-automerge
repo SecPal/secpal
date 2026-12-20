@@ -394,18 +394,31 @@ def qualify():
     output("eligible", "true")
 
 
-def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True):
-    response = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=100")
+def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True, npm=False):
+    path = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=100"
+    response = api(APP_GH, path)
     runs = response["workflow_runs"]
     if not runs:
         return "waiting for current CI"
-    run = runs[0]
-    # Results are ordered by creation. A later retry of an older run is not a replacement run.
+    ambiguous = "ambiguous or incomplete CI history"
     if (type(response.get("total_count")) is not int or len(runs) != response["total_count"]
-            or any(r["workflow_id"] != WORKFLOW_IDS[workflow] for r in runs)
-            or any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
-                   or r["run_started_at"] >= run["run_started_at"] for r in runs[1:])):
-        return "ambiguous or incomplete CI history"
+            or any(r["workflow_id"] != WORKFLOW_IDS[workflow] for r in runs)):
+        return ambiguous
+    run = runs[0]
+    # Do not elect a winner by API order, run number, ID or finish time.
+    if (npm and workflow == WORKFLOW and len(runs) == 2
+            and runs[1]["created_at"] == run["created_at"]
+            and runs[1]["run_started_at"] == run["run_started_at"]):
+        return paired_npm_qualification(response, path, number, base, head, required)
+    # A later retry of an older run is not a replacement run.
+    if any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
+           or r["run_started_at"] >= run["run_started_at"] for r in runs[1:]):
+        return ambiguous
+    jobs = attempt_jobs(run, workflow, number, base, head, require_workflow_success)
+    return jobs if isinstance(jobs, str) else required_jobs(run, jobs, required)
+
+
+def attempt_jobs(run, workflow, number, base, head, require_workflow_success):
     if not (run["head_sha"] == head and run["event"] == "pull_request" and run["status"] == "completed"
             and run["path"] == f".github/workflows/{workflow}" and run["actor"]["id"] == DEPENDABOT_ID
             and run["head_repository"]["id"] == REPO_ID and run["repository"]["id"] == REPO_ID
@@ -426,6 +439,10 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
     if len(jobs) != len(entries) or any(job["run_id"] != run["id"] or job["run_attempt"] != run["run_attempt"]
                                          or job["head_sha"] != head or job["status"] != "completed" for job in entries):
         return "ambiguous or stale job evidence"
+    return jobs
+
+
+def required_jobs(run, jobs, required):
     for name, steps in required.items():
         job = jobs.get(name)
         if not job:
@@ -440,6 +457,49 @@ def exact_workflow_jobs(workflow, number, base, head, required, *, require_workf
         ] != [("completed", "success")]}
         if missing:
             return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(missing))})"
+    return "qualified"
+
+
+def paired_npm_qualification(response, path, number, base, head, required):
+    """Two independent, mandatory event roles. Neither can supply evidence for the other."""
+    ambiguous = "ambiguous or incomplete CI history"
+    runs = response["workflow_runs"]
+    for field in ("id", "check_suite_id"):
+        if (any(type(r.get(field)) is not int or r[field] <= 0 for r in runs)
+                or runs[0][field] == runs[1][field]):
+            return ambiguous
+    actions, job_ids = set(), set()
+    name = "Qualify dependency update"
+    prefix = "Fetch verified Dependabot metadata"
+    activities = {f"{prefix} (edited)", f"{prefix} (synchronize)"}
+    for run in runs:
+        if (not run["created_at"] or not run["run_started_at"] or run["created_at"] > run["run_started_at"]
+                or type(run["run_attempt"]) is not int or run["run_attempt"] != 1
+                or (run.get("triggering_actor") or {}).get("id") != DEPENDABOT_ID
+                or len(run["pull_requests"]) != 1):
+            return ambiguous
+        jobs = attempt_jobs(run, WORKFLOW, number, base, head, True)
+        if isinstance(jobs, str) or set(jobs) != {name}:
+            return ambiguous
+        job = jobs[name]
+        if type(job.get("id")) is not int or job["id"] <= 0 or job["id"] in job_ids:
+            return ambiguous
+        job_ids.add(job["id"])
+        labels = [s["name"] for s in job["steps"] if s["name"].startswith(prefix)]
+        if len(labels) != 1 or labels[0] not in activities:
+            return ambiguous  # Includes legacy runs without a trustworthy activity marker.
+        actions.add(labels[0])
+        steps = required[name] | {labels[0], "Review dependency advisories and licenses",
+                                  "Install system YAML reader for the pnpm lockfile"}
+        result = required_jobs(run, jobs, {name: steps})
+        if result != "qualified":
+            return result
+        for other in ("Individual qualification required", "Android buildscript candidate identified"):
+            if [(s["status"], s["conclusion"]) for s in job["steps"] if s["name"] == other] != [
+                    ("completed", "skipped")]:
+                return ambiguous
+    if actions != activities or api(APP_GH, path) != response:
+        return ambiguous
     return "qualified"
 
 
@@ -517,7 +577,8 @@ def merge():
         passed = True
         for workflow, required in checks.items():
             server_only = PATHS["nuget"][1] in changed and workflow == "android-work.yml"
-            status = exact_workflow_jobs(workflow, number, base, head, required, require_workflow_success=not server_only)
+            status = exact_workflow_jobs(workflow, number, base, head, required,
+                                         require_workflow_success=not server_only, npm=PATHS["npm"][1] in changed)
             if status != "qualified":
                 print(f"{label}: {workflow} ({', '.join(required)}): {status}")
                 passed = False
