@@ -482,7 +482,8 @@ def paired_npm_qualification(response, path, number, base, head, required):
         if isinstance(jobs, str) or set(jobs) != {name}:
             return ambiguous
         job = jobs[name]
-        if type(job.get("id")) is not int or job["id"] <= 0 or job["id"] in job_ids:
+        if (type(job.get("id")) is not int or job["id"] <= 0 or job["id"] in job_ids
+                or type(job["run_id"]) is not int or type(job["run_attempt"]) is not int):
             return ambiguous
         job_ids.add(job["id"])
         labels = [s["name"] for s in job["steps"] if s["name"].startswith(prefix)]
@@ -502,8 +503,10 @@ def paired_npm_qualification(response, path, number, base, head, required):
         return ambiguous
     # GitHub can return simultaneous runs in either order on the second read.
     # Require the same complete pair, not the same position in the response.
-    current = api(APP_GH, path)
-    if current != response and current != (response | {"workflow_runs": runs[::-1]}):
+    # Compare JSON types too: Python dict equality treats True, 1 and 1.0 as equal.
+    current = json.dumps(api(APP_GH, path), sort_keys=True)
+    if not any(current == json.dumps(response | {"workflow_runs": order}, sort_keys=True)
+               for order in (runs, runs[::-1])):
         return ambiguous
     return "qualified"
 

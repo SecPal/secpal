@@ -526,7 +526,8 @@ class MergeTests(unittest.TestCase):
                           "workflow", "base", "actor", "trigger", "pr", "failed", "pending", "retry", "third",
                           "attempt", "stale", "partial", "wrong-job", "conflict", "manual", "ambiguous",
                           "missing", "later-retry", "duplicate", "android", "assessment", "product",
-                          "missing-date", "mixed-action", "partial-jobs", "wrong-parent", "wrong-pr", "yaml"):
+                          "missing-date", "mixed-action", "partial-jobs", "wrong-parent", "wrong-pr", "yaml",
+                          "job-attempt-type", "job-run-type"):
                 with self.subTest(index=index, fault=fault):
                     self.base_revisions = [BASE, BASE]
                     self.set_workflow_evidence()
@@ -574,6 +575,10 @@ class MergeTests(unittest.TestCase):
                         job["started_at"] = "2026-12-16T09:00:00Z"
                     elif fault == "wrong-job":
                         job["run_id"] = other["id"]
+                    elif fault == "job-attempt-type":
+                        job["run_attempt"] = True
+                    elif fault == "job-run-type":
+                        job["run_id"] = float(run["id"])
                     elif fault == "conflict":
                         steps[-1]["conclusion"] = "success"
                     elif fault == "manual":
@@ -607,9 +612,12 @@ class MergeTests(unittest.TestCase):
                     self.assertEqual(list(self.state.iterdir()), [])
 
     def test_paired_history_can_change_order_but_not_evidence_between_reads(self):
-        for fault in ("replacement", "retry", "failure", "repeat", "order-only"):
+        for fault in ("replacement", "retry", "failure", "repeat", "count-type", "attempt-type",
+                      "order-only", "reverse-order-only"):
             with self.subTest(fault=fault):
                 self.paired()
+                if fault == "reverse-order-only":
+                    self.runs.reverse()
                 self.base_revisions = [BASE, BASE]
                 reads = 0
 
@@ -628,14 +636,20 @@ class MergeTests(unittest.TestCase):
                                 first = first | {"conclusion": "failure"}
                             elif fault == "repeat":
                                 first = second
+                            elif fault == "count-type":
+                                data["total_count"] = 2.0
+                            elif fault == "attempt-type":
+                                first = first | {"run_attempt": True}
                             return data | {"workflow_runs": [first, second]}
                     return data
 
                 with patch.dict(POLICY["merge"].__globals__, {"api": reordered}):
                     self.invoke_merge()
                 self.assertEqual(reads, 2)
-                if fault == "order-only":
+                if fault in ("order-only", "reverse-order-only"):
                     self.command.assert_called_once_with(self.expected_merge, check=True)
+                    self.command.reset_mock()
+                    (self.state / f"merge-{BASE}-{HEAD}").unlink()
                 else:
                     self.command.assert_not_called()
                     self.assertEqual(list(self.state.iterdir()), [])
