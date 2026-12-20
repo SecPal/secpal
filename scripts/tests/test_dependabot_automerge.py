@@ -606,6 +606,40 @@ class MergeTests(unittest.TestCase):
                     self.command.assert_not_called()
                     self.assertEqual(list(self.state.iterdir()), [])
 
+    def test_paired_history_can_change_order_but_not_evidence_between_reads(self):
+        for fault in ("replacement", "retry", "failure", "repeat", "order-only"):
+            with self.subTest(fault=fault):
+                self.paired()
+                self.base_revisions = [BASE, BASE]
+                reads = 0
+
+                def reordered(gh, path):
+                    nonlocal reads
+                    data = self.api(gh, path)
+                    if path.startswith(f"actions/workflows/{POLICY['WORKFLOW']}/"):
+                        reads += 1
+                        if reads == 2:
+                            first, second = reversed(data["workflow_runs"])
+                            if fault == "replacement":
+                                first = first | {"id": 29}
+                            elif fault == "retry":
+                                first = first | {"run_attempt": 2}
+                            elif fault == "failure":
+                                first = first | {"conclusion": "failure"}
+                            elif fault == "repeat":
+                                first = second
+                            return data | {"workflow_runs": [first, second]}
+                    return data
+
+                with patch.dict(POLICY["merge"].__globals__, {"api": reordered}):
+                    self.invoke_merge()
+                self.assertEqual(reads, 2)
+                if fault == "order-only":
+                    self.command.assert_called_once_with(self.expected_merge, check=True)
+                else:
+                    self.command.assert_not_called()
+                    self.assertEqual(list(self.state.iterdir()), [])
+
     def test_paired_qualification_rechecks_history_and_rejects_non_npm(self):
         self.paired()
         workflow = POLICY["WORKFLOW"]

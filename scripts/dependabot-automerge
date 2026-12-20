@@ -498,7 +498,12 @@ def paired_npm_qualification(response, path, number, base, head, required):
             if [(s["status"], s["conclusion"]) for s in job["steps"] if s["name"] == other] != [
                     ("completed", "skipped")]:
                 return ambiguous
-    if actions != activities or api(APP_GH, path) != response:
+    if actions != activities:
+        return ambiguous
+    # GitHub can return simultaneous runs in either order on the second read.
+    # Require the same complete pair, not the same position in the response.
+    current = api(APP_GH, path)
+    if current != response and current != (response | {"workflow_runs": runs[::-1]}):
         return ambiguous
     return "qualified"
 
