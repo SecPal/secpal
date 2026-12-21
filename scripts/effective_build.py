@@ -351,16 +351,24 @@ def tsc_packages(row, *, isolated):
         name = package["Name"]
         root = name == TSC_ROOT
         children = [tsc_id(key) for key in TSC_GO if key != TSC_ROOT] if root else []
-        if (package["ID"] != tsc_id(name) or package["Identifier"]["PURL"] != tsc_ref(name)
-                or not isinstance(package["Identifier"]["UID"], str) or not package["Identifier"]["UID"]
+        identifier = package["Identifier"]
+        if "FilePath" in package or "BOMRef" in package:
+            raise ValueError("Unexpected TypeScript package location")
+        if isolated:
+            # Trivy scans a single file, not an image or a decoded BOM.
+            relationship = {TSC_ROOT: "root", "stdlib": "direct"}.get(name)
+            if (set(identifier) != {"PURL", "UID"} or "Layer" in package or "Digest" in package
+                    or package.get("AnalyzedBy") != "gobinary" or package.get("Relationship") != relationship):
+                raise ValueError("Unexpected isolated TypeScript package provenance")
+        elif (set(identifier) != {"PURL", "UID", "BOMRef"} or identifier["BOMRef"] != tsc_ref(name)
+              or set(package["Layer"]) != {"DiffID"} or "Relationship" in package):
+            raise ValueError("Unexpected web TypeScript package provenance")
+        if (package["ID"] != tsc_id(name) or identifier["PURL"] != tsc_ref(name)
+                or not isinstance(identifier["UID"], str) or not identifier["UID"]
                 or ("Version" in package) != (TSC_GO[name] is not None) or package.get("Version") != TSC_GO[name]
                 or "Epoch" in package or "Release" in package
                 or not isinstance(package.get("DependsOn", []), list)
-                or sorted(package.get("DependsOn", [])) != sorted(children)
-                or (isolated and (package.get("AnalyzedBy") != "gobinary"
-                                  or (package.get("Relationship") == "root") != root))
-                or (not isolated and "Relationship" in package)
-                or (not isolated and package["Identifier"]["BOMRef"] != tsc_ref(name))):
+                or sorted(package.get("DependsOn", [])) != sorted(children)):
             raise ValueError("Different TypeScript Go package or dependency")
     return {p["Name"]: p for p in row["Packages"]}
 
@@ -416,15 +424,20 @@ def web_go_inventory(sbom, row):
 
 
 def verify_web_compiler(web, member):
-    # The independent compiler scan has no image layer or CycloneDX references.
-    # Join it to the attested occurrence via the reviewed ELF and its store path.
     compiler = json.loads(member("inputs/typescript-compiler.json"))
-    rows = json.loads(member("effective-web.json"))["Results"]
-    go = [row for row in rows if row["Type"] == "gobinary"]
+    scan = json.loads(member("effective-web.json"))
+    filesystem = json.loads(member("typescript-compiler.json"))
+    if (filesystem["ArtifactName"] != "/inputs/typescript-rootfs" or filesystem["ArtifactType"] != "filesystem"
+            or "Metadata" in filesystem or scan["ArtifactName"] != "/inputs/effective-web-sbom.json"
+            or scan["ArtifactType"] != "cyclonedx"):
+        raise ValueError("Different TypeScript scan inputs")
+    go = [row for row in scan["Results"] if row["Type"] == "gobinary"]
     version = json.loads(member("inputs/recipe/package.json"))["devDependencies"]["typescript"]
-    if compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version) and not go:
-        return
-    if (compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
+    if (compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version)
+            and not go and not any(row["Type"] == "gobinary" for row in filesystem["Results"])):
+        return compiler
+    if (set(compiler) != {"format", "package", "version", "typescript_version", "path", "integrity", "sha256", "lock_sha256"}
+            or compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
             or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
             or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
                                     "node_modules/@typescript/typescript-linux-x64/lib/tsc")
@@ -432,19 +445,29 @@ def verify_web_compiler(web, member):
             or compiler["lock_sha256"] != hashlib.sha256(member("inputs/pnpm-lock.yaml")).hexdigest()):
         raise ValueError("Unreviewed effective TypeScript compiler")
     row, = go
-    source, = json.loads(member("typescript-compiler.json"))["Results"]
+    source, = filesystem["Results"]
     installed = tsc_packages(row, isolated=False)
     isolated = tsc_packages(source, isolated=True)
     layer, = {p["Layer"]["DiffID"] for p in installed.values()}
     # In the checked web recipe exactly four COPYs and the Vite build follow
     # the frozen install. Bind to that layer, not merely to any image layer.
     layers = web["image"]["layers"]
-    if (not re.fullmatch(DIGEST, layer) or layers.count(layer) != 1
+    metadata = scan["Metadata"]
+    image = web["sbom"]["metadata"]["component"]
+    reference = trivy_property(image, "Reference")
+    if (set(metadata) != {"OS", "ImageID", "Reference", "RepoTags", "DiffIDs"}
+            or reference != "secpal-effective:web" or trivy_property(image, "RepoTag") != reference
+            or metadata["Reference"] != reference or metadata["RepoTags"] != [reference]
+            or metadata["ImageID"] != web["image"]["id"]
+            or not isinstance(metadata["DiffIDs"], list) or Counter(metadata["DiffIDs"]) != Counter(layers)
+            or not re.fullmatch(DIGEST, layer) or layers.count(layer) != 1
             or len(layers) < 6 or layers[-6] != layer):
         raise ValueError("Unbound TypeScript compiler layer")
     for name in TSC_GO:
-        if ("Digest" in isolated[name] or installed[name].get("Digests") != isolated[name].get("Digests")):
+        if (("Digests" in installed[name]) != ("Digests" in isolated[name])
+                or installed[name].get("Digests") != isolated[name].get("Digests")):
             raise ValueError("Different TypeScript Go module digests")
+    return compiler
 
 
 def package_scan(data, identity, stage, sbom=None):
@@ -551,9 +574,19 @@ def verify_images(build, *, revision=None):
             raise ValueError("Different BusyBox versions across builders")
 
 
-def verify_current(build, spdx, member, revision):
+def verify_compiler_inventory(web, member, inventory):
+    compiler = verify_web_compiler(web, member)
+    # The hosted report is still being built. On dispatch, read the very same
+    # unique complete.json member from which the dispatcher took its targets.
+    if inventory is None:
+        inventory = json.loads(member("complete.json"))["targets"]
+    if inventory["typescript-compiler"].get("compiler") != compiler:
+        raise ValueError("Different TypeScript compiler summary")
+
+
+def verify_current(build, spdx, member, revision, *, inventory=None):
     verify_images(build, revision=revision)
-    verify_web_compiler(build["stages"]["web"], member)
+    verify_compiler_inventory(build["stages"]["web"], member, inventory)
     files = checked_inputs(revision)
     NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
 
@@ -610,7 +643,7 @@ def coverage(directory, revision, publication, targets, inventory):
     if published not in THREE_BASES:
         verify_images(evidence, revision=published)
         if not matched:
-            verify_web_compiler(evidence["stages"]["web"], lambda path: (directory / path).read_bytes())
+            verify_compiler_inventory(evidence["stages"]["web"], lambda path: (directory / path).read_bytes(), inventory)
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
@@ -624,7 +657,7 @@ def coverage(directory, revision, publication, targets, inventory):
         verify_recipe(published, evidence, lambda path: (directory / path).read_bytes())
         if published not in THREE_BASES:
             verify_current(evidence, json.loads((directory / "inputs/spdx.json").read_bytes()),
-                           lambda path: (directory / path).read_bytes(), published)
+                           lambda path: (directory / path).read_bytes(), published, inventory=inventory)
         runtime = json.loads((directory / "secpal.json").read_bytes())
         if (inventory["secpal"]["artifact"] != publication["image"] or
                 not any(row.get("Class") == "os-pkgs" and row.get("Packages") for row in runtime["Results"])):
