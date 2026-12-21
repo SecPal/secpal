@@ -168,12 +168,44 @@ jobs:
             log="$(<image-push.log)"
             [[ "$log" != *digest:* && "${log##*$'\n'}" == 'unknown blob' ]]
             sleep 15
-            if result="$(docker manifest inspect "$tag" 2>&1)"; then
-              echo 'Revision tag already exists; refusing to push again.' >&2
-              exit 1
-            else
-              [[ $? == 1 && "$result" == "no such manifest: $tag" ]]
-            fi
+            # Docker CLI can report "no such manifest" for an unauthorized lookup.
+            # Read the registry response directly, without redirects or fallback.
+            python3 -I -S - "$tag" <<'PY'
+          import base64, http.client, json, os, re, sys
+
+          def unique(pairs):
+              if len(dict(pairs)) != len(pairs):
+                  sys.exit('Ambiguous registry response')
+              return dict(pairs)
+
+          def get(path, auth, expected, accept='application/json'):
+              conn = http.client.HTTPSConnection('ghcr.io', timeout=20)
+              conn.request('GET', path, headers={'Authorization': auth, 'Accept': accept})
+              response = conn.getresponse()
+              headers = response.headers
+              if (response.status != expected or 'Docker-Content-Digest' in headers or 'Location' in headers
+                      or 'WWW-Authenticate' in headers or len(headers.get_all('Content-Type', [])) != 1
+                      or headers.get_content_type() != 'application/json'
+                      or len(headers.get_all('Content-Length', [])) + len(headers.get_all('Transfer-Encoding', [])) > 1):
+                  sys.exit(f'Cannot confirm missing revision tag (HTTP {response.status})')
+              body = response.read(65537)
+              if len(body) > 65536 or response.length:
+                  sys.exit('Invalid registry response length')
+              return json.loads(body, object_pairs_hook=unique)
+
+          ref = 'sha-' + os.environ['GITHUB_SHA']
+          if not re.fullmatch('sha-[0-9a-f]{40}', ref) or sys.argv[1] != 'ghcr.io/secpal/secpal:' + ref:
+              sys.exit('Unexpected revision tag')
+          basic = (os.environ['GITHUB_ACTOR'] + ':' + os.environ['GHCR_TOKEN']).encode()
+          token = get('/token?service=ghcr.io&scope=repository:secpal/secpal:pull',
+                      'Basic ' + base64.b64encode(basic).decode(), 200)['token']
+          if not re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', token):
+              sys.exit('Invalid registry authorization response')
+          result = get('/v2/secpal/secpal/manifests/' + ref, 'Bearer ' + token, 404,
+                       'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json')
+          if result != {'errors': [{'code': 'MANIFEST_UNKNOWN', 'message': 'manifest unknown'}]}:
+              sys.exit('Registry did not confirm missing revision tag')
+          PY
             echo 'Resuming partial upload once after confirming the revision tag is absent.'
             docker push "$tag" 2>&1 | tee image-push.log
           fi
