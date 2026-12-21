@@ -310,6 +310,143 @@ def verify_manifests(sbom, scan, stage):
             raise ValueError("Incomplete manifest package inventory")
 
 
+# The reviewed Linux x64 compiler is a single executable in pnpm's content
+# store. The wrapper's version is NOT a Go version for its main module.
+TSC_ROOT = "github.com/microsoft/TypeScript/tsc"
+TSC_GO = {
+    TSC_ROOT: None,
+    "stdlib": "v1.27.5",
+    "github.com/klauspost/cpuid/v2": "v2.2.10",
+    "github.com/mackerelio/go-osstat": "v0.2.8",
+    "github.com/zeebo/xxh3": "v1.1.0",
+    "golang.org/x/sync": "v0.25.0",
+    "golang.org/x/sys": "v0.50.0",
+    "golang.org/x/term": "v0.48.0",
+    "golang.org/x/text": "v0.44.0",
+}
+TSC_INTEGRITY = "sha512-LSv/JtN5OWFCbptROBUlqgGaYF1f7oF8jDCvrZiGIUQJZZEfCWI6QPVzV3L/o8at0PavPSzrjVhfUPdpJvg0cg=="
+TSC_SHA256 = "f76823e3c40a8aa7536129bb806afdc6d5c4ecde6d59cf5f275940ad5bc9176f"
+TSC_SHA512 = ("03fcc407ae20de95f57e003b5d92673698a987d324dcb757a5f4dbde05a4b30c"
+              "874a8c5f9c356d00c693b38ce809ca4cf65055b82b5aeeb8568169975449e7d0")
+TSC_TARGET = f"home/node/.local/share/pnpm/store/v11/files/{TSC_SHA512[:2]}/{TSC_SHA512[2:]}-exec"
+
+
+def tsc_id(name):
+    version = TSC_GO[name]
+    return name if version is None else f"{name}@{version}"
+
+
+def tsc_ref(name):
+    return "pkg:golang/" + tsc_id(name).lower()
+
+
+def tsc_packages(row, *, isolated):
+    if (row["Class"] != "lang-pkgs" or row["Type"] != "gobinary"
+            or row["Target"] != ("tsc" if isolated else TSC_TARGET)
+            or Counter(p["Name"] for p in row["Packages"]) != Counter(TSC_GO.keys())):
+        raise ValueError("Incomplete TypeScript Go inventory")
+    if len({p["Identifier"]["UID"] for p in row["Packages"]}) != len(TSC_GO):
+        raise ValueError("Ambiguous TypeScript Go package UID")
+    for package in row["Packages"]:
+        name = package["Name"]
+        root = name == TSC_ROOT
+        children = [tsc_id(key) for key in TSC_GO if key != TSC_ROOT] if root else []
+        if (package["ID"] != tsc_id(name) or package["Identifier"]["PURL"] != tsc_ref(name)
+                or not isinstance(package["Identifier"]["UID"], str) or not package["Identifier"]["UID"]
+                or ("Version" in package) != (TSC_GO[name] is not None) or package.get("Version") != TSC_GO[name]
+                or "Epoch" in package or "Release" in package
+                or not isinstance(package.get("DependsOn", []), list)
+                or sorted(package.get("DependsOn", [])) != sorted(children)
+                or (isolated and (package.get("AnalyzedBy") != "gobinary"
+                                  or (package.get("Relationship") == "root") != root))
+                or (not isolated and "Relationship" in package)
+                or (not isolated and package["Identifier"]["BOMRef"] != tsc_ref(name))):
+            raise ValueError("Different TypeScript Go package or dependency")
+    return {p["Name"]: p for p in row["Packages"]}
+
+
+def trivy_property(component, key):
+    value, = [item["value"] for item in component["properties"]
+              if item["name"] == "aquasecurity:trivy:" + key]
+    return value
+
+
+def web_go_inventory(sbom, row):
+    packages = tsc_packages(row, isolated=False)
+    components = [c for c in sbom["components"] if c.get("purl", "").startswith("pkg:golang/")]
+    if Counter(c["name"] for c in components) != Counter(TSC_GO.keys()):
+        raise ValueError("Incomplete attested TypeScript inventory")
+    app, = [c for c in sbom["components"] if c["type"] == "application" and c["name"] == TSC_TARGET]
+    if trivy_property(app, "Type") != "gobinary" or trivy_property(app, "Class") != "lang-pkgs":
+        raise ValueError("Different TypeScript application")
+    refs = [c["bom-ref"] for c in sbom["components"]]
+    image = sbom["metadata"]["component"]["bom-ref"]
+    graph = {edge["ref"]: edge.get("dependsOn", []) for edge in sbom["dependencies"]}
+    owned = {app["bom-ref"], *(tsc_ref(name) for name in TSC_GO)}
+    incoming = Counter(child for children in graph.values() for child in children if child in owned)
+    if (not all(isinstance(children, list) for children in graph.values())
+            or len(graph) != len(sbom["dependencies"]) or len(set(refs + [image])) != len(refs) + 1
+            or incoming != Counter(owned) or graph[image].count(app["bom-ref"]) != 1
+            or graph[app["bom-ref"]] != [tsc_ref(TSC_ROOT)]):
+        raise ValueError("Ambiguous TypeScript application graph")
+    for c in components:
+        name = c["name"]
+        p = packages[name]
+        ref = tsc_ref(name)
+        children = [tsc_ref(key) for key in TSC_GO if key != TSC_ROOT] if name == TSC_ROOT else []
+        if (c["type"] != "library" or c["purl"] != ref or c["bom-ref"] != ref
+                or ("version" in c) != ("Version" in p) or c.get("version") != TSC_GO[name]
+                or trivy_property(c, "PkgType") != "gobinary" or trivy_property(c, "PkgID") != p["ID"]
+                or trivy_property(c, "LayerDiffID") != p["Layer"]["DiffID"]
+                or sorted(graph[ref]) != sorted(children)):
+            raise ValueError("Different attested TypeScript Go occurrence")
+        if name in (TSC_ROOT, "stdlib"):
+            if ("hashes" in c or "Digests" in p or "Digest" in p
+                    or any(prop["name"] == "aquasecurity:trivy:SourcedDigest" for prop in c["properties"])):
+                raise ValueError("Unexpected TypeScript root or standard library digest")
+        else:
+            digest = p["Digest"]
+            if (not re.fullmatch(DIGEST, digest)
+                    or p["Digests"] != [{"Source": "go-module-h1", "Digest": digest}]
+                    or c["hashes"] != [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}]
+                    or trivy_property(c, "SourcedDigest") != "go-module-h1:" + digest):
+                raise ValueError("Different attested Go module checksum")
+    return Counter(("gobinary", p["Name"], p.get("Version"), p["Identifier"]["PURL"], p["Identifier"]["BOMRef"])
+                   for p in packages.values())
+
+
+def verify_web_compiler(web, member):
+    # The independent compiler scan has no image layer or CycloneDX references.
+    # Join it to the attested occurrence via the reviewed ELF and its store path.
+    compiler = json.loads(member("inputs/typescript-compiler.json"))
+    rows = json.loads(member("effective-web.json"))["Results"]
+    go = [row for row in rows if row["Type"] == "gobinary"]
+    version = json.loads(member("inputs/recipe/package.json"))["devDependencies"]["typescript"]
+    if compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version) and not go:
+        return
+    if (compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
+            or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
+            or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
+                                    "node_modules/@typescript/typescript-linux-x64/lib/tsc")
+            or compiler["integrity"] != TSC_INTEGRITY or compiler["sha256"] != TSC_SHA256
+            or compiler["lock_sha256"] != hashlib.sha256(member("inputs/pnpm-lock.yaml")).hexdigest()):
+        raise ValueError("Unreviewed effective TypeScript compiler")
+    row, = go
+    source, = json.loads(member("typescript-compiler.json"))["Results"]
+    installed = tsc_packages(row, isolated=False)
+    isolated = tsc_packages(source, isolated=True)
+    layer, = {p["Layer"]["DiffID"] for p in installed.values()}
+    # In the checked web recipe exactly four COPYs and the Vite build follow
+    # the frozen install. Bind to that layer, not merely to any image layer.
+    layers = web["image"]["layers"]
+    if (not re.fullmatch(DIGEST, layer) or layers.count(layer) != 1
+            or len(layers) < 6 or layers[-6] != layer):
+        raise ValueError("Unbound TypeScript compiler layer")
+    for name in TSC_GO:
+        if ("Digest" in isolated[name] or installed[name].get("Digests") != isolated[name].get("Digests")):
+            raise ValueError("Different TypeScript Go module digests")
+
+
 def package_scan(data, identity, stage, sbom=None):
     metadata = data["Metadata"]
     os = metadata.get("OS") or {}
@@ -322,14 +459,25 @@ def package_scan(data, identity, stage, sbom=None):
         family = "ubuntu" if stage in ("guard-validator", "runtime") else "alpine"
         # The same package can occur in multiple SDK tools and application manifests.
         expected = Counter()
+        rows = data["Results"]
+        actual = Counter()
+        if stage == "web" and any(row["Type"] == "gobinary" for row in rows):
+            go, = [row for row in rows if row["Type"] == "gobinary"]
+            actual.update(web_go_inventory(sbom, go))
+            rows = [row for row in rows if row is not go]
         for component in sbom["components"]:
+            if stage == "web" and component.get("purl", "").startswith("pkg:golang/"):
+                # Only the verified compiler root can have an absent version.
+                expected[("gobinary", component["name"], component.get("version"),
+                          component["purl"], component["bom-ref"])] += 1
+                continue
             if not component.get("purl", "").startswith(("pkg:apk/", "pkg:deb/", "pkg:npm/", "pkg:nuget/")):
                 if component.get("type") not in {"operating-system", "application"} or component.get("purl"):
                     raise ValueError("Unsupported or unidentified package in stage inventory")
                 continue
             identity = NATIVE["component_identity"](component)
             expected[identity if stage == "runtime" else (*identity, component["bom-ref"])] += 1
-        actual = Counter(NATIVE["package_identities"](data, references=stage != "runtime"))
+        actual.update(NATIVE["package_identities"]({"Results": rows}, references=stage != "runtime"))
         verify_manifests(sbom, data, stage)
         required = {"web": {"musl", "node-gyp"}, "backend": {"musl", "npgsql"},
                     "guard-validator": {"linux-libc-dev", "libjpeg-turbo-progs", "libjpeg-turbo8", "g++"},
@@ -405,6 +553,7 @@ def verify_images(build, *, revision=None):
 
 def verify_current(build, spdx, member, revision):
     verify_images(build, revision=revision)
+    verify_web_compiler(build["stages"]["web"], member)
     files = checked_inputs(revision)
     NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
 
@@ -460,6 +609,8 @@ def coverage(directory, revision, publication, targets, inventory):
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
         verify_images(evidence, revision=published)
+        if not matched:
+            verify_web_compiler(evidence["stages"]["web"], lambda path: (directory / path).read_bytes())
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
