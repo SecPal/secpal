@@ -156,11 +156,31 @@ jobs:
           tag="$image:sha-$GITHUB_SHA"
           docker load -i image.tar
           test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' secpal-reference:checked)" = "$GITHUB_SHA"
-          docker tag secpal-reference:checked "$tag"
+          id="$(docker image inspect -f '{{.Id}}' secpal-reference:checked)"
+          [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          jq -e --arg rev "$GITHUB_SHA" --arg id "$id" '.revision == $rev and .runtime.image.id == $id' effective-build.json
+          docker tag "$id" "$tag"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag" | tee image-push.log
+          if ! docker push "$tag" 2>&1 | tee image-push.log; then
+            # Only resume a partial layer upload, never an ambiguous manifest write.
+            [[ "${PIPESTATUS[*]}" == '1 0' ]]
+            grep -Eq '^[0-9a-f]{12}: Pushed$' image-push.log
+            log="$(<image-push.log)"
+            [[ "$log" != *digest:* && "${log##*$'\n'}" == 'unknown blob' ]]
+            sleep 15
+            if result="$(docker manifest inspect "$tag" 2>&1)"; then
+              echo 'Revision tag already exists; refusing to push again.' >&2
+              exit 1
+            else
+              [[ $? == 1 && "$result" == "no such manifest: $tag" ]]
+            fi
+            echo 'Resuming partial upload once after confirming the revision tag is absent.'
+            docker push "$tag" 2>&1 | tee image-push.log
+          fi
           digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size:.*/\1/p' image-push.log)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker manifest inspect --verbose "$tag" | jq -e --arg digest "$digest" --arg id "$id" '
+            .Descriptor.digest == $digest and (.Raw | @base64d | fromjson | .config.digest) == $id'
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "name=$image" >> "$GITHUB_OUTPUT"
       - name: Attest build provenance
