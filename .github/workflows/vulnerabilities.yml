@@ -170,6 +170,7 @@ jobs:
           dependency-graph-continue-on-failure: false
           dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
       - name: Cache resolved Gradle dependencies on protected main
+        id: maven-cache
         if: github.ref == 'refs/heads/main' && github.ref_protected
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &gradle-modules
@@ -212,6 +213,9 @@ jobs:
           pnpm --dir web install --frozen-lockfile --ignore-scripts
           "$ASSESSMENT" "$REPORT" typescript-compiler "$PWD/web"
       - name: Resolve Android and verifier dependencies without building
+        env:
+          # Only the protected cache writer needs the external files on a miss.
+          SECPAL_WARM_WORK_MODULES: ${{ steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
         run: |
           sdkmanager 'platforms;android-37.0'
           init="$(dirname "$ASSESSMENT")/vulnerability-gradle.init.gradle"
