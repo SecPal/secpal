@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-snapshot=20261217T080000Z
+snapshot=20261221T193000Z
 declare -A releases=(
   [resolute]=45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c
-  [resolute-updates]=3fad94ba20fdd8a0b3a7ca1a09958446f13e434966393ce0e8c9cd89e0dbbeb6
-  [resolute-security]=32a0f676e994452c9ea485e30cd53fb1736673ea1f8b0485af69dcc19ab442a3
+  [resolute-updates]=a6f6bf3fd65bd0b53b5b355e027812e2c62ed9cabbe75005236169cb5e982e36
+  [resolute-security]=ba57219344b69a262f7a67ff4cb642aee7dc96a60cfcbe8fd23a7f461a5a286a
 )
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 26.04 && $VERSION_CODENAME == resolute ]]
@@ -49,13 +49,13 @@ cat >/etc/apt/apt.conf.d/99record <<'APT'
 DPkg::Pre-Install-Pkgs { "xargs -r sha256sum >> /evidence/packages.sha256"; };
 APT
 apt-get -y --no-install-recommends --no-remove upgrade
-apt-get -y --no-install-recommends --no-remove install ca-certificates cmake curl g++ \
-  libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
+apt-get -y --no-install-recommends --no-remove install cmake curl g++ \
+  libjpeg-turbo8-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
 test -s /evidence/packages.sha256
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > /evidence/installed
 # Commit to the full sorted lists, including upgrades and all transitive build inputs.
-installed_sha256=a58abaf8d40738e70ccd16b92c869de7b92e73a15d8e8464d8da776a7796a66b
-archives_sha256=8a572442ff8bb8a6102c7a70e4a43e9bb369af73ce6b66908a1e16aae2e25223
+installed_sha256=00fa86f706a2429da6fcfdcd84baf03ba3f07262c38beca6411c7b4c98b898ae
+archives_sha256=5da7db81e069ed4b8c1196ff28fd9e186fce14438d58d450066ac38339c140b2
 sort -o /evidence/packages.sha256 /evidence/packages.sha256
 echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check
