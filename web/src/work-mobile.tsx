@@ -31,9 +31,17 @@ import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
+import { DutyEntry, type DutyDraft } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
 import { GuardAttachmentDevice } from "./guard-attachments";
-import { guardHasAny, guardDenied, type GuardRequest } from "./guard-client";
+import { EquipmentPanel } from "./equipment";
+import {
+  guardCan,
+  guardHasAny,
+  guardDenied,
+  offlineSignInIssue,
+  type GuardRequest,
+} from "./guard-client";
 import { theme } from "./theme";
 import {
   OfflineLogbook,
@@ -51,6 +59,8 @@ const messages = {
     workBadge: "Sign in with NFC badge",
     workAssignBadge: "Scan the badge for the pending assignment",
     workEnroll: "Enroll this device",
+    workReplace: "Replace device registration",
+    workResume: "Resume device registration",
     workEnrolling:
       "SecPal will verify this device’s hardware and software before your organization can approve it.",
     workApproval:
@@ -69,6 +79,12 @@ const messages = {
     workDenied:
       "This endpoint or your current site permissions do not allow access.",
     workSignInAgain: "Sign in again to continue.",
+    workNoNetwork: "No network available.",
+    workNetworkAvailable: "Network available.",
+    workEnrollmentOffline: "A network is required to register this device.",
+    offlineSignInIncomplete: "Personal offline sign-in was not completed.",
+    offlineSignInUnavailable:
+      "Personal offline sign-in is currently unavailable.",
     workFailed:
       "SecPal could not complete the request. Check your connection and try again.",
     workAndroidOnly: "Open the Android WORK app to use this screen.",
@@ -80,6 +96,8 @@ const messages = {
     workBadge: "Mit NFC-Ausweis anmelden",
     workAssignBadge: "Ausweis für ausstehende Zuordnung vorhalten",
     workEnroll: "Dieses Gerät registrieren",
+    workReplace: "Gerät neu registrieren",
+    workResume: "Geräteregistrierung fortsetzen",
     workEnrolling:
       "SecPal prüft Hardware und Software dieses Geräts, bevor dein Unternehmen es freigeben kann.",
     workApproval:
@@ -98,6 +116,13 @@ const messages = {
     workDenied:
       "Das Gerät oder deine aktuellen Objektberechtigungen erlauben keinen Zugriff.",
     workSignInAgain: "Melde dich erneut an, um fortzufahren.",
+    workNoNetwork: "Kein Netz verfügbar.",
+    workNetworkAvailable: "Netz verfügbar.",
+    workEnrollmentOffline: "Für die Registrierung ist ein Netz erforderlich.",
+    offlineSignInIncomplete:
+      "Die persönliche Offline-Anmeldung wurde nicht abgeschlossen.",
+    offlineSignInUnavailable:
+      "Die persönliche Offline-Anmeldung ist derzeit nicht verfügbar.",
     workFailed:
       "SecPal konnte die Anfrage nicht abschließen. Prüfe deine Verbindung und versuche es erneut.",
     workAndroidOnly: "Öffne diese Ansicht in der Android-WORK-App.",
@@ -111,6 +136,7 @@ type Tenant = {
 };
 type Endpoint = { id: string; fingerprint: string };
 type LocalEndpoint = Partial<Endpoint> & {
+  enrollmentPending?: boolean;
   signedIn?: boolean;
   sessionId?: string;
   noDefaultNetwork?: boolean;
@@ -121,14 +147,21 @@ type Session = { sessionId: string };
 type GuardSite = { siteId: string; viewId: string };
 type GuardScope = Session & GuardSite & { membershipId: string };
 const native = registerPlugin<{
+  readEquipmentTag(
+    input: Session & { siteId: string; request: string; enrollment?: string },
+  ): Promise<{ digest: string }>;
+  cancelEquipmentTag(input: { request: string }): Promise<void>;
   localStatus(): Promise<LocalEndpoint>;
   enroll(): Promise<Endpoint>;
+  replaceEndpoint(input: { endpoint: string }): Promise<Endpoint | void>;
   signIn(): Promise<void>;
   signInNfc(): Promise<void>;
   enrollNfc(): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
-  signInOffline(input?: { method: "static-nfc" }): Promise<OfflineStatus>;
+  signInOffline(
+    input?: (GuardScope & { dutyDraft: DutyDraft }) | { method: "static-nfc" },
+  ): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
   importOfflineGuardOriginal(
@@ -137,6 +170,10 @@ const native = registerPlugin<{
   recordOfflineGuardEntry(
     input: Session & { record: OfflineRecord },
   ): Promise<void>;
+  addListener(
+    event: "receiptStopped",
+    listener: (event: { attempt: string }) => void,
+  ): Promise<PluginListenerHandle>;
   addListener(
     event: "offlineChanged",
     listener: () => void,
@@ -177,6 +214,23 @@ const native = registerPlugin<{
   ): Promise<ApiModels.SiteDetails>;
 }>("WorkEndpoint");
 
+function onReceiptStop(listener: (attempt: string) => void) {
+  const handle = native.addListener("receiptStopped", ({ attempt }) =>
+    listener(attempt),
+  );
+  return () => {
+    void handle.then((h) => h.remove()).catch(() => undefined);
+  };
+}
+
+function stockNfc(scope: Session | GuardScope) {
+  return {
+    read: (request: string, siteId: string, enrollment?: string) =>
+      native.readEquipmentTag({ ...scope, siteId, request, enrollment }),
+    cancel: (request: string) => native.cancelEquipmentTag({ request }),
+  };
+}
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
 });
@@ -210,7 +264,7 @@ function MobileWork() {
     mutationFn: async (run: () => Promise<unknown>) => run(),
     onSettled: refresh,
   });
-  const enrolled = !!local.data?.id;
+  const enrolled = local.data?.id;
   useEffect(() => {
     if (!enrolled || !Capacitor.isNativePlatform()) return;
     let active = true;
@@ -230,7 +284,12 @@ function MobileWork() {
         });
     };
     const onVisible = () => {
-      if (!document.hidden) update();
+      if (document.hidden) return;
+      update();
+      // A signed-out transfer may have changed a notice while the app
+      // was away. Only normal foreground preparation renews a grant.
+      if (!query.getQueryData<LocalEndpoint>(["endpoint"])?.offline?.sessionId)
+        prepare();
     };
     const listener = native.addListener("offlineChanged", () => {
       void query.cancelQueries({ queryKey: ["endpoint"] });
@@ -239,13 +298,19 @@ function MobileWork() {
       );
       update();
     });
-    window.addEventListener("online", prepare);
+    const onOnline = () => {
+      update();
+      prepare();
+    };
+    window.addEventListener("offline", update);
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(prepare, 60_000);
     prepare();
     return () => {
       active = false;
-      window.removeEventListener("online", prepare);
+      window.removeEventListener("offline", update);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
       void listener.then((handle) => handle.remove()).catch(() => undefined);
@@ -257,32 +322,51 @@ function MobileWork() {
 
   const sessionId = local.data?.signedIn ? local.data.sessionId : undefined;
   const session = sessionId && sessionId !== retired ? sessionId : undefined;
-  const activeOffline = local.data?.offline?.sessionId;
+  const snapshotLimit =
+    local.data?.offline?.reason === "offline_snapshot_limit";
+  const activeOffline = !snapshotLimit && local.data?.offline?.sessionId;
   const offlineSession =
     activeOffline && activeOffline !== retiredOffline
       ? activeOffline
       : undefined;
-  const error = action.error ?? local.error;
+  const disconnected = local.data?.noDefaultNetwork ?? !navigator.onLine;
+  // A last-moment network loss cancels the native launch. The settlement
+  // refresh supplies the current choices, even if the network has returned.
+  const cancelledLaunch =
+    action.error &&
+    "code" in action.error &&
+    action.error.code === "work_no_network";
+  const error = cancelledLaunch ? local.error : (action.error ?? local.error);
+  const signInIssue = offlineSignInIssue(action.error);
   return (
     <Stack>
       <Title order={1}>{t("workTitle")}</Title>
       {local.isPending && <Loader aria-label={t("loading")} />}
       {error && (
         <Alert color="red" role="alert">
-          {t("workFailed")}
+          {t(signInIssue ?? "workFailed")}
         </Alert>
       )}
-      {local.data && !local.data.id && (
-        <>
-          <Text>{t("workEnrolling")}</Text>
-          <Button
-            loading={action.isPending}
-            onClick={() => action.mutate(native.enroll)}
-          >
-            {t("workEnroll")}
-          </Button>
-        </>
+      {snapshotLimit && (
+        <Alert color="orange" role="alert">
+          {t("offlineSnapshotLimit")}
+        </Alert>
       )}
+      {local.data &&
+        !local.data.id &&
+        (disconnected ? (
+          <Text>{t("workEnrollmentOffline")}</Text>
+        ) : (
+          <>
+            <Text>{t("workEnrolling")}</Text>
+            <Button
+              loading={action.isPending}
+              onClick={() => action.mutate(native.enroll)}
+            >
+              {t(local.data.enrollmentPending ? "workResume" : "workEnroll")}
+            </Button>
+          </>
+        ))}
       {local.data?.id &&
         (session ? (
           <MobileSession
@@ -298,6 +382,7 @@ function MobileWork() {
         ) : offlineSession ? (
           <OfflineLogbook
             key={offlineSession}
+            nfc={stockNfc({ sessionId: offlineSession })}
             sessionId={offlineSession}
             read={() => native.offlineLogbook({ sessionId: offlineSession })}
             importOriginal={async () => {
@@ -335,23 +420,29 @@ function MobileWork() {
           />
         ) : (
           <>
-            {retired && <Text>{t("workSignInAgain")}</Text>}
-            <Button
-              loading={action.isPending}
-              onClick={() => action.mutate(native.signIn)}
-            >
-              {t("signIn")}
-            </Button>
-            {local.data.nfc?.enabled && !local.data.noDefaultNetwork && (
+            <Text>
+              {t(disconnected ? "workNoNetwork" : "workNetworkAvailable")}
+            </Text>
+            {retired && !signInIssue && !disconnected && (
+              <Text>{t("workSignInAgain")}</Text>
+            )}
+            {!disconnected && (
               <Button
-                variant="light"
+                disabled={action.isPending}
+                onClick={() => action.mutate(native.signIn)}
+              >
+                {t("signIn")}
+              </Button>
+            )}
+            {!disconnected && local.data.nfc?.enabled && (
+              <Button
                 disabled={action.isPending}
                 onClick={() => action.mutate(native.signInNfc)}
               >
                 {t("workBadge")}
               </Button>
             )}
-            {local.data.nfc?.enrollment && !local.data.noDefaultNetwork && (
+            {!disconnected && local.data.nfc?.enrollment && (
               <Button
                 variant="default"
                 disabled={action.isPending}
@@ -360,16 +451,35 @@ function MobileWork() {
                 {t("workAssignBadge")}
               </Button>
             )}
-            {local.data.offline?.ready && (
+            {!snapshotLimit &&
+              (local.data.offline?.ready ? (
+                <Button
+                  variant={disconnected ? "filled" : "light"}
+                  disabled={action.isPending}
+                  onClick={() => action.mutate(() => native.signInOffline())}
+                >
+                  {t("offlineSignIn")}
+                </Button>
+              ) : (
+                !signInIssue &&
+                !local.data.offline?.nfcReady &&
+                disconnected && <Text>{t("offlineNoAuthority")}</Text>
+              ))}
+            {!disconnected && (
               <Button
-                variant="light"
+                variant="subtle"
                 disabled={action.isPending}
-                onClick={() => action.mutate(() => native.signInOffline())}
+                onClick={() => {
+                  if (enrolled)
+                    action.mutate(() =>
+                      native.replaceEndpoint({ endpoint: enrolled }),
+                    );
+                }}
               >
-                {t("offlineSignIn")}
+                {t(local.data.enrollmentPending ? "workResume" : "workReplace")}
               </Button>
             )}
-            {local.data.offline?.nfcReady && (
+            {!snapshotLimit && local.data.offline?.nfcReady && (
               <Button
                 variant="light"
                 disabled={action.isPending}
@@ -382,11 +492,6 @@ function MobileWork() {
                 {t("workOfflineBadge")}
               </Button>
             )}
-            {!local.data.offline?.ready &&
-              !local.data.offline?.nfcReady &&
-              (local.data.noDefaultNetwork || !navigator.onLine) && (
-                <Text>{t("offlineNoAuthority")}</Text>
-              )}
           </>
         ))}
     </Stack>
@@ -653,6 +758,49 @@ function MobileSession({
               )}
             </>
           )}
+          {site.data &&
+            Boolean(Number(site.data.dutyPermissions) & 1) &&
+            !guardDenied(site.error) &&
+            !guardDenied(status.error) && (
+              <DutyEntry
+                key={`duty/${viewId}`}
+                stockDevice={{
+                  nfc: stockNfc({ sessionId, membershipId, siteId, viewId }),
+                  onReceiptStop,
+                }}
+                scope={sessionId + "/" + membershipId + "/" + siteId}
+                request={guardRequest}
+                available={serverAvailable && !endpoint.noDefaultNetwork}
+                resume={
+                  endpoint.noDefaultNetwork && endpoint.offline?.ready
+                    ? async (dutyDraft) => {
+                        await native.signInOffline({
+                          sessionId,
+                          membershipId,
+                          siteId,
+                          viewId,
+                          dutyDraft,
+                        });
+                        await query.invalidateQueries({
+                          queryKey: ["endpoint"],
+                        });
+                      }
+                    : undefined
+                }
+                mobile
+              />
+            )}
+          {serverAvailable &&
+            site.data &&
+            guardCan(site.data.permissions, 41) && (
+              <EquipmentPanel
+                onReceiptStop={onReceiptStop}
+                key={viewId}
+                nfc={stockNfc({ sessionId, membershipId, siteId, viewId })}
+                scope={sessionId + "/" + membershipId + "/" + siteId}
+                request={guardRequest}
+              />
+            )}
           {site.data &&
             guardHasAny(site.data.permissions) &&
             !guardDenied(status.error) &&

@@ -8,21 +8,39 @@ cd "$(dirname "$0")/.."
 app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
 synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
 engine=${CONTAINER_ENGINE:-podman}
+source scripts/test-containers
 umask 077
 scratch=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/secpal-test.XXXXXXXX")
-db="secpal-${scratch##*.}"
 base="https://localhost:${SECPAL_TEST_PORT:-18080}"
 app_pid=
 isolated_pid=
+db_label=
+db=
+reference_label=
+reference=
+
 cleanup() {
-  local result=$?
-  if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2; fi
+  local result=$? failed=0
+  trap '' HUP INT TERM
+  if [[ $result != 0 && -f $scratch/app.log ]]; then cat "$scratch/app.log" >&2 || true; fi
   if [[ -n $isolated_pid ]]; then kill "$isolated_pid" 2>/dev/null || true; wait "$isolated_pid" 2>/dev/null || true; fi
   if [[ -n $app_pid ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
-  "$engine" rm -fv "$db" >/dev/null 2>&1 || true
-  rm -rf "$scratch"
+  if [[ -n $reference_label ]] && ! remove_test_container "$reference_label" "$reference" "$result"; then
+    echo "Reference container cleanup failed ($reference_label)" >&2
+    failed=1
+  fi
+  if [[ -n $db_label ]] && ! remove_test_container "$db_label" "$db"; then
+    echo "PostgreSQL container cleanup failed ($db_label)" >&2
+    failed=1
+  fi
+  rm -rf -- "$scratch" || failed=1
+  if [[ $result != 0 ]]; then exit "$result"; fi
+  exit "$failed"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   trap 'printf "::error file=scripts/integration-test,line=%s::Integration test failed at this command.\n" "$LINENO" >&2' ERR
 fi
@@ -36,10 +54,12 @@ wait_for() {
   return 1
 }
 
+ports=(-p 127.0.0.1::5432)
+if [[ ${3:-} ]]; then ports+=(-p 127.0.0.1::8080); fi
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-"$engine" run -d --name "$db" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" >/dev/null
+start_test_container db "${ports[@]}" -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image"
 unset POSTGRES_PASSWORD
 db_port=$("$engine" port "$db" 5432/tcp)
 db_port=${db_port##*:}
@@ -56,6 +76,38 @@ for authority in migration runtime backup fido_updater guard_retention; do
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$authority" "$password" > "$scratch/$authority"
 done
+
+# Repeat the database setup above for the image, without sharing state with the host tests.
+if [[ ${3:-} ]]; then
+  flags=(--read-only --cap-drop=ALL --security-opt=no-new-privileges)
+  for role in runtime migration; do
+    sed -i "s/;Port=$db_port;/;Port=5432;/" "$scratch/$role"
+    # The enclosing directory stays private. Only the selected file is mounted for UID 1654.
+    chmod 444 "$scratch/$role"
+  done
+  reference_image=$3
+  migrate() {
+    "$engine" run --rm "${flags[@]}" --network "container:$db" \
+      -v "$scratch/$1:/secrets/migration:ro,z" -e SECPAL_MIGRATION_CONNECTION_FILE=/secrets/migration "$reference_image" --migrate
+  }
+  if migrate runtime; then echo 'Runtime role applied migrations' >&2; exit 1; fi
+  migrate migration
+  migrate migration
+  start_test_container reference "${flags[@]}" --network "container:$db" \
+    -v "$scratch/runtime:/secrets/runtime:ro,z" -e SECPAL_RUNTIME_CONNECTION_FILE=/secrets/runtime "$reference_image"
+  port=$("$engine" port "$db" 8080/tcp)
+  ready="http://127.0.0.1:${port##*:}/health/ready"
+  wait_for curl --fail --silent "$ready"
+  [[ $(curl -sS -o /dev/null -w '%{http_code}' "$ready") == 204 ]]
+  fixture=$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)
+  cp "$fixture" "$scratch/probe.dll"
+  chmod 444 "$scratch/probe.dll"
+  "$engine" run --rm "${flags[@]}" --network none -v "$scratch/probe.dll:/app/probe.dll:ro,z" \
+    --entrypoint dotnet "$reference_image" exec --depsfile /app/SecPal.deps.json --runtimeconfig /app/SecPal.runtimeconfig.json \
+    /app/probe.dll exercise-image-crypto
+  echo 'Reference image migration, readiness and Ed25519 verification passed.'
+  exit 0
+fi
 
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 export SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater"
@@ -195,6 +247,12 @@ dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_APP="$app_dir/SecPal.dll"
 export SECPAL_TEST_FIXTURE="$scratch"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
+# Attachment validation resolves the launcher relative to the calling assembly.
+# Reuse the exact executable checked alongside the synthetic WORK artifact.
+fixture_validator="${SECPAL_TEST_FIXTURE_DLL%/*}/guard-validator"
+test -x "$synthetic_dir/guard-validator"
+install -m 0700 "$synthetic_dir/guard-validator" "$fixture_validator"
+cmp "$synthetic_dir/guard-validator" "$fixture_validator"
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
@@ -248,9 +306,63 @@ if pg -c 'UPDATE secpal.site_establishment SET access_withdrawn_at = NULL, acces
 fi
 stop_app
 start_app
+browser_test identity.spec.ts --project desktop --grep "personal duty declarations"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty inventory records"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty personal assignment"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty known matters"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty custody keeps"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty retention protects"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty custody erasure"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
+stop_app
+start_app
 browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty movement posting"
+stop_app
+# Race two personal sessions on independent connections, with a fresh rate budget.
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
+start_app
+browser_test identity.spec.ts --project desktop --grep "key sets preserve scoped custody"
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-keyset-reconciliation
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "equipment batches preserve"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "equipment passkey receipts"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "consumables preserve exact stock"
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-stock
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "consumable evidence retains"
+stop_app
+start_app
+browser_test identity.spec.ts --project desktop --grep "physical seals preserve"
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-seal-reconciliation
 source tests/guard-logbook-integration
 guard_check_after_work
+stop_app
+export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/tenant-runtime"
+start_app
+browser_test identity.spec.ts --project desktop --grep "duty photo lifetime after"
 stop_app
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 app_dir=$production_dir
@@ -259,6 +371,8 @@ browser_test identity.spec.ts --project desktop --grep "production WORK rejects"
 pg < tests/work-endpoint-authority.sql
 pg < tests/work-offline-authority.sql
 python3 -B tests/test_guard_offline_attachment.py
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-offline-uploads
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-equipment
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-android-work-authority
 [[ $(pg -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'secpal'::regnamespace
   AND relname LIKE 'work_%' AND relrowsecurity AND relforcerowsecurity") == 14 ]]
@@ -393,7 +507,11 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
   (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
-  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|4|5|1' ]]
+  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|5|5|1' ]]
+# The receipt exercise adds a new period without reopening the employee's earlier one.
+[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*), count(p.ends_before)
+  FROM secpal.employment_period p JOIN secpal.employee e ON (e.tenant_id,e.id)=(p.tenant_id,p.employee_id)
+  WHERE e.reference='SITE-STAFF'") == '2|1' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
 0' ]]
 echo 'Logical restore retained personnel and employment history and denied contextless access.'

@@ -13,10 +13,91 @@ using Fido2NetLib.Cbor;
 using Npgsql;
 using SecPal.Identity;
 
+if (args is ["exercise-image-crypto"])
+{
+    var algorithm = NSec.Cryptography.SignatureAlgorithm.Ed25519;
+    using var signingKey = NSec.Cryptography.Key.Create(algorithm);
+    var raw = signingKey.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey);
+    // COSE OKP, EdDSA, Ed25519 and the 32-byte public key.
+    byte[] encoded = [0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 0x20, .. raw];
+    var credential = new Fido2NetLib.Objects.CredentialPublicKey(encoded);
+    var message = "synthetic image check"u8.ToArray();
+    var signature = algorithm.Sign(signingKey, message);
+    if (!credential.Verify(message, signature))
+        throw new InvalidOperationException("Ed25519 verification failed");
+    message[0] ^= 1;
+    if (credential.Verify(message, signature) ||
+        !File.ReadLines("/proc/self/maps").Any(line => line.EndsWith(" /app/libsodium.so", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Unexpected Ed25519 result or library");
+    return 0;
+}
+
 var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? throw new InvalidOperationException();
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");
 // These commands work only against the integration database passed to the fixture.
+if (args is ["exercise-keyset-reconciliation"])
+{
+    await KeySetReconciliationFixture.ExerciseAsync(Path.Combine(directory, "set-reconciliation.json"));
+    return 0;
+}
+
+if (args is ["exercise-seal-reconciliation"])
+{
+    await KeySetReconciliationFixture.ExerciseAsync(Path.Combine(directory, "seal-reconciliation.json"));
+    return 0;
+}
+
+if (args is ["exercise-duty-link" or "exercise-duty-arrival", var declaration])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(declaration), movementFile: Path.Combine(directory, "duty-movement.json"),
+        deliver: args[0] == "exercise-duty-arrival");
+    return 0;
+}
+
+if (args is ["exercise-duty-stock"])
+{
+    await StockFixture.ExerciseAsync(Path.Combine(directory, "duty-stock.json"), dutyOnly: true);
+    return 0;
+}
+
+if (args is ["exercise-stock"])
+{
+    await StockFixture.ExerciseAsync(Path.Combine(directory, "stock.json"));
+    return 0;
+}
+
+if (args is ["exercise-equipment"])
+{
+    EquipmentFixture.Exercise();
+    return 0;
+}
+
+if (args is ["exercise-duty-expiry", var order, var role])
+{
+    await DutyRecoveryFixture.ExerciseExpiryAsync(Guid.Parse(order), Guid.Parse(role));
+    return 0;
+}
+
+if (args is ["exercise-duty-recovery" or "exercise-duty-pending" or "exercise-duty-held" or "exercise-duty-aged" or "exercise-duty-notice" or "exercise-duty-photo" or "exercise-duty-change", var receipt])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(receipt), args[0] == "exercise-duty-pending", args[0] == "exercise-duty-held", args[0] == "exercise-duty-aged", args[0] == "exercise-duty-notice", args[0] == "exercise-duty-photo", amend: args[0] == "exercise-duty-change");
+    return 0;
+}
+
+if (args is ["exercise-reviewed-duty" or "exercise-reviewed-photo", var original, var reviewer])
+{
+    await DutyRecoveryFixture.ExerciseAsync(Guid.Parse(original), held: true, aged: args[0] == "exercise-reviewed-duty",
+        photo: args[0] == "exercise-reviewed-photo", historicalReviewer: Guid.Parse(reviewer));
+    return 0;
+}
+
+if (args is ["exercise-offline-uploads"])
+{
+    await OfflineUploadFixture.ExerciseAsync();
+    return 0;
+}
+
 if (args is ["exercise-android-work-authority"])
 {
     await WorkEndpointFixture.ExerciseAsync();

@@ -68,7 +68,7 @@ internal sealed record GuardRouteInput(Guid Primary, Guid Alternate);
 internal sealed record GuardRouteChoice(string Route, Guid MembershipId, string Name);
 internal sealed record GuardRouteDirectory(GuardRouteChoice[] Routes, GuardRoute[] Candidates);
 internal sealed record GuardCatalog(GuardTemplate[] Templates);
-internal sealed record GuardSetup(long Permissions, long CompanyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates);
+internal sealed record GuardSetup(long Permissions, long CompanyPermissions, int DutyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates);
 internal sealed record GuardRecord(Guid RequestId, Guid BookId, Guid CategoryId, Guid TemplateVersion,
     string OccurredAt, string? CapturedAt, GuardContent Content, bool? Confidential, string? Route, Guid? ExpectedRecipient,
     bool OpenMatter, Guid? MatterId);
@@ -102,14 +102,33 @@ internal sealed record GuardAttachmentOriginal(Guid Id, string Type, string Leng
 internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId, bool OfflineReview = false);
 internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
+internal sealed record EquipmentOutcome(Guid Id, string State);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EquipmentOutcome[]? Outcomes = null);
+internal sealed record OfflineAmendment(Guid EntryId, Guid ExpectedVersion, string Kind, string? Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MatterId = null);
 internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
     string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
     string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string? PersonalPublicKey)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AcceptedAt { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineAmendment? Amendment { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? MatterAfter { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? OriginalMember { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WithholdingReason { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WithheldAt { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineGuardAuthority? Authority { get; init; }
@@ -139,11 +158,11 @@ internal sealed record GuardOfflineReviewDetail(Guid EntryId, Guid Version, Guid
     Guid Actor, string Author, Guid Endpoint, string OccurredAt, string CapturedAt, string ReceivedAt, string WithholdingReason,
     string Method, Guid Grant, Guid Policy, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
     string CredentialFingerprint, OfflineGuardAuthority? Authority, OfflineGuardCustody? Custody, GuardContent Content, GuardForm Form,
-    GuardOfflineReviewDecision[] Decisions, bool CanDecide, GuardAttachmentView[] Attachments);
+    GuardOfflineReviewDecision[] Decisions, bool CanDecide, GuardAttachmentView[] Attachments, OfflineAmendment? Amendment);
 internal sealed record GuardOfflineReviewInput(Guid RequestId, Guid ExpectedVersion, string Outcome, string Reason);
 internal sealed record GuardQuery(Guid? BookId, string? Search, Guid? CategoryId, string? From, string? Until, string? Cursor,
     bool Confidential = false, bool Changed = false, bool OpenMatters = false, Guid? MatterId = null);
-internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator,
+internal sealed record GuardEntry(Guid Id, Guid BookId, Guid CategoryId, Guid TemplateVersion, Guid CreatorMembership, string Creator, bool Own,
     string OccurredAt, DateTime ReceivedAt, Guid Version, string Change, string Edition, bool Cancelled, bool Held, Guid? MatterId,
     string? MatterState, GuardForm Form, GuardContent Content);
 internal sealed record GuardPage(GuardEntry[] Entries, string? Next);

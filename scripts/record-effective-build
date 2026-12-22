@@ -8,19 +8,37 @@ revision="$1"
 output="$2"
 [[ "$revision" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$revision" ]]
 scratch="$(mktemp -d "${RUNNER_TEMP:-/tmp}/effective-build.XXXXXXXX")"
-trap 'rm -rf -- "$scratch"' EXIT
-for stage in web backend guard-validator; do
+container=
+cleanup() {
+  if [[ -n $container ]]; then docker rm -v "$container" >/dev/null; fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+for stage in web backend guard-validator runtime; do
   image="secpal-effective:$stage"
-  docker image inspect "$image" | jq -e '.[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)}' \
+  if [[ "$stage" == runtime ]]; then
+    image=secpal-reference:checked
+    container=$(docker create "$image")
+    docker export "$container" -o "$scratch/runtime.tar"
+    docker rm -v "$container" >/dev/null
+    container=
+  fi
+  docker image inspect "$image" | jq -e --arg stage "$stage" '
+    .[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)} +
+    (if $stage == "web" or $stage == "backend" then {layers:.RootFS.Layers} else {} end)' \
     > "$scratch/$stage-identity.json"
   docker save --output "$scratch/stage.tar" "$image"
   docker run --rm --network none --volume "$scratch:/stages:ro" "$TRIVY_IMAGE" \
     image --input /stages/stage.tar --offline-scan --format cyclonedx > "$scratch/$stage.json"
   rm -- "$scratch/stage.tar"
   if [[ "$stage" == guard-validator ]]; then
+    container=$(docker create "$image")
+    docker cp "$container:/evidence" "$scratch/evidence"
+    docker rm -v "$container" >/dev/null
+    container=
     docker run --rm --network none --env LC_ALL=C --entrypoint /bin/bash "$image" -euo pipefail -c '
       status=$(dpkg-query -W -f="\${db:Status-Abbrev}" linux-libc-dev 2>/dev/null || true)
-      [[ "$status" == ii* ]] || exit 0
+      [[ "$status" == ii* ]]
       dpkg-query -W -f="\${Version}\n" linux-libc-dev
       dpkg-query -L linux-libc-dev | sort | while IFS= read -r file; do
         if [[ -f "$file" ]]; then sha256sum -- "$file"; fi

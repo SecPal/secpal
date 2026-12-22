@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 // SecPal server, online credential endpoint or bridge receives the PIN.
 internal class OfflineFidoTransport(
     private val activity: Activity,
-    private val proof: OfflineFidoProof,
+    private val proof: WorkFidoRequest,
     private val result: (OfflineFidoAssertion?) -> Unit,
 ) {
     private val manager = YubiKitManager(activity.applicationContext)
@@ -124,7 +124,7 @@ internal class OfflineFidoTransport(
                 val answer = try {
                     client.getAssertion(clientData, options, proof.rpId, credentialPin, state)
                 } catch (multiple: MultipleAssertionsAvailable) {
-                    // This selects a candidate only. OfflineWork still verifies the full proof.
+                    // Select only a unique candidate. The relevant verifier still checks the full proof.
                     val index = checkNotNull(proof.eligibleAssertionIndex(multiple.users.map { it.id }))
                     multiple.select(index)
                 }

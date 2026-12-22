@@ -49,9 +49,28 @@ prepare() {
 scan() {
   local name="$1" kind="$2"
   shift 2
-  trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
-    --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
-    --exit-code 0 --format json "$@" > "$report/$name.json"
+  local attempt started status log="$report/$name.stderr" output="$report/$name.tmp"
+  rm -f -- "$report/$name.json"
+  for attempt in 1 2; do
+    started=$SECONDS
+    status=0
+    trivy "$kind" --scanners vuln --list-all-pkgs --detection-priority comprehensive \
+      --ignorefile /inputs/empty.ignore --skip-db-update --skip-java-db-update \
+      --exit-code 0 --format json "$@" > "$output" 2> "$log" || status=$?
+    cat "$log" >&2
+    printf '%s attempt=%d elapsed=%ds exit=%d\n' "$name" "$attempt" "$((SECONDS - started))" "$status" >&2
+    if [[ "$status" == 0 ]]; then
+      test -s "$output"
+      mv -f -- "$output" "$report/$name.json"
+      rm -f -- "$log"
+      return
+    fi
+    if [[ "$name" != base-image-* || "$attempt" != 1 || "$status" != 1 || -s "$output" ]] ||
+        ! grep -Fq 'semaphore acquire: context deadline exceeded' "$log"; then
+      return "$status"
+    fi
+    echo "Retrying only $name after the deadline expired without a result." >&2
+  done
 }
 
 package() {
@@ -98,22 +117,28 @@ public_bundles() {
     done
 }
 
-verified_public_run() {
-  local revision="$1" invocation run_id attempt
+administrative_github() {
+  gh api --hostname github.com "repos/SecPal/secpal/$1"
+}
+
+verified_runtime_run() {
+  local revision="$1" github=public_github invocation run_id attempt
+  if [[ "$2" == administrative ]]; then github=administrative_github; fi
   invocation="$(jq -ser '
     map(map(.verificationResult.signature.certificate.runInvocationURI)) as $runs |
-    first($runs[0][] | select(. as $run | all($runs[]; index($run) != null)))
+    [$runs[0][] | select(. as $run | all($runs[]; index($run) != null))] | unique |
+    if length == 1 then .[0] else error("Expected one shared publication attempt") end
   ' "$report/inputs/"{provenance,spdx,cyclonedx}.verified.json)" || return 1
   [[ "$invocation" =~ ^https://github\.com/SecPal/secpal/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || return 1
   run_id="${BASH_REMATCH[1]}"
   attempt="${BASH_REMATCH[2]}"
-  public_github "actions/runs/$run_id/attempts/$attempt" |
+  "$github" "actions/runs/$run_id/attempts/$attempt" |
     jq -e --argjson run "$run_id" --argjson attempt "$attempt" --arg revision "$revision" '
       .id == $run and .run_attempt == $attempt and .status == "completed" and .conclusion == "success" and
       .event == "push" and .head_branch == "main" and .head_sha == $revision and
       .path == ".github/workflows/product.yml" and .repository.id == 1484729628 and .head_repository.id == 1484729628
     ' >/dev/null || return 1
-  public_github "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
+  "$github" "actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" | jq -e '
     any(.jobs[]; .name == "Product verification" and .conclusion == "success") and
     any(.jobs[]; .name == "Reference image and attestations" and .conclusion == "success" and
       ((["Publish the checked image", "Attest build provenance", "Attest the SPDX SBOM", "Attest the frontend SBOM"] -
@@ -138,9 +163,10 @@ published() {
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
       --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
-    if [[ "$mode" == public ]]; then
-      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" '
+    if [[ "$mode" == public || "$mode" == administrative || -n "${EXPECTED_PUBLICATION:-}" ]]; then
+      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
         map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+          ($run == "" or $cert.runInvocationURI == $run) and
           $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
           $v.statement.predicateType == $predicate and
           any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
@@ -149,8 +175,9 @@ published() {
       mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
     fi
   done
-  if [[ "$mode" == public ]]; then
-    if ! invocation="$(verified_public_run "$revision")"; then
+  invocation="${EXPECTED_PUBLICATION:-}"
+  if [[ "$mode" == public || "$mode" == administrative ]]; then
+    if ! invocation="$(verified_runtime_run "$revision" "$mode")"; then
       printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
       return 1
     fi
@@ -177,11 +204,9 @@ effective_build() {
   local revision="$1" reference="$2" stage
   local predicate=https://secpal.dev/attestations/effective-build-stages/v1
   local attest="$report/inputs/effective-build"
-  # Publications before these inventories were introduced retain raw base findings.
   local build_file
   build_file="$(gh api "repos/SecPal/secpal/git/trees/$revision" --jq 'any(.tree[]; .path == "docker-bake.hcl" and .type == "blob")')"
-  [[ "$build_file" == false || "$build_file" == true ]]
-  [[ "$build_file" == true ]] || return 0
+  [[ "$build_file" == true ]]
   gh attestation verify "oci://$reference" --repo SecPal/secpal \
     --signer-workflow SecPal/secpal/.github/workflows/product.yml \
     --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
@@ -207,23 +232,20 @@ effective_build() {
 base_images() {
   local dockerfile="$1" reference target index external
   local -a references
-  external="$(awk '
-    toupper($1) == "FROM" {
-      field = ($2 ~ /^--platform=/ ? 3 : 2)
-      base = tolower($field)
-      if (base != "scratch" && !(base in stages)) print $field
-      if (toupper($(field + 1)) == "AS") stages[tolower($(field + 2))] = 1
-    }
-  ' "$dockerfile")"
+  local revision
+  revision=$(git rev-parse HEAD)
+  external="$(python3 "$(dirname "$0")/effective_build.py" --bases "$revision" "$dockerfile")"
   test -n "$external"
   cp -- "$dockerfile" "$report/inputs/Dockerfile"
   mapfile -t references <<< "$external"
+  rm -f -- "$report/base-images.txt"
   for index in "${!references[@]}"; do
     reference="${references[$index]}"
     target="base-image-$((index + 1))"
     image "$target" "$reference"
     printf '%s\n' "$target"
-  done > "$report/base-images.txt"
+  done > "$report/base-images.tmp"
+  mv -f -- "$report/base-images.tmp" "$report/base-images.txt"
 }
 
 source_dependencies() {
@@ -334,6 +356,18 @@ case "$1" in
   prepare)
     prepare
     ;;
+  runtime)
+    # Administrative assessment of an explicitly selected pair, in a fresh report directory.
+    [[ $# == 4 && $2 =~ ^[a-f0-9]{40}$ && $3 =~ ^ghcr.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
+    [[ $4 =~ ^[^@[:space:]]+@sha256:[a-f0-9]{64}$ ]]
+    [[ ! -e "$report/complete.json" && ! -e "$report/inputs/effective-build.json" ]]
+    export GH_PROMPT_DISABLED=1
+    unset EXPECTED_PUBLICATION
+    prepare
+    image postgres "$4"
+    published "$2" "$3" administrative
+    python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$2" secpal postgres spdx cyclonedx
+    ;;
   published)
     image postgres "$4"
     published "$2" "$3"
@@ -355,6 +389,7 @@ case "$1" in
     deployed "$2" "$3"
     ;;
   complete)
+    if [[ " ${*:3} " == *" secpal "* ]]; then test -s "$report/inputs/effective-build.json"; fi
     python3 "$(dirname "$0")/vulnerability-report.py" "$report" "${@:2}"
     ;;
   *)

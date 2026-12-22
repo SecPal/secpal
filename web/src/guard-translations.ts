@@ -3,6 +3,19 @@
 
 export const guardTranslations = {
   en: {
+    equipment41: "View stock",
+    equipment42: "Issue items",
+    equipment43: "Receive items",
+    equipment44: "Record observations and discrepancies",
+    equipment45: "Set up stock and custody",
+    equipment46: "Manage issue rules and recipients",
+    equipment47: "Approve exceptions",
+    equipment48: "Resolve discrepancies",
+    equipment49: "Read stock history",
+    equipment50: "View movement evidence",
+    equipment51: "Export movement evidence",
+    equipment52: "Manage stock retention and holds",
+    equipmentTitle: "Keys and equipment",
     guardAttachments: "Protected attachments",
     guardAttachmentRequired: "Protected attachment required",
     guardRequireAttachments: "Require at least one protected attachment",
@@ -88,6 +101,10 @@ export const guardTranslations = {
     guardRecorded: "Recorded",
     guardOfflineReview: "Review offline entries",
     guardArchivePermission: "Archive undeliverable confidential reports",
+    guardProposalHoldTab: "Amendment holds",
+    guardProposalHoldRef: "Amendment reference",
+    guardProposalHoldScope:
+      "Use the reference from the review to select an unpublished amendment. A hold protects the proposal and its originals after decline. Open reviews always block deletion. The confirmed entry has its own hold.",
     guardArchiveTab: "Sealed custody",
     guardArchiveScope:
       "Confirm permanent non-delivery for one case. The recovered device may upload only this sealed original for 15 minutes. Nobody gains access to the report. Record a reason without personal details.",
@@ -144,6 +161,10 @@ export const guardTranslations = {
       "Publishing requires an active book, a suitable ordinary template and an effective retention rule. You can still request clarification or decline publication.",
     guardCorrected: "Correction",
     guardSupplemented: "Supplement",
+    guardReviewProposal:
+      "This proposal cannot be published. Clarify or decline it. Any change to the current entry requires a separate authorized action.",
+    "guardOffline_reason_target-changed":
+      "The original version is no longer current or available.",
     guardCancelled: "Cancellation",
     guardFlagged: "Error report",
     guardClosedAction: "Close matter",
@@ -227,6 +248,19 @@ export const guardTranslations = {
     guardRoutesPermission: "Manage guard reporting routes",
   },
   de: {
+    equipment41: "Bestand sehen",
+    equipment42: "Ausgeben",
+    equipment43: "Zurücknehmen",
+    equipment44: "Feststellungen und Abweichungen dokumentieren",
+    equipment45: "Bestand und Verwahrung einrichten",
+    equipment46: "Ausgaberegeln und Empfänger pflegen",
+    equipment47: "Ausnahmen genehmigen",
+    equipment48: "Abweichungen klären",
+    equipment49: "Bestandshistorie sehen",
+    equipment50: "Bestandsnachweise ansehen",
+    equipment51: "Bestandsnachweise exportieren",
+    equipment52: "Bestandsfristen und Sperren verwalten",
+    equipmentTitle: "Schlüssel und Betriebsmittel",
     guardAttachments: "Geschützte Anhänge",
     guardAttachmentRequired: "Geschützter Anhang erforderlich",
     guardRequireAttachments: "Mindestens einen geschützten Anhang verlangen",
@@ -314,6 +348,10 @@ export const guardTranslations = {
     guardRecorded: "Erfasst",
     guardOfflineReview: "Offline-Einträge prüfen",
     guardArchivePermission: "Unzustellbare vertrauliche Meldungen archivieren",
+    guardProposalHoldTab: "Löschsperren für Änderungen",
+    guardProposalHoldRef: "Referenz des Änderungsvorschlags",
+    guardProposalHoldScope:
+      "Den unveröffentlichten Vorschlag anhand der Referenz aus der Prüfung auswählen. Eine Sperre schützt ihn samt Originalen auch nach Ablehnung. Offene Prüfungen verhindern die Löschung immer. Für den bestätigten Eintrag gilt eine eigene Sperre.",
     guardArchiveTab: "Versiegelte Verwahrung",
     guardArchiveScope:
       "Bestätige die dauerhafte Unzustellbarkeit für einen einzelnen Vorgang. Das Gerät darf 15 Minuten lang nur dieses versiegelte Original übertragen. Niemand erhält dadurch Lesezugriff. Begründe die Entscheidung ohne personenbezogene Angaben.",
@@ -370,6 +408,10 @@ export const guardTranslations = {
       "Für die Aufnahme sind ein aktives Wachbuch, eine geeignete reguläre Vorlage und eine wirksame Aufbewahrungsregel erforderlich. Du kannst weiterhin eine Klärung anfordern oder die Aufnahme ablehnen.",
     guardCorrected: "Berichtigung",
     guardSupplemented: "Ergänzung",
+    guardReviewProposal:
+      "Dieser Vorschlag kann nur geklärt oder abgelehnt werden. Wer den aktuellen Eintrag ändern will, benötigt dafür eine eigene Berechtigung und muss die Änderung separat erfassen.",
+    "guardOffline_reason_target-changed":
+      "Die ursprüngliche Fassung ist nicht mehr aktuell oder verfügbar.",
     guardCancelled: "Stornierung",
     guardFlagged: "Fehlerhinweis",
     guardClosedAction: "Sachverhalt abschließen",

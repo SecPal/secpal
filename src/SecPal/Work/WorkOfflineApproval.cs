@@ -92,10 +92,11 @@ namespace SecPal.Tenants
     internal sealed partial class TenantStore
     {
         internal async Task<bool> CanManageOfflineWorkAsync(NpgsqlConnection connection, ManagedSession session,
-            Guid membership, Guid site, bool withdrawing, CancellationToken cancellationToken)
+            Guid membership, Guid site, bool withdrawing, CancellationToken cancellationToken, Guid? expectedTenant = null)
         {
             var tenant = await ResolveAsync(connection, session, membership, cancellationToken);
-            if (tenant is null || !await SetContextAsync(connection, session, tenant.Value, cancellationToken))
+            if (tenant is null || expectedTenant.HasValue && tenant != expectedTenant
+                || !await SetContextAsync(connection, session, tenant.Value, cancellationToken))
             {
                 return false;
             }

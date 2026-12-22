@@ -87,13 +87,41 @@ def leaf_hash(document, nonce):
     return sha(domain + digest(nonce) + canonical(document))
 
 
+def offline_timing(original, evidence, received):
+    # Older leaves retain their exact format. Never upgrade their assurance.
+    if "timing" not in original:
+        return
+    timing = original["timing"]
+    authority = evidence.get("authority")
+    if not isinstance(timing, dict) or not isinstance(authority, dict):
+        raise ValueError("Missing offline timing authority")
+    trip, proof, capture = (timing.get(key) for key in ("roundTripMillis", "proofAgeMillis", "captureAgeMillis"))
+    if (any(type(value) is not int for value in (trip, proof, capture))
+            or not 0 <= trip <= 30_000 or not trip <= proof <= capture < 86_400_000):
+        raise ValueError("Invalid offline elapsed times")
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    start = (parse_instant(authority.get("issuedAt")) - epoch) // datetime.timedelta(milliseconds=1)
+    end = (parse_instant(authority.get("expiresAt")) - epoch) // datetime.timedelta(milliseconds=1)
+    for name, age in (("proof", proof), ("capture", capture)):
+        allowance = 1001 + (age + 999) // 1000
+        low, high = start + age - trip - allowance, start + age + allowance
+        if (not start < low <= high < end <= start + 86_400_000
+                or original.get(name + "Earliest") != low or original.get(name + "Latest") != high):
+            raise ValueError("Offline authority does not cover the signed interval")
+    if "withholdingReason" in evidence or "sealedArchive" in evidence:
+        if "acceptedAt" in evidence:
+            raise ValueError("Unpublished capture marked accepted")
+    elif parse_instant(evidence.get("acceptedAt")) < parse_instant(received):
+        raise ValueError("Acceptance precedes intake")
+
+
 def offline_payload(document):
     evidence = document[24]
-    if (document[7] != "recorded" or document[11] != "android-work-offline"
+    if (document[11] != "android-work-offline"
             or not isinstance(evidence, dict) or evidence.get("method") not in {"fido2-uv", "static-nfc"}):
         raise ValueError("Invalid offline guard evidence")
     if "withholdingReason" in evidence and evidence["withholdingReason"] not in {
-        "authority-changed", "expired", "capture-time", "logbook-changed",
+        "authority-changed", "expired", "capture-time", "logbook-changed", "target-changed",
     }:
         raise ValueError("Invalid offline withholding reason")
     encoded = evidence.get("endpointPayload")
@@ -106,7 +134,7 @@ def offline_payload(document):
     if not isinstance(original, dict):
         raise ValueError("Invalid signed offline payload")
     if evidence["method"] == "static-nfc":
-        if (document[17] is not None or original.get("method") != "static-nfc" or evidence.get("personalPublicKey") is not None
+        if (original.get("method") != "static-nfc" or evidence.get("personalPublicKey") is not None
                 or any(original.get(key) not in (None, "") for key in
                        ("nonce", "clientDataJson", "authenticatorData", "assertionSignature", "userHandle"))):
             raise ValueError("Invalid static NFC evidence")
@@ -125,6 +153,20 @@ def offline_payload(document):
             for key, value in {"bookId": document[3], "categoryId": document[15],
                                "templateVersion": document[16], "requestId": document[23]}.items()):
         raise ValueError("Offline payload content mismatch")
+    change = evidence.get("amendment")
+    kind = change.get("kind") if isinstance(change, dict) else None
+    matter = kind in ("opened", "linked", "closed", "reopened")
+    private_change = document[17] is not None and isinstance(change, dict) and kind != "opened"
+    bound_route = "matter" if matter else "entry"
+    if private_change:
+        creator = evidence.get("originalMember")
+        if (document[9] != document[17] or record.get("route") != bound_route
+                or original.get("routeRevision") != change.get("expectedVersion")
+                or not isinstance(creator, str) or str(uuid.UUID(creator)) != creator
+                or uuid.UUID(creator).int == 0 or original.get("originalMember") != creator):
+            raise ValueError("Invalid confidential amendment binding")
+    elif "originalMember" in evidence or original.get("originalMember") is not None:
+        raise ValueError("Unexpected amendment author")
     if document[17] is None:
         if ("confidentialRoute" in evidence or "sealedArchive" in evidence or original.get("routeRevision") is not None
                 or record.get("confidential") is True or record.get("expectedRecipient") is not None
@@ -135,7 +177,7 @@ def offline_payload(document):
         revision = original.get("routeRevision")
         if (not isinstance(route, dict) or set(route) != {"revision", "route", "recipient"}
                 or record.get("confidential") is not True or record.get("expectedRecipient") != document[17]
-                or route.get("recipient") != document[17] or route.get("route") not in {"primary", "alternate"}
+                or route.get("recipient") != document[17] or route.get("route") not in ({bound_route} if private_change else {"primary", "alternate"})
                 or route.get("route") != record.get("route") or not isinstance(revision, str)
                 or str(uuid.UUID(revision)) != route.get("revision") or uuid.UUID(revision).int == 0
                 or "withholdingReason" in evidence or "custody" in evidence):
@@ -146,14 +188,77 @@ def offline_payload(document):
                     or not isinstance(decision["reason"], str) or not 1 <= len(decision["reason"].strip()) <= 1000
                     or any(not isinstance(decision[k], str) or uuid.UUID(decision[k]).int == 0
                            or str(uuid.UUID(decision[k])) != decision[k] for k in ("approval", "reviewer"))
-                    or decision["reviewer"] in (document[9], document[17])
+                    or decision["reviewer"] in (document[9], document[17], evidence.get("originalMember"))
                     or not isinstance(decision["approvedAt"], str)):
                 raise ValueError("Invalid confidential archive decision")
             approved = datetime.datetime.fromisoformat(decision["approvedAt"])
             if approved.tzinfo is None or approved > datetime.datetime.fromisoformat(document[14]):
                 raise ValueError("Invalid confidential archive approval time")
     content = record.get("content")
-    if not isinstance(content, dict) or any(content.get(key) != document[21].get(key) for key in ("title", "notes", "answers")):
+    if not isinstance(content, dict):
+        raise ValueError("Offline guard content mismatch")
+    after = evidence.get("matterAfter")
+    if original.get("matterAfter") != after or after is not None and (
+            not matter or not isinstance(after, str) or str(uuid.UUID(after)) != after
+            or uuid.UUID(after).version != 4 or after == document[23]):
+        raise ValueError("Invalid matter predecessor")
+    if change is not None:
+        proposal = "withholdingReason" in evidence or "sealedArchive" in evidence
+        if (not isinstance(change, dict) or not isinstance(original.get("amendment"), dict)
+                or dict(original["amendment"], reason=original["amendment"].get("reason")) !=
+                   dict(change, reason=change.get("reason"))
+                or record.get("confidential") is not (document[17] is not None) or record.get("openMatter") is not False
+                or record.get("matterId") is not None
+                or any(not isinstance(change.get(key), str) or uuid.UUID(change[key]).int == 0
+                       or str(uuid.UUID(change[key])) != change[key] for key in ("entryId", "expectedVersion"))
+                or (original.get("target") is not None if kind == "opened" or after is not None and not private_change
+                    else not isinstance(original.get("target"), str) or not original["target"])
+                or not matter and (kind not in {"corrected","supplemented","flagged","cancelled"}
+                    or kind != "supplemented" and (not isinstance(change.get("reason"), str)
+                        or not change["reason"].strip() or document[0] == OFFLINE_ATTACHMENT_FORMAT))):
+            raise ValueError("Invalid signed amendment")
+        binding = change.get("matterId")
+        if binding is not None and (matter or not isinstance(binding, str)
+                or str(uuid.UUID(binding)) != binding or uuid.UUID(binding).int == 0):
+            raise ValueError("Invalid signed matter reference")
+        if not matter and not proposal and (binding != document[18] or (
+                document[19] not in ("open", "closed") if binding == document[4] else document[19] is not None)):
+            raise ValueError("Amendment changed matter binding")
+        if matter:
+            root, base = change["entryId"], change["expectedVersion"]
+            state = {"opened": "open", "closed": "closed", "reopened": "open"}.get(kind)
+            if (kind == "opened" and document[17] == document[9]
+                    or kind == "opened" and (root != document[23] or base != root or after is not None)
+                    or kind != "opened" and document[23] in (root, base)
+                    or kind in ("opened", "linked") and change.get("reason") is not None
+                    or kind in ("closed", "reopened") and (document[0] == OFFLINE_ATTACHMENT_FORMAT
+                        or content.get("notes") or content.get("answers"))
+                    or not proposal and (document[18:20] != [root, state] or document[5] != document[23]
+                        or "custody" in evidence or (document[4] == root) != (kind != "linked"))):
+                raise ValueError("Invalid offline matter binding")
+        if proposal:
+            if (document[7] != "recorded" or document[4] == change["entryId"] or position(document[6]) != 1
+                    or document[18:20] != [None, None]):
+                raise ValueError("Invalid amendment custody")
+        elif kind in ("opened", "linked"):
+            if document[7] != "recorded" or position(document[6]) != 1:
+                raise ValueError("Invalid matter event")
+        elif (document[7] != kind or document[4] != change["entryId"] or position(document[6]) < 2
+              or document[20] != change.get("reason") or "custody" in evidence):
+            raise ValueError("Offline amendment target mismatch")
+    elif (document[7] != "recorded" or original.get("amendment") is not None or original.get("target") is not None
+          or document[18] is not None or evidence.get("withholdingReason") == "target-changed"):
+        raise ValueError("Missing offline amendment")
+    if document[7] in ("cancelled", "flagged", "closed", "reopened"):
+        if document[21] is not None or content.get("notes") or content.get("answers"):
+            raise ValueError("Unexpected content change")
+    elif document[7] == "supplemented":
+        if (not isinstance(document[21], dict) or content["title"] != document[21]["title"]
+                or any(document[21]["answers"].get(k) != v for k, v in content["answers"].items())
+                or not (document[21].get("notes") or "").endswith(content.get("notes") or "")):
+            raise ValueError("Offline supplement mismatch")
+    elif not isinstance(document[21], dict) or any(content.get(key) != document[21].get(key)
+                                                    for key in ("title", "notes", "answers")):
         raise ValueError("Offline guard content mismatch")
     for key, value in (("occurredAt", document[12]), ("capturedAt", document[13])):
         # Preserve equivalent offsets and fractional precision from the original capture.
@@ -169,6 +274,7 @@ def offline_payload(document):
         delta = observed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
         if delta != datetime.timedelta(milliseconds=original[key]):
             raise ValueError("Authenticated offline time bound mismatch")
+    offline_timing(original, evidence, document[14])
     signed_files = original.get("originals", [])
     files = attachment_manifest(document) if document[0] == OFFLINE_ATTACHMENT_FORMAT else []
     if not isinstance(signed_files, list) or len(signed_files) != len(files):
@@ -182,6 +288,24 @@ def offline_payload(document):
                 raise ValueError("Unexpected offline attachment capture time")
         elif not isinstance(timestamp, str) or datetime.datetime.fromisoformat(timestamp) != datetime.datetime.fromisoformat(file["capturedAt"]):
             raise ValueError("Offline attachment capture time mismatch")
+
+
+def verify_change(doc, base, current):
+    change = doc[24]["amendment"]
+    if change["expectedVersion"] != base:
+        raise ValueError("Offline amendment base mismatch")
+    if doc[7] != "supplemented":
+        return
+    delta = json.loads(base64.b64decode(doc[24]["endpointPayload"]))["record"]["content"]
+    notes = current.get("notes")
+    addition = delta.get("notes")
+    if addition:
+        notes = notes + "\n" + addition if notes else addition
+    if (current["answers"].keys() & delta["answers"].keys()
+            or not (addition or delta["answers"] or doc[0] == OFFLINE_ATTACHMENT_FORMAT)
+            or doc[21]["title"] != current["title"] or doc[21].get("notes") != notes
+            or doc[21]["answers"] != current["answers"] | delta["answers"]):
+        raise ValueError("Supplement replaced existing evidence")
 
 
 def attachment_manifest(document):
@@ -235,6 +359,150 @@ def node(left, right):
 
 def checkpoint(entry, count, root, previous):
     return sha(b"SecPal guard checkpoint v1\0" + uuid.UUID(entry).bytes + uint(count, 8) + root + previous)
+
+
+def check_duty_disclosure(package, doc):
+    raw = package.get("offline")
+    commitment = (doc.get("capture") or {}).get("attestation")
+    if package["format"] != "secpal-duty-proof-v3" and not (package["format"] in ("secpal-duty-proof-v4", "secpal-duty-proof-v5") and commitment):
+        if raw is not None or commitment is not None:
+            raise ValueError("Unexpected offline disclosure")
+        return
+    if not isinstance(raw, str) or sha(raw.encode()).hex().upper() != commitment:
+        raise ValueError("Missing or altered offline disclosure")
+    proof = json.loads(raw, object_pairs_hook=unique_pairs)
+    original = digest(proof["endpointPayloadDigest"])
+    key = base64.b64decode(proof["endpointPublicKey"], validate=True)
+    signature = base64.b64decode(proof["endpointSignature"], validate=True)
+    # Verify the device signature on the archived payload digest. Personal
+    # authentication data stays in the encrypted installation archive.
+    with tempfile.TemporaryDirectory() as work:
+        public = Path(work) / "endpoint.der"
+        signed = Path(work) / "signature.der"
+        public.write_bytes(key)
+        signed.write_bytes(signature)
+        result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
+                                 "-keyform", "DER", "-sigfile", str(signed), "-pkeyopt", "digest:sha256"],
+                                input=original, capture_output=True, timeout=10)
+        if result.returncode:
+            raise ValueError("Invalid offline device signature")
+
+
+def check_duty_document(package, row, leaf, seen):
+    tenant, site = package["tenant"], package["site"]
+    raw = row["document"]
+    doc = json.loads(raw, object_pairs_hook=unique_pairs)
+    if (doc["tenant"], doc["site"], doc["format"]) != (tenant, site, "secpal-duty-v1"):
+        raise ValueError("Invalid duty context")
+    if doc["id"] in seen or doc["statement"]["confirmed"] is not True:
+        raise ValueError("Invalid duty declaration")
+    seen.add(doc["id"])
+    check_duty_disclosure(package, doc)
+    photos = doc.get("photos", [])
+    originals = package.get("photos", [])
+    if package["format"] == "secpal-duty-proof-v5":
+        if not photos or len(photos) > 3 or package.get("photos") != []:
+            raise ValueError("A closed photo manifest requires a receipt without image bytes")
+        photos = []
+    if (not isinstance(originals, list) or len(photos) != len(originals) or len(photos) > 3
+            or (package["format"] not in ("secpal-duty-proof-v3", "secpal-duty-proof-v4", "secpal-duty-proof-v5")
+                and bool(photos) != (package["format"] == "secpal-duty-proof-v2"))):
+        raise ValueError("Missing or unexpected duty photo")
+    for manifest, encoded in zip(photos, originals, strict=True):
+        content = base64.b64decode(encoded, validate=True)
+        if (manifest["type"] != "image/jpeg" or manifest["length"] != str(len(content))
+                or digest(manifest["sha256"]) != sha(content)):
+            raise ValueError("Duty photo differs from the original")
+    nonce = digest(row["nonce"])
+    if sha(b"SecPal guard request v1\0" + nonce + canonical(raw)) != leaf:
+        raise ValueError("Duty original differs from the committed bytes")
+
+
+def photo_head(leaf, status):
+    if status != "live" and parse_instant(status).strftime("%Y-%m-%dT%H:%M:%S.%fZ") != status:
+        raise ValueError("Invalid photo closure")
+    return sha(b"SecPal duty photos v1\0" + digest(leaf) + status.encode()).hex()
+
+
+def photo_handle(key, tenant, site, entry, closed):
+    return authenticate(key, b"SecPal duty photos v1", [tenant, site, entry, closed])
+
+
+def check_duty(package, reference, closure=None):
+    """Verify a personal opening or an earlier ordered site proof."""
+    closed = package["format"] == "secpal-duty-proof-v5"
+    if closed:
+        erased = package.get("photosErased")
+        if not erased or erased == "live" or photo_head(reference, erased) != closure:
+            raise ValueError("Independent photo closure required")
+    elif closure is not None or "photosErased" in package:
+        raise ValueError("Unexpected photo closure")
+    if closed or package["format"] == "secpal-duty-proof-v4":
+        if set(package) - {"format", "tenant", "site", "nonce", "document", "photos", "offline", "photosErased"}:
+            raise ValueError("Unexpected personal disclosure")
+        check_duty_document(package, package, digest(reference), set())
+        return
+    if package["format"] not in ("secpal-duty-proof-v1", "secpal-duty-proof-v2", "secpal-duty-proof-v3") or not package["events"]:
+        raise ValueError("An ordered duty history is required")
+    site = package["site"]
+    previous = GENESIS
+    seen = set()
+    for number, row in enumerate(package["events"], 1):
+        if position(row["position"]) != number or digest(row["predecessor"]) != previous:
+            raise ValueError("Incomplete or reordered duty history")
+        leaf = digest(row["leaf"])
+        if row.get("document") is not None:
+            check_duty_document(package, row, leaf, seen)
+        previous = checkpoint(site, number, leaf, previous)
+        if previous != digest(row["checkpoint"]):
+            raise ValueError("Duty checkpoint mismatch")
+    if len(seen) != 1 or previous != digest(reference):
+        raise ValueError("Missing disclosure or independent reference mismatch")
+
+
+def check_equipment(package, reference):
+    """Check each remaining disclosure against the independently retained checkpoint."""
+    document = package["document"]
+    nonce = base64.b64decode(package["nonce"], validate=True)
+    if document["format"] != "secpal-equipment-v1" or len(nonce) != 32:
+        raise ValueError("Invalid movement evidence")
+    def commitment(value):
+        return sha(b"SecPal guard request v1\0" + nonce + canonical(value))
+
+    expected = checkpoint(document["id"], 1, commitment(document), GENESIS)
+    if expected != digest(reference) or expected != base64.b64decode(package["checkpoint"], validate=True):
+        raise ValueError("Movement checkpoint mismatch")
+    remaining = dict(document["seals"])
+    for part in package["parts"]:
+        value = part["value"]
+        if not isinstance(value, str) or commitment(value) != digest(remaining.pop(part["kind"])):
+            raise ValueError("Movement disclosure mismatch")
+        if part["kind"] == "signature":
+            signature = json.loads(value, object_pairs_hook=unique_pairs)
+            if signature["item"] != document["item"] or signature["id"] != document["id"]:
+                raise ValueError("Receipt binding mismatch")
+            if "method" in signature:
+                if (signature["method"] != "passkey-uv-v1" or "ink" in signature
+                        or document["kind"] != "issue" or document["state"] != "accepted"
+                        or not signature.get("declaration") or not signature["attempt"] or not signature["verifiedAt"]
+                        or any(len(base64.b64decode(signature[key], validate=True)) != 32
+                               for key in ("challenge", "assertionDigest"))):
+                    raise ValueError("Invalid passkey receipt")
+            elif len(base64.b64decode(signature["ink"], validate=True)) != 5120:
+                raise ValueError("Invalid handwritten receipt")
+    batch = document.get("batch")
+    if batch and batch != document["id"]:
+        shared = package["shared"]
+        root = shared["document"]
+        if (root["id"] != batch or root["batch"] != batch or root["site"] != document["site"]
+                or root["tenant"] != document["tenant"]
+                or {"id": document["id"], "item": document["item"]} not in root["scope"]):
+            raise ValueError("Invalid joint receipt link")
+        anchor = base64.b64decode(document["batchCheckpoint"], validate=True)
+        for missing in check_equipment(shared, anchor.hex()):
+            if missing in ("signature", "proof"):
+                remaining["shared." + missing] = None
+    return sorted(remaining)
 
 
 def check_proof(package, reference):
@@ -306,22 +574,58 @@ def verified_streams(rows, tenant):
             offline_review = "withheld" if doc[0] in OFFLINE_FORMATS and doc[24].get("withholdingReason") else None
             sealed = doc[0] in OFFLINE_FORMATS and "sealedArchive" in doc[24]
             held = False
+            proposal = offline_review is not None and "amendment" in doc[24]
+            sealed_creator = doc[24].get("originalMember") if sealed else None
+            cancelled = False
+            occurrence = doc[12]
             author_member = doc[9]
             author = doc[8]
         if [doc[index] for index in (1, 2, 3, 4, 15, 16, 17, 18, 22)] != context:
             raise ValueError("Entry context changed within the evidence stream")
         count += 1
+        if count > 1 and doc[0] in OFFLINE_FORMATS:
+            if cancelled or "amendment" not in doc[24] or doc[7] == "recorded":
+                raise ValueError("Invalid offline amendment sequence")
+            if doc[17] is not None and doc[24].get("originalMember") != author_member:
+                raise ValueError("Confidential amendment changed original membership")
+            if doc[7] in ("closed", "reopened"):
+                signed = json.loads(base64.b64decode(doc[24]["endpointPayload"]))["record"]
+                if (previous_state != ("open" if doc[7] == "closed" else "closed")
+                        or signed["content"]["title"] != current_content["title"] or doc[12] != previous_occurrence):
+                    raise ValueError("Unexpected offline matter transition")
+            elif doc[19] != previous_state:
+                raise ValueError("Amendment changed matter state")
+            verify_change(doc, previous_event, current_content)
+        if doc[7] == "flagged" and doc[8] == author:
+            raise ValueError("Author flagged their own entry")
+        if count == 1 or doc[7] in ("corrected", "supplemented"):
+            current_content = doc[21]
+        if doc[7] == "cancelled":
+            cancelled = True
+        previous_event, previous_state, previous_occurrence = doc[5], doc[19], doc[12]
         if sealed and count > 1:
-            if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17])
+            if (doc[7] != ("released" if held else "held") or doc[9] in (author_member, doc[17], sealed_creator)
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
                 raise ValueError("Invalid sealed archive retention transition")
             held = not held
         if doc[7] in ("offline-clarification", "offline-accepted", "offline-declined"):
             outcome = doc[7].removeprefix("offline-")
+            if proposal and outcome == "accepted":
+                raise ValueError("Held change cannot be published as an entry")
             if (offline_review not in ("withheld", "clarification") or outcome == offline_review or doc[8] == author
                     or doc[0] != FORMAT or doc[11] != "synthetic-browser-work" or not doc[20] or doc[21] is not None):
                 raise ValueError("Invalid offline review transition")
             offline_review = outcome
+        elif proposal and doc[7] in ("held", "released"):
+            if (offline_review not in ("withheld", "clarification", "declined")
+                    or doc[7] != ("released" if held else "held") or doc[0] != FORMAT
+                    or doc[10:14] != [None, "synthetic-browser-work", occurrence, None]
+                    or doc[19] is not None or doc[21] is not None
+                    or not isinstance(doc[20], str) or not doc[20].strip() or len(doc[20]) > 1000
+                    or any(not isinstance(doc[i], str) or uuid.UUID(doc[i]).int == 0
+                           or str(uuid.UUID(doc[i])) != doc[i] for i in (5, 8, 9, 23))):
+                raise ValueError("Invalid amendment hold transition")
+            held = not held
         elif count > 1 and offline_review in ("withheld", "clarification", "declined"):
             raise ValueError("Ordinary change to unpublished offline evidence")
         if position(doc[6]) != count or position(row["position"]) != count or digest(row["predecessor"]) != prior:
@@ -360,12 +664,113 @@ def authenticate(key, domain, value):
     return hmac.digest(key, domain + json_bytes(value), "sha256").hex()
 
 
+def duty_handle(key, tenant, site, entry=None):
+    return authenticate(key, b"SecPal duty custody v1\0", [tenant, site, entry])
+
+
+def duty_streams(rows, tenant, key):
+    """Retain the ordered site prefix and one separately releasable digest per receipt."""
+    streams = {}
+    for row in rows:
+        site = row["site"]
+        erased = row.get("erased") is True
+        if erased and set(row) != {"tenant", "site", "position", "leaf", "predecessor", "checkpoint", "erased"}:
+            raise ValueError("Invalid duty continuity record")
+        entry = row.get("id")
+        if (row["tenant"] != tenant or str(uuid.UUID(site)) != site or not erased and (
+                row["bound"] is not True or str(uuid.UUID(entry)) != entry or type(row["browser"]) is not bool)):
+            raise ValueError("Duty row differs from its declared context")
+        chain = streams.setdefault(duty_handle(key, tenant, site), [])
+        prior = digest(chain[-1]) if chain else GENESIS
+        number = position(row["position"])
+        handle = (authenticate(key, b"SecPal duty gap v1", [tenant, site, number]) if erased
+                  else duty_handle(key, tenant, site, entry))
+        if (number != len(chain) + 1 or prior != digest(row["predecessor"]) or handle in streams
+                or checkpoint(site, number, digest(row["leaf"]), prior) != digest(row["checkpoint"])):
+            raise ValueError("Incomplete or inconsistent duty stream")
+        chain.append(row["checkpoint"])
+        # Remember the closed position even after the deletion receipt's
+        # reconciliation horizon. It can never become an opening again.
+        streams[handle] = [authenticate(key, b"SecPal duty closed v1", row) if erased else row["leaf"]]
+        if "photoState" in row:
+            status = row["photoState"]
+            if row.get("photoBound") is not True:
+                raise ValueError("Photo storage differs from the signed manifest")
+            streams[photo_handle(key, tenant, site, entry, status != "live")] = [photo_head(row["leaf"], status)]
+    return streams
+
+
+def custody_controls(row):
+    chain = hashlib.sha256(bytes.fromhex(row["binding"]))
+    for action in row["actions"]:
+        digest(action)
+        chain.update(bytes.fromhex(action))
+        yield chain.hexdigest()
+
+
+def held_duty_streams(rows, tenant, key, gaps):
+    """Keep sealed originals and later decisions out of personal receipt references."""
+    streams = {}
+    seen = set()
+    for row in rows:
+        binding = row.get("binding")
+        digest(binding)
+        if (binding in seen or "capture" not in row
+                or "closed" in row and ("photos" in row or "review" not in row or "actions" not in row)
+                or not set(row) <= {"binding", "capture", "photos", "review", "closed", "actions"}):
+            raise ValueError("Invalid withheld duty record")
+        seen.add(binding)
+        if "actions" in row:
+            history = list(custody_controls(row))
+            if not history:
+                raise ValueError("Empty duty custody history")
+            streams[authenticate(key, b"SecPal duty withheld v1\0", [tenant, binding, "actions"])] = history
+        for part in ("capture", "photos", "review", "closed"):
+            if part in row:
+                digest(row[part])
+                handle = authenticate(key, b"SecPal duty withheld v1\0", [tenant, binding, part])
+                streams[handle] = [row[part]]
+    for gap in gaps:
+        digest(gap)
+        handle = authenticate(key, b"SecPal duty withheld gap v1\0", [tenant, gap])
+        if handle in streams:
+            raise ValueError("Duplicate duty custody gap")
+        streams[handle] = [gap]
+    return streams
+
+
 def identify_streams(rows, state, key):
+    duty = rows.get("duty", []) if isinstance(rows, dict) else []
+    held = rows.get("dutyHeld", []) if isinstance(rows, dict) else []
+    gaps = rows.get("dutyHeldGaps", []) if isinstance(rows, dict) else []
     rows = rows["evidence"] if isinstance(rows, dict) else rows
+    checked = verified_streams(rows, state["tenant"])
+    verify_matter_dependencies(rows)
     return {
         authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], entry]): history
-        for entry, history in verified_streams(rows, state["tenant"]).items()
-    }
+        for entry, history in checked.items()
+    } | duty_streams(duty, state["tenant"], key) | held_duty_streams(held, state["tenant"], key, gaps)
+
+
+def duty_reference(state, key, site, entry, extension, closure=False):
+    if state["pending"]:
+        raise ValueError("Pending custody reconciliation")
+    handle = duty_handle(key, state["tenant"], site, entry)
+    if closure:
+        if extension:
+            raise ValueError("Use the receipt digest for external verification")
+        handle = photo_handle(key, state["tenant"], site, entry, True)
+    head = state["heads"].get(handle)
+    if not head:
+        raise ValueError("Receipt unavailable in independent custody")
+    if extension:
+        anchors = state.get("anchors", {})
+        record = anchors.get("records", {}).get(handle, {}).get(head)
+        if not record or not record.get("proof"):
+            raise ValueError("External proof unavailable")
+        with extension.open("xb") as output:
+            output.write(json_bytes({"format": anchors["format"], "nonce": record["nonce"], "proof": record["proof"]}))
+    print(head)
 
 
 def validate_state(state, key):
@@ -445,9 +850,42 @@ def parse_instant(value):
     return datetime.datetime.fromisoformat(value[:-1] + "+00:00")
 
 
+def verify_matter_dependencies(rows):
+    # A full retention/restore snapshot contains the entire matter cohort.
+    # An individual export can independently verify just its own stream.
+    events = {(row["entry"], row["event"]): row["document"] for row in rows}
+    roots = {doc[4]: doc for doc in events.values() if doc[4] == doc[18] and position(doc[6]) == 1}
+    local = {(doc[10], doc[24]["grant"], doc[23]): doc for doc in events.values()
+             if doc[0] in OFFLINE_FORMATS and doc[18] is not None}
+    for doc in local.values():
+        change = doc[24]["amendment"]
+        base = change["expectedVersion"]
+        root = roots.get(doc[18])
+        if not root or root[2] != doc[2] or root[17] != doc[17]:
+            raise ValueError("Matter recipient or original membership changed")
+        if change.get("matterId") is not None:
+            # verified_streams checked this entry's own predecessor and author.
+            # The opening can have a different author and a newer version.
+            if (doc[4], base) not in events or change["matterId"] != doc[18]:
+                raise ValueError("Missing matter amendment base")
+            continue
+        if (doc[18], base) not in events:
+            raise ValueError("Missing matter base")
+        if doc[17] is not None and change["kind"] != "opened" and doc[24].get("originalMember") != root[9]:
+            raise ValueError("Matter recipient or original membership changed")
+        after = doc[24].get("matterAfter")
+        if after is not None:
+            parent = local.get((doc[10], doc[24]["grant"], after))
+            if (not parent or parent[24]["amendment"].get("matterId") is not None
+                    or parent[18] != doc[18] or parent[2] != doc[2] or parent[17] != doc[17]
+                    or (parent[5] if parent[4] == doc[18] else parent[24]["amendment"]["expectedVersion"]) != base):
+                raise ValueError("Missing matter predecessor")
+
+
 def eligible_targets(snapshot, tenant, approved, decided, batch):
     rows = snapshot["evidence"]
     verified_streams(rows, tenant)
+    verify_matter_dependencies(rows)
     facts = {}
     for row in rows:
         entry = row["entry"]
@@ -625,10 +1063,85 @@ COMMIT;
     return transition(state, streams, transaction_status=status, live_authority=live_authority), snapshot
 
 
+def duty_periods(values):
+    allowed = {"all", "declaration", "notice", "photo", "report", "proof", "movement"}
+    seen = set()
+    for site, purpose, days, version in values:
+        if ((site is not None and str(uuid.UUID(site)) != site) or purpose not in allowed
+                or (site, purpose) in seen or str(uuid.UUID(version)) != version
+                or days is not None and (type(days) is not int or not 1 <= days <= 36500)):
+            raise ValueError("Invalid duty retention policy")
+        seen.add((site, purpose))
+    return values
+
+
+def duty_targets(snapshot, approved, decided, batch):
+    if duty_periods(snapshot["dutyPolicies"]) != approved:
+        raise ValueError("Duty policy requires independent approval")
+    periods = [(site, None if purpose == "all" else purpose, days)
+               for site, purpose, days, _ in approved if days is not None]
+    live = {(row["site"], row["id"]): row for row in snapshot["duty"] if not row.get("erased")}
+    targets = []
+    remaining = batch
+    for order in sorted(snapshot["dutyOrders"], key=lambda item: (item["site"], item["original"])):
+        site = order["site"]
+        purposes = set(order["purposes"])
+        only_photos = purposes == {"photo"}
+        if (order["original"] not in order["members"] or not only_photos and (
+                "proof" not in purposes or len(purposes & {"declaration", "notice"}) != 1
+                or not purposes <= {"declaration", "notice", "photo", "report", "movement", "proof"})):
+            raise ValueError("Invalid duty deletion scope")
+        if order["held"] is not False or order["pending"] is not False:
+            continue
+        start = parse_instant(order["latest"])
+        periods_due = [effective_days(periods, site, purpose) for purpose in purposes]
+        if any(days is None or start + datetime.timedelta(days=days) > decided for days in periods_due):
+            continue
+        rows = [live.pop((site, member)) for member in sorted(order["members"])]
+        photos = [row for row in rows if "photoState" in row]
+        if ("photo" in purposes) != any(row["photoState"] == "live" for row in photos):
+            raise ValueError("Duty photo scope differs from the order")
+        for row in photos:
+            if not only_photos or row["photoState"] == "live":
+                targets.append({"checkpoint": photo_head(row["leaf"], row["photoState"])})
+        if not only_photos:
+            targets.extend({"checkpoint": row["leaf"]} for row in rows)
+        remaining -= 1
+        if not remaining:
+            break
+    if targets:
+        return targets
+    held = {row["binding"]: row for row in snapshot.get("dutyHeld", [])}
+    for order in sorted(snapshot.get("dutyHeldOrders", []), key=lambda item: item["binding"]):
+        row = held.pop(order["binding"])
+        purposes = set(order["purposes"])
+        only_photos = purposes == {"photo"}
+        if ("review" not in row or "actions" not in row or ("photo" in purposes) != ("photos" in row)
+                or not only_photos and ("proof" not in purposes or len(purposes & {"declaration", "notice"}) != 1
+                                        or not purposes <= {"proof", "declaration", "notice", "photo"})):
+            raise ValueError("Invalid withheld duty order")
+        start = parse_instant(order["latest"])
+        periods_due = [effective_days(periods, order["site"], purpose) for purpose in purposes]
+        if any(days is None or start + datetime.timedelta(days=days) > decided for days in periods_due):
+            continue
+        if "photos" in row:
+            targets.append({"checkpoint": row["photos"]})
+        if not only_photos:
+            if "closed" in row:
+                targets.append({"checkpoint": row["closed"]})
+            targets.extend({"checkpoint": value} for value in
+                           (list(custody_controls(row))[-1], row["review"], row["capture"]))
+        remaining -= 1
+        if not remaining:
+            break
+    return targets
+
+
 def authorize_retention(directory, state, key, backup, recovery):
     snapshot = live_snapshot(backup, state["tenant"])
     live_authority = authority(snapshot.get("authority"))
     approved = policies(snapshot.get("policies"))
+    duty = duty_periods(snapshot.get("dutyPolicies", []))
     streams = identify_streams(snapshot, state, key)
     if state["pending"]:
         raise ValueError("Pending deletion must be reconciled on its originating primary")
@@ -643,15 +1156,16 @@ def authorize_retention(directory, state, key, backup, recovery):
     elif not recovery:
         raise ValueError("A different database authority requires controlled recovery reconciliation")
     elif {handle: history[-1] for handle, history in streams.items()} != state["heads"] \
-            or state.get("policies") != approved:
+            or state.get("policies") != approved or state.get("dutyPolicies", []) != duty:
         raise ValueError("Recovery candidate differs from the independent evidence or policy reference")
     state["authority"] = live_authority
     state["policies"] = approved
+    state["dutyPolicies"] = duty
     save(directory, state)
     print("Retention policy and database authority approved.")
 
 
-def maintain(directory, state, key, backup, retention, batch):
+def maintain(directory, state, key, backup, retention, batch, duty=False):
     if not 1 <= batch <= 1000 or backup == retention:
         raise ValueError("Distinct libpq services and a batch of 1–1000 are required")
     tenant = state["tenant"]
@@ -659,6 +1173,10 @@ def maintain(directory, state, key, backup, retention, batch):
     state, snapshot = live_transition(state, key, backup)
     if had_pending:
         save(directory, state)
+
+    procedure = "duty_purge" if duty else "guard_purge"
+    if duty and ("dutyPolicies" not in state or duty_periods(snapshot["dutyPolicies"]) != state["dutyPolicies"]):
+        raise ValueError("Duty policy requires independent approval")
 
     # Deletion is uncommitted until the independent prepare record is durable.
     # Closing stdin on any failure rolls back the database transaction.
@@ -668,19 +1186,23 @@ def maintain(directory, state, key, backup, retention, batch):
             db.stdin.write(f"""BEGIN;
 SET LOCAL statement_timeout = '60s';
 SET LOCAL idle_in_transaction_session_timeout = '90s';
-SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_tenant'::uuid, {batch}));
+SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.{procedure}(:'guard_tenant'::uuid, {batch}));
 """)
             db.stdin.flush()
             xid, plan = json.loads(db.stdout.readline(), object_pairs_hook=unique_pairs)
             plan_authority = authority(plan.get("authority"))
             decided = parse_instant(plan.get("decided"))
-            if plan_authority != state["authority"] or policies(plan.get("policies")) != state["policies"]:
+            matching = (duty_periods(plan["policies"]) == state["dutyPolicies"] if duty
+                        else policies(plan.get("policies")) == state["policies"])
+            if plan_authority != state["authority"] or not matching:
                 raise ValueError("Retention connection differs from the approved database or policy authority")
             now = datetime.datetime.now(datetime.timezone.utc)
             if abs((decided - now).total_seconds()) > 300:
                 raise ValueError("Retention decision time is outside the independent clock bound")
             targets = plan.get("targets")
-            if not isinstance(targets, list) or targets != eligible_targets(snapshot, tenant, state["policies"], decided, batch):
+            expected = (duty_targets(snapshot, state["dutyPolicies"], decided, batch) if duty
+                        else eligible_targets(snapshot, tenant, state["policies"], decided, batch))
+            if not isinstance(targets, list) or targets != expected:
                 raise ValueError("Database deletion plan differs from independently verified eligibility")
             if targets:
                 state = prepare_deletion(state, key, targets, xid)
@@ -696,7 +1218,7 @@ SELECT jsonb_build_array(pg_current_xact_id()::text, secpal.guard_purge(:'guard_
 
     state, _ = live_transition(state, key, backup)
     save(directory, state)
-    print("Guard custody and retention completed.")
+    print("Duty custody and retention completed." if duty else "Guard custody and retention completed.")
 
 
 def anchor_batch(directory, state, key, args):
@@ -716,7 +1238,15 @@ def anchor_batch(directory, state, key, args):
         raise ValueError("Calendar differs from the original custody binding")
     now = int(time.time())
     bitcoin = ots.Bitcoin(args.bitcoin_datadir) if args.bitcoin_datadir else None
-    ots.run_batch(anchors, state["heads"], calendar, bitcoin, lambda: save(directory, state), now)
+    # Keep duty receipts outside the calendar path unless separately enabled.
+    # No site chain or offline source is eligible for external submission.
+    allowed = {authenticate(key, b"SecPal guard custody stream v1\0", [state["tenant"], row["entry"]])
+               for row in snapshot["evidence"]}
+    if args.include_duty:
+        allowed.update(duty_handle(key, state["tenant"], row["site"], row["id"])
+                       for row in snapshot.get("duty", []) if row.get("browser"))
+    heads = {handle: state["heads"][handle] for handle in allowed}
+    ots.run_batch(anchors, heads, calendar, bitcoin, lambda: save(directory, state), now, eligible=allowed)
     if args.publisher_service:
         publish_anchors(directory, state, snapshot, args.publisher_service)
     report_anchors(state, now)
@@ -748,10 +1278,14 @@ def publish_anchors(directory, state, snapshot, publisher):
     from guard_opentimestamps import WORK_PER_RUN
 
     by_digest = {row["digest"]: row for row in snapshot["evidence"]}
+    personal = {row["leaf"] for row in snapshot.get("duty", [])}
     commands = []
     updates = []
     for records in state["anchors"]["records"].values():
         for head, record in records.items():
+            if head in personal:
+                # The custodian releases the individual opening directly.
+                continue
             value = record["proof"]
             identity = [state["authority"]["authority"], sha(value.encode("ascii")).hex() if value else None]
             if record.get("published") == identity:
@@ -785,6 +1319,21 @@ COMMIT;
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    duty = modes.add_parser("duty")
+    duty.add_argument("package", type=Path)
+    duty.add_argument("trusted_digest", help="Independent receipt digest or legacy site checkpoint")
+    duty.add_argument("--photo-closure", help="Independent digest for a receipt after photo erasure")
+    duty.add_argument("--extension", type=Path)
+    duty.add_argument("--bitcoin-datadir", type=Path)
+    receipt = modes.add_parser("duty-reference")
+    receipt.add_argument("custody", type=Path)
+    receipt.add_argument("site", type=uuid.UUID)
+    receipt.add_argument("entry", type=uuid.UUID)
+    receipt.add_argument("--photo-closure", action="store_true")
+    receipt.add_argument("--extension", type=Path, help="Require a calendar proof and save its opening separately")
+    equipment = modes.add_parser("equipment")
+    equipment.add_argument("package", type=Path)
+    equipment.add_argument("trusted_digest", help="Independently retained movement checkpoint in hex")
     proof = modes.add_parser("proof")
     proof.add_argument("package", type=Path)
     proof.add_argument("trusted_digest", help="Digest obtained independently of the supplied proof")
@@ -796,6 +1345,7 @@ def main():
     anchor.add_argument("--calendar", required=True)
     anchor.add_argument("--bitcoin-datadir", help="Optionally check consensus using independent Bitcoin Core")
     anchor.add_argument("--publisher-service")
+    anchor.add_argument("--include-duty", action="store_true", help="Also submit blinded synthetic browser duty commitments")
     anchor_status = modes.add_parser("anchor-status")
     anchor_status.add_argument("custody", type=Path)
     for name in ("initialize", "advance", "snapshot"):
@@ -810,6 +1360,7 @@ def main():
     run.add_argument("backup_service")
     run.add_argument("retention_service")
     run.add_argument("--batch", type=int, default=100)
+    run.add_argument("--duty", action="store_true", help="Process only explicit duty erasure orders")
     authorize = modes.add_parser("authorize-retention")
     authorize.add_argument("custody", type=Path)
     authorize.add_argument("backup_service")
@@ -820,6 +1371,26 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.mode == "duty":
+            package = read(args.package)
+            check_duty(package, args.trusted_digest, args.photo_closure)
+            if args.extension or args.bitcoin_datadir:
+                if not args.extension or not args.bitcoin_datadir or package["format"] not in ("secpal-duty-proof-v4", "secpal-duty-proof-v5"):
+                    raise ValueError("External verification requires a personal export, opening and local Bitcoin Core")
+                from guard_opentimestamps import Bitcoin, verify_extension
+
+                verify_extension(read(args.extension), args.trusted_digest, Bitcoin(args.bitcoin_datadir))
+                print("Independent external proof verified against Bitcoin Core.")
+            if args.photo_closure:
+                print("Photo erasure verified. The historical manifest remains. No photo bytes were supplied.")
+            print("Duty evidence matches the independent reference.")
+            return
+        if args.mode == "equipment":
+            missing = check_equipment(read(args.package), args.trusted_digest)
+            print("Movement checkpoint and supplied disclosures verified.")
+            if missing:
+                print("Unavailable disclosures:", ", ".join(missing))
+            return
         if args.mode == "proof":
             package = read(args.package)
             check_proof(package, args.trusted_digest)
@@ -856,12 +1427,14 @@ def main():
                 raise ValueError("Invalid custody key")
             state = read(reference)
             validate_state(state, key)
-            if args.mode == "anchor-synthetic":
+            if args.mode == "duty-reference":
+                duty_reference(state, key, str(args.site), str(args.entry), args.extension, args.photo_closure)
+            elif args.mode == "anchor-synthetic":
                 anchor_batch(args.custody, state, key, args)
             elif args.mode == "anchor-status":
                 report_anchors(state, int(time.time()), detailed=True)
             elif args.mode == "maintain":
-                maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch)
+                maintain(args.custody, state, key, args.backup_service, args.retention_service, args.batch, args.duty)
             elif args.mode == "authorize-retention":
                 authorize_retention(args.custody, state, key, args.backup_service, args.recovery)
             elif args.mode == "prune-receipts":

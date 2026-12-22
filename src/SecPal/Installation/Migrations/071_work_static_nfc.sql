@@ -116,7 +116,11 @@ END;
 $$;
 GRANT SELECT, INSERT ON secpal.work_nfc_policy, secpal.work_nfc_identifier_key, secpal.work_nfc_credential,
     secpal.work_nfc_credential_event, secpal.work_nfc_enrollment TO secpal_runtime;
-GRANT UPDATE (site_id, tenant_epoch, authority, enabled, decided_by, decided_at) ON secpal.work_nfc_policy TO secpal_runtime;
+-- Runtime can withdraw a policy, but only the checked definer can activate
+-- it or change the approved site, including on an existing row.
+GRANT UPDATE (authority, enabled, decided_by, decided_at) ON secpal.work_nfc_policy TO secpal_runtime;
+CREATE POLICY nfc_withdraw ON secpal.work_nfc_policy AS RESTRICTIVE FOR UPDATE TO secpal_runtime
+    USING (enabled) WITH CHECK (NOT enabled);
 GRANT UPDATE (authority, suspended_at, revoked_at, lookup, protected_identifier) ON secpal.work_nfc_credential TO secpal_runtime;
 GRANT UPDATE (id, policy_authority, membership_id, identity_epoch, assignment, issued_by, issued_session, issued_process, expires_at)
     ON secpal.work_nfc_enrollment TO secpal_runtime;
@@ -227,7 +231,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     FROM secpal.work_offline_site(origin, certificate_digest) site
     JOIN secpal.work_nfc_active_policy(origin, site.endpoint_id) p ON (p.tenant_id, p.site_id) = (site.tenant_id, site.site_id)
     CROSS JOIN LATERAL secpal.work_nfc_people(origin, site.endpoint_id, site.issued_at, site.expires_at) n
-    WHERE (n.permissions & 50331648) <> 0;
+    WHERE EXISTS (SELECT FROM secpal.work_offline_people(origin, certificate_digest) roster
+        WHERE roster.credential_id = uuid_send(n.credential_id) AND roster.public_key IS NULL);
 $$;
 
 CREATE FUNCTION secpal.work_offline_nfc_author(origin text, organization uuid, member uuid, badge uuid)
@@ -239,40 +244,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE i.origin = origin AND (c.tenant_id, c.membership_id, c.id) = (organization, member, badge);
 $$;
 
-CREATE FUNCTION secpal.work_offline_permissions(origin text, certificate_digest bytea)
-RETURNS TABLE (membership_id uuid, permissions bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT membership_id, permissions FROM secpal.work_offline_people(origin, certificate_digest)
-    UNION ALL SELECT membership_id, permissions FROM secpal.work_offline_nfc_people(origin, certificate_digest);
-$$;
-
-CREATE OR REPLACE FUNCTION secpal.work_offline_context()
-RETURNS TABLE (tenant_id uuid, site_id uuid, membership_id uuid, can_snapshot boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    WITH confirmed AS (
-        SELECT current_setting('secpal.offline_origin', true) AS origin,
-            CASE WHEN current_setting('secpal.offline_certificate', true) ~ '^[0-9a-f]{64}$'
-                THEN decode(current_setting('secpal.offline_certificate'), 'hex') END AS certificate,
-            current_setting('secpal.offline_member', true) AS member,
-            current_setting('secpal.offline_policy', true) AS policy
-    )
-    SELECT site.tenant_id, site.site_id, people.membership_id,
-        confirmed.member = '' AND EXISTS (
-            SELECT FROM secpal.work_offline_permissions(confirmed.origin, confirmed.certificate) reader
-            WHERE (reader.permissions & 16777216) <> 0)
-    FROM confirmed
-    JOIN LATERAL secpal.work_offline_site(confirmed.origin, confirmed.certificate) site
-        ON site.policy_id::text = confirmed.policy
-    LEFT JOIN LATERAL (
-        SELECT DISTINCT membership_id FROM secpal.work_offline_permissions(confirmed.origin, confirmed.certificate)
-        WHERE membership_id::text = confirmed.member AND (permissions & 33554432) <> 0
-    ) people ON true
-    WHERE (confirmed.member = '' OR people.membership_id IS NOT NULL) AND secpal.tenant_context() IS NULL;
-$$;
-
 REVOKE ALL ON FUNCTION secpal.work_nfc_active_policy(text, uuid), secpal.work_nfc_people(text, uuid, timestamptz, timestamptz),
-    secpal.work_offline_nfc_people(text, bytea), secpal.work_offline_nfc_author(text, uuid, uuid, uuid),
-    secpal.work_offline_permissions(text, bytea) FROM PUBLIC;
+    secpal.work_offline_nfc_people(text, bytea), secpal.work_offline_nfc_author(text, uuid, uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION secpal.work_nfc_active_policy(text, uuid), secpal.work_nfc_people(text, uuid, timestamptz, timestamptz),
     secpal.work_offline_nfc_people(text, bytea), secpal.work_offline_nfc_author(text, uuid, uuid, uuid) TO secpal_runtime;
 

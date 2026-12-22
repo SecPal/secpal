@@ -53,7 +53,6 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
                     ON (approval.tenant_id, approval.membership_id) = (credential.tenant_id, credential.membership_id)
                 WHERE credential.tenant_id = old.tenant_id AND credential.revoked_at IS NULL
                     AND (approval.installation_id, approval.endpoint_id) = (old.installation_id, old.endpoint_id)
-                    AND approval.state = 'approved'
             ))
         RETURNING 1
     )

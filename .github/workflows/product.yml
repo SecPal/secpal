@@ -72,7 +72,7 @@ jobs:
           git diff --exit-code -- web/src/api.schema.ts web/src/api.installation.ts
           pnpm --dir web run typecheck
           pnpm --dir web run build
-          dotnet publish src/SecPal --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/app
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o artifacts/app
       - name: Check REUSE compliance
         run: pipx run --spec 'reuse==6.3.0' reuse lint
       # The reference verifier matches this step name in the publication evidence.
@@ -91,15 +91,19 @@ jobs:
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
-          dotnet publish src/SecPal --no-restore -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          python3 scripts/effective_build.py --linux-x64 artifacts/app artifacts/synthetic
           tests/guard-validator artifacts/synthetic/guard-validator
           scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference
-          docker buildx bake --load
+          python3 -B -m unittest discover -s scripts/tests -p test_container.py
+          python3 scripts/effective_build.py --check
+          docker buildx bake -f docker-bake.hcl --load
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
+          scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
             sed -n 's/^qpdf version //p')
           [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -116,11 +120,8 @@ jobs:
           db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
           scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
           scan image --input /workspace/artifacts/reference/image.tar --format spdx-json |
-            jq --arg version "$qpdf_version" '.packages += [{SPDXID:"SPDXRef-QPDF-SourceBuild", name:"qpdf",
-                versionInfo:$version, downloadLocation:("https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v" + $version),
-                filesAnalyzed:false, licenseDeclared:"Apache-2.0"}]
-              | .relationships += [{spdxElementId:"SPDXRef-DOCUMENT", relationshipType:"DESCRIBES",
-                relatedSpdxElement:"SPDXRef-QPDF-SourceBuild"}]' > artifacts/reference/sbom.spdx.json
+            python3 scripts/native_inventory.py artifacts/reference/effective-build.json > artifacts/reference/sbom.spdx.json
+          jq -e --arg version "$qpdf_version" 'any(.packages[]; .name == "qpdf" and .versionInfo == $version)' artifacts/reference/sbom.spdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -155,14 +156,65 @@ jobs:
           tag="$image:sha-$GITHUB_SHA"
           docker load -i image.tar
           test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' secpal-reference:checked)" = "$GITHUB_SHA"
-          docker tag secpal-reference:checked "$tag"
+          id="$(docker image inspect -f '{{.Id}}' secpal-reference:checked)"
+          [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          jq -e --arg rev "$GITHUB_SHA" --arg id "$id" '.revision == $rev and .runtime.image.id == $id' effective-build.json
+          docker tag "$id" "$tag"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag" | tee image-push.log
+          if ! docker push "$tag" 2>&1 | tee image-push.log; then
+            # Only resume a partial layer upload, never an ambiguous manifest write.
+            [[ "${PIPESTATUS[*]}" == '1 0' ]]
+            grep -Eq '^[0-9a-f]{12}: Pushed$' image-push.log
+            log="$(<image-push.log)"
+            [[ "$log" != *digest:* && "${log##*$'\n'}" == 'unknown blob' ]]
+            sleep 15
+            # Docker CLI can report "no such manifest" for an unauthorized lookup.
+            # Read the registry response directly, without redirects or fallback.
+            python3 -I -S - "$tag" <<'PY'
+          import base64, http.client, json, os, re, sys
+
+          def unique(pairs):
+              if len(dict(pairs)) != len(pairs):
+                  sys.exit('Ambiguous registry response')
+              return dict(pairs)
+
+          def get(path, auth, expected, accept='application/json'):
+              conn = http.client.HTTPSConnection('ghcr.io', timeout=20)
+              conn.request('GET', path, headers={'Authorization': auth, 'Accept': accept})
+              response = conn.getresponse()
+              headers = response.headers
+              if (response.status != expected or 'Docker-Content-Digest' in headers or 'Location' in headers
+                      or 'WWW-Authenticate' in headers or len(headers.get_all('Content-Type', [])) != 1
+                      or headers.get_content_type() != 'application/json'
+                      or len(headers.get_all('Content-Length', [])) + len(headers.get_all('Transfer-Encoding', [])) > 1):
+                  sys.exit(f'Cannot confirm missing revision tag (HTTP {response.status})')
+              body = response.read(65537)
+              if len(body) > 65536 or response.length:
+                  sys.exit('Invalid registry response length')
+              return json.loads(body, object_pairs_hook=unique)
+
+          ref = 'sha-' + os.environ['GITHUB_SHA']
+          if not re.fullmatch('sha-[0-9a-f]{40}', ref) or sys.argv[1] != 'ghcr.io/secpal/secpal:' + ref:
+              sys.exit('Unexpected revision tag')
+          basic = (os.environ['GITHUB_ACTOR'] + ':' + os.environ['GHCR_TOKEN']).encode()
+          token = get('/token?service=ghcr.io&scope=repository:secpal/secpal:pull',
+                      'Basic ' + base64.b64encode(basic).decode(), 200)['token']
+          if not re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', token):
+              sys.exit('Invalid registry authorization response')
+          result = get('/v2/secpal/secpal/manifests/' + ref, 'Bearer ' + token, 404,
+                       'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json')
+          if result != {'errors': [{'code': 'MANIFEST_UNKNOWN', 'message': 'manifest unknown'}]}:
+              sys.exit('Registry did not confirm missing revision tag')
+          PY
+            echo 'Resuming partial upload once after confirming the revision tag is absent.'
+            docker push "$tag" 2>&1 | tee image-push.log
+          fi
           digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size:.*/\1/p' image-push.log)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker manifest inspect --verbose "$tag" | jq -e --arg digest "$digest" --arg id "$id" '
+            .Descriptor.digest == $digest and (.Raw | @base64d | fromjson | .config.digest) == $id'
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "name=$image" >> "$GITHUB_OUTPUT"
-          printf '`%s@%s` built from `%s`.\n' "$image" "$digest" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -193,3 +245,10 @@ jobs:
           predicate-type: https://secpal.dev/attestations/effective-build-stages/v1
           predicate-path: effective-build.json
           push-to-registry: true
+
+      - name: Published ${{ steps.image.outputs.name }}@${{ steps.image.outputs.digest }}
+        env:
+          image: ${{ steps.image.outputs.name }}
+          digest: ${{ steps.image.outputs.digest }}
+        run: |
+          printf '`%s@%s` built from `%s`.\n' "$image" "$digest" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

@@ -131,7 +131,7 @@ export const tenantTranslations = {
     tenantHardwareFresh:
       "Hardware verification is active for this session for up to five minutes.",
     tenantHardwareRequired:
-      "Verify with an eligible hardware security key before using these permissions.",
+      "Only privileged actions require additional verification with a hardware security key.",
     tenantHardwareUnverified:
       "Two eligible keys and a current hardware verification are required.",
     tenantDeniedEndpoint: "This work area requires a qualified Work Endpoint.",
@@ -212,7 +212,7 @@ export const tenantTranslations = {
     tenantSelect: "Mandanten auswählen",
     tenantOpenWork: "Arbeitsbereich öffnen",
     tenantSwitch: "Mandanten wechseln",
-    tenantWork: "Mandantenarbeitsbereich",
+    tenantWork: "Arbeitsbereich",
     tenantProfile: "Profil des Rechtsträgers",
     tenantMemberships: "Mitgliedschaften",
     tenantRoles: "Rollen",
@@ -284,7 +284,7 @@ export const tenantTranslations = {
     tenantHardwareFresh:
       "Die Hardware-Bestätigung gilt in dieser Sitzung bis zu fünf Minuten.",
     tenantHardwareRequired:
-      "Bestätigen Sie Ihre Anmeldung mit einem geeigneten Hardware-Sicherheitsschlüssel, bevor Sie diese Berechtigungen nutzen.",
+      "Für privilegierte Aktionen ist eine zusätzliche Bestätigung mit einem Hardware-Sicherheitsschlüssel erforderlich.",
     tenantHardwareUnverified:
       "Zwei geeignete Schlüssel und eine aktuelle Hardware-Bestätigung sind erforderlich.",
     tenantDeniedEndpoint:

@@ -86,13 +86,19 @@ def seed_offline_review():
     bound = datetime.datetime.fromtimestamp(millis / 1000, datetime.timezone.utc).isoformat()
     content = {"title": data["title"], "notes": "Original synthetic capture", "answers": {}}
     fingerprint = verifier.sha(b"Synthetic credential").hex()
-    payload = json.dumps({
+    signed = {
         "tenant": tenant, "site": site, "endpoint": endpoint, "membership": author,
         "grant": grant, "policy": policy, "installation": installation, "credentialFingerprint": fingerprint,
         "captureEarliest": millis, "captureLatest": millis, "proofLatest": millis,
         "record": {"bookId": book, "categoryId": category, "templateVersion": template,
                    "requestId": request, "occurredAt": timestamp, "capturedAt": timestamp, "content": content},
-    }).encode()
+    }
+    if data.get("amendmentEndpoint"):
+        endpoint = signed["endpoint"] = str(verifier.uuid.UUID(data["amendmentEndpoint"]))
+        signed["record"].update(openMatter=False, confidential=False)
+        signed.update(target="synthetic target", amendment={
+            "kind": "supplemented", "entryId": str(verifier.uuid.uuid4()), "expectedVersion": str(verifier.uuid.uuid4())})
+    payload = json.dumps(signed).encode()
     provenance = {
         "installation": installation, "grant": grant, "policy": policy, "method": "fido2-uv",
         "credentialFingerprint": fingerprint, "captureEarliest": bound, "captureLatest": bound,
@@ -100,6 +106,8 @@ def seed_offline_review():
         "endpointPayload": base64.b64encode(payload).decode(), "endpointSignature": "",
         "endpointPublicKey": "", "personalPublicKey": "", "withholdingReason": "expired",
     }
+    if "amendment" in signed:
+        provenance["amendment"] = signed["amendment"]
     doc = [verifier.OFFLINE_FORMAT, tenant, site, book, entry, version, "1", "recorded", actor, author,
            endpoint, "android-work-offline", timestamp, timestamp, timestamp, category, template,
            None, None, None, None, content, data["form"], request, provenance]
@@ -211,7 +219,7 @@ def scenario(mode, directory, source=None):
         assert verifier.read(directory / "reference.json")["pending"]
     elif mode in ("fake", "incomplete", "missing"):
         pending = state["pending"]
-        assert len(pending["payload"]["heads"]) == 2
+        assert len(pending["payload"]["heads"]) == 3
         if mode == "missing":
             state["pending"] = None
         else:

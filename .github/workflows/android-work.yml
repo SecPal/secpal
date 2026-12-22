@@ -13,8 +13,15 @@ on:
       - 'work/android/**'
       - 'src/SecPal/**'
       - 'tests/android-work-oauth-smoke'
+      - 'scripts/test-containers'
+      - 'Dockerfile'
+      - 'global.json'
+      - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
       - 'tests/guard-validator'
+      - 'tests/guard-probe.c'
+      - 'scripts/effective_build.py'
+      - 'scripts/native_inventory.py'
       - 'web/**'
 
 permissions:
@@ -53,8 +60,9 @@ jobs:
           pnpm --dir web install --frozen-lockfile --ignore-scripts
           pnpm --dir web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
-          dotnet publish src/SecPal --no-restore -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
+          python3 scripts/effective_build.py --linux-x64 artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
       - name: Check confined JPEG and PDF validators for Android WORK
         run: |
@@ -93,6 +101,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # Reuse only Gradle's dependency store. Gradle resolves the requested
+      # modules online, including anything absent from the previous snapshot.
+      - &restore-maven
+        name: Restore Gradle dependencies
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: >-
+            secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('work/android/**/*.gradle', 'work/android/**/*.gradle.kts',
+                'work/android/**/gradle.properties', 'work/android/**/gradle-wrapper.*',
+                'work/android/build-verifier', 'scripts/vulnerability-gradle.init.gradle') }}
+          restore-keys: secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,6 +164,9 @@ jobs:
           root = ET.parse(sys.argv[1]).getroot()
           android = "{http://schemas.android.com/apk/res/android}"
           assert root.attrib["package"] == "io.secpal"
+          for name in ("android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"):
+              [feature] = [f for f in root.findall("uses-feature") if f.get(android + "name") == name]
+              assert feature.get(android + "required") == "false", name
           [receiver] = [activity for activity in root.findall("application/activity")
                         if activity.get(android + "name") == "net.openid.appauth.RedirectUriReceiverActivity"]
           [link] = receiver.findall("intent-filter")
@@ -209,6 +237,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - *restore-maven
       - name: Build upstream-backed verifier
         id: verifier-build
         run: |

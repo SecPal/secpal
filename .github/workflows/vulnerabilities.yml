@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 name: Vulnerability monitoring
+run-name: ${{ github.event_name == 'repository_dispatch' && format('Assessment for {0}', github.event.client_payload.publication) || 'Vulnerability monitoring' }}
 
 on:
   schedule:
@@ -13,6 +14,9 @@ on:
       published_revision:
         description: Optional full source commit SHA for the image selected for activation
         type: string
+      published_digest:
+        description: Optional immutable sha256 digest with published_revision
+        type: string
   pull_request:
     branches: [main]
     paths:
@@ -20,14 +24,24 @@ on:
       - '.node-version'
       - 'scripts/scan-vulnerabilities'
       - 'scripts/effective_build.py'
+      - 'scripts/native_inventory.py'
       - 'scripts/linux_headers.py'
       - 'scripts/linux-header-dispositions.json'
       - 'scripts/record-effective-build'
       - 'docker-bake.hcl'
       - 'scripts/vulnerability-*'
+      - 'deploy/systemd/secpal-vulnerability-dispatch.*'
       - 'scripts/dependabot-automerge'
-      - 'scripts/tests/test_vulnerability_report.py'
+      - 'scripts/tests/test_vulnerability_*.py'
       - 'Dockerfile'
+      - '.dockerignore'
+      - 'global.json'
+      - 'src/SecPal/SecPal.csproj'
+      - 'scripts/tests/test_container.py'
+      - 'scripts/guard-validator.c'
+      - 'scripts/build-guard-pdf-validator'
+      - 'scripts/install-validator-dependencies'
+      - 'scripts/stage-validator'
       - 'deploy/quadlet/secpal-db.container'
       - 'deploy/guard-opentimestamps-requirements.txt'
       - 'src/SecPal/packages.lock.json'
@@ -59,6 +73,8 @@ permissions:
 
 jobs:
   assess:
+    outputs:
+      report: ${{ steps.trigger.outputs.report }}
     if: >-
       github.repository == 'SecPal/secpal' &&
       (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) &&
@@ -73,6 +89,7 @@ jobs:
       - name: Set assessment paths
         run: |
           {
+            printf 'ASSESSMENT=%s/scripts/scan-vulnerabilities\n' "$GITHUB_WORKSPACE"
             printf 'REPORT=%s/vulnerabilities\n' "$RUNNER_TEMP"
             printf 'GRADLE_INVENTORY=%s/gradle-inventory\n' "$RUNNER_TEMP"
             printf 'DOCKER_CONFIG=%s/vulnerability-registry\n' "$RUNNER_TEMP"
@@ -80,36 +97,61 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
       - name: Install system YAML reader
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-yaml
       - name: Test report completeness and failure detection
         if: github.event_name == 'pull_request'
-        run: /usr/bin/python3 -B -m unittest discover -s scripts/tests -p test_vulnerability_report.py
+        run: /usr/bin/python3 -B -m unittest discover -s scripts/tests -p 'test_vulnerability_*.py'
       - name: Scan the existing published image, attested SBOMs and pinned PostgreSQL
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_PUBLICATION: ${{ github.event.client_payload.publication }}
+          PUBLISHED_DIGEST: ${{ inputs.published_digest }}
           PUBLISHED_REVISION: ${{ github.event_name == 'workflow_dispatch' && inputs.published_revision || '' }}
         run: |
           mkdir -p "$DOCKER_CONFIG"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          revision="${PUBLISHED_REVISION:-$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/product.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')}"
-          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-          image=ghcr.io/secpal/secpal
-          digest="$(docker buildx imagetools inspect "$image:sha-$revision" --format '{{json .Manifest}}' | jq -er .digest)"
+          if [[ -n "$PUBLISHED_REVISION" && -z "$PUBLISHED_DIGEST" ]]; then
+            [[ "$PUBLISHED_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            PUBLISHED_DIGEST="$(docker buildx imagetools inspect "ghcr.io/secpal/secpal:sha-$PUBLISHED_REVISION" --format '{{json .Manifest}}' | jq -er .digest)"
+          fi
+          publication="$(scripts/vulnerability-dispatch --publication "$PUBLISHED_REVISION" "$PUBLISHED_DIGEST")"
+          revision="$(jq -er .revision <<< "$publication")"
+          reference="$(jq -er .image <<< "$publication")"
+          EXPECTED_PUBLICATION="$(jq -er .run <<< "$publication")"
+          export EXPECTED_PUBLICATION
+          [[ -z "$REQUESTED_PUBLICATION" || "$REQUESTED_PUBLICATION" == "$EXPECTED_PUBLICATION" ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$revision" != "$GITHUB_SHA" ]]; then
+              # Keep the reviewed reporting tools. All assessed inputs come from the published tree.
+              git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+              mkdir "$RUNNER_TEMP/assessment-tools"
+              cp scripts/{scan-vulnerabilities,vulnerability-dispatch,vulnerability-report.py,vulnerability-gradle.init.gradle,effective_build.py,native_inventory.py,linux_headers.py,linux-header-dispositions.json,secpal_pnpm.py} "$RUNNER_TEMP/assessment-tools/"
+              ASSESSMENT="$RUNNER_TEMP/assessment-tools/scan-vulnerabilities"
+              printf 'ASSESSMENT=%s\n' "$ASSESSMENT" >> "$GITHUB_ENV"
+              git switch --detach "$revision"
+            fi
+            [[ "$(git rev-parse HEAD)" == "$revision" ]]
+          fi
           db_image="$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)"
-          scripts/scan-vulnerabilities "$REPORT" prepare
-          scripts/scan-vulnerabilities "$REPORT" published "$revision" "$image@$digest" "$db_image"
+          "$ASSESSMENT" "$REPORT" prepare
+          "$ASSESSMENT" "$REPORT" published "$revision" "$reference" "$db_image"
           printf 'Published revision `%s`\n\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
       - name: Scan immutable container build and runtime bases
-        run: scripts/scan-vulnerabilities "$REPORT" base-images Dockerfile
+        run: |
+          printf 'Available processors: %s\n' "$(nproc)"
+          grep -E '^Mem(Total|Available):' /proc/meminfo
+          df -h "$RUNNER_TEMP"
+          "$ASSESSMENT" "$REPORT" base-images Dockerfile
       - name: Remove registry credentials
         if: always()
         run: rm -f "$DOCKER_CONFIG/config.json"
       - name: Scan pnpm, NuGet and hashed Python source dependency graphs
-        run: scripts/scan-vulnerabilities "$REPORT" source "$PWD"
+        run: |
+          "$ASSESSMENT" "$REPORT" source "$PWD"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -121,16 +163,17 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: ''
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-disabled: true
           dependency-graph: generate
           dependency-graph-continue-on-failure: false
           dependency-graph-report-dir: ${{ env.GRADLE_INVENTORY }}/snapshots
       - name: Cache resolved Gradle dependencies on protected main
+        id: maven-cache
         if: github.ref == 'refs/heads/main' && github.ref_protected
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &gradle-modules
           path: |
             ~/.gradle/caches/modules-2
             !~/.gradle/caches/modules-2/*.lock
@@ -140,6 +183,12 @@ jobs:
               hashFiles('work/android/**/*.gradle', 'work/android/**/*.gradle.kts',
                 'work/android/**/gradle.properties', 'work/android/**/gradle-wrapper.*',
                 'work/android/build-verifier', 'scripts/vulnerability-gradle.init.gradle') }}
+          restore-keys: secpal-assessment-maven-v1-${{ runner.os }}-${{ runner.arch }}-
+      # Internal PRs can reuse downloaded modules. Resolve both graphs afresh.
+      - name: Restore Gradle dependencies for internal pull requests
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *gradle-modules
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -162,11 +211,14 @@ jobs:
       - name: Assess the installed TypeScript compiler
         run: |
           pnpm --dir web install --frozen-lockfile --ignore-scripts
-          scripts/scan-vulnerabilities "$REPORT" typescript-compiler "$PWD/web"
+          "$ASSESSMENT" "$REPORT" typescript-compiler "$PWD/web"
       - name: Resolve Android and verifier dependencies without building
+        env:
+          # Only the protected cache writer needs the external files on a miss.
+          SECPAL_WARM_WORK_MODULES: ${{ steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
         run: |
           sdkmanager 'platforms;android-37.0'
-          init="$PWD/scripts/vulnerability-gradle.init.gradle"
+          init="$(dirname "$ASSESSMENT")/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
@@ -202,7 +254,8 @@ jobs:
             --init-script "$init" secpalVulnerabilityInventory
           resolve verifier runtimeClasspath work/android/build-verifier --inventory "$init"
       - name: Scan resolved Gradle graphs
-        run: scripts/scan-vulnerabilities "$REPORT" gradle "$GRADLE_INVENTORY"
+        run: |
+          "$ASSESSMENT" "$REPORT" gradle "$GRADLE_INVENTORY"
       - name: Verify the Android and verifier dependency snapshots
         run: |
           revision="$(git rev-parse HEAD)"
@@ -228,38 +281,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/vulnerabilities.yml/runs?branch=main&status=success&per_page=5"
-          candidates="$RUNNER_TEMP/automatic-assessments.tsv"
-          {
-            gh api "$workflow&event=schedule"
-            gh api "$workflow&event=repository_dispatch&actor=secpal-product-development%5Bbot%5D"
-          } | jq -sr --argjson repo "$GITHUB_REPOSITORY_ID" --argjson current "$GITHUB_RUN_ID" '
-            map(.workflow_runs[]) | map(select(
-              .id != $current and .conclusion == "success" and .head_branch == "main" and
-              .repository.id == $repo and .head_repository.id == $repo and
-              (.event == "schedule" or (.event == "repository_dispatch" and .actor.id == 365214297))
-            )) | sort_by(.created_at, .id) | reverse[] | [.id, .event, .head_sha, .run_attempt] | @tsv
-          ' > "$candidates"
-          while IFS=$'\t' read -r previous event revision attempt; do
-            available="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous/artifacts?name=vulnerability-assessment" --jq 'any(.artifacts[]; .name == "vulnerability-assessment" and .expired == false)')"
-            if [[ "$available" != true ]]; then
-              echo '::notice::Previous automatic assessment artifact is unavailable. Checking earlier runs.'
-              continue
-            fi
-            directory="$RUNNER_TEMP/previous-assessment"
-            gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name vulnerability-assessment --dir "$directory"
-            test -s "$directory/complete.json"
-            jq -e --arg sha "$revision" '.revision == $sha and (.findings | type) == "array"' "$directory/complete.json" >/dev/null
-            if [[ "$event" == repository_dispatch ]]; then
-              jq -e --arg sha "$revision" --argjson repo "$GITHUB_REPOSITORY_ID" --argjson run "$previous" --argjson attempt "$attempt" '
-                .event == "repository_dispatch" and .event_type == "secpal-vulnerability-fallback" and
-                .repository_id == $repo and .actor_id == 365214297 and .sender_id == 365214297 and
-                .ref == "refs/heads/main" and .sha == $sha and .run_id == $run and .run_attempt == $attempt
-              ' "$directory/trigger.json" >/dev/null
-            fi
-            printf 'VULNERABILITY_BASELINE=%s/complete.json\n' "$directory" >> "$GITHUB_ENV"
-            break
-          done < "$candidates"
+          baseline="$RUNNER_TEMP/previous-assessment.json"
+          "$(dirname "$ASSESSMENT")/vulnerability-dispatch" --baseline "$GITHUB_RUN_ID" > "$baseline"
+          if [[ -s "$baseline" ]]; then
+            printf 'VULNERABILITY_BASELINE=%s\n' "$baseline" >> "$GITHUB_ENV"
+          fi
       - name: Record complete assessment
         run: |
           mapfile -t bases < "$REPORT/base-images.txt"
@@ -267,9 +293,14 @@ jobs:
           effective=()
           if [[ -e "$REPORT/inputs/effective-build.json" ]]; then
             effective=(effective-web effective-backend effective-guard-validator)
-            cp -- docker-bake.hcl "$REPORT/inputs/docker-bake.hcl"
+            python3 "$(dirname "$ASSESSMENT")/effective_build.py" --archive "$REPORT/inputs" "$(git rev-parse HEAD)"
           fi
-          scripts/scan-vulnerabilities "$REPORT" complete "$GITHUB_SHA" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
+          revision="$(git rev-parse HEAD)"
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$revision" == "$GITHUB_SHA" ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            jq -e --arg sha "$revision" '.revision == $sha' "$REPORT/published.json" > /dev/null
+          fi
+          "$ASSESSMENT" "$REPORT" complete "$revision" secpal postgres spdx cyclonedx source typescript-compiler gradle "${bases[@]}" "${effective[@]}"
       - name: Compare the Android buildscript classpath with the exact base
         id: android-classpath
         if: github.event_name == 'pull_request' && github.event.pull_request.user.id == 49699333
@@ -295,9 +326,15 @@ jobs:
       - name: Android buildscript classpath qualified
         if: steps.android-classpath.outputs.eligible == 'true'
         run: echo 'The resolved change is confined to the declared buildscript version.'
-      - name: Record the authenticated fallback trigger
-        if: github.event_name == 'repository_dispatch'
+      - name: Record the automatic assessment trigger
+        id: trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+        if: github.event_name == 'schedule' || github.event_name == 'repository_dispatch'
         run: |
+          current="$(scripts/vulnerability-dispatch --publication)"
+          jq -e --argjson current "$current" '.publication == $current' "$REPORT/complete.json" >/dev/null
+          echo "report=$(sha256sum "$REPORT/complete.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           jq --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" \
             --argjson actor "$GITHUB_ACTOR_ID" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
             {event: $event, event_type: .action, repository_id: .repository.id,
@@ -312,6 +349,7 @@ jobs:
             ${{ env.REPORT }}/inputs/*.json
             ${{ env.REPORT }}/inputs/Dockerfile
             ${{ env.REPORT }}/inputs/docker-bake.hcl
+            ${{ env.REPORT }}/inputs/recipe/
             ${{ env.REPORT }}/inputs/effective-build-pnpm.sha256
             ${{ env.REPORT }}/inputs/pnpm-lock.yaml
             ${{ env.REPORT }}/inputs/guard-opentimestamps-requirements.txt
@@ -338,10 +376,20 @@ jobs:
       - name: Submit the two snapshots from this assessment
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORT_SHA: ${{ needs.assess.outputs.report }}
         run: |
-          directory="$RUNNER_TEMP/assessment/inputs/gradle"
+          root="$RUNNER_TEMP/assessment"
+          directory="$root/inputs/gradle"
+          [[ "$REPORT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          echo "$REPORT_SHA  $root/complete.json" | sha256sum --check
+          jq -e --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            '.run_id == $run and .run_attempt == $attempt' "$root/trigger.json" >/dev/null
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
           for project in app verifier; do
             correlator="secpal-gradle-$project"
+            digest="$(jq -er --arg project "$project" '.targets.gradle.snapshots[$project].sha256' "$root/complete.json")"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            echo "$digest  $directory/$correlator.json" | sha256sum --check
             jq -e --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" --arg correlator "$correlator" '
               .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator
             ' "$directory/$correlator.json" >/dev/null

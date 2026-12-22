@@ -102,14 +102,15 @@ internal sealed partial class TenantWork
         .Where(grant => grant.SiteId.HasValue && grant.IsActive(now) && (grant.Permissions & (long)permission) == (long)permission)
         .Select(grant => grant.SiteId!.Value).Distinct().ToArray();
 
-    private long SitePermissions(Guid id, Guid? approvedEstablishment, bool active)
+    private (long Permissions, DutyAction Actions, bool Active) SitePermissions(Guid id, Guid? approvedEstablishment, bool active)
     {
-        return active ? grants.Where(grant => grant.IsActive(now)
-                && (grant.SiteId == id || approvedEstablishment.HasValue && grant.EstablishmentId == approvedEstablishment))
-            .Aggregate(Permissions, (mask, grant) => mask | grant.Permissions) : Permissions;
+        if (!active) return (Permissions, CompanyActions, false);
+        var scoped = Masks(grants.Where(grant => grant.IsActive(now)
+            && (grant.SiteId == id || approvedEstablishment.HasValue && grant.EstablishmentId == approvedEstablishment)));
+        return (Permissions | scoped.Permissions, CompanyActions | scoped.Actions, true);
     }
 
-    private async Task<(long Permissions, bool Active)?> SiteAuthorityAsync(Guid id)
+    private async Task<(long Permissions, DutyAction Actions, bool Active)?> SiteAuthorityAsync(Guid id)
     {
         await using var query = connection.Command($"""
             SELECT s.deactivated_at IS NULL, CASE WHEN {SiteAccessBoundary} THEN unit.id END
@@ -122,7 +123,7 @@ internal sealed partial class TenantWork
         }
 
         var active = row.GetBoolean(0);
-        return (SitePermissions(id, row.IsDBNull(1) ? null : row.GetGuid(1), active), active);
+        return SitePermissions(id, row.IsDBNull(1) ? null : row.GetGuid(1), active);
     }
 
     private async Task<bool> CanChangeSiteAsync(Guid id, TenantPermission permission) =>
@@ -183,6 +184,7 @@ internal sealed partial class TenantWork
         SiteInput site;
         Guid? customer;
         long permissions;
+        DutyAction actions;
         await using (var row = await query.ExecuteReaderAsync(cancellationToken))
         {
             if (!await row.ReadAsync(cancellationToken))
@@ -191,7 +193,7 @@ internal sealed partial class TenantWork
             }
 
             summary = ReadSiteSummary(row);
-            permissions = SitePermissions(id, row.IsDBNull(14) ? null : row.GetGuid(14), summary.Active);
+            (permissions, actions, _) = SitePermissions(id, row.IsDBNull(14) ? null : row.GetGuid(14), summary.Active);
             if ((permissions & (long)TenantPermission.ReadSites) == 0)
             {
                 return TargetUnavailable();
@@ -201,7 +203,7 @@ internal sealed partial class TenantWork
             site = new SiteInput(summary.Reference, summary.Name, Text(row, 9), ReadOperationsAddress(row, 10));
         }
 
-        return Results.Ok(new SiteDetails(summary, customer, site, permissions,
+        return Results.Ok(new SiteDetails(summary, customer, site, BaseRights(permissions), DutyRights(permissions, actions),
             await SiteActivitiesAsync(id), await SiteEstablishmentHistoryAsync(id), await SiteResponsibilityHistoryAsync(id), today,
             summary.Active && MaySetSiteEstablishmentAccess() && await HasWithdrawableSiteEstablishmentAccessAsync(id)));
     }

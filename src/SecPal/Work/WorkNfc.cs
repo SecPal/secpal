@@ -86,10 +86,12 @@ internal sealed class WorkNfc(NpgsqlDataSource dataSource, IdentityProcess proce
             {
                 return Results.Forbid();
             }
-            await TenantStore.LockAsync(connection, "tenant", pending.Tenant.ToByteArray(bigEndian: true), token);
+            var tenant = pending.Tenant;
+            await TenantStore.LockAsync(connection, "tenant", tenant.ToByteArray(bigEndian: true), token);
             pending = await PendingAsync(connection, endpoint, input.Enrollment, token);
-            if (pending is null || !await tenants.CanManageOfflineWorkAsync(connection, pending.Issuer, pending.IssuedBy,
-                    pending.Site, false, token))
+            if (pending is null || pending.Tenant != tenant
+                || !await tenants.CanManageOfflineWorkAsync(connection, pending.Issuer, pending.IssuedBy,
+                    pending.Site, false, token, expectedTenant: tenant))
             {
                 return Results.Forbid();
             }

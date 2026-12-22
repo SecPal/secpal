@@ -48,7 +48,7 @@ internal sealed record SiteSummary(Guid Id, string Reference, string Name, strin
     Guid? EstablishmentId, string? EstablishmentName);
 internal sealed record OperationsEstablishmentOption(Guid Id, string Name);
 internal sealed record SiteDirectory(SiteSummary[] Sites, OperationsEstablishmentOption[] Establishments, bool HasMore, DateOnly BusinessDate);
-internal sealed record SiteDetails(SiteSummary Summary, Guid? CustomerId, SiteInput Site, long Permissions,
+internal sealed record SiteDetails(SiteSummary Summary, Guid? CustomerId, SiteInput Site, long Permissions, int DutyPermissions,
     SiteActivity[] Activities, OperationalHistory[] Establishments, OperationalHistory[] Responsibilities, DateOnly BusinessDate,
     bool CanWithdrawEstablishmentAccess);
 internal sealed record SiteSetupOptions(CustomerOption[] Customers, OperationsEstablishmentOption[] Establishments);

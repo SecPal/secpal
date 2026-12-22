@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using Fido2NetLib;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using SecPal.Identity;
 using SecPal.Work;
@@ -9,7 +10,7 @@ using SecPal.Work;
 namespace SecPal.Tenants;
 
 internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
-    SessionStore sessions, Passkeys passkeys)
+    SessionStore sessions, Passkeys passkeys, IMemoryCache attempts)
 {
     internal async Task<PersonalTenant[]> PersonalAsync(ManagedSession session, CancellationToken cancellationToken)
     {
@@ -28,6 +29,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await LockAsync(connection, "selection", session.Hash, cancellationToken);
         await using var command = connection.Command("SELECT secpal.select_tenant($1, $2, $3, $4)",
             session.Hash, process.Id, settings.Origin, membershipId);
+        attempts.Remove(ReceiptSlot(session));
         var selected = await command.ExecuteScalarAsync(cancellationToken) is true;
         await transaction.CommitAsync(cancellationToken);
         return selected;
@@ -128,6 +130,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         var authority = await ReadAuthorityAsync(connection, session, tenant.Value, intendedMembership, cancellationToken, staticNfcSite.HasValue);
         authority.WorkEndpoint = endpoint;
         authority.StaticNfcSite = staticNfcSite;
+        authority.ReceiptSlot = ReceiptSlot(session);
         if (permission is { } required && (authority.Permissions & (long)required) == 0)
         {
             return Denied("permission");
@@ -147,6 +150,9 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
+
+    private static string ReceiptSlot(ManagedSession session) =>
+        "equipment-receipt:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(session.Hash));
 
     internal static IResult Denied(string reason) =>
         Results.Json(new TenantDenial(reason), statusCode: StatusCodes.Status403Forbidden);
@@ -175,7 +181,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         return await check.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task<TenantWork> ReadAuthorityAsync(NpgsqlConnection connection, ManagedSession session, Guid tenant,
+    internal static async Task<TenantWork> ReadAuthorityAsync(NpgsqlConnection connection, ManagedSession session, Guid tenant,
         Guid membership, CancellationToken cancellationToken, bool staticNfc = false)
     {
         DateTime now;
@@ -196,7 +202,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
 
         await using var authority = connection.Command("""
             SELECT r.permissions, a.valid_from, a.valid_until, a.establishment_id, a.employment_period_id,
-                secpal.employment_assignment_active(a, $5), a.site_id
+                secpal.employment_assignment_active(a, $5), a.site_id, r.duty_actions
             FROM secpal.tenant_assignment a JOIN secpal.tenant_role r ON (r.tenant_id, r.id) = (a.tenant_id, a.role_id)
             JOIN secpal.live_user_identity u ON u.account_id = $3 AND u.authority_epoch = a.identity_epoch
                 AND (u.state = 'active' OR ($6 AND u.state = 'pending'))
@@ -209,8 +215,9 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         var permissionMask = staticNfc ? (long)TenantWork.OrdinaryBadgePermissions : -1L;
         var grants = await ReadAsync(authority, row => new TenantGrant(row.GetInt64(0) & permissionMask, row.GetDateTime(1),
             row.IsDBNull(2) ? null : row.GetDateTime(2), row.IsDBNull(3) ? null : row.GetGuid(3),
-            row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5), row.IsDBNull(6) ? null : row.GetGuid(6)), cancellationToken);
-        return new TenantWork(connection, tenant, membership, session.AccountId, now, today, hardware, grants, cancellationToken);
+            row.IsDBNull(4) ? null : row.GetGuid(4), row.GetBoolean(5), row.IsDBNull(6) ? null : row.GetGuid(6),
+            staticNfc ? 0 : (DutyAction)row.GetInt32(7)), cancellationToken);
+        return new TenantWork(connection, tenant, membership, session.AccountId, now, today, !staticNfc && hardware, grants, cancellationToken);
     }
 
     internal static async Task LockAsync(NpgsqlConnection connection, string resource, byte[] key,

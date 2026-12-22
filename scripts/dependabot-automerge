@@ -5,6 +5,7 @@
 """Qualify signed dependency updates and submit eligible heads to GitHub."""
 
 import base64
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -23,6 +24,9 @@ REPO_ID = 1484729628
 DEPENDABOT_ID = 49699333
 APP_GH = "/usr/local/libexec/secpal-development/secpal-gh"
 WORKFLOW = "dependabot-qualification.yml"
+WORKFLOW_IDS = {WORKFLOW: 442355314, "product.yml": 442071482,
+                "android-work.yml": 444109891, "vulnerabilities.yml": 446668169}
+STATE = Path("/var/lib/secpal-dependabot")
 GRADLE_MANIFEST = "work/android/build.gradle"
 GRADLE_PINS = {"org.bitbucket.b_c:jose4j": "", "org.apache.commons:commons-lang3": "", "com.google.guava:guava": "-jre"}
 GRADLE_PIN = re.compile(r"(?m)^([ \t]+classpath\('(" + "|".join(map(re.escape, GRADLE_PINS)) + r"):)([^'\n]+)('\) \{)$")
@@ -111,13 +115,17 @@ def maven_license(name, version):
 def check_gradle_evidence(base, head, candidate, assessment):
     name, old, new = gradle_pin((base / GRADLE_MANIFEST).read_bytes(), (head / GRADLE_MANIFEST).read_bytes())
     base_inventory = base / "inventory"
-    require((base_inventory / "app.gradle.lockfile").read_bytes() == (candidate / "app.gradle.lockfile").read_bytes(),
+    files = {file: (candidate / file).read_bytes() for file in
+             ("app.gradle.lockfile", "app-build.gradle.lockfile", "app-coverage.json")}
+    require((base_inventory / "app.gradle.lockfile").read_bytes() == files["app.gradle.lockfile"],
             "The resolved Android app dependency configurations changed")
-    paths = [path / "app-build.gradle.lockfile" for path in (base_inventory, candidate)]
-    require(hashlib.sha256(paths[1].read_bytes()).hexdigest() ==
-            assessment["targets"]["gradle"]["gradle_graphs"]["app-build"]["inventory"]["sha256"],
-            "The candidate classpath does not match the assessed inventory")
-    previous, current = (set(path.read_text().splitlines()) for path in paths)
+    graphs = assessment["targets"]["gradle"]["gradle_graphs"]
+    for graph in ("app", "app-build"):
+        for key, file in (("inventory", f"{graph}.gradle.lockfile"), ("manifest", "app-coverage.json")):
+            expected = {"file": file, "sha256": hashlib.sha256(files[file]).hexdigest()}
+            require(graphs.get(graph, {}).get(key) == expected, f"The candidate {file} differs from the assessed {graph} {key}")
+    previous = set((base_inventory / "app-build.gradle.lockfile").read_text().splitlines())
+    current = set(files["app-build.gradle.lockfile"].decode().splitlines())
     removed, added = previous - current, current - previous
     changes = {name: (old, new)}
     if name == "com.google.guava:guava" and len(removed) == len(added) == 2:
@@ -136,7 +144,7 @@ def check_gradle_evidence(base, head, candidate, assessment):
             and removed == {f"{rewrites[coordinate]}={labels}" for coordinate, labels in entries.items()},
             "The resolved Gradle buildscript version or scope differs from the declared constraint")
 
-    reports = [json.loads((path / "app-coverage.json").read_bytes()) for path in (base_inventory, candidate)]
+    reports = [json.loads((base_inventory / "app-coverage.json").read_bytes()), json.loads(files["app-coverage.json"])]
     edges = [report["graphs"]["app-build"].pop("dependency_edges") for report in reports]
     require(GUAVA_ANNOTATIONS not in changes or [f"{name}:{new}", f"{GUAVA_ANNOTATIONS}:{changes[GUAVA_ANNOTATIONS][1]}"] in edges[1]["root"],
             "The resolved Guava buildscript graph lacks the expected Error Prone annotation dependency")
@@ -350,7 +358,7 @@ def qualify():
     live = api("gh", f"pulls/{number}")
     require(live["state"] == "open" and not live["draft"] and live["user"]["id"] == DEPENDABOT_ID
             and live["head"]["repo"]["id"] == REPO_ID and live["head"]["sha"] == head
-            and live["base"]["repo"]["id"] == REPO_ID and live["base"]["ref"] == "main",
+            and live["base"]["repo"]["id"] == REPO_ID and live["base"]["ref"] == "main" and live["base"]["sha"] == base,
             "The live pull request does not match the Dependabot event")
     commits = api("gh", f"pulls/{number}/commits")
     require(live["commits"] == len(commits) == 1 and commits[0]["sha"] == head
@@ -386,31 +394,120 @@ def qualify():
     output("eligible", "true")
 
 
-def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True):
-    runs = api(APP_GH, f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=10")["workflow_runs"]
-    run = next((item for item in runs if item["head_sha"] == head and item["event"] == "pull_request"
-                and item["path"] == f".github/workflows/{workflow}" and item["actor"]["id"] == DEPENDABOT_ID
-                and item["head_repository"]["id"] == REPO_ID and item["repository"]["id"] == REPO_ID
-                and any(pr["number"] == number and pr["head"]["sha"] == head and pr["base"]["sha"] == base
-                        and pr["head"]["repo"]["id"] == REPO_ID and pr["base"]["repo"]["id"] == REPO_ID
-                        and pr["base"]["ref"] == "main" for pr in item["pull_requests"])), None)
-    if not run or run["status"] != "completed":
+def exact_workflow_jobs(workflow, number, base, head, required, *, require_workflow_success=True, npm=False):
+    path = f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=100"
+    response = api(APP_GH, path)
+    runs = response["workflow_runs"]
+    if not runs:
+        return "waiting for current CI"
+    ambiguous = "ambiguous or incomplete CI history"
+    if (type(response.get("total_count")) is not int or len(runs) != response["total_count"]
+            or any(r["workflow_id"] != WORKFLOW_IDS[workflow] for r in runs)):
+        return ambiguous
+    run = runs[0]
+    npm_qualification = npm and workflow == WORKFLOW
+    # Snapshot before reading jobs. Python dict equality treats True, 1 and 1.0 as equal.
+    if npm_qualification:
+        expected = {json.dumps(response, sort_keys=True)}
+    if (npm_qualification and len(runs) == 2 and runs[1]["created_at"] == run["created_at"]
+            and runs[1]["run_started_at"] == run["run_started_at"]):
+        # Only a proven simultaneous pair can arrive in either order. Never elect a winner.
+        expected.add(json.dumps(response | {"workflow_runs": runs[::-1]}, sort_keys=True))
+        result = paired_npm_qualification(runs, number, base, head, required)
+    else:
+        # A later retry of an older run is not a replacement run.
+        if any(r["status"] != "completed" or r["created_at"] >= run["created_at"]
+               or r["run_started_at"] >= run["run_started_at"] for r in runs[1:]):
+            return ambiguous
+        jobs = attempt_jobs(run, workflow, number, base, head, require_workflow_success)
+        result = jobs if isinstance(jobs, str) else required_jobs(run, jobs, required)
+    # Even a single eligible run may have gained a sibling while its jobs were read.
+    if npm_qualification and result == "qualified" and json.dumps(api(APP_GH, path), sort_keys=True) not in expected:
+        return ambiguous
+    return result
+
+
+def attempt_jobs(run, workflow, number, base, head, require_workflow_success):
+    if not (run["head_sha"] == head and run["event"] == "pull_request" and run["status"] == "completed"
+            and run["path"] == f".github/workflows/{workflow}" and run["actor"]["id"] == DEPENDABOT_ID
+            and run["head_repository"]["id"] == REPO_ID and run["repository"]["id"] == REPO_ID
+            and any(pr["number"] == number and pr["head"]["sha"] == head and pr["base"]["sha"] == base
+                    and pr["head"]["repo"]["id"] == REPO_ID and pr["base"]["repo"]["id"] == REPO_ID
+                    and pr["base"]["ref"] == "main" for pr in run["pull_requests"])):
         return "waiting for current CI"
     accepted_conclusions = {"success"} if require_workflow_success else {"success", "failure"}
     if run["conclusion"] not in accepted_conclusions:
         return f"CI {run['conclusion']}"
-    jobs = {job["name"]: job for job in
-            api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]}
+    if workflow == WORKFLOW and run["display_title"] != f"Dependabot PR {number} at {head} on {base}":
+        return "waiting for current qualification"
+    response = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    entries = response["jobs"]
+    if type(response.get("total_count")) is not int or len(entries) != response["total_count"]:
+        return "incomplete job evidence"
+    jobs = {job["name"]: job for job in entries}
+    if len(jobs) != len(entries) or any(job["run_id"] != run["id"] or job["run_attempt"] != run["run_attempt"]
+                                         or job["head_sha"] != head or job["status"] != "completed" for job in entries):
+        return "ambiguous or stale job evidence"
+    return jobs
+
+
+def required_jobs(run, jobs, required):
     for name, steps in required.items():
         job = jobs.get(name)
         if not job:
             return f"individual qualification required ({name} job missing)"
         if job["conclusion"] != "success":
             return f"{name} job {job['conclusion']}"
-        passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
-        if steps - passed:
-            return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(steps - passed))})"
+        # A partial retry can copy old jobs under the new attempt number.
+        if datetime.fromisoformat(job["started_at"]) < datetime.fromisoformat(run["run_started_at"]):
+            return f"{name} job predates current attempt"
+        missing = {name for name in steps if [
+            (step["status"], step["conclusion"]) for step in job["steps"] if step["name"] == name
+        ] != [("completed", "success")]}
+        if missing:
+            return f"individual qualification required ({name} missing successful steps: {', '.join(sorted(missing))})"
     return "qualified"
+
+
+def paired_npm_qualification(runs, number, base, head, required):
+    """Two independent, mandatory event roles. Neither can supply evidence for the other."""
+    ambiguous = "ambiguous or incomplete CI history"
+    for field in ("id", "check_suite_id"):
+        if (any(type(r.get(field)) is not int or r[field] <= 0 for r in runs)
+                or runs[0][field] == runs[1][field]):
+            return ambiguous
+    actions, job_ids = set(), set()
+    name = "Qualify dependency update"
+    prefix = "Fetch verified Dependabot metadata"
+    activities = {f"{prefix} (edited)", f"{prefix} (synchronize)"}
+    for run in runs:
+        if (not run["created_at"] or not run["run_started_at"] or run["created_at"] > run["run_started_at"]
+                or type(run["run_attempt"]) is not int or run["run_attempt"] != 1
+                or (run.get("triggering_actor") or {}).get("id") != DEPENDABOT_ID
+                or len(run["pull_requests"]) != 1):
+            return ambiguous
+        jobs = attempt_jobs(run, WORKFLOW, number, base, head, True)
+        if isinstance(jobs, str) or set(jobs) != {name}:
+            return ambiguous
+        job = jobs[name]
+        if (type(job.get("id")) is not int or job["id"] <= 0 or job["id"] in job_ids
+                or type(job["run_id"]) is not int or type(job["run_attempt"]) is not int):
+            return ambiguous
+        job_ids.add(job["id"])
+        labels = [s["name"] for s in job["steps"] if s["name"].startswith(prefix)]
+        if len(labels) != 1 or labels[0] not in activities:
+            return ambiguous  # Includes legacy runs without a trustworthy activity marker.
+        actions.add(labels[0])
+        steps = required[name] | {labels[0], "Review dependency advisories and licenses",
+                                  "Install system YAML reader for the pnpm lockfile"}
+        result = required_jobs(run, jobs, {name: steps})
+        if result != "qualified":
+            return result
+        for other in ("Individual qualification required", "Android buildscript candidate identified"):
+            if [(s["status"], s["conclusion"]) for s in job["steps"] if s["name"] == other] != [
+                    ("completed", "skipped")]:
+                return ambiguous
+    return "qualified" if actions == activities else ambiguous
 
 
 def main_has_merge_queue():
@@ -431,62 +528,68 @@ def merge():
             continue
         number, head = pr["number"], pr["headRefOid"]
         label = f"PR #{number} at {head}"
+        if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (base, head)):
+            raise ValueError("Invalid merge revisions")
+        attempt = STATE / f"merge-{base}-{head}"
+        if attempt.exists():
+            print(f"{label}: already submitted on {base}, check native result individually")
+            continue
         state = pr["mergeStateStatus"]
         if state not in {"CLEAN", "UNSTABLE", "HAS_HOOKS"}:
             print(f"{label}: GitHub merge state {state}")
-            continue
-        runs = api(APP_GH, f"actions/workflows/{WORKFLOW}/runs?event=pull_request"
-                           f"&head_sha={head}&per_page=10")["workflow_runs"]
-        title = f"Dependabot PR {number} at {head} on {base}"
-        run = next((run for run in runs if run["display_title"] == title), None)
-        if not run or not run["conclusion"]:
-            print(f"{label}: waiting for current qualification on {base}")
-            continue
-        if run["conclusion"] != "success":
-            print(f"{label}: qualification {run['conclusion']}")
-            continue
-        if run["actor"]["id"] != DEPENDABOT_ID or run["head_repository"]["id"] != REPO_ID:
             continue
         # A pull_request workflow can run from a modified workflow definition.
         # Independently constrain the exact signed diff before trusting its result.
         comparison = api(APP_GH, f"compare/{base}...{head}")
         files = comparison["files"]
         gradle = [file["filename"] for file in files] == [GRADLE_MANIFEST]
-        allowed_paths = {GRADLE_MANIFEST} if gradle else {path for paths in PATHS.values() for path in paths}
+        changed = {file["filename"] for file in files}
+        routine = any(paths[1] in changed and changed <= set(paths) for paths in PATHS.values())
         if not (comparison["status"] == "ahead" and comparison["total_commits"] == 1
                 and len(comparison["commits"]) == 1 and comparison["commits"][0]["sha"] == head
                 and comparison["commits"][0]["author"]["id"] == DEPENDABOT_ID
-                and comparison["commits"][0]["commit"]["verification"]["verified"]
+                and comparison["commits"][0]["commit"]["verification"]["verified"] is True
+                and [parent["sha"] for parent in comparison["commits"][0]["parents"]] == [base]
+                and (gradle or routine)
                 and 0 < len(comparison["files"]) < 300
-                and all(file["status"] == "modified" and file["filename"] in allowed_paths
-                        for file in comparison["files"])):
+                and all(file["status"] == "modified" for file in files)):
             print(f"{label}: individual qualification required for the signed diff")
             continue
-        jobs = api(APP_GH, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs")["jobs"]
         marker = "Android buildscript candidate identified" if gradle else "Eligible dependency update"
-        if not any(step["name"] == marker and step["conclusion"] == "success"
-                   for job in jobs if job["conclusion"] == "success" for step in job["steps"]):
-            print(f"{label}: automatic qualification marker unavailable")
-            continue
-        checks = {}
+        work = {"work-server": {"Build qualification server and web assets"}}
+        if PATHS["nuget"][1] not in changed:
+            work.update({"work-android": {"Build instrumentation and verify the merged release App Link"},
+                         "work-attestation-verifier": {"Build upstream-backed verifier"}})
+        checks = {
+            "android-work.yml": work,
+            WORKFLOW: {"Qualify dependency update": {"Qualify the exact signed change", marker}},
+            "product.yml": {"Product verification": {"Test with PostgreSQL and Chromium", "Build and inspect reference image"}},
+        }
         if gradle:
-            checks = {
-                "android-work.yml": {name: set() for name in ("work-server", "work-android", "work-attestation-verifier")},
-                "vulnerabilities.yml": {"assess": {"Android buildscript classpath qualified"}},
-            }
-        elif any(file["filename"] in PATHS["nuget"] for file in files):
-            checks = {
-                "android-work.yml": {"work-server": {"Build qualification server and web assets"}},
+            checks.update({
+                "vulnerabilities.yml": {"assess": {
+                    "Resolve Android and verifier dependencies without building",
+                    "Scan resolved Gradle graphs",
+                    "Verify the Android and verifier dependency snapshots",
+                    "Record complete assessment",
+                    "Compare the Android buildscript classpath with the exact base",
+                    "Android buildscript classpath qualified",
+                }},
+            })
+        else:
+            checks.update({
                 "vulnerabilities.yml": {"assess": {"Scan pnpm, NuGet and hashed Python source dependency graphs",
                                                    "Record complete assessment"}},
-            }
+            })
         passed = True
         for workflow, required in checks.items():
+            server_only = PATHS["nuget"][1] in changed and workflow == "android-work.yml"
             status = exact_workflow_jobs(workflow, number, base, head, required,
-                                         require_workflow_success=gradle or workflow != "android-work.yml")
+                                         require_workflow_success=not server_only, npm=PATHS["npm"][1] in changed)
             if status != "qualified":
                 print(f"{label}: {workflow} ({', '.join(required)}): {status}")
                 passed = False
+                break
         if not passed:
             continue
         # gh pr merge can enqueue automatically when a queue is enabled.
@@ -494,6 +597,11 @@ def merge():
             raise RuntimeError("The native merge queue needs its own current-base qualification before automatic submission")
         # GitHub enforces strict Product verification and all branch rules.
         if api(APP_GH, "branches/main")["commit"]["sha"] == base:
+            # Reserve only the actual submission, including a timeout or native rejection.
+            try:
+                attempt.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                continue
             subprocess.run([APP_GH, "pr", "merge", str(number), "--repo", REPO,
                             "--merge", "--match-head-commit", head], check=True)
         return

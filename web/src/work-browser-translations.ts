@@ -36,11 +36,11 @@ export const workBrowserTranslations = {
     workActor: "Your selected membership reference",
     workFirst: "First endpoint in an organization",
     workRoutine: "Manage an endpoint for your organization",
-    workOfflineApproval: "Approve a shared device for offline logbook work",
+    workOfflineApproval: "Approve a device for offline logbook work",
     workOfflineSite: "Site reference",
     workOfflineHours: "Offline hours (0 withdraws approval)",
     workConfirmOffline:
-      "I verified the shared device, its key fingerprint and the intended site. Allow verified FIDO2 for this qualification.",
+      "I verified the device, its key fingerprint and the intended site. Allow verified FIDO2 for this qualification.",
     workLost: "Revoke a lost endpoint across this installation",
     workConfirmLost:
       "I independently verified the endpoint and fingerprint. Revoke this key for every organization in this installation.",
@@ -89,11 +89,11 @@ export const workBrowserTranslations = {
     workActor: "Deine ausgewählte Mitgliedschaftsreferenz",
     workFirst: "Erstes Gerät eines Unternehmens",
     workRoutine: "Gerät für dein Unternehmen verwalten",
-    workOfflineApproval: "Gemeinsames Gerät für das Offline-Wachbuch freigeben",
+    workOfflineApproval: "Gerät für das Offline-Wachbuch freigeben",
     workOfflineSite: "Objektreferenz",
     workOfflineHours: "Offline-Stunden (0 entzieht die Freigabe)",
     workConfirmOffline:
-      "Ich habe das gemeinsame Gerät, den Fingerabdruck und das vorgesehene Objekt geprüft. FIDO2 mit Benutzerverifikation für diese Qualifikation zulassen.",
+      "Ich habe das Gerät, den Fingerabdruck des Geräteschlüssels und das vorgesehene Objekt geprüft. FIDO2 mit Benutzerverifikation für diese Qualifikation zulassen.",
     workLost: "Verlorenes Gerät installationsweit widerrufen",
     workConfirmLost:
       "Ich habe das Gerät und seinen Fingerabdruck unabhängig geprüft. Diesen Schlüssel für alle Unternehmen dieser Installation widerrufen.",

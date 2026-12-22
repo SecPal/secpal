@@ -165,6 +165,7 @@
           "OpenIddict.Abstractions": "7.10.1"
         }
       }
-    }
+    },
+    "net11.0/linux-x64": {}
   }
 }

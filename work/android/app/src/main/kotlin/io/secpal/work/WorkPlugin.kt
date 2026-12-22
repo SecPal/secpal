@@ -5,6 +5,7 @@ package io.secpal.work
 
 import android.content.Context
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -24,10 +25,9 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
-import org.json.JSONArray
+import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -143,8 +143,18 @@ internal class WorkSession {
 
 @CapacitorPlugin(name = "WorkEndpoint")
 class WorkPlugin : Plugin() {
-    private val state by lazy { context.getSharedPreferences("work.endpoint", Context.MODE_PRIVATE) }
-    private val executor = Executors.newSingleThreadExecutor()
+    // Keep endpoint transitions serialized across Activity recreation.
+    private companion object {
+        val executor = DutyTransferJob.transport
+        val recovery = DutyTransferJob.recovery
+        val recovering = AtomicBoolean()
+    }
+    private val enrollment by lazy {
+        EndpointEnrollment(context.getSharedPreferences("work.endpoint", Context.MODE_PRIVATE))
+    }
+    @Volatile private var destroyed = false
+    @Volatile private var enrolling = false
+    private var confirmation: AlertDialog? = null
     private var service: AuthorizationService? = null
     private var flow: AuthorizationRequest? = null
     private val session = WorkSession()
@@ -158,6 +168,47 @@ class WorkPlugin : Plugin() {
     private val offlineImports = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     @Volatile private var offlineSigningIn = false
     @Volatile private var offlineSession: String? = null
+    private class Receipt(val view: GuardView, val attempt: UUID, val proof: EquipmentFidoRequest) {
+        @Volatile var answer: JSONObject? = null
+    }
+    @Volatile private var receipt: Receipt? = null
+    private var receiptReader: OfflineFidoTransport? = null
+    private val receiptGeneration = AtomicLong()
+    @Volatile private var stopped = false
+    private val receiptTimer = Handler(Looper.getMainLooper())
+
+    @Synchronized private fun discardReceipt(pending: Receipt?) {
+        if (pending == null || receipt !== pending) return
+        receipt = null
+        pending.answer = null
+        receiptTimer.removeCallbacksAndMessages(pending)
+        receiptReader?.cancel()
+        receiptReader = null
+    }
+
+    private fun assertReceipt(call: PluginCall, view: GuardView) {
+        activity.runOnUiThread {
+            val pending = receipt
+            if (pending == null || pending.view !== view || !session.allows(view) || destroyed || stopped ||
+                pending.attempt.toString() != call.getObject("body")?.optString("attempt") ||
+                receiptReader != null || pending.answer != null || activity.isFinishing) {
+                call.reject("Receipt unavailable", "work_unavailable")
+                return@runOnUiThread
+            }
+            receiptReader = OfflineFidoTransport(activity, pending.proof) { proof ->
+                receiptReader = null
+                val response = proof?.let { runCatching { pending.proof.answer(it) }.getOrNull() }
+                if (response == null || receipt !== pending || !session.allows(view)) {
+                    discardReceipt(pending)
+                    call.reject("Receipt unavailable", if (pending.proof.unmatched) "receipt_key" else "receipt_interrupted")
+                } else {
+                    pending.answer = response
+                    call.resolve()
+                }
+            }.also { it.start() }
+        }
+    }
+
     private var offlineReader: OfflineFidoTransport? = null
     private var badgeReader: StaticNfcReader? = null
     @Volatile private var badgeStatus = JSONObject()
@@ -171,39 +222,102 @@ class WorkPlugin : Plugin() {
         )
     }
 
+    private val dutyJob = DutyJobPlan { newCapture ->
+        DutyTransferJob.schedule(context.applicationContext, newCapture)
+    }
+
+    private fun resumeDutyJob() {
+        dutyJob.resume {
+            val app = context.applicationContext
+            enrollment.active()?.let { OfflineWorkStore.hasPending(app, it.id) } == true ||
+                enrollment.history().any { OfflineWorkStore.hasPending(app, it.id) }
+        }
+    }
+
+    override fun load() {
+        super.load()
+        executor.execute { resumeDutyJob() }
+    }
+
     @PluginMethod
     fun localStatus(call: PluginCall) = execute(call) {
-        val endpoint = savedEndpoint()
+        val binding = enrollment.active()
         val access = session.access
-        if (endpoint == null) JSONObject() else JSONObject()
-            .put("id", endpoint.toString()).put("fingerprint", state.getString("fingerprint", null))
-            .put("signedIn", access != null).put("sessionId", access?.id?.toString())
+        val status = JSONObject().put("enrollmentPending", enrollment.pending())
             .put("noDefaultNetwork", context.hasNoDefaultNetwork())
+        if (binding == null) status else status
+            .put("id", binding.id.toString()).put("fingerprint", binding.fingerprint)
+            .put("signedIn", access != null).put("sessionId", access?.id?.toString())
             .put("offline", offlineStatus())
             .put("nfc", badgeStatus)
     }
 
     @PluginMethod
-    fun enroll(call: PluginCall) = execute(call) {
-        check(savedEndpoint() == null)
-        val enrollment = WorkTransport().request("${WorkTransport.API}/enrollment/challenge", "POST")
-        val challenge = enrollment.getString("challenge")
-        val profile = EnrollmentProfile.read(enrollment.getString("profile"))
-        val key = EndpointKey.new()
-        try {
-            val entry = key.generate(Base64.decode(challenge, Base64.NO_WRAP), profile)
-            val chain = JSONArray(entry.x509Chain().map { Base64.encodeToString(it.encoded, Base64.NO_WRAP) })
-            val endpoint = WorkTransport(entry).request("${WorkTransport.API}/enrollment", "POST",
-                JSONObject().put("challenge", challenge).put("chain", chain))
-            val id = UUID.fromString(endpoint.getString("id"))
-            val fingerprint = endpoint.getString("fingerprint")
-            check(fingerprint.matches(Regex("[0-9a-f]{64}")))
-            check(state.edit().putString("id", id.toString()).putString("fingerprint", fingerprint)
-                .putString("key", key.reference().toString()).commit())
-            endpoint
-        } catch (failure: Exception) {
-            key.delete()
-            throw failure
+    fun enroll(call: PluginCall) = beginEnrollment(call, false)
+
+    @PluginMethod
+    fun replaceEndpoint(call: PluginCall) = beginEnrollment(call, true)
+
+    private fun signedOut() = !destroyed && flow == null && session.access == null && !offlineSigningIn &&
+        offlineSession == null && !offlineDocumentOpen && !pickerOpen && pendingExport == null
+
+    private fun beginEnrollment(call: PluginCall, replacing: Boolean) {
+        activity.runOnUiThread {
+            if (context.hasNoDefaultNetwork()) {
+                call.reject("Network unavailable", "work_no_network")
+                return@runOnUiThread
+            }
+            if (enrolling || !signedOut()) {
+                call.reject("End the current WORK session first", "work_unavailable")
+                return@runOnUiThread
+            }
+            val expected = if (replacing) runCatching { UUID.fromString(call.getString("endpoint")) }.getOrNull() else null
+            if (replacing && (expected == null || enrollment.active()?.id != expected)) {
+                call.reject("Endpoint changed", "work_unavailable")
+                return@runOnUiThread
+            }
+            enrolling = true
+            fun start() {
+                confirmation = null
+                if (!signedOut()) {
+                    enrolling = false
+                    call.reject("Enrollment interrupted", "work_unavailable")
+                    return
+                }
+                // Invalidate queued OAuth completions and delayed picker results.
+                session.clear()
+                val generation = offlineGeneration.incrementAndGet()
+                execute(call) {
+                    try {
+                        check(session.access == null && offlineSession == null)
+                        val result = enrollment.enroll(expected) {
+                            !destroyed && generation == offlineGeneration.get() && session.access == null && offlineSession == null
+                        }
+                        offlineWork?.clear()
+                        offlineWork = null
+                        result
+                    } finally {
+                        enrolling = false
+                    }
+                }
+            }
+            if (!replacing) {
+                start()
+                return@runOnUiThread
+            }
+            confirmation = AlertDialog.Builder(activity)
+                .setTitle(R.string.replace_endpoint)
+                .setMessage(R.string.replace_endpoint_warning)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.replace_endpoint) { dialog, _ ->
+                    if (confirmation === dialog) start()
+                }.setOnDismissListener { dialog ->
+                    if (confirmation === dialog) {
+                        confirmation = null
+                        enrolling = false
+                        call.resolve()
+                    }
+                }.show()
         }
     }
 
@@ -211,7 +325,12 @@ class WorkPlugin : Plugin() {
     fun signIn(call: PluginCall) {
         activity.runOnUiThread {
             try {
-                check(flow == null && !offlineSigningIn && offlineSession == null)
+                check(!destroyed && !enrolling && flow == null && !offlineSigningIn && offlineSession == null)
+                // The network may have disappeared after the last localStatus poll.
+                if (context.hasNoDefaultNetwork()) {
+                    call.reject("Network unavailable", "work_no_network")
+                    return@runOnUiThread
+                }
                 flowGeneration = session.beginSignIn()
                 val endpoint = checkNotNull(savedEndpoint())
                 openAuthorization(call, authorizationRequest(endpoint).build())
@@ -283,7 +402,7 @@ class WorkPlugin : Plugin() {
 
     private fun scanOnlineBadge(call: PluginCall, present: (ByteArray, Long) -> Unit) {
         activity.runOnUiThread {
-            if (flow != null || session.access != null || offlineSigningIn || offlineSession != null || context.hasNoDefaultNetwork()) {
+            if (!signedOut() || stopped || context.hasNoDefaultNetwork()) {
                 call.reject("NFC unavailable in this WORK session", "authorization")
                 return@runOnUiThread
             }
@@ -316,7 +435,27 @@ class WorkPlugin : Plugin() {
 
     @PluginMethod
     fun prepareOffline(call: PluginCall) = execute(call) {
-        check(!offlineSigningIn)
+        check(!destroyed && !enrolling && !offlineSigningIn)
+        resumeDutyJob()
+        // Historical work never runs on the interactive queue or returns a
+        // status, count or completion signal to the current session.
+        val history = enrollment.history()
+        if (history.isNotEmpty() && !context.hasNoDefaultNetwork() && recovering.compareAndSet(false, true)) {
+            val app = context.applicationContext
+            recovery.execute {
+                try {
+                    for (binding in history) {
+                        try {
+                            OfflineWork.recover(app, binding)
+                        } catch (_: Exception) {
+                            // Preserve unreadable or interrupted evidence for the next recovery attempt.
+                        }
+                    }
+                } finally {
+                    recovering.set(false)
+                }
+            }
+        }
         refreshBadgeStatus()
         offline().prepare { status ->
             if (status.optString("sessionId").isEmpty()) offlineSession?.let { closeOfflineSession(it) }
@@ -326,13 +465,45 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun signInOffline(call: PluginCall) {
         activity.runOnUiThread {
-            if (flow != null || session.access != null || offlineSigningIn || offlineSession != null) {
+            val draft = call.getObject("dutyDraft")
+            val view = if (draft != null) runCatching { guardView(call) }.getOrNull() else null
+            val continuation = draft != null && view != null && context.hasNoDefaultNetwork() && !stopped &&
+                !pickerOpen && !offlineDocumentOpen && pendingExport == null && receipt == null
+            if (destroyed || enrolling || flow != null || (!continuation && (session.access != null || draft != null)) ||
+                offlineSigningIn || offlineSession != null) {
                 call.reject("End the current WORK session first", "offline_session")
                 return@runOnUiThread
             }
             offlineSigningIn = true
             val generation = offlineGeneration.incrementAndGet()
             val method = call.getString("method")
+            fun finishOfflineSignIn(authenticate: () -> JSONObject) {
+                try {
+                    check(generation == offlineGeneration.get() && !destroyed && !stopped)
+                    check(if (view == null) session.access == null else session.allows(view))
+                    val status = authenticate()
+                    val id = status.getString("sessionId")
+                    synchronized(offlineTransition) {
+                        check(generation == offlineGeneration.get())
+                        if (view != null) {
+                            check(!stopped && context.hasNoDefaultNetwork())
+                            session.handoff(view) {
+                                offline().resumeDuty(id, checkNotNull(view.authorization.access.membership), view.site, checkNotNull(draft))
+                                session.clear()
+                            }
+                        }
+                        offlineSession = id
+                        offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
+                    }
+                    call.resolve(JSObject.fromJSONObject(status))
+                } catch (_: Exception) {
+                    offlineWork?.clear()
+                    offlineSession = null
+                    call.reject("Offline sign-in cancelled or rejected", "offline_authorization")
+                } finally {
+                    offlineSigningIn = false
+                }
+            }
             executor.execute {
                 val attempt = runCatching {
                     when (method) {
@@ -353,7 +524,7 @@ class WorkPlugin : Plugin() {
                                 badgeReader = null
                                 executor.execute {
                                     try {
-                                        finishOfflineSignIn(call, generation) { offline().finishNfc(attempt, checkNotNull(identifier)) }
+                                        finishOfflineSignIn { offline().finishNfc(attempt, checkNotNull(identifier)) }
                                     } finally {
                                         identifier?.fill(0)
                                     }
@@ -366,33 +537,13 @@ class WorkPlugin : Plugin() {
                             offlineReader = OfflineFidoTransport(activity, attempt.fido) { assertion ->
                                 offlineReader = null
                                 executor.execute {
-                                    finishOfflineSignIn(call, generation) { offline().finish(attempt, checkNotNull(assertion)) }
+                                    finishOfflineSignIn { offline().finish(attempt, checkNotNull(assertion)) }
                                 }
                             }.also { it.start() }
                         }
                     }
                 }
             }
-        }
-    }
-
-    private fun finishOfflineSignIn(call: PluginCall, generation: Long, authenticate: () -> JSONObject) {
-        try {
-            check(generation == offlineGeneration.get() && session.access == null)
-            val status = authenticate()
-            val id = status.getString("sessionId")
-            synchronized(offlineTransition) {
-                check(generation == offlineGeneration.get())
-                offlineSession = id
-                offlineTimer.postDelayed({ closeOfflineSession(id) }, status.getLong("validForMillis"))
-            }
-            call.resolve(JSObject.fromJSONObject(status))
-        } catch (_: Exception) {
-            offlineWork?.clear()
-            offlineSession = null
-            call.reject("Offline sign-in cancelled or rejected", "offline_authorization")
-        } finally {
-            offlineSigningIn = false
         }
     }
 
@@ -409,7 +560,11 @@ class WorkPlugin : Plugin() {
     fun recordOfflineGuardEntry(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        offline().record(id, checkNotNull(call.getObject("record"))) { persist ->
+        val input = checkNotNull(call.getObject("record"))
+        // Queue before the durable append. The job runs on this same executor.
+        if (input.has("duty") || input.has("movement") && !input.isNull("dutyRevision"))
+            dutyJob.beforeCapture()
+        offline().record(id, input) { persist ->
             synchronized(offlineTransition) {
                 check(id == offlineSession && !offlineDocumentOpen)
                 persist()
@@ -512,16 +667,119 @@ class WorkPlugin : Plugin() {
         call.resolve()
     }
 
+    // Reader mode is owned by a single visible stock request. Never dispatch
+    // NDEF, launch an intent, or pass a tag or its raw identifier to JavaScript.
+    private var reading: PluginCall? = null
+    private var tagDisplay: AlertDialog? = null
+    private val readerTimer = Handler(Looper.getMainLooper())
+
+    private fun stopReader(call: PluginCall? = reading, digest: String? = null) {
+        if (call == null || call !== reading) return
+        reading = null
+        readerTimer.removeCallbacksAndMessages(null)
+        runCatching { NfcAdapter.getDefaultAdapter(context)?.disableReaderMode(activity) }
+        if (digest == null) call.reject("Label unavailable", "work_unavailable")
+        else call.resolve(JSObject().put("digest", digest))
+    }
+
+    @PluginMethod
+    fun cancelEquipmentTag(call: PluginCall) {
+        readerTimer.post {
+            if (reading?.getString("request") == call.getString("request")) stopReader()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun readEquipmentTag(call: PluginCall) {
+        readerTimer.post {
+            if (reading != null || destroyed || !activity.hasWindowFocus()) {
+                call.reject("Label unavailable", "work_unavailable")
+                return@post
+            }
+            reading = call
+            readerTimer.postDelayed({ stopReader(call) }, 20000)
+            executor.execute {
+                val site = call.getString("siteId").orEmpty()
+                val id = call.getString("sessionId")
+                val generation = offlineGeneration.get()
+                fun authorized(): Boolean = runCatching {
+                    if (call.getString("enrollment") != null) {
+                        val view = guardView(call)
+                        val access = view.authorization.access
+                        val path = "${WorkTransport.API}/tenants/${access.membership}/sites/${view.site}/guard-log/equipment"
+                        val permissions = transport().request(path, "GET", null, access.token).getLong("permissions")
+                        session.allows(view) && permissions and (1L shl 45) != 0L
+                    } else if (call.getString("viewId") != null) guardView(call).site.toString() == site
+                    else {
+                        offline().checkEquipmentScope(checkNotNull(id), site)
+                        offlineSession == id && generation == offlineGeneration.get()
+                    }
+                }.getOrDefault(false)
+                val allowed = authorized()
+                readerTimer.post start@{
+                    if (reading !== call) return@start
+                    try {
+                        check(allowed && !destroyed && activity.hasWindowFocus())
+                        val adapter = checkNotNull(NfcAdapter.getDefaultAdapter(context))
+                        check(adapter.isEnabled)
+                        val once = AtomicBoolean()
+                        adapter.enableReaderMode(activity, { tag ->
+                            if (once.compareAndSet(false, true)) {
+                                val digest = runCatching { equipmentTagDigest(site, tag.id) }.getOrNull()
+                                executor.execute {
+                                    val valid = authorized()
+                                    readerTimer.post {
+                                        val current = valid && reading === call && !destroyed && activity.hasWindowFocus()
+                                        val expected = call.getString("enrollment")
+                                        if (current && digest != null && digest == expected &&
+                                            runCatching { guardView(call) }.isSuccess) {
+                                            tagDisplay = AlertDialog.Builder(activity)
+                                                .setTitle("NFC · UID")
+                                                .setMessage(java.util.HexFormat.of().withUpperCase().formatHex(tag.id))
+                                                .setPositiveButton(android.R.string.ok, null).show()
+                                        }
+                                        stopReader(call, digest.takeIf { current })
+                                    }
+                                }
+                            }
+                        }, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_V or
+                            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
+                    } catch (_: Exception) {
+                        stopReader(call)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun handleOnPause() {
+        stopReader()
+        tagDisplay?.dismiss()
+        tagDisplay = null
+        super.handleOnPause()
+    }
+
     override fun handleOnStop() {
+        val pending = synchronized(this) {
+            stopped = true
+            receiptGeneration.incrementAndGet()
+            receipt.also { discardReceipt(it) }
+        }
+        if (pending != null) notifyListeners("receiptStopped", JSObject().apply { put("attempt", pending.attempt.toString()) })
+        confirmation?.dismiss()
         val picking = synchronized(offlineTransition) {
             offlineDocumentOpen && offlineDocument?.session == offlineSession
         }
         if (!picking) closeOfflineSession()
+        executor.execute { resumeDutyJob() }
         super.handleOnStop()
     }
 
     override fun handleOnResume() {
         super.handleOnResume()
+        if (stopped) executor.execute { resumeDutyJob() }
+        stopped = false
         // A task switch back to WORK without a picker result ends this excursion.
         // The returned URI must then be discarded even if Android delivers it later.
         offlineTimer.post {
@@ -549,8 +807,9 @@ class WorkPlugin : Plugin() {
         }
     }
 
-    private fun offline() = offlineWork ?: OfflineWork(context, checkNotNull(savedEndpoint()), checkNotNull(endpointKey()?.entry()))
-        .also { offlineWork = it }
+    private fun offline() = offlineWork ?: checkNotNull(enrollment.active()).let {
+        OfflineWork(context, it.id, it.entry()).also { worker -> offlineWork = worker }
+    }
 
     private fun offlineStatus(): JSONObject = runCatching {
         offline().status().also { status ->
@@ -632,6 +891,7 @@ class WorkPlugin : Plugin() {
     @PluginMethod
     fun closeGuardView(call: PluginCall) {
         try {
+            readerTimer.post { tagDisplay?.dismiss() }
             session.closeGuardView(call.getString("sessionId"), UUID.fromString(call.getString("viewId")))
             discardStaleExport()
             call.resolve()
@@ -652,10 +912,15 @@ class WorkPlugin : Plugin() {
             call.reject("Work request is no longer available", "work_unavailable")
             return
         }
-        execute(call, sessionBound = true) { guardRequest(call, view) }
+        if (call.getString("operation") == "equipment-receipt" && call.getObject("body")?.optString("action") == "assert") {
+            assertReceipt(call, view)
+            return
+        }
+        val generation = receiptGeneration.get()
+        execute(call, sessionBound = true) { guardRequest(call, view, generation) }
     }
 
-    private fun guardRequest(call: PluginCall, view: GuardView): JSONObject {
+    private fun guardRequest(call: PluginCall, view: GuardView, generation: Long): JSONObject {
         check(session.allows(view))
         val authorization = view.authorization
         val operation = checkNotNull(call.getString("operation"))
@@ -665,15 +930,41 @@ class WorkPlugin : Plugin() {
         val site = if (company) "" else "/sites/${view.site}"
         val valid = when {
             company -> name in setOf("templates", "retention")
-            body == null -> name in setOf("setup", "routes", "retention")
+            body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
-            else -> name in setOf("books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
+            else -> name in setOf("duty-view", "duty-source", "duty-report", "duty-journal", "duty-plans", "duty", "duty-photo", "duty-with-attachments", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
                 "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
         }
         require(valid)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
-        val result = transport().request(path, if (body == null) "GET" else "POST", body, authorization.access.token)
+        val attempt = if (name == "equipment-receipt") UUID.fromString(checkNotNull(body).getString("attempt")) else null
+        var payload: JSONObject? = body
+        if (attempt != null) {
+            val pending = receipt
+            val action = checkNotNull(body).getString("action")
+            if (action != "cancel") check(!stopped && receiptGeneration.get() == generation)
+            when (action) {
+                "begin" -> receiptTimer.post { discardReceipt(pending) }
+                "cancel" -> if (attempt == pending?.attempt) receiptTimer.post { discardReceipt(pending) }
+                "finish" -> {
+                    check(pending != null && pending.view === view && pending.attempt == attempt)
+                    check(body.getString("declaration") == pending.proof.declaration)
+                    payload = JSONObject(body.toString()).put("assertion", checkNotNull(pending.answer))
+                }
+                else -> error("Unknown receipt action")
+            }
+        }
+        val result = transport().request(path, if (payload == null) "GET" else "POST", payload, authorization.access.token)
         check(session.allows(view))
+        if (attempt != null && body?.optString("action") == "begin") {
+            val pending = Receipt(view, attempt, EquipmentFidoRequest(result))
+            synchronized(this) {
+                check(!destroyed && !stopped && receiptGeneration.get() == generation && session.allows(view))
+                receipt = pending
+                receiptTimer.postDelayed({ discardReceipt(pending) }, pending, 90_000)
+            }
+            return pending.proof.display()
+        }
         return result
     }
 
@@ -805,6 +1096,7 @@ class WorkPlugin : Plugin() {
 
     private fun discardStaleExport() {
         activity.runOnUiThread {
+            discardReceipt(receipt?.takeUnless { session.allows(it.view) })
             pendingExport?.takeUnless(::exportIsCurrent)?.let { pending ->
                 pendingExport = null
                 pending.call.reject("Evidence package unavailable", "work_unavailable")
@@ -813,6 +1105,11 @@ class WorkPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        destroyed = true
+        discardReceipt(receipt)
+        receiptTimer.removeCallbacksAndMessages(null)
+        stopReader()
+        confirmation?.dismiss()
         session.clear()
         pendingExport = null
         offlineGeneration.incrementAndGet()
@@ -846,15 +1143,9 @@ class WorkPlugin : Plugin() {
     private fun authorized(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
         transport().request(path, method, body, token = session.access?.token ?: throw WorkRequestException(401))
 
-    private fun savedEndpoint(): UUID? = try {
-        if (endpointKey()?.entry() == null) null else UUID.fromString(state.getString("id", null))
-    } catch (_: IllegalArgumentException) {
-        null
-    }
+    private fun savedEndpoint() = enrollment.active()?.id
 
-    private fun endpointKey() = state.getString("key", null)?.let { EndpointKey.forEndpoint(UUID.fromString(it)) }
-
-    private fun transport() = WorkTransport(checkNotNull(endpointKey()?.entry()))
+    private fun transport() = WorkTransport(checkNotNull(enrollment.active()).entry())
 
     private fun finishAuthorization() {
         flow = null
@@ -864,7 +1155,7 @@ class WorkPlugin : Plugin() {
 
     private fun execute(call: PluginCall, sessionBound: Boolean = false, operation: () -> JSONObject) {
         executor.execute {
-            if (sessionBound && (session.access?.id?.toString()?.equals(call.getString("sessionId")) != true)) {
+            if (destroyed || sessionBound && (session.access?.id?.toString()?.equals(call.getString("sessionId")) != true)) {
                 call.reject("Work session no longer active", "401")
                 return@execute
             }
