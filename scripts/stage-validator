@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 prefix=/opt/secpal/qpdf
-bash /usr/local/src/build-guard-pdf-validator "$prefix"
+bash /usr/local/src/build-guard-pdf-validator "$prefix" /usr/local/src/qpdf.tar.gz
 mkdir -p /ship/{app,secrets}
 touch /ship/secrets/{runtime,migration}
 cc -std=c17 -O2 -Wall -Wextra -Werror /usr/local/src/guard-validator.c -o /ship/app/guard-validator
