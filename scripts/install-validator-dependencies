@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-snapshot=20261221T193000Z
+snapshot=20261222T160000Z
 declare -A releases=(
   [resolute]=45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c
-  [resolute-updates]=a6f6bf3fd65bd0b53b5b355e027812e2c62ed9cabbe75005236169cb5e982e36
-  [resolute-security]=ba57219344b69a262f7a67ff4cb642aee7dc96a60cfcbe8fd23a7f461a5a286a
+  [resolute-updates]=f2b2de802691e450b29733fb2e0b41e7bc3b20a81a88becac025bd473cb3a619
+  [resolute-security]=232d7ddc7ed4fd8473069a3e0ae5d9b43771fbb5d7bd5fe954ba555b24eba443
 )
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 26.04 && $VERSION_CODENAME == resolute ]]
@@ -49,13 +49,13 @@ cat >/etc/apt/apt.conf.d/99record <<'APT'
 DPkg::Pre-Install-Pkgs { "xargs -r sha256sum >> /evidence/packages.sha256"; };
 APT
 apt-get -y --no-install-recommends --no-remove upgrade
-apt-get -y --no-install-recommends --no-remove install cmake curl g++ \
+apt-get -y --no-install-recommends --no-remove install cmake g++ \
   libjpeg-turbo8-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
 test -s /evidence/packages.sha256
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > /evidence/installed
 # Commit to the full sorted lists, including upgrades and all transitive build inputs.
-installed_sha256=00fa86f706a2429da6fcfdcd84baf03ba3f07262c38beca6411c7b4c98b898ae
-archives_sha256=5da7db81e069ed4b8c1196ff28fd9e186fce14438d58d450066ac38339c140b2
+installed_sha256=db57d7bc5ff7ac36c3a20435e94adea9022271c3411bf4019849cddee62692c7
+archives_sha256=01064a1f091acbc9448411cd1309d2f20312baf4ad7a620d2f69c12a5097464a
 sort -o /evidence/packages.sha256 /evidence/packages.sha256
 echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check

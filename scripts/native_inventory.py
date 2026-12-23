@@ -139,6 +139,25 @@ def verify_snapshot(native, recipe):
             raise ValueError(f"Different validator {key} inventory")
 
 
+# Record-effective-build measures the sorted sha256sum lines for every
+# regular file installed by linux-libc-dev. Bind that measurement to the
+# exact amd64 archive, including when replaying the previous snapshot.
+HEADER_PAYLOADS = {
+    ("7.0.0-48.48", "64efe5fc30d7de3e67d9cd84d93a892c1b50cd2deeba68801043a2019f463d80"):
+        "579d104ddb5365ae40e7f13a3279ea9f1f4f36c39fbdb4250acf07773bee4f62",
+    ("7.0.0-56.56", "5faba1c2c01d397b6cd1bf274827f2061bf8e2053c77f0c7858c5f9b331a4141"):
+        "f7fbe18e7dd9a14191496a84887c714769f5a3dc9a1f383506ff39d44db3da8a",
+}
+
+
+def verify_headers(archives, headers):
+    version = headers["version"]
+    archive = archives.get(f"/var/cache/apt/archives/linux-libc-dev_{version}_amd64.deb")
+    expected = HEADER_PAYLOADS.get((version, archive))
+    if not expected or headers["payload_sha256"] != expected:
+        raise ValueError("Unverified Linux header archive or payload")
+
+
 def bindings(build, read):
     native = build["native"]
     if set(native["files"]) != set(OWNERS) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
@@ -162,13 +181,13 @@ def bindings(build, read):
     validator = build["stages"]["guard-validator"]
     packages = {c["name"]: c["version"] for c in validator["sbom"]["components"]
                 if c.get("purl", "").startswith("pkg:deb/ubuntu/")}
-    if (installed != packages or installed["linux-libc-dev"] != validator["linux_headers"]["version"]
-            or not re.fullmatch(SHA, validator["linux_headers"]["payload_sha256"])):
+    if installed != packages or installed["linux-libc-dev"] != validator["linux_headers"]["version"]:
         raise ValueError("Validator inventory does not match installed packages")
     archives = native["archives"]
     if not archives or any(not re.fullmatch(SHA, sha) or not path.endswith(".deb")
                            for path, sha in archives.items()):
         raise ValueError("Invalid Ubuntu package checksums")
+    verify_headers(archives, validator["linux_headers"])
     sources = {"guard-validator": (build["revision"], build["inputs"]["scripts/guard-validator.c"],
                                     f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-validator.c')}
     script = read("scripts/build-guard-pdf-validator")
