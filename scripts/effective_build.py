@@ -156,6 +156,7 @@ e51184bd1a4c9f9bd028f75dbee5814698468726
 0fe9025ed2859429e1cffa9606a44fbb2208a3dd
 b2a78ec8a64c67053c6cc51c6190709d194ba38b
 1a8e095a47ebe8669cab62a93d74e8b62cbd120c
+00307c8d33e2ddc59ce8532e0c071599feee0657
 """.split())
 
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
