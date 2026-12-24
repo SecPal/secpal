@@ -49,6 +49,9 @@ if (args is ["--bootstrap", .. var bootstrapArgs])
         var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID");
         var origin = IdentitySettings.ValidateOrigin(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN"), rpId);
         await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+#if SECPAL_NFC64
+        await InstallationMigration.RequireNfc64Async(database);
+#endif
         return await BootstrapCommand.RunAsync(bootstrapArgs, database, origin, rpId!);
     }
     catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
@@ -69,6 +72,9 @@ if (args is ["--recovery", .. var recoveryArgs])
         var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())
             ?? throw new InvalidOperationException("The installation identity settings are required.");
         await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+#if SECPAL_NFC64
+        await InstallationMigration.RequireNfc64Async(database);
+#endif
         var binding = new IdentityKeyBinding(database, settings, IdentityKeyBinding.OpenKeyRing(settings));
         return await RecoveryCommand.RunAsync(recoveryArgs, database, settings, binding);
     }
@@ -173,16 +179,7 @@ if (androidWork is null)
 {
     throw new InvalidOperationException("The isolated Android qualification requires its exact policy and origin.");
 }
-await using (var binding = app.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand("""
-    SELECT EXISTS (SELECT FROM secpal.nfc64_installation n JOIN secpal.installation i ON i.id = n.installation_id
-        WHERE n.database_oid = (SELECT oid FROM pg_database WHERE datname = current_database()))
-    """))
-{
-    if (await binding.ExecuteScalarAsync() is not true)
-    {
-        throw new InvalidOperationException("The isolated Android installation does not match.");
-    }
-}
+await InstallationMigration.RequireNfc64Async(app.Services.GetRequiredService<NpgsqlDataSource>());
 #endif
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION

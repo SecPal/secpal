@@ -134,6 +134,28 @@ start_server() {
   echo 'The Android qualification server did not start.' >&2
   return 1
 }
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  ulimit -c 0
+  reject_start() {
+    local expected=$1
+    shift
+    if (cd "$app" && timeout 15s env "$@" dotnet SecPal.dll) > "$scratch/invalid.log" 2>&1; then
+      exit 1
+    fi
+    grep -Fq "$expected" "$scratch/invalid.log"
+  }
+  # Empty disposable fixture only: model a database copy before setup.
+  pg -c "UPDATE secpal.nfc64_installation SET database_oid = 0"
+  if dotnet "$app/SecPal.dll" --migrate; then exit 1; fi
+  reject_start "The isolated Android installation does not match"
+  pg -c "UPDATE secpal.nfc64_installation SET database_oid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+  reject_start "Unexpected isolated Android identity origin" \
+    SECPAL_IDENTITY_ORIGIN="https://$other" SECPAL_IDENTITY_RP_ID="$other"
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122201
+  reject_start "requires its verifier, test signer and security policy" \
+    SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_PROFILE=grapheneos-pixel8-strongbox
+fi
 start_server "$scratch/server.log"
 request --fail "http://$host/.well-known/openid-configuration" | jq -e --arg origin "$SECPAL_IDENTITY_ORIGIN" '
   .issuer == ($origin + "/") and .authorization_endpoint == ($origin + "/work/oauth/authorize")
