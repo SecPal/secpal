@@ -12,6 +12,57 @@
     "complete_records": "https://github.com/SecPal/secpal/actions/runs/49787704179",
     "report_sha256": "6e7db83d97414626e4701d59f9ac3d59f3f6ca1b00607e76669fdd3b892d302a"
   },
+  "additional_packages": [
+    {
+      "purl": "pkg:deb/ubuntu/linux-libc-dev@7.0.0-56.56?arch=amd64&distro=ubuntu-26.04",
+      "installed_package": {
+        "version": "7.0.0-56.56",
+        "payload_sha256": "f7fbe18e7dd9a14191496a84887c714769f5a3dc9a1f383506ff39d44db3da8a"
+      },
+      "ubuntu_deb_sha256": "5faba1c2c01d397b6cd1bf274827f2061bf8e2053c77f0c7858c5f9b331a4141",
+      "evidence": {
+        "assessment": "https://github.com/SecPal/secpal/actions/runs/51474840185/attempts/1",
+        "archive_sha256": "197997c6cb8984daa3421035d4cc03d0a5a346cb1c8840ae61b75adcfafd708c",
+        "review": "deploy/README.md#validator-header-review-on-24-december-2026"
+      },
+      "archive_replay": [
+        {
+          "revisions": [
+            "aeb11395f9082c1bb158ae3f7bdd367a29adda95"
+          ],
+          "pairs": {
+            "CVE-2022-50240": {
+              "current": "89a9560bb8bd435850e70be13a7df14a0787f0c691091038c078f18babb0f9e0",
+              "previous": null
+            },
+            "CVE-2025-40190": {
+              "current": "2feea64a79bf9801947bcc5fd7098fa8d094c370c33633580da8bcfbcae84e90",
+              "previous": null
+            },
+            "CVE-2026-68103": {
+              "current": "30727b1589961496d182782053234c0d4aee24d9cf67e6d3ba368f70d895d016",
+              "previous": null
+            },
+            "CVE-2026-72198": {
+              "current": "0395790601e8861ada6540e88e90462a0ad157f4f098647815f0e9aeced3daee",
+              "previous": null
+            },
+            "CVE-2026-74578": {
+              "current": "33e4bbdc77480bdceda11999fa7ab909b43f60867f54fbe10d4c5eff83a0b3cf",
+              "previous": null
+            }
+          }
+        }
+      ],
+      "advisories": {
+        "CVE-2022-50240": "89a9560bb8bd435850e70be13a7df14a0787f0c691091038c078f18babb0f9e0",
+        "CVE-2025-40190": "2feea64a79bf9801947bcc5fd7098fa8d094c370c33633580da8bcfbcae84e90",
+        "CVE-2026-68103": "30727b1589961496d182782053234c0d4aee24d9cf67e6d3ba368f70d895d016",
+        "CVE-2026-72198": "0395790601e8861ada6540e88e90462a0ad157f4f098647815f0e9aeced3daee",
+        "CVE-2026-74578": "33e4bbdc77480bdceda11999fa7ab909b43f60867f54fbe10d4c5eff83a0b3cf"
+      }
+    }
+  ],
   "archive_replay": [
     {
       "assessment": "https://github.com/SecPal/secpal/actions/runs/50354410095/attempts/1",
