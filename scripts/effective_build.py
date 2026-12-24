@@ -131,6 +131,34 @@ def fresh_snapshot(script, now):
 # First four-base publication, before the two Alpine upgrades. Only a
 # verified historical revision can use this Dockerfile and Bake graph.
 BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
+
+# Protected main revisions with the refreshed Alpine stages but online QPDF build.
+BEFORE_QPDF_ADD = frozenset("""
+24c5bdba14238731924ee6874294f78f24bdcb05
+07bf2481b3ee3ed6adf941bc250fa460817e838b
+8355d3f33fc618ecc3ae8aa922463d4fd5828ffd
+71370154e85b20af903f1008b2711f6fa1e2f93c
+fc996efdb1ad7a0d20ecf6edd453eeff9a223f52
+338dee3e14820944965b62b0b8dcab66e341e512
+04b35445faf8727664dc9853f0138c399f5db324
+4c200d9e25c9406f2982c878f2b25070c0131c5b
+338d6df111bff6043a8e747019f09c2372ed6ab6
+d7bbb70521a69e50e1a74055956b28e2307ba31f
+4a22bec65bafb013b5b9ae4901b929fff41328fe
+64196b3bf4bcf610a31ab08609e87f28ec7c8aed
+72ed05c83b661cdee2d682ea21d5a54f9887cc56
+addf9e676401acbec88bc24c48f2eb2b90fe7842
+850ce62a4a6cc585d3a2d19deafd589e6d7748f0
+0b8665e989e34c2eb23c46792f2693ad0494a4fe
+0e830d96f9c087acbc13d9d19a2dc40b9f084205
+e51184bd1a4c9f9bd028f75dbee5814698468726
+005d50e1243ae658136062426a3b00dcabe360d6
+0fe9025ed2859429e1cffa9606a44fbb2208a3dd
+b2a78ec8a64c67053c6cc51c6190709d194ba38b
+1a8e095a47ebe8669cab62a93d74e8b62cbd120c
+00307c8d33e2ddc59ce8532e0c071599feee0657
+""".split())
+
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
 # The APK transaction is the first filesystem change after this prefix.
 BUILDER_ROOTFS = {
@@ -194,7 +222,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             if not match:
                 raise ValueError("Unexpected stage or unpinned base")
             bases.append(match[1])
-        elif not bases or op not in {"COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
+        elif not bases or op not in {"ADD", "COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
             raise ValueError("Unexpected Dockerfile instruction")
         else:
             instructions.append((stages[len(bases)-1], line))
@@ -203,6 +231,10 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
         raise ValueError("Unexpected historical Dockerfile")
+    legacy_qpdf = historical or revision in BEFORE_QPDF_ADD
+    if revision in BEFORE_QPDF_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+            "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
+        raise ValueError("Unexpected pre-ADD Dockerfile")
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -239,7 +271,11 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
             ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
-            ("guard-validator", 'RUN bash /usr/local/src/stage-validator'),
+            *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
+                ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
+                                    'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
+                ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
+            ]),
             ("runtime", 'WORKDIR /app'),
             ("runtime", 'ARG REVISION'),
             ("runtime", 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '

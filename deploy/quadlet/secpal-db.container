@@ -6,7 +6,7 @@ Description=SecPal PostgreSQL
 
 [Container]
 # PostgreSQL 19.0, Chainguard public image
-Image=cgr.dev/chainguard/postgres@sha256:b047f031d13a0008c43b75d07d04015263a2d91cefa4d9f83c3fa5f6519b9725
+Image=cgr.dev/chainguard/postgres@sha256:0341b34f50150752cd2b18d07f1433c3998424b8de0957d8d8b03214aee2823d
 Network=secpal.network
 NetworkAlias=db
 Volume=secpal-db.volume:/var/lib/postgresql

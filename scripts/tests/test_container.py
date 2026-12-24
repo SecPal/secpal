@@ -29,7 +29,10 @@ class ContainerTests(unittest.TestCase):
         for old, new in (
                 ("AS guard-validator", "AS other"),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
-                ("RUN bash /usr/local/src/stage-validator", "RUN true"),
+                ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
+                ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
+                ("https://codeload.github.com/qpdf/", "https://example.invalid/"),
+                ("qpdf.tar.gz", "other.tar.gz"),
                 ("--network=none ", ""),
                 ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
                 ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
@@ -73,6 +76,22 @@ class ContainerTests(unittest.TestCase):
                 (self.dockerfile.replace("upgrade busybox", "upgrade"), self.bake, None)):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
+
+    def test_qpdf_source_and_offline_stage(self):
+        script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()
+        version, = (line.split("=")[1] for line in script if line.startswith("version="))
+        digest, = (line.split("=")[1] for line in script if line.startswith("digest="))
+        add = (f"ADD --checksum=sha256:{digest} https://codeload.github.com/qpdf/qpdf/tar.gz/"
+               f"refs/tags/v{version} /usr/local/src/qpdf.tar.gz\n")
+        self.assertIn(add, self.dockerfile)
+        online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
+        for revision in (None, "f" * 40):
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
+        previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
+        BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
+        with self.assertRaises(ValueError):
+            BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
@@ -274,6 +293,20 @@ class ContainerTests(unittest.TestCase):
         for path in files:
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
                 native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
+
+    def test_headers_require_the_exact_archive_and_measured_payload(self):
+        native = BUILD["NATIVE"]
+        verify = native["verify_headers"]
+        for (version, digest), payload in native["HEADER_PAYLOADS"].items():
+            path = f"/var/cache/apt/archives/linux-libc-dev_{version}_amd64.deb"
+            headers = dict(version=version, payload_sha256=payload)
+            verify({path: digest}, headers)
+            for wrong in ({}, {path: "0" * 64}, {path.replace("amd64", "arm64"): digest}):
+                with self.assertRaises(ValueError):
+                    verify(wrong, headers)
+            for other in set(native["HEADER_PAYLOADS"].values()) - {payload} | {"0" * 64}:
+                with self.assertRaises(ValueError):
+                    verify({path: digest}, headers | {"payload_sha256": other})
 
     def test_current_contract_never_uses_archived_stage_count(self):
         from hashlib import sha256

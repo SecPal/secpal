@@ -9,11 +9,17 @@ version=12.4.4
 digest=31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-curl --disable --fail --silent --show-error --location --proto '=https' \
-  --cacert /etc/ssl/certs/ca-certificates.crt \
-  "https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v$version" -o "$scratch/source.tar.gz"
-printf '%s  %s\n' "$digest" "$scratch/source.tar.gz" | sha256sum --check --status
-tar -xzf "$scratch/source.tar.gz" -C "$scratch"
+if (( $# == 1 )); then
+  # Standalone builds on the hosted runners.
+  archive="$scratch/source.tar.gz"
+  curl --disable --fail --silent --show-error --location --proto '=https' \
+    --cacert /etc/ssl/certs/ca-certificates.crt \
+    "https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v$version" -o "$archive"
+else
+  archive=${2:?Supply the pinned QPDF source archive}
+fi
+[[ $(sha256sum < "$archive") == "$digest  -" ]]
+tar -xzf "$archive" -C "$scratch"
 source_dir="$scratch/qpdf-$version"
 # Upstream's cli install also requires fix-qdf and zlib-flate. Link the one
 # shipped target and its shared library directly in their final layout.

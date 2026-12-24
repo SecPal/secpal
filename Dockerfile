@@ -42,7 +42,8 @@ COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifi
 COPY scripts/install-validator-dependencies /usr/local/src/
 RUN bash /usr/local/src/install-validator-dependencies
 COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/
-RUN bash /usr/local/src/stage-validator
+ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz
+RUN --network=none bash /usr/local/src/stage-validator
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:62902a8f21a98ade71a906ba685357939da9c385528ca7b36a3708f04e676e7f AS runtime
 WORKDIR /app
