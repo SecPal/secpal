@@ -17,6 +17,7 @@ path = [
   "web/src/api.installation.ts",
   "web/tsconfig.json",
   "work/android/app/src/main/assets/capacitor.config.json",
+  "work/android/app/src/nfc64/assets/capacitor.config.json",
   "work/android/gradle/wrapper/gradle-wrapper.properties",
   "work/android/verifier/gradle/wrapper/gradle-wrapper.properties",
 ]

@@ -123,13 +123,15 @@ private fun verifyChain(request: VerificationRequest): Evidence? {
         authorized.attestationIdSecondImei != null || authorized.attestationIdMeid != null
     ) return null
     val app = key.softwareEnforced.attestationApplicationId ?: return null
-    val pkg = app.packages.singleOrNull()?.takeIf { it.name == "io.secpal" } ?: return null
-    val signer = app.signatures.singleOrNull()?.takeIf { it.size() == 32 } ?: return null
+    val pkg = app.packages.singleOrNull() ?: return null
+    val signer = app.signatures.singleOrNull()?.takeIf { it.size() == 32 }?.toByteArray()?.hex() ?: return null
+    val version = pkg.version.longValueExact()
+    if (!qualifiedApplication(pkg.name, version, signer)) return null
     val boot = authorized.rootOfTrust ?: return null
     val bootKey = boot.verifiedBootKey.takeIf { it.size() == 32 } ?: return null
     return Evidence(
-        sha256(result.publicKey.encoded), sha256(chain.first().encoded), signer.toByteArray().hex(),
-        pkg.version.longValueExact(), bootKey.toByteArray().hex(), requireNotNull(authorized.osVersion).intValueExact(),
+        sha256(result.publicKey.encoded), sha256(chain.first().encoded), signer,
+        version, bootKey.toByteArray().hex(), requireNotNull(authorized.osVersion).intValueExact(),
         requireNotNull(authorized.osPatchLevel).number(false), requireNotNull(authorized.vendorPatchLevel).number(true),
         requireNotNull(authorized.bootPatchLevel).number(true), serials,
         chain.minOf { it.notAfter.toInstant() }.toString(), pkg.name, key.attestationSecurityLevel, key.keyMintSecurityLevel,

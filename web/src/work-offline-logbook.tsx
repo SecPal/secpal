@@ -36,6 +36,7 @@ import { actions, ContentView, EditEntry, GuardFields } from "./guard-logbook";
 
 export type OfflineStatus = {
   ready?: boolean;
+  nfcReady?: boolean;
   sessionId?: string;
   reason?: "offline_snapshot_limit";
 };

@@ -17,6 +17,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 internal fun Context.hasNoDefaultNetwork(): Boolean =
     getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork == null } == true
@@ -179,9 +181,10 @@ internal class OfflineWork(
     internal class Attempt(val grant: Grant, val fido: OfflineFidoProof)
     private class PersonalSession(
         val id: String,
-        val attempt: Attempt,
+        val grant: Grant,
         val credential: JSONObject,
-        val assertion: OfflineFidoAssertion,
+        val assertion: OfflineFidoAssertion?,
+        val nonce: ByteArray?,
         val window: OfflineGrantWindow,
         val proofTime: OfflineCaptureWindow,
         var dutyDraft: JSONObject? = null,
@@ -268,7 +271,9 @@ internal class OfflineWork(
             clear()
         }
         val grant = loadGrant()
-        return JSONObject().put("ready", grant?.let { it.window.at(now()) != null && it.credentials.length() > 0 } == true)
+        val eligible = grant?.let { eligible(it, now()) }.orEmpty()
+        return JSONObject().put("ready", eligible.any { it.optJSONObject("staticNfc") == null })
+            .put("nfcReady", eligible.any { it.optJSONObject("staticNfc") != null })
     }
 
     fun begin(): Attempt {
@@ -276,8 +281,8 @@ internal class OfflineWork(
         val grant = checkNotNull(loadGrant())
         val started = now()
         check(grant.window.at(started) != null)
-        val eligibleHandles = objects(grant.response, "credentials")
-            .filter { grant.deadline(it.getLong("expiresAt")).at(started) != null }
+        val eligibleHandles = eligible(grant, started)
+            .filter { it.optJSONObject("staticNfc") == null }
             .map { bytes(it, "userHandle") }
         check(eligibleHandles.isNotEmpty())
         val proof = OfflineFidoProof(WorkTransport.ORIGIN, grant.response.getString("rpId"), grant.id, eligibleHandles)
@@ -287,15 +292,37 @@ internal class OfflineWork(
     fun finish(attempt: Attempt, assertion: OfflineFidoAssertion): JSONObject {
         check(session == null && loadGrant()?.id == attempt.grant.id)
         val credential = (0 until attempt.grant.credentials.length()).map(attempt.grant.credentials::getJSONObject).single {
-            bytes(it, "credential").contentEquals(assertion.credentialId)
+            it.optJSONObject("staticNfc") == null && bytes(it, "credential").contentEquals(assertion.credentialId)
         }
         check(credential.getString("id") == attempt.grant.id.toString())
         val key = OfflineFidoCredential(bytes(credential, "credential"), bytes(credential, "publicKey"), bytes(credential, "userHandle"))
         check(attempt.fido.verifies(key, assertion))
-        val window = attempt.grant.deadline(credential.getLong("expiresAt"))
+        return startSession(attempt.grant, credential, assertion, attempt.fido.nonce)
+    }
+
+    fun beginNfc(): Grant {
+        clear()
+        val grant = checkNotNull(loadGrant())
+        check(eligible(grant, now()).any { it.optJSONObject("staticNfc") != null })
+        return grant
+    }
+
+    fun finishNfc(grant: Grant, identifier: ByteArray): JSONObject {
+        check(session == null && loadGrant()?.id == grant.id)
+        val credential = matchStaticNfc(eligible(grant, now()), identifier)
+        check(credential.getString("id") == grant.id.toString())
+        return startSession(grant, credential, null, null)
+    }
+
+    private fun eligible(grant: Grant, time: WorkBootTime): List<JSONObject> =
+        if (grant.window.at(time) == null) emptyList() else objects(grant.response, "credentials")
+            .filter { grant.deadline(it.getLong("expiresAt")).at(time) != null }
+
+    private fun startSession(grant: Grant, credential: JSONObject, proof: OfflineFidoAssertion?, nonce: ByteArray?): JSONObject {
+        val window = grant.deadline(credential.getLong("expiresAt"))
         val time = checkNotNull(window.at(now()))
-        check(time.earliestEpochMillis > attempt.grant.response.getLong("issuedAt"))
-        session = PersonalSession(UUID.randomUUID().toString(), attempt, credential, assertion, window, time)
+        check(time.earliestEpochMillis > grant.response.getLong("issuedAt"))
+        session = PersonalSession(UUID.randomUUID().toString(), grant, credential, proof, nonce, window, time)
         return status()
     }
 
@@ -308,11 +335,11 @@ internal class OfflineWork(
         if (personal && entry.getString("recipient") != current.credential.getString("membership")) return emptyList()
         if (personal && entry.has("root")) {
             val addressed = current.credential.optJSONObject("privateMatters") ?: return emptyList()
-            if (current.attempt.grant.deadline(addressed.getLong("expiresAt")).at(now()) == null) return emptyList()
+            if (current.grant.deadline(addressed.getLong("expiresAt")).at(now()) == null) return emptyList()
         }
         val changes = current.credential.optJSONObject(if (personal) "privateChanges" else "changes") ?: return emptyList()
         if ((!personal && !current.credential.getBoolean("canRead")) || !entry.has("target") ||
-            current.attempt.grant.deadline(changes.getLong("expiresAt")).at(now()) == null) return emptyList()
+            current.grant.deadline(changes.getLong("expiresAt")).at(now()) == null) return emptyList()
         return offlineActions(changes, entry)
     }
 
@@ -320,17 +347,17 @@ internal class OfflineWork(
         if (addressed) {
             val authority = current.credential.optJSONObject("privateMatters") ?: return false
             return privateMatterPermission(authority, link) &&
-                current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
+                current.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
         }
         val authority = current.credential.optJSONObject("matters") ?: return false
         return authority.getLong("permissions") and (1L shl 30) != 0L &&
-            current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
+            current.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
     }
 
     fun snapshot(id: String): JSONObject = snapshot(active(id))
 
     private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null): JSONObject {
-        val snapshot = current.attempt.grant.response.getJSONObject("logbook")
+        val snapshot = current.grant.response.getJSONObject("logbook")
         val read = current.credential.getBoolean("canRead")
         val write = current.credential.getBoolean("canWrite")
         val confidential = confidentialOptions(current)
@@ -347,7 +374,7 @@ internal class OfflineWork(
         }
         val privateEntries = JSONArray()
         val privatePending = JSONArray()
-        for (target in current.attempt.grant.privateTargets(current.credential, now())) {
+        for (target in current.grant.privateTargets(current.credential, now())) {
             if (target.has("root")) continue
             val allowed = actions(current, target)
             if (allowed.isEmpty()) continue
@@ -364,12 +391,12 @@ internal class OfflineWork(
         var confidentialPending = false
         var confidentialHeld = false
         var uncertain = false
-        val site = current.attempt.grant.response.getString("site")
-        val policy = current.attempt.grant.response.getString("policy")
-        val members = (0 until current.attempt.grant.credentials.length())
-            .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
+        val site = current.grant.response.getString("site")
+        val policy = current.grant.response.getString("policy")
+        val members = (0 until current.grant.credentials.length())
+            .map { current.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
         val memberId = current.credential.getString("membership")
-        val grant = current.attempt.grant
+        val grant = current.grant
         val privateScope = current.credential.optJSONObject("privateMatters")?.takeIf {
             grant.deadline(it.getLong("expiresAt")).at(now()) != null
         }
@@ -459,7 +486,7 @@ internal class OfflineWork(
         val sample = now()
         val declaring = dutyWindow(current)?.takeIf { it.at(sample) != null }
         val writingNotices = dutyWindow(current, true)?.takeIf { it.at(sample) != null }
-        return JSONObject().put("siteName", current.attempt.grant.response.getString("siteName"))
+        return JSONObject().put("siteName", current.grant.response.getString("siteName"))
             .put("equipment", inventory)
             .put("personalDuty", OfflineDutyHistory(grant, current.credential, sample, store.outdatedNotices()).projection(personalPending))
             .put("duty", listOfNotNull(declaring, writingNotices).minByOrNull { it.remainingMillis(sample) }?.let { window ->
@@ -496,8 +523,8 @@ internal class OfflineWork(
                         .also { current.dutyDraft = null }
                 }
             })
-            .put("timeZone", current.attempt.grant.response.getString("timeZone"))
-            .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
+            .put("timeZone", current.grant.response.getString("timeZone"))
+            .put("attachments", (write || supplement) && current.grant.response.optBoolean("attachments"))
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries.markOwnChanges(bases, false))
@@ -506,13 +533,13 @@ internal class OfflineWork(
                 grant.deadline(it.getLong("expiresAt")).remainingMillis(now())
             } ?: 0L)
             .put("manageMattersForMillis", managementMillis)
-            .put("mattersTruncated", read && current.attempt.grant.response.optBoolean("mattersTruncated"))
+            .put("mattersTruncated", read && current.grant.response.optBoolean("mattersTruncated"))
             .put("pending", pending).also { result ->
                 current.credential.optJSONObject("privateChanges")?.let { authority ->
-                    val remaining = current.attempt.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
+                    val remaining = current.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
                     if (remaining > 0) result.put("privateChanges", JSONObject()
                         .put("entries", privateEntries.markOwnChanges(bases, true)).put("pending", privatePending).put("validForMillis", remaining)
-                        .put("attachments", current.attempt.grant.response.optBoolean("attachments")))
+                        .put("attachments", current.grant.response.optBoolean("attachments")))
                 }
                 if (privateScope != null && addressed != null) {
                     val remaining = grant.deadline(privateScope.getLong("expiresAt")).remainingMillis(now())
@@ -524,7 +551,7 @@ internal class OfflineWork(
                         .put("templates", if (canLink) snapshot.getJSONArray("confidentialTemplates") else JSONArray()))
                 }
                 if (confidential != null) {
-                    val remaining = current.attempt.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
+                    val remaining = current.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
                     if (remaining == 0L) return@also
                     result.put("confidential", JSONObject()
                         .put("validForMillis", remaining)
@@ -540,30 +567,32 @@ internal class OfflineWork(
 
     fun checkAttachmentSession(id: String) {
         val current = active(id)
-        val response = current.attempt.grant.response
+        val response = current.grant.response
         check(response.optBoolean("attachments"))
         check(current.credential.getBoolean("canWrite") ||
-            current.attempt.grant.privateTargets(current.credential, now()).any { "supplemented" in actions(current, it) } ||
+            current.grant.privateTargets(current.credential, now()).any { "supplemented" in actions(current, it) } ||
             (objects(response.getJSONObject("logbook"), "entries") + matterTargets(response)).any { "supplemented" in actions(current, it) })
     }
 
     private fun envelope(current: PersonalSession, capture: OfflineCaptureWindow, record: JSONObject): JSONObject {
-        val grant = current.attempt.grant
+        val grant = current.grant
         val credential = current.credential
         val proof = current.assertion
-        return JSONObject().put("grant", grant.id.toString())
+        val payload = JSONObject().put("grant", grant.id.toString())
             .put("installation", grant.response.getString("installation")).put("endpoint", endpoint.toString())
             .put("tenant", grant.response.getString("tenant")).put("site", grant.response.getString("site"))
             .put("policy", grant.response.getString("policy"))
             .put("membership", credential.getString("membership"))
-            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.credentialId)))
+            .put("credentialFingerprint", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes(credential, "credential"))))
             .put("timing", JSONObject().put("roundTripMillis", current.window.roundTripMillis)
                 .put("proofAgeMillis", current.proofTime.ageMillis).put("captureAgeMillis", capture.ageMillis))
             .put("proofEarliest", current.proofTime.earliestEpochMillis).put("proofLatest", current.proofTime.latestEpochMillis)
             .put("captureEarliest", capture.earliestEpochMillis).put("captureLatest", capture.latestEpochMillis)
-            .put("nonce", b64(current.attempt.fido.nonce)).put("clientDataJson", b64(proof.clientDataJson))
+            .put("record", record)
+        if (proof == null) return payload.put("method", "static-nfc")
+        return payload.put("nonce", b64(checkNotNull(current.nonce))).put("clientDataJson", b64(proof.clientDataJson))
             .put("authenticatorData", b64(proof.authenticatorData)).put("assertionSignature", b64(proof.signature))
-            .put("userHandle", b64(checkNotNull(proof.userHandle))).put("record", record)
+            .put("userHandle", b64(checkNotNull(proof.userHandle)))
     }
 
     private fun seal(payloadData: JSONObject, credential: JSONObject): JSONObject {
@@ -584,10 +613,10 @@ internal class OfflineWork(
 
     fun checkEquipmentScope(id: String, site: String) {
         val current = active(id)
-        check(current.attempt.grant.response.getString("site") == site)
+        check(current.grant.response.getString("site") == site)
         val rights = current.credential.getJSONObject("equipment")
         check(rights.getLong("permissions") and (1L shl 41) != 0L)
-        check(current.attempt.grant.deadline(rights.getLong("expiresAt")).at(now()) != null)
+        check(current.grant.deadline(rights.getLong("expiresAt")).at(now()) != null)
     }
 
     private fun movementEnvelope(current: PersonalSession, capture: OfflineCaptureWindow, id: UUID, move: JSONObject): JSONObject {
@@ -601,14 +630,14 @@ internal class OfflineWork(
     // grow through expiry. seal() checks the final serialized bytes again.
     private fun movementBytes(current: PersonalSession, expires: Long): Int {
         val maxTime = expires / 1000 * 1000 + 999
-        val window = OfflineCaptureWindow(maxTime, maxTime, expires - current.attempt.grant.response.getLong("issuedAt"))
-        val empty = movementEnvelope(current, window, current.attempt.grant.id, JSONObject())
+        val window = OfflineCaptureWindow(maxTime, maxTime, expires - current.grant.response.getLong("issuedAt"))
+        val empty = movementEnvelope(current, window, current.grant.id, JSONObject())
         return MAX_PAYLOAD_BYTES - empty.toString().toByteArray(Charsets.UTF_8).size + "{}".length
     }
 
     private fun stock(current: PersonalSession, newIds: Set<String> = emptySet(),
         references: MutableList<JSONObject>? = null, replay: UUID? = null): JSONObject? {
-        val grant = current.attempt.grant
+        val grant = current.grant
         val rights = current.credential.optJSONObject("equipment") ?: return null
         val catalog = grant.response.optJSONObject("equipment") ?: return null
         val window = grant.deadline(rights.getLong("expiresAt"))
@@ -682,7 +711,7 @@ internal class OfflineWork(
 
     private fun recordMovement(current: PersonalSession, move: JSONObject, dutyRevision: String?,
         persist: (() -> Unit) -> Unit): JSONObject {
-        val grant = current.attempt.grant
+        val grant = current.grant
         val lines = move.movementLines()
         val ids = lines.map { it.getString("id") }.toSet()
         require(ids.size == lines.size && ids.all { UUID.fromString(it).run { version() == 4 && toString() == it } })
@@ -736,12 +765,12 @@ internal class OfflineWork(
     private fun dutyWindow(current: PersonalSession, notice: Boolean = false): OfflineGrantWindow? {
         val until = current.credential.optLong(if (notice) "noticeUntil" else "dutyUntil", 0L)
         if (until <= 0L || !current.credential.getBoolean("canRead")) return null
-        return current.attempt.grant.deadline(until)
+        return current.grant.deadline(until)
     }
 
     fun resumeDuty(id: String, membership: UUID, site: UUID, draft: JSONObject) {
         val current = active(id)
-        val grant = current.attempt.grant.response
+        val grant = current.grant.response
         check(current.credential.getString("membership") == membership.toString() && grant.getString("site") == site.toString())
         check(!current.credential.optBoolean("dutyUnavailable"))
         val notice = draft.field("decision") in setOf("notice", "withdrawn")
@@ -765,7 +794,7 @@ internal class OfflineWork(
     }
 
     private fun recordDutyChange(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
-        val grant = current.attempt.grant
+        val grant = current.grant
         val member = current.credential.getString("membership")
         fun target() = OfflineDutyHistory(grant, current.credential, now(), store.outdatedNotices()).target(request)
         val row = target()
@@ -808,7 +837,7 @@ internal class OfflineWork(
     }
 
     private fun recordDuty(current: PersonalSession, request: JSONObject, persist: (() -> Unit) -> Unit): JSONObject {
-        val grant = current.attempt.grant.response
+        val grant = current.grant.response
         if (request.getJSONObject("statement").field("decision") in dutyChanges)
             return recordDutyChange(current, request, persist)
         check(!current.credential.optBoolean("dutyUnavailable"))
@@ -909,7 +938,7 @@ internal class OfflineWork(
         request.optJSONObject("duty")?.let { return recordDuty(current, it, persist) }
         request.optJSONObject("movement")?.let { return recordMovement(current, it, request.field("dutyRevision"), persist) }
         val credential = current.credential
-        val grant = current.attempt.grant
+        val grant = current.grant
         val snapshot = grant.response.getJSONObject("logbook")
         val change = request.optJSONObject("amendment")
         val kind = change?.getString("kind")
@@ -1372,7 +1401,7 @@ internal class OfflineWork(
 
     private fun confidentialOptions(current: PersonalSession): JSONObject? =
         current.credential.optJSONObject("confidential")?.takeIf {
-            current.attempt.grant.deadline(it.getLong("expiresAt")).at(now()) != null
+            current.grant.deadline(it.getLong("expiresAt")).at(now()) != null
         }
 
     private fun checkResponse(response: JSONObject) {
@@ -1400,6 +1429,21 @@ internal class OfflineWork(
     companion object {
         // Both scheduled paths use the same job network. Each binding still
         // supplies its own certificate and outbox. No foreground grant request.
+        internal fun matchStaticNfc(eligible: List<JSONObject>, identifier: ByteArray): JSONObject {
+            require(identifier.size == 7)
+            return eligible.single { entry ->
+                val selector = entry.optJSONObject("staticNfc") ?: return@single false
+                val salt = bytes(selector, "salt")
+                val expected = bytes(selector, "match")
+                check(salt.size == 32 && expected.size == 32)
+                val selected = Mac.getInstance("HmacSHA256").run {
+                    init(SecretKeySpec(salt, "HmacSHA256"))
+                    doFinal(identifier)
+                }
+                MessageDigest.isEqual(selected, expected)
+            }
+        }
+
         internal fun sendBoundDuty(context: Context, binding: EndpointBinding, route: DutyJobNetwork<*>, historical: Boolean,
             send: (KeyStore.PrivateKeyEntry, String, JSONObject?) -> JSONObject = { entry, path, body ->
                 WorkTransport(entry, route).request(path, "POST", body)

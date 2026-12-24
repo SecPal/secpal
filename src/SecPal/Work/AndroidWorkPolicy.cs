@@ -6,7 +6,13 @@ namespace SecPal.Work;
 internal sealed record AndroidWorkPolicy(string Origin, string Verifier, string AppSigner, long AppVersion, AndroidWorkProfile Profile,
     int MinimumOsVersion, int MinimumOsPatch, int MinimumVendorPatch, int MinimumBootPatch)
 {
+#if SECPAL_NFC64
+    internal const string QualificationOrigin = "https://nfc64.product.preview.secpal.dev";
+    internal const string ApplicationId = "io.secpal.nfc64";
+#else
     internal const string QualificationOrigin = "https://android.product.preview.secpal.dev";
+    internal const string ApplicationId = "io.secpal";
+#endif
 
     internal static AndroidWorkPolicy? Read(IConfiguration configuration, string? origin)
     {
@@ -22,6 +28,10 @@ internal sealed record AndroidWorkPolicy(string Origin, string Verifier, string 
         if (profile is null || verifier is null || !Path.IsPathFullyQualified(verifier) || !File.Exists(verifier)
             || signer is not { Length: 64 } || !signer.All(Uri.IsHexDigit)
             || !long.TryParse(configuration["SECPAL_ANDROID_WORK_APP_VERSION"], out var appVersion) || appVersion <= 0
+#if SECPAL_NFC64
+            || profile.Name != "samsung-xcover7-tee" || appVersion != 2026122401
+            || !signer.Equals("2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2", StringComparison.OrdinalIgnoreCase)
+#endif
             || !int.TryParse(configuration["SECPAL_ANDROID_WORK_MIN_OS_VERSION"], out var osVersion) || osVersion < profile.OsVersion
             || !int.TryParse(configuration["SECPAL_ANDROID_WORK_MIN_PATCH_MONTH"], out var osPatch) || osPatch < profile.OsPatch
             || !int.TryParse(configuration["SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH"], out var vendorPatch) || vendorPatch < profile.VendorPatch
@@ -37,7 +47,7 @@ internal sealed record AndroidWorkPolicy(string Origin, string Verifier, string 
     }
 
     internal bool Accepts(AndroidAttestationEvidence evidence, DateTimeOffset now) =>
-        evidence.ApplicationId == "io.secpal" && evidence.ApplicationSigner == AppSigner
+        evidence.ApplicationId == ApplicationId && evidence.ApplicationSigner == AppSigner
         && evidence.ApplicationVersion == AppVersion && evidence.BootKey == Profile.BootKey
         && evidence.AttestationSecurityLevel == Profile.SecurityLevel && evidence.KeyMintSecurityLevel == Profile.SecurityLevel
         && evidence.KeyOrigin == "GENERATED" && evidence.DeviceLocked && evidence.VerifiedBootState == Profile.BootState

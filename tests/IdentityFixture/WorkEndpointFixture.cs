@@ -15,6 +15,7 @@ internal static class WorkEndpointFixture
     {
         var connectionFile = Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!;
         await using var database = NpgsqlDataSource.Create((await File.ReadAllTextAsync(connectionFile)).Trim());
+        await WorkBadgeFixture.ExerciseAsync(database);
         var process = new IdentityProcess();
         const string signer = "1111111111111111111111111111111111111111111111111111111111111111";
         const string samsungBoot = "21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff";
@@ -43,6 +44,7 @@ internal static class WorkEndpointFixture
         foreach (var invalid in new[]
         {
             evidence with { BootKey = signer }, evidence with { BootKey = grapheneBoot },
+            evidence with { ApplicationId = "io.secpal.nfc64" },
             evidence with { ApplicationSigner = samsungBoot }, evidence with { ApplicationId = "io.secpal.diagnostic" },
             evidence with { ApplicationVersion = 2026120701 }, evidence with { ApplicationVersion = 2026120703 },
             evidence with { OsVersion = 160000 }, evidence with { OsPatch = 202610 }, evidence with { BootPatch = 20261104 },

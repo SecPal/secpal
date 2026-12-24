@@ -25,6 +25,16 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <DefineConstants>$(DefineConstants);SECPAL_ANDROID_WORK_QUALIFICATION</DefineConstants>
     <NuGetLockFilePath>packages.work-qualification.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalAndroidWork)' == 'Qualification' And '$(SecPalSyntheticWork)' == 'Preview' And '$(SecPalNfc64)' == 'true'">
+    <DefineConstants>$(DefineConstants);SECPAL_NFC64</DefineConstants>
+    <!-- getdocument starts the application without a bound installation. Only
+         the standard builds generate the shared OpenAPI document; do not
+         introduce a startup exception for tools into the isolated server. -->
+    <OpenApiGenerateDocumentsOnBuild>false</OpenApiGenerateDocumentsOnBuild>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SecPalAndroidWork)' == 'Qualification' And '$(SecPalSyntheticWork)' == 'Preview' And '$(SecPalNfc64)' == 'true'">
+    <EmbeddedResource Include="Work/Nfc64.sql" LogicalName="SecPal.Installation.Migrations.zz_nfc64.sql" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.25.0]" Condition="'$(SecPalAndroidWork)' != 'Qualification'" />

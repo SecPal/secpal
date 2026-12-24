@@ -59,7 +59,7 @@ internal static class WorkOAuthCallback
         // Keep all intent directives literal and put OAuth fields only in the encoded query.
         return QueryHelpers.AddQueryString($"intent://{issuer.Authority}{Path}",
             new Dictionary<string, string?> { ["code"] = code, ["state"] = state, ["iss"] = issuer.AbsoluteUri })
-            + "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end";
+            + $"#Intent;scheme=https;package={AndroidWorkPolicy.ApplicationId};action=android.intent.action.VIEW;end";
     }
 
     private static bool ReadOpaque(IQueryCollection query, string name, int maximumLength, out string? value)
