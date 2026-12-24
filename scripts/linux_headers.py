@@ -51,11 +51,21 @@ def advisory_fingerprint(match, context):
     return digest([context[2], record])
 
 
+def package_review(package):
+    """Select one exact payload before looking up any advisory or replay pair."""
+    table = json.loads(DISPOSITIONS.read_bytes())
+    matches = [review for review in (table, *table["additional_packages"])
+               if package == review["installed_package"]]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous Linux header review")
+    return matches[0] if matches else None
+
+
 def apply_dispositions(package, findings, *, archive_revision=None):
     if package is None:
         return
-    reviewed = json.loads(DISPOSITIONS.read_bytes())
-    if package != reviewed["installed_package"]:
+    reviewed = package_review(package)
+    if reviewed is None:
         return
     # Reconstruct the reviewed table for this archive only. Never accept both
     # fingerprints or revive a withdrawn or superseded review.
