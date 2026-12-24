@@ -44,6 +44,7 @@ internal static class WorkEndpointFixture
         foreach (var invalid in new[]
         {
             evidence with { BootKey = signer }, evidence with { BootKey = grapheneBoot },
+            evidence with { ApplicationId = "io.secpal.nfc64" },
             evidence with { ApplicationSigner = samsungBoot }, evidence with { ApplicationId = "io.secpal.diagnostic" },
             evidence with { ApplicationVersion = 2026120701 }, evidence with { ApplicationVersion = 2026120703 },
             evidence with { OsVersion = 160000 }, evidence with { OsPatch = 202610 }, evidence with { BootPatch = 20261104 },

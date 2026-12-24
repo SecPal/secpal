@@ -168,6 +168,39 @@ if (androidWork is not null)
 
 var app = builder.Build();
 
+#if SECPAL_NFC64
+if (androidWork is null)
+{
+    throw new InvalidOperationException("The isolated Android qualification requires its exact policy and origin.");
+}
+await using (var binding = app.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand("""
+    SELECT EXISTS (SELECT FROM secpal.nfc64_installation n JOIN secpal.installation i ON i.id = n.installation_id
+        WHERE n.database_oid = (SELECT oid FROM pg_database WHERE datname = current_database()))
+    """))
+{
+    if (await binding.ExecuteScalarAsync() is not true)
+    {
+        throw new InvalidOperationException("The isolated Android installation does not match.");
+    }
+}
+#endif
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+if (androidWork is not null)
+{
+    var expectedHost = new Uri(androidWork.Origin).Authority;
+    app.Use(async (http, next) =>
+    {
+        if (http.Request.Host.Value != expectedHost)
+        {
+            http.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+        await next();
+    });
+}
+#endif
+
 app.Use(async (context, next) =>
 {
     var headers = context.Response.Headers;

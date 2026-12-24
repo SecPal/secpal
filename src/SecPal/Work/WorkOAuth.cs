@@ -113,7 +113,7 @@ internal static class WorkOAuth
                 relation = new[] { "delegate_permission/common.handle_all_urls" },
                 target = new
                 {
-                    @namespace = "android_app", package_name = "io.secpal",
+                    @namespace = "android_app", package_name = AndroidWorkPolicy.ApplicationId,
                     sha256_cert_fingerprints = new[] { string.Join(':', policy.AppSigner.Chunk(2).Select(pair => new string(pair).ToUpperInvariant())) },
                 },
             },

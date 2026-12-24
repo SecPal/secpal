@@ -25,6 +25,21 @@ internal static class InstallationMigration
             """;
         await command.ExecuteNonQueryAsync();
 
+        // Under the migration lock, before applying even the first pending
+        // migration. The isolated build can start fresh, never upgrade into it.
+#if SECPAL_NFC64
+        command.CommandText = """
+            SELECT to_regclass('secpal.nfc64_installation') IS NOT NULL OR
+                (to_regclass('secpal.installation') IS NULL AND NOT EXISTS (SELECT FROM secpal.schema_migrations))
+            """;
+#else
+        command.CommandText = "SELECT to_regclass('secpal.nfc64_installation') IS NULL";
+#endif
+        if (await command.ExecuteScalarAsync() is not true)
+        {
+            throw new InvalidOperationException("The database belongs to another installation type.");
+        }
+
         var assembly = typeof(InstallationMigration).Assembly;
         foreach (var resource in assembly.GetManifestResourceNames().Where(name =>
                      name.StartsWith(ResourcePrefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal))

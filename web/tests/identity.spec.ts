@@ -4850,6 +4850,12 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
 
   const scratch = process.env.SECPAL_TEST_FIXTURE!;
   const host = new URL(origin).hostname;
+  const nfc64 = host === "nfc64.product.preview.secpal.dev";
+  const packageName = nfc64 ? "io.secpal.nfc64" : "io.secpal";
+  const signer = nfc64
+    ? "2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2"
+    : "11".repeat(32);
+  const version = nfc64 ? 2026122401 : 2026120803;
   const certificate = (name: string) => ({
     cert: readFileSync(join(scratch, `${name}.crt`)),
     key: readFileSync(join(scratch, `${name}.key`)),
@@ -4880,10 +4886,10 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
   ).join(", ");
   const endpoint =
     sql(`SELECT secpal.register_work_endpoint(id, origin, decode('${endpointKeyHash}', 'hex'),
-      decode('${certHash}', 'hex'), decode(repeat('11', 32), 'hex'), 2026120803,
+      decode('${certHash}', 'hex'), decode('${signer}', 'hex'), ${version},
       decode('21f1b58b82167db4494530f9403191e74c6ed214454f44e6a00f7d0405274cff', 'hex'),
       170000, 202611, 20261105, 20261105, ARRAY[${serials}],
-      now() + interval '1 hour', 'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
+      now() + interval '1 hour', '${packageName}', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true)
     FROM secpal.live_installation_identity;`);
   expect(endpoint).toMatch(/^[a-f0-9-]{36}$/);
 
@@ -5047,7 +5053,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     ).toBe(true);
     expect(
       intent?.endsWith(
-        "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end",
+        `#Intent;scheme=https;package=${packageName};action=android.intent.action.VIEW;end`,
       ),
     ).toBe(true);
 

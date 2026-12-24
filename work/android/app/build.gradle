@@ -5,14 +5,20 @@ plugins {
     id 'com.android.application'
 }
 
+// A separate synthetic qualification input, not a distributable product flavor.
+def nfc64 = providers.gradleProperty('secpalNfc64').orNull == 'true'
+def workHost = nfc64 ? 'nfc64.product.preview.secpal.dev' : 'android.product.preview.secpal.dev'
 android {
+    buildFeatures { buildConfig = true }
     namespace = 'io.secpal.work'
     compileSdk = 37
     defaultConfig {
-        applicationId = 'io.secpal'
+        applicationId = nfc64 ? 'io.secpal.nfc64' : 'io.secpal'
+        manifestPlaceholders = [workHost: workHost, workLabel: nfc64 ? 'SecPal WORK NFC64 TEST' : 'SecPal WORK']
+        buildConfigField 'String', 'WORK_HOST', '"' + workHost + '"'
         minSdk = 35
         targetSdk = 36
-        versionCode = 2026122201
+        versionCode = nfc64 ? 2026122401 : 2026122201
         versionName = 'Android WORK qualification'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -25,6 +31,9 @@ android {
             minifyEnabled = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+    }
+    if (nfc64) {
+        sourceSets.main.assets.setSrcDirs(['src/nfc64/assets'])
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('workAssets').get().asFile)
 }

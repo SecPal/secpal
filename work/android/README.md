@@ -236,6 +236,16 @@ OpenIddict handles OAuth authorization code and S256 PKCE. The Android app uses 
 
 ## Static NFC qualification
 
+### Separate NFC64 test installation
+
+For the isolated #64 exercise use **only** the three `android-work-{apk,server,verifier}-nfc64` artifacts of one independently reviewed PR head. Never apply the upgrade, slot reuse, old seed script or replacement instructions below to this exercise. This is not a distribution channel. Keep the existing installation, registration, pending evidence and keys intact.
+
+- The release-mode **unsigned** input is `io.secpal.nfc64`, launcher **SecPal WORK NFC64 TEST**, code `2026122401`. Its sole origin is `https://nfc64.product.preview.secpal.dev`, with exactly that hostname as RP ID and HTTPS callback path `/work/android/callback`. Use the isolated test certificate fingerprint recorded above, not a product authority. Verify the actual signer independently before use.
+- The #64 CI matrix builds the app and JVM verifier with `-PsecpalNfc64=true` (Gradle project property), the browser assets with `SECPAL_NFC64=true`, and the Android qualification + synthetic preview server with `-p:SecPalNfc64=true`. These are build inputs, not runtime selectors. No arbitrary host, package or fallback. Verify the merged App Link, packaged Capacitor ID, asset links, issuer, callback, attested package/version/signer and Samsung TEE profile. Never combine outputs from different variants.
+- Require a newly provisioned, access-controlled route with the socket and certificate-forwarding protections below, no sensitive access logs, dedicated credentials, OAuth keys, identity ring, database, storage and synthetic principals. Run the matching migrator only on that fresh database. Its additional `zz_nfc64.sql` binds the installation, database and Android evidence without changing migration 019. No restore from another installation. Require new enrollment and explicit, scoped approvals. Preserve normal patch floors, current revocation status and the independent review and physical qualification gates.
+
+### Standard qualification
+
 Build code `2026122201` is reserved here for the synthetic candidate. Before installation, confirm the actual APK, matching server revision, application signing identity and upgrade path on the dedicated handset. Preserve unsent evidence, registrations and historical keys. Keep tag identifiers and derived lookup values out of the report.
 
 Run this exercise on the dedicated XCover7 with the reviewed qualification build and isolated synthetic installation. Standard WORK remains available through its existing passkey methods. The employer must explicitly enable static NFC for the attested shared endpoint and its synthetic site. Each employee also needs an active membership, an employment link, site permissions and personal approval for the endpoint. Offline requires the existing bounded site approval.
