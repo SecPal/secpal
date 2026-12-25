@@ -7,6 +7,7 @@ bash /usr/local/src/build-guard-pdf-validator "$prefix" /usr/local/src/qpdf.tar.
 mkdir -p /ship/{app,secrets}
 touch /ship/secrets/{runtime,migration}
 cc -std=c17 -O2 -Wall -Wextra -Werror /usr/local/src/guard-validator.c -o /ship/app/guard-validator
+bash /usr/local/src/build-guard-page /ship/app /usr/local/src
 install -D "$prefix/bin/qpdf" "/ship$prefix/bin/qpdf"
 install -Dm644 "$prefix/lib/libqpdf.so.30" "/ship$prefix/lib/libqpdf.so.30"
 for notice in COPYING NOTICE.md; do

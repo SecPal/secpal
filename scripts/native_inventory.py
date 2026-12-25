@@ -11,6 +11,53 @@ import re
 import sys
 import tarfile
 
+PAGE = "app/guard-page"
+NOTICES = PAGE + "-licenses/"
+# Exact vendor forks, not interchangeable with upstream releases of the same version.
+# The commit is part of every download location; the version is the vendor source baseline.
+PAGE_SOURCES = {
+    "mupdf": ("1.28.7", "mupdf", "7f219ad862f17bb33eb1f4f716a8c03c1b588d9e",
+               "1e2434609bd7eef4c9c180ef67b68d8b37b6b46657e569d9acc0bb9bf9345922"),
+    "freetype": ("2.14.3", "thirdparty-freetype2", "0a0221a1347e2f1e07c395263540026e9a0aa7c7",
+                  "81d7bc51d37f5f2f48027ce1d50d504e5364ac96355597935c33a22a55eda41a"),
+    "libjpeg": ("10", "thirdparty-libjpeg", "627faae398468d5d11e3d694dc325432f734b5c4",
+                 "9885edde3913b7988bea6c46a8325090db5d342cb5a3c2ae7e7493c80bdd03f1"),
+    "zlib": ("1.3.2", "thirdparty-zlib", "da607da739fa6047df13e66a2af6b8bec7c2a498",
+              "c4cf0e58fba64a4b32ce0a0bf93d478f96d3d263b5374e4515011a273315228c"),
+    "jbig2dec": ("0.20", "jbig2dec", "dc15c39bbbddc90f79c14563d2eb5a794106be8f",
+                  "ac4b8c16c863ad6ba15cc82934f6ea33ea56934e83297d1ebca28cf03334a3cb"),
+    "openjpeg": ("2.5.3", "thirdparty-openjpeg", "957029eb875eee1118743f200cb86da9d8289de2",
+                  "8017302566f54b8bc47bb2f38daf5b4bfd6ba0522cf07837db14ca49fab7de93"),
+    "lcms2": ("2.19", "thirdparty-lcms2", "d69c64417c4a33a4629957fc0e08f4f4c5abcc3d",
+               "617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e07fed41"),
+}
+PAGE_NOTICES = {NOTICES + name: checksum for name, checksum in {
+    "freetype": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
+    "jbig2dec": "1bf5258afe453934484fd0cea97508b72301633a6a78b0ae8a9ee44ac78f26d9",
+    "lcms2": "74fe8934cee0e63e8368d4a6b3a703b603e753a62b75b75273572e98a57ebf75",
+    "libjpeg": "913af09f785683accdf660b85dcf27fdd567d4ad649daa95cb8771b040db79d1",
+    "mupdf": "57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6",
+    "openjpeg": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6",
+    "urw": "3b709798a0943cbf824ed21b6b2c735e482cf6cb8fa11441e57381c2650253ca",
+    "zlib": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+    "NOTICE": "af3000d52eb036009b6917c469513de8224b1c31853cb28799a32036d14449ba",
+}.items()}
+PAGE_FILES = {PAGE: "guard-page", NOTICES + "NOTICE": "guard-page", NOTICES + "urw": "mupdf",
+              **{NOTICES + name: name for name in PAGE_SOURCES}}
+
+
+def page_url(repo, revision):
+    return f"https://codeload.github.com/ArtifexSoftware/{repo}/legacy.tar.gz/{revision}"
+
+
+def page_sources(script):
+    pins = re.findall(r"^(\w+) ([\w-]+) ([0-9a-f]{40}) ([0-9a-f]{64})$", script, re.M)
+    if pins != [(name, *values[1:]) for name, values in PAGE_SOURCES.items()]:
+        raise ValueError("Unexpected guard-page source lock")
+    return {name: (version, digest, page_url(repo, commit))
+            for name, (version, repo, commit, digest) in PAGE_SOURCES.items()}
+
+
 JPEG = ("libjpeg-turbo-progs", "libjpeg-turbo8")
 QPDF = "opt/secpal/qpdf/"
 OWNERS = {
@@ -32,12 +79,18 @@ NUPKG_SHA256 = "c1dff3df51516dc6951aba2048d56379f1185a33714c6cd0774e033a56353c51
 ASSETS = {"libsodium.so": "f874411fe112f303037e97bc8377d7ec565e79fe09c53e85d114b577a81d108b"}
 SODIUM_FILES = {"app/" + path: value for path, value in ASSETS.items()}
 SODIUM_FILES["app/libsodium.LICENSE"] = "43964d976a6db3fb986af689d05f8ca0e9971878bccae709750dac8fdc4a99cf"
+LEGACY_OWNERS = OWNERS | dict.fromkeys(SODIUM_FILES, "libsodium")
+OWNERS.update(PAGE_FILES)
 VALIDATOR_FILES = set(OWNERS)
 OWNERS.update(dict.fromkeys(SODIUM_FILES, "libsodium"))
 SECRETS = {"secrets/runtime", "secrets/migration"}
 LICENSES = {"libsodium": "ISC", "guard-validator": "AGPL-3.0-or-later", "qpdf": "Apache-2.0",
             JPEG[0]: "IJG AND BSD-3-Clause AND Zlib", JPEG[1]: "IJG AND BSD-3-Clause AND Zlib"}
+LICENSES.update({"guard-page": "AGPL-3.0-or-later", "mupdf": "AGPL-3.0-or-later", "jbig2dec": "AGPL-3.0-or-later",
+                 "libjpeg": "IJG", "openjpeg": "BSD-2-Clause", "lcms2": "MIT", "zlib": "Zlib", "freetype": "FTL"})
 FILE_LICENSES = {
+    NOTICES + "urw": "OFL-1.1",
+    PAGE: "AGPL-3.0-or-later AND OFL-1.1 AND IJG AND BSD-2-Clause AND MIT AND Zlib AND FTL",
     # djpeg includes the NTP-licensed rdcolmap.c color map reader.
     "usr/bin/djpeg": LICENSES[JPEG[0]] + " AND NTP",
     "app/JPEG-NOTICE": "IJG",
@@ -47,6 +100,10 @@ FILE_LICENSES = {
 # License notices observed in the delivered bytes, independent of the selected
 # redistribution license. The other upstream files have no per-file assertion.
 FILE_NOTICES = {
+    PAGE: ["NONE"],  # Embedded copyrights, but no per-file license statement.
+    NOTICES + "NOTICE": ["AGPL-3.0-or-later"],
+    NOTICES + "urw": ["OFL-1.1"],
+    **{NOTICES + name: [LICENSES[name]] for name in PAGE_SOURCES},
     "app/guard-validator": ["NONE"],
     QPDF + "bin/qpdf": ["NONE"],
     QPDF + "lib/libqpdf.so.30": ["Apache-2.0", "Artistic-2.0"],
@@ -74,7 +131,10 @@ def checksums(text):
 
 
 def check_binary_notices(path, content):
-    if path == QPDF + "lib/libqpdf.so.30":
+    if path == PAGE:
+        if b"Copyright Artifex Software" not in content or b"Thomas G. Lane" not in content:
+            raise ValueError("Review changed renderer copyrights")
+    elif path == QPDF + "lib/libqpdf.so.30":
         if (b"Apache License, Version 2.0" not in content or b"version 2.0 of the Artistic License" not in content):
             raise ValueError("Review changed QPDF library notices")
     elif FILE_NOTICES.get(path) == ["NONE"] and re.search(
@@ -100,7 +160,7 @@ def inspect_runtime(archive, shipped, linux_x64):
                     or name in SECRETS and entry.size
                     or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
                 raise ValueError(f"Different or missing delivered file {name}")
-            if name in FILE_NOTICES and name not in QPDF_NOTICES and name not in SODIUM_FILES:
+            if name in FILE_NOTICES and name not in QPDF_NOTICES and name not in PAGE_NOTICES and name not in SODIUM_FILES:
                 check_binary_notices(name, image.extractfile(entry).read())
             # SPDX 2.3 requires SHA1 in addition to the verified SHA256.
             if name in OWNERS:
@@ -160,9 +220,11 @@ def verify_headers(archives, headers):
 
 def bindings(build, read):
     native = build["native"]
-    if set(native["files"]) != set(OWNERS) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
+    page = "scripts/guard-page.c" in build["inputs"]
+    owners = OWNERS if page else LEGACY_OWNERS
+    if set(native["files"]) != set(owners) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
         raise ValueError("Incomplete native file evidence")
-    if set(native["sha1"]) != set(OWNERS) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
+    if set(native["sha1"]) != set(owners) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
         raise ValueError("Missing SPDX file checksum")
     if any(native["files"][path] != value for path, value in QPDF_NOTICES.items()):
         raise ValueError("Review changed QPDF license or notice text")
@@ -190,6 +252,14 @@ def bindings(build, read):
     verify_headers(archives, validator["linux_headers"])
     sources = {"guard-validator": (build["revision"], build["inputs"]["scripts/guard-validator.c"],
                                     f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-validator.c')}
+    if page:
+        if not installed.get("make"):
+            raise ValueError("Missing renderer build tool")
+        if any(native["files"][path] != value for path, value in PAGE_NOTICES.items()):
+            raise ValueError("Review changed renderer notices")
+        sources["guard-page"] = (build["revision"], build["inputs"]["scripts/guard-page.c"],
+                                 f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-page.c')
+        sources.update(page_sources(read("scripts/build-guard-page")))
     script = read("scripts/build-guard-pdf-validator")
     version, = re.findall(r"^version=([0-9.]+)$", script, re.M)
     digest, = re.findall(r"^digest=([0-9a-f]{64})$", script, re.M)
@@ -210,6 +280,11 @@ def bindings(build, read):
 def file_origin(build, path, source):
     _, checksum, location = source
     origin = f"Source {location} SHA256 {checksum}"
+    if path in {PAGE, "app/guard-validator"} and "scripts/guard-confinement.h" in build["inputs"]:
+        headers = ["guard-confinement.h"] + (["guard-png.h"] if path == PAGE else [])
+        return origin + "".join(f'; scripts/{name} SHA256 {build["inputs"]["scripts/" + name]}' for name in headers)
+    if path == NOTICES + "NOTICE":
+        return f'Generated by scripts/build-guard-page SHA256 {build["inputs"]["scripts/build-guard-page"]}'
     if path == "app/JPEG-NOTICE" or path.startswith("var/lib/dpkg/status.d/"):
         script = "scripts/stage-validator"
         generated = (f'Generated by https://github.com/SecPal/secpal/blob/{build["revision"]}/{script} '
@@ -224,9 +299,9 @@ def verification_code(hashes):
 
 
 def file_relationship(path, package, file_id):
-    # Only the two source builds are completely represented here. The other
+    # Only the source builds are completely represented here. The other
     # packages are the origin of a subset of files selected from their archives.
-    if OWNERS[path] in ("guard-validator", "qpdf"):
+    if path in PAGE_FILES or OWNERS[path] in ("guard-validator", "qpdf"):
         return dict(spdxElementId=package, relationshipType="CONTAINS", relatedSpdxElement=file_id)
     if path == "app/JPEG-NOTICE":
         kind = "DOCUMENTATION_OF"
@@ -254,7 +329,8 @@ def spdx_records(build, document, read):
             additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=True,
                                   packageVerificationCode=dict(packageVerificationCodeValue=code),
                                   licenseInfoFromFiles=package_notices(name), licenseConcluded=LICENSES[name],
-                                  copyrightText="2026 SecPal Contributors" if name == "guard-validator" else "NOASSERTION",
+                                  copyrightText=("2026 SecPal Contributors" if name in ("guard-validator", "guard-page")
+                                                 else "NOASSERTION"),
                                   downloadLocation=location, licenseDeclared=LICENSES[name],
                                   sourceInfo=f"Source SHA256 {checksum}",
                                   externalRefs=[dict(referenceCategory="PACKAGE-MANAGER", referenceType="purl",
@@ -262,15 +338,19 @@ def spdx_records(build, document, read):
             links.append(dict(spdxElementId="SPDXRef-DOCUMENT", relationshipType="DESCRIBES",
                               relatedSpdxElement=identifier))
         owners[name] = identifier
+    if "guard-page" in owners:
+        for name in PAGE_SOURCES:
+            links.append(dict(spdxElementId=owners["guard-page"], relationshipType="STATIC_LINK",
+                              relatedSpdxElement=owners[name]))
     files = []
-    for path, owner in OWNERS.items():
+    for path, owner in (OWNERS if "guard-page" in owners else LEGACY_OWNERS).items():
         file_id = "SPDXRef-Delivered-" + hashlib.sha256(path.encode()).hexdigest()
         files.append(dict(SPDXID=file_id, fileName="./" + path,
                           checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
                                      dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
                           licenseInfoInFiles=FILE_NOTICES.get(path, ["NOASSERTION"]),
                           licenseConcluded=FILE_LICENSES.get(path, LICENSES[owner]),
-                          copyrightText="2026 SecPal Contributors" if owner == "guard-validator" else "NOASSERTION",
+                          copyrightText=("2026 SecPal Contributors" if path == "app/guard-validator" else "NOASSERTION"),
                           comment=file_origin(build, path, sources[owner])))
         links.append(file_relationship(path, owners[owner], file_id))
     return {"packages": additions, "files": files, "relationships": links}
@@ -295,12 +375,12 @@ def package_identities(scan, *, references=False):
             yield (*identity, pkg["Identifier"]["BOMRef"]) if references else identity
 
 
-def inventory(document, scan):
+def inventory(document, scan, *, page=True):
     """Report source builds even when the scanner cannot resolve generic packages."""
     assessed = set(package_identities(scan))
     result = {}
     packages = document["packages"]
-    for owner in sorted(set(OWNERS.values())):
+    for owner in sorted(set((OWNERS if page else LEGACY_OWNERS).values())):
         package, = [pkg for pkg in packages if pkg["name"] == owner]
         version = package["versionInfo"]
         purl, = [ref["referenceLocator"] for ref in package["externalRefs"] if ref["referenceType"] == "purl"]
@@ -344,7 +424,7 @@ def verify_runtime_packages(sbom, document, scan=None):
             if ref["referenceType"] != "purl":
                 continue
             version, purl = package["versionInfo"], ref["referenceLocator"]
-            if name in ("guard-validator", "qpdf"):
+            if name in ("guard-validator", "qpdf", "guard-page", *PAGE_SOURCES):
                 if purl != f"pkg:generic/{name}@{version}":
                     raise ValueError("Unexpected source build identifier")
                 source_builds.add(purl)
@@ -363,6 +443,9 @@ def verify(build, document, read):
     records_by_type = spdx_records(build, document, read)
     delivered = {entry["SPDXID"] for entry in records_by_type["files"]}
     for link in document["relationships"]:
+        if (link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"
+                and link not in records_by_type["relationships"]):
+            raise ValueError("Unexpected static renderer dependency")
         if (link["relationshipType"] in {"CONTAINS", "CONTAINED_BY"}
                 and delivered.intersection((link["spdxElementId"], link["relatedSpdxElement"]))
                 and link not in records_by_type["relationships"]):
@@ -371,7 +454,8 @@ def verify(build, document, read):
         if any(document[key].count(item) != 1 for item in records):
             raise ValueError(f"Missing or ambiguous native SPDX {key}")
     names = [entry["fileName"] for entry in document["files"]]
-    if any(names.count("./" + path) != 1 for path in OWNERS):
+    expected = OWNERS if "scripts/guard-page.c" in build["inputs"] else LEGACY_OWNERS
+    if any(names.count("./" + path) != 1 for path in expected):
         raise ValueError("Unexpected native SPDX file count")
 
 

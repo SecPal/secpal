@@ -14,6 +14,10 @@
 !scripts/build-guard-pdf-validator
 !scripts/install-web-pnpm
 !scripts/guard-validator.c
+!scripts/guard-page.c
+!scripts/guard-png.h
+!scripts/guard-confinement.h
+!scripts/build-guard-page
 !scripts/install-validator-dependencies
 !scripts/stage-validator
 !src/

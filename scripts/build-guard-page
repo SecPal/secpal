@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+export LC_ALL=C
+source_dir=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "${1:?Supply the target app directory}"
+target=$(cd "$1" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+archives=${2:-$scratch}
+root=$scratch/mupdf
+while read -r name repo revision digest; do
+  archive=$archives/$name.tgz
+  if (( $# == 1 )); then
+    # Hosted runners only. The reference stage receives BuildKit-verified inputs.
+    curl --disable --fail --silent --show-error --proto '=https' \
+      "https://codeload.github.com/ArtifexSoftware/$repo/legacy.tar.gz/$revision" -o "$archive"
+  fi
+  [[ $(sha256sum < "$archive") == "$digest  -" ]]
+  dir=$root
+  if [[ $name != mupdf ]]; then dir=$root/thirdparty/$name; fi
+  mkdir -p "$dir"
+  tar -xzf "$archive" --strip-components=1 -C "$dir"
+done <<'SOURCES'
+mupdf mupdf 7f219ad862f17bb33eb1f4f716a8c03c1b588d9e 1e2434609bd7eef4c9c180ef67b68d8b37b6b46657e569d9acc0bb9bf9345922
+freetype thirdparty-freetype2 0a0221a1347e2f1e07c395263540026e9a0aa7c7 81d7bc51d37f5f2f48027ce1d50d504e5364ac96355597935c33a22a55eda41a
+libjpeg thirdparty-libjpeg 627faae398468d5d11e3d694dc325432f734b5c4 9885edde3913b7988bea6c46a8325090db5d342cb5a3c2ae7e7493c80bdd03f1
+zlib thirdparty-zlib da607da739fa6047df13e66a2af6b8bec7c2a498 c4cf0e58fba64a4b32ce0a0bf93d478f96d3d263b5374e4515011a273315228c
+jbig2dec jbig2dec dc15c39bbbddc90f79c14563d2eb5a794106be8f ac4b8c16c863ad6ba15cc82934f6ea33ea56934e83297d1ebca28cf03334a3cb
+openjpeg thirdparty-openjpeg 957029eb875eee1118743f200cb86da9d8289de2 8017302566f54b8bc47bb2f38daf5b4bfd6ba0522cf07837db14ca49fab7de93
+lcms2 thirdparty-lcms2 d69c64417c4a33a4629957fc0e08f4f4c5abcc3d 617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e07fed41
+SOURCES
+
+cd "$root"
+flags=(-DFZ_ENABLE_CBZ=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_OCR_OUTPUT=0
+       -DFZ_ENABLE_HYPHEN=0 -DTOFU -DTOFU_CJK -ffunction-sections -fdata-sections
+       -fstack-protector-strong -fPIE)
+make -j2 libs build=small OUT=build/small USE_SYSTEM_LIBS=no HAVE_LIBCRYPTO=no \
+  brotli=no mujs=no html=no xps=no svg=no extract=no tesseract=no barcode=no archive=no \
+  XCFLAGS="${flags[*]}"
+cc -std=c17 -Os -Wall -Wextra -Werror "${flags[@]}" -Iinclude -Ithirdparty/zlib \
+  "$source_dir/guard-page.c" build/small/libmupdf{,-third}.a -lm \
+  -pie -Wl,--gc-sections,-z,relro,-z,now,-z,noexecstack -s -o guard-page
+[[ $(readelf -d guard-page | awk '/NEEDED/{print $NF}' | sort) == $'[libc.so.6]\n[libm.so.6]' ]]
+install -m755 guard-page "$target/guard-page"
+install -Dm644 COPYING "$target/guard-page-licenses/mupdf"
+install -Dm644 resources/fonts/urw/OFL.txt "$target/guard-page-licenses/urw"
+cat > "$target/guard-page-licenses/NOTICE" <<'NOTICE'
+This software is based in part on the work of the FreeType Team.
+This software is based in part on the work of the Independent JPEG Group.
+MuPDF and jbig2dec: Copyright Artifex Software, Inc. GNU AGPL v3 or later.
+NOTICE
+cd thirdparty
+for notice in freetype/docs/FTL.TXT libjpeg/README jbig2dec/LICENSE zlib/LICENSE openjpeg/LICENSE lcms2/LICENSE; do
+  install -Dm644 "$notice" "$target/guard-page-licenses/${notice%%/*}"
+done

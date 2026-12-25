@@ -84,7 +84,12 @@ class ContainerTests(unittest.TestCase):
         add = (f"ADD --checksum=sha256:{digest} https://codeload.github.com/qpdf/qpdf/tar.gz/"
                f"refs/tags/v{version} /usr/local/src/qpdf.tar.gz\n")
         self.assertIn(add, self.dockerfile)
-        online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
+        prior = "".join(line for line in self.dockerfile.splitlines(keepends=True)
+                        if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line)
+        BUILD["recipe"](prior, self.bake, self.sdk, revision="bbdc066f7c699090d4044f043aeb9428df1b8390")
+        with self.assertRaises(ValueError):
+            BUILD["recipe"](prior, self.bake, self.sdk)
+        online = prior.replace(add, "").replace("RUN --network=none bash", "RUN bash")
         for revision in (None, "f" * 40):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
@@ -92,6 +97,19 @@ class ContainerTests(unittest.TestCase):
         BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
         with self.assertRaises(ValueError):
             BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
+
+    def test_renderer_pins(self):
+        native = BUILD["NATIVE"]
+        script = (ROOT / "scripts/build-guard-page").read_text()
+        sources = native["page_sources"](script)
+        self.assertEqual(len(sources), 7)
+        for name, (_, digest, url) in sources.items():
+            add = f"ADD --checksum=sha256:{digest} {url} /usr/local/src/{name}.tgz"
+            self.assertIn(add, self.dockerfile)
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile.replace(add, ""), self.bake, self.sdk)
+            with self.assertRaises(ValueError):
+                native["page_sources"](script.replace(digest, "0" * 64))
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
@@ -365,6 +383,7 @@ class ContainerTests(unittest.TestCase):
         sha1 = {path: hashlib.sha1(path.encode(), usedforsecurity=False).hexdigest() for path in files}
         build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64},
                  "native": {"sha1": sha1, "files": dict.fromkeys(files, "3" * 64)}}
+        build["inputs"]["scripts/build-guard-page"] = "4" * 64
         packages = [dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False)
                     for name in (*native["JPEG"], "libsodium")]
         records = native["spdx_records"]
@@ -382,6 +401,8 @@ class ContainerTests(unittest.TestCase):
                 if package["name"] == "qpdf":
                     self.assertEqual(package["licenseConcluded"], "Apache-2.0")
                     self.assertEqual(package["licenseInfoFromFiles"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+                elif package["name"] in native["PAGE_FILES"].values():
+                    self.assertEqual(package["licenseConcluded"], native["LICENSES"][package["name"]])
                 else:
                     self.assertEqual(package["licenseConcluded"], "AGPL-3.0-or-later")
                     self.assertEqual(package["licenseInfoFromFiles"], ["NONE"])
@@ -389,13 +410,43 @@ class ContainerTests(unittest.TestCase):
                 code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
                 self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
             contains = [link for link in result["relationships"] if link["relationshipType"] == "CONTAINS"]
-            self.assertEqual(len(contains), 5)
+            self.assertEqual(len(contains), 5 + len(native["PAGE_FILES"]))
+            linked = {link["relatedSpdxElement"] for link in result["relationships"]
+                      if link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"}
+            self.assertEqual(linked, {"SPDXRef-SourceBuild-" + name for name in native["PAGE_SOURCES"]})
             self.assertTrue(all(link["spdxElementId"].startswith("SPDXRef-SourceBuild-") for link in contains))
             for package in packages:
                 package["filesAnalyzed"] = True
                 with self.assertRaises(ValueError):
                     records(build, {"packages": packages}, None)
                 package["filesAnalyzed"] = False
+
+    def test_static_links_checked_against_vendor_lock(self):
+        native = BUILD["NATIVE"]
+        files = native["OWNERS"]
+        sources = {owner: ("1", "f" * 64, "archive") for owner in set(files.values())}
+        sources.update(native["page_sources"]((ROOT / "scripts/build-guard-page").read_text()))
+        build = {"revision": "1" * 40, "inputs": dict.fromkeys(BUILD["PAGE_INPUTS"] | BUILD["EXTRA_INPUTS"], "2" * 64),
+                 "native": {"sha1": dict.fromkeys(files, "3" * 40), "files": dict.fromkeys(files, "4" * 64)},
+                 "runtime": {"sbom": {"components": []}}}
+        packages = []
+        for name in (*native["JPEG"], "libsodium"):
+            purl = f"pkg:nuget/{name}@1" if name == "libsodium" else f"pkg:deb/ubuntu/{name}@1"
+            packages.append(dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False,
+                                 externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+            build["runtime"]["sbom"]["components"].append(dict(name=name, version="1", purl=purl,
+                properties=[dict(name="aquasecurity:trivy:PkgType", value="ubuntu")]))
+        with patch.dict(native["spdx_records"].__globals__, bindings=lambda *_: sources):
+            doc = native["spdx_records"](build, {"packages": packages}, None)
+            doc["packages"].extend(packages)
+            native["verify"](build, doc, None)
+            for key, predicate in (
+                    ("relationships", lambda row: row["relationshipType"] == "STATIC_LINK"),
+                    ("packages", lambda row: row["name"] == "mupdf"),
+                    ("files", lambda row: row["fileName"] == "./app/guard-page")):
+                missing = [row for row in doc[key] if not predicate(row)]
+                with self.assertRaises(ValueError):
+                    native["verify"](build, doc | {key: missing}, None)
 
     def test_changed_binary_notices_require_review(self):
         check = BUILD["NATIVE"]["check_binary_notices"]
@@ -439,6 +490,12 @@ class ContainerTests(unittest.TestCase):
                                           checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
             document["relationships"].append(native["file_relationship"](path, owner, file_id))
         result = native["inventory"](document, scan)
+        self.assertIn("app/guard-page", result["guard-page"]["files"])
+        for name in native["PAGE_SOURCES"]:
+            self.assertIn("app/guard-page-licenses/" + name, result[name]["files"])
+            self.assertFalse(result[name]["in_scanner_inventory"])
+        legacy = native["inventory"](document, scan, page=False)
+        self.assertEqual(set(legacy), set(native["LEGACY_OWNERS"].values()))
         self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
         self.assertFalse(result["qpdf"]["in_scanner_inventory"])
         self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])

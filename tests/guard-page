@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+PROGRAM = [sys.argv.pop(1)]
+if PROGRAM == ['--image']:
+    PROGRAM = ['docker', 'run', '--rm', '-i', '--read-only', '--network=none', '--cap-drop=ALL',
+               '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
+    # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
+    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf'])
+QPDF = '/opt/secpal/qpdf/bin/qpdf'
+RED = b'\xff\0\0'
+BLUE = b'\0\0\xff'
+WHITE = b'\xff' * 3
+MARKER = b'SecPal-synthetic-location'
+
+
+def chunk(tag, data=b''):
+    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+
+
+def png(raw=b'\0' + RED, width=1, height=1, color=2, depth=8, before=b'', after=b'', data=None, interlace=0):
+    header = struct.pack('>IIBBBBB', width, height, depth, color, 0, 0, interlace)
+    if data is None:
+        data = chunk(b'IDAT', zlib.compress(raw))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + before + data + after + chunk(b'IEND')
+
+
+def exif(value):
+    return b'II' + struct.pack('<HIHHHIH2xI', 42, 8, 1, 0x112, 3, 1, value, 0)
+
+
+def jpeg():
+    return subprocess.run(['cjpeg', '-quality', '95', '-sample', '1x1'], check=True, capture_output=True,
+                          input=b'P6\n16 8\n255\n' + (RED * 8 + BLUE * 8) * 8).stdout
+
+
+def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', image=None):
+    kids = ' '.join(f'{i+3} 0 R' for i in range(pages))
+    objects = [b'<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Count {pages} /Kids [{kids}] >>'.encode()]
+    for i in range(pages):
+        resources = f'/XObject << /Im {3 + 2 * pages} 0 R >>' if image else '/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
+        objects.append((f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << {resources} >> '
+                        f'/Contents {3+pages+i} 0 R >>').encode())
+    for i in range(pages):
+        content = b'100 0 0 50 0 0 cm /Im Do' if image else paint if i == 0 else b'0 0 1 rg 0 0 100 50 re f'
+        objects.append(f'<< /Length {len(content)} >>\nstream\n'.encode() + content + b'\nendstream')
+    if image:
+        objects.append((b'<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width 16 /Height 8 '
+                        b'/BitsPerComponent 8 /Filter /DCTDecode /Length ' + str(len(image)).encode() +
+                        b' >>\nstream\n' + image + b'\nendstream'))
+    result = bytearray(b'%PDF-1.4\n%' + MARKER + b'\n')
+    entries = [b'0000000000 65535 f \n']
+    for number, body in enumerate(objects, 1):
+        entries.append(f'{len(result):010d} 00000 n \n'.encode())
+        result.extend(f'{number} 0 obj\n'.encode() + body + b'\nendobj\n')
+    offset = len(result)
+    result.extend(f'xref\n0 {len(entries)}\n'.encode() + b''.join(entries))
+    result.extend(f'trailer\n<< /Root 1 0 R /Size {len(entries)} >>\nstartxref\n{offset}\n%%EOF\n'.encode())
+    return result
+
+
+class Pages(unittest.TestCase):
+    def page(self, kind, original, number=1, count=1, size=(1, 1), status=0):
+        result = subprocess.run([*PROGRAM, kind, str(number)], input=original, capture_output=True, timeout=12)
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual(result.returncode, status)
+        if status:
+            self.assertFalse(result.stdout)
+            return
+        self.assertEqual(struct.unpack('>BBBBHH', result.stdout[:8]), (1, number, count, 3, *size))
+        self.assertEqual(len(result.stdout), 8 + 3 * size[0] * size[1])
+        self.assertNotIn(MARKER, result.stdout)
+        return result.stdout[8:]
+
+    def test_static(self):
+        self.assertEqual(self.page('png', png(before=chunk(b'tEXt', b'Comment\0' + MARKER))), RED)
+        self.assertEqual(self.page('png', png(b'\0' + RED + b'\0', color=6)), WHITE)
+        self.assertEqual(self.page('png', png(b'\0' + RED + b'\x80', color=6)), b'\xff\x7f\x7f')
+        self.assertEqual(self.page('png', png(b'\0\0', color=3, depth=1,
+                                               before=chunk(b'PLTE', BLUE) + chunk(b'tRNS', b'\0'))), WHITE)
+        self.assertEqual(self.page('png', png(b'\0\xff\xff', depth=16, color=0)), WHITE)
+        self.assertEqual(self.page('png', png(interlace=1)), RED)
+        meta = chunk(b'sBIT', bytes([8, 8, 8])) + chunk(b'bKGD', bytes(6))
+        self.assertEqual(self.page('png', png(before=meta, after=chunk(b'tIME', bytes([7, 234, 12, 24, 8, 9, 10])))), RED)
+        data = zlib.compress(b'\0' + RED)
+        self.assertEqual(self.page('png', png(data=chunk(b'IDAT', data[:3]) + chunk(b'IDAT', data[3:]))), RED)
+        self.page('png', png(b'\0' + BLUE * 3200, 3200), size=(1600, 1))
+        self.assertEqual(self.page('png', png(b'\0\0\1', 2, color=3, before=chunk(b'PLTE', RED + BLUE)),
+                                   size=(2, 1)), RED + BLUE)
+        self.assertEqual(self.page('png', png(before=chunk(b'tRNS', b'\0\xff\0\0\0\0'))), WHITE)
+        exact = png(after=chunk(b'tEXt', b'X\0' + b'X' * (4 * 1024 * 1024 - len(png()) - 14)))
+        self.assertEqual(len(exact), 4 * 1024 * 1024)
+        self.assertEqual(self.page('png', exact), RED)
+
+    def test_orientation(self):
+        colors = (RED, BLUE, WHITE, b'\0\xff\0')
+        expected = ('0123', '1032', '3210', '2301', '0213', '2031', '3120', '1302')
+        raw = b'\0' + RED + BLUE + b'\0' + WHITE + colors[3]
+        for i in range(1, 9):
+            result = self.page('png', png(raw, 2, 2, before=chunk(b'eXIf', exif(i))), size=(2, 2))
+            self.assertEqual(result, b''.join(colors[int(k)] for k in expected[i - 1]), f'EXIF {i}')
+        data = jpeg()
+        original = self.page('jpeg', data, size=(16, 8))
+        app1 = b'Exif\0\0' + exif(6) + MARKER
+        rotated = data[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + data[2:]
+        pixels = self.page('jpeg', rotated, size=(8, 16))
+        self.assertEqual(pixels[:3], original[:3])
+        self.assertEqual(pixels[-3:], original[-3:])
+        self.assertGreater(pixels[0], 240)
+        self.assertGreater(pixels[-1], 240)
+
+    def test_png_not_repaired(self):
+        data = zlib.compress(b'\0' + RED)
+        for i, bad in enumerate((png()[:-1], png() + b'!', png()[:-1] + b'\x00', png(width=0), png(width=25000001),
+                                 png(width=5000, height=5000, color=6), png(color=1), png(color=2, depth=4),
+                                 png(interlace=2), png(b'\5' + RED), png(RED), png(b'\0' + RED * 2),
+                                 png(before=chunk(b'ABCD')), png(after=chunk(b'PLTE', BLUE)), png(before=chunk(b'IEND')),
+                                 png(before=chunk(b'bKGD', RED)), png(before=chunk(b'sBIT', bytes(3))),
+                                 png(before=chunk(b'tIME', bytes(7))), png(before=chunk(b'tRNS', RED)), png(before=chunk(b'eXIf', exif(9))),
+                                 png(b'\0\x01', color=3, before=chunk(b'PLTE', BLUE)), png(b'\0\0', color=3),
+                                 png(data=chunk(b'IDAT', data[:-1])), png(data=chunk(b'IDAT', data + data)),
+                                 png(data=chunk(b'IDAT', data[:3]) + chunk(b'tEXt', b'X\0Y') + chunk(b'IDAT', data[3:])),
+                                 *(png(before=chunk(tag, bytes(8))) for tag in (b'acTL', b'fcTL', b'fdAT')))):
+            with self.subTest(case=i):
+                self.page('png', bad, status=2)
+
+    def test_pdf(self):
+        for number, rgb in enumerate((RED, BLUE), 1):
+            self.assertEqual(self.page('pdf', pdf(), number, 2, (1600, 800))[:3], rgb)
+        text = self.page('pdf', pdf(paint=b'BT /F1 14 Tf 4 20 Td (Guard) Tj ET'), 1, 2, (1600, 800))
+        self.assertLess(min(text), 64)
+        scan = self.page('pdf', pdf(image=jpeg()), 1, 2, (1600, 800))
+        self.assertGreater(scan[0], 240)
+        self.assertGreater(scan[-1], 240)
+        self.page('pdf', pdf(100), 100, 100, (1600, 800))
+        self.page('pdf', pdf(101), status=2)
+        self.page('pdf', pdf(), 3, status=2)
+        self.page('pdf', pdf().split(b'xref')[0], status=2)
+        self.page('pdf', pdf(paint=b'/Missing Do'), status=2)
+        self.page('pdf', pdf(paint=b'q 1 0 0 rg 0 0 5 5 re f bogus Q'), status=2)
+
+    def test_encrypted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.pdf'
+            source.write_bytes(pdf())
+            for password in ('', 'synthetic'):
+                output = subprocess.run([QPDF, '--encrypt', password, 'synthetic-owner', '256', '--', source, '-'],
+                                        capture_output=True, check=True).stdout
+                self.page('pdf', output, status=2)
+
+    def test_limits(self):
+        for number in ('', '0', '-1', '+1', '01', ' 1', '101', '1a', '9' * 1024, '2'):
+            self.page('png', png(), number, status=2)
+        for kind, original in (('png', b''), ('jpeg', png()), ('png', jpeg()), ('pdf', png()), ('svg', png()),
+                               ('png', b'x' * (4 * 1024 * 1024 + 1)), ('jpeg', jpeg()[:-2])):
+            self.page(kind, original, status=2)
+
+    def test_interrupt_and_parallel(self):
+        with subprocess.Popen([*PROGRAM, 'png', '1'], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            child.stdin.write(png()[:8])
+            child.stdin.flush()
+            # The worker must already be confined while waiting for the rest of the original.
+            def filters(pid):
+                status = Path(f'/proc/{pid}/status').read_text().splitlines()
+                return int(next(line.split()[1] for line in status if line.startswith('Seccomp_filters:')))
+            baseline = filters('self')
+            deadline = time.monotonic() + 2
+            while filters(child.pid) <= baseline and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertGreater(filters(child.pid), baseline)
+            child.kill()
+            self.assertEqual(child.wait(timeout=2), -signal.SIGKILL)
+            self.assertFalse(child.stdout.read())
+        with ThreadPoolExecutor(4) as pool:
+            samples = [RED, BLUE, WHITE] * 5
+            self.assertEqual(list(pool.map(lambda rgb: self.page('png', png(b'\0' + rgb)), samples)), samples)
+
+
+unittest.main()
