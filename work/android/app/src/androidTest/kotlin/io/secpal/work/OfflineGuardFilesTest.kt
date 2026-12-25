@@ -131,6 +131,35 @@ class OfflineGuardFilesTest {
     }
 
     @Test
+    fun onlyExplicitlyGrantedStaticPngImportsBecomeOriginals() {
+        val png = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        val grant = JSONObject().put("attachments", true)
+        val input = JSONArray().put(imported(png).put("type", "image/jpeg"))
+        for (flag in listOf(null, false, "true", 1)) {
+            grant.put("pngAttachments", flag)
+            assertFalse(OfflineGuardFiles.pngGranted(grant))
+            assertThrows(IllegalArgumentException::class.java) {
+                OfflineGuardFiles.prepare(input, OfflineGuardFiles.pngGranted(grant))
+            }
+        }
+        grant.put("pngAttachments", true).put("attachments", false)
+        assertFalse(OfflineGuardFiles.pngGranted(grant))
+        grant.put("attachments", true)
+        val result = OfflineGuardFiles.prepare(input, OfflineGuardFiles.pngGranted(grant))
+        assertEquals("image/png", result.originals.getJSONObject(0).getString("type"))
+        assertArrayEquals(png, Base64.getDecoder().decode(result.uploads.getJSONObject(0).getString("bytes")))
+        assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.prepare(input) }
+        val animation = Base64.getDecoder().decode("AAAACGFjVEwAAAACAAAAAYSKo+Y=")
+        for (bad in listOf(png.copyOf(8), png + 0.toByte(), png.copyOf(png.size - 1),
+                png.clone().apply { this[42] = 0 }, png.copyOfRange(0, 33) + animation + png.copyOfRange(33, png.size))) {
+            assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.media(bad, true) }
+        }
+        input.getJSONObject(0).put("source", "captured").put("capturedAt", "2026-12-11T12:00:00Z")
+        assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.prepare(input, true) }
+    }
+
+    @Test
     fun unsupportedDuplicateOversizeAndMislabelledCameraInputAreRejected() {
         val pdf = "%PDF-1.4\nSynthetic bytes\n%%EOF\n".toByteArray()
         listOf(

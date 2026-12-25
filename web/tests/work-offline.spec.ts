@@ -8,6 +8,7 @@ import { prepareZXingModule, writeBarcode } from "zxing-wasm/writer";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { checkDutyAlerts } from "./duty-accessibility";
+import { webViewConnection } from "./work-connection";
 
 test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
@@ -141,6 +142,85 @@ test("offline guard submits a required original and isolates a late import at ha
   );
 });
 
+test("offline PNG requires an explicit grant and is never displayed as a draft image", async ({
+  page,
+}) => {
+  const png = {
+    type: "image/png",
+    bytes:
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+  let sessionId: string | undefined;
+  let pngAttachments: boolean | undefined;
+  let saved: unknown;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: unknown }) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          noDefaultNetwork: true,
+          offline: sessionId ? { sessionId } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        sessionId = pngAttachments ? "current" : "legacy";
+        return { sessionId };
+      }
+      if (method === "signOutOffline") sessionId = undefined;
+      if (method === "importOfflineGuardOriginal") return png;
+      if (method === "recordOfflineGuardEntry") saved = input.record;
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Approved site",
+          timeZone: "Europe/Berlin",
+          attachments: true,
+          pngAttachments,
+          books: [{ id: "general", name: "General" }],
+          templates: [
+            {
+              version: "information",
+              form: {
+                label: { original: "Information" },
+                attachmentsRequired: true,
+              },
+            },
+          ],
+          entries: [],
+          pending: [],
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  const button = (name: string) => page.getByRole("button", { name });
+  await button("Sign in offline").click();
+  await button("Choose files").click();
+  await expect(
+    page.getByText(/could not be read in an allowed format/),
+  ).toBeVisible();
+  await expect(button("Save on this device")).toBeDisabled();
+  await expect(page.getByText(/static PNG/)).toHaveCount(0);
+  await button("Sign out").click();
+  pngAttachments = true;
+  await button("Sign in offline").click();
+  await expect(page.getByText(/static PNG/)).toBeVisible();
+  await page.getByRole("textbox", { name: "Event", exact: true }).fill("PNG");
+  await button("Choose files").click();
+  await expect(page.getByText("Imported PNG original")).toBeVisible();
+  await expect(
+    page.locator("img[src^='blob:'], canvas, embed, object"),
+  ).toHaveCount(0);
+  await button("Remove attachment 1").click();
+  await expect(button("Save on this device")).toBeDisabled();
+  await button("Choose files").click();
+  await button("Save on this device").click();
+  await expect
+    .poll(() => saved)
+    .toMatchObject({
+      attachments: [{ source: "imported", bytes: png.bytes }],
+    });
+});
+
 test("WORK shows unavailable offline authority when Android reports no default network", async ({
   page,
 }) => {
@@ -153,6 +233,8 @@ test("WORK shows unavailable offline authority when Android reports no default n
       };
     return {};
   });
+  const connection = await webViewConnection(page);
+  await connection(false);
   await openWorkPage(page);
   expect(await page.evaluate(() => navigator.onLine)).toBe(true);
   await expect(
@@ -269,6 +351,8 @@ for (const language of ["en", "de"]) {
       return {};
     });
     await page.clock.install();
+    const connection = await webViewConnection(page);
+    await connection(false);
     await openWorkPage(page);
     const poll = async () => {
       const before = reads;
@@ -4200,6 +4284,7 @@ for (const language of ["de", "en"]) {
       page.getByRole("button", { name, exact: true });
     const signIn = button(de ? "Offline anmelden" : "Sign in offline");
     const start = button(de ? "Dienst übernehmen" : "Take over duty");
+    const connection = await webViewConnection(page);
     async function prepareAgain() {
       await button(de ? "Abmelden" : "Sign out").click();
       await expect(signIn).toBeVisible();
@@ -4208,6 +4293,7 @@ for (const language of ["de", "en"]) {
       await expect(page.getByText(custody, { exact: false })).toHaveCount(0);
       const before = preparations;
       await context.setOffline(false);
+      await connection(false);
       await expect.poll(() => preparations).toBeGreaterThan(before);
       await context.setOffline(true);
       await signIn.click();

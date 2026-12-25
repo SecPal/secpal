@@ -641,6 +641,7 @@ export function EditEntry({
       authority: AbortSignal,
     ) => Promise<void>;
     importOriginal?: () => Promise<Blob | undefined>;
+    pngAttachments?: boolean;
   };
   onSaved: () => void;
   onSending: () => void;
@@ -799,6 +800,7 @@ export function EditEntry({
                 files={files}
                 onChange={setFiles}
                 offlineImport={offline?.importOriginal}
+                offlinePng={offline?.pngAttachments}
                 disabled={write.isPending}
               />
             )}
@@ -914,7 +916,7 @@ function History({
               )}
               {item.attachments?.map((original) => (
                 <GuardOriginalView
-                  key={original.id}
+                  key={`${entry.id}:${item.version}:${original.id}`}
                   original={original}
                   entryId={entry.id}
                   version={item.version}
@@ -1198,6 +1200,8 @@ function Chronology({
                   )}
                 </Group>
                 {selected?.id === entry.id &&
+                  (selected.kind !== "history" ||
+                    guardCan(setup.permissions, 35)) &&
                   (selected.kind === "history" ? (
                     <History
                       entry={entry}
@@ -1536,7 +1540,7 @@ function OfflineReview({
             <ContentView form={entry.form} content={entry.content} />
             {entry.attachments.map((original) => (
               <GuardOriginalView
-                key={original.id}
+                key={`${entry.entryId}:${entry.originalVersion}:${original.id}`}
                 original={original}
                 entryId={entry.entryId}
                 version={entry.originalVersion}

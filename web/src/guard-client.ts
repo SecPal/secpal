@@ -6,6 +6,7 @@ import type * as ApiModels from "./api.schema";
 export type GuardRequest = <T>(
   operation: string,
   value?: unknown,
+  signal?: AbortSignal,
 ) => Promise<T>;
 export type GuardExport = (
   entryId: string,

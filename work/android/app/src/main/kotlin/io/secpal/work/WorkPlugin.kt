@@ -204,7 +204,7 @@ class WorkPlugin : Plugin() {
 
     private var offlineReader: OfflineFidoTransport? = null
     private var offlineWork: OfflineWork? = null
-    private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long)
+    private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long, val png: Boolean)
     private var offlineDocument: OfflineDocument? = null
     private var offlineDocumentOpen = false
     private val offlineDocumentPicker = lazy {
@@ -460,15 +460,16 @@ class WorkPlugin : Plugin() {
         executor.execute {
             val id = call.getString("sessionId")
             val generation = offlineGeneration.get()
-            val allowed = runCatching { offline().checkAttachmentSession(checkNotNull(id)) }.isSuccess
+            val png = runCatching { offline().checkAttachmentSession(checkNotNull(id)) }.getOrNull()
             activity.runOnUiThread {
                 synchronized(offlineTransition) {
                     try {
-                        check(allowed && id == offlineSession && generation == offlineGeneration.get() && !offlineDocumentOpen)
-                        offlineDocument = OfflineDocument(call, checkNotNull(id), generation)
+                        check(png != null && id == offlineSession && generation == offlineGeneration.get() && !offlineDocumentOpen)
+                        offlineDocument = OfflineDocument(call, checkNotNull(id), generation, png)
                         offlineDocumentOpen = true
                         bridge.webView.visibility = View.INVISIBLE
-                        offlineDocumentPicker.value.launch(arrayOf("image/jpeg", "application/pdf"))
+                        val types = arrayOf("image/jpeg", "application/pdf")
+                        offlineDocumentPicker.value.launch(if (png) types + "image/png" else types)
                     } catch (_: Exception) {
                         if (offlineDocument?.call === call) {
                             offlineDocument = null
@@ -518,7 +519,7 @@ class WorkPlugin : Plugin() {
             }
             val result = try {
                 check(selected.generation == offlineGeneration.get())
-                JSObject().put("type", OfflineGuardFiles.media(bytes))
+                JSObject().put("type", OfflineGuardFiles.media(bytes, selected.png))
                     .put("bytes", java.util.Base64.getEncoder().encodeToString(bytes))
             } finally {
                 bytes.fill(0)
@@ -541,7 +542,7 @@ class WorkPlugin : Plugin() {
 
     private fun checkOfflineDocument(selected: OfflineDocument) {
         check(selected.session == offlineSession && selected.generation == offlineGeneration.get())
-        offline().checkAttachmentSession(selected.session)
+        check(offline().checkAttachmentSession(selected.session) == selected.png)
     }
 
     @PluginMethod
@@ -815,9 +816,11 @@ class WorkPlugin : Plugin() {
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
             else -> name in setOf("duty-view", "duty-source", "duty-report", "duty-journal", "duty-plans", "duty", "duty-photo", "duty-with-attachments", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
-                "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
+                "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment-page", "attachment-access")
         }
         require(valid)
+        val preview = name == "attachment-page" || name == "attachment-access"
+        if (preview) check(!stopped && receiptGeneration.get() == generation)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
         val attempt = if (name == "equipment-receipt") UUID.fromString(checkNotNull(body).getString("attempt")) else null
         var payload: JSONObject? = body
@@ -838,6 +841,7 @@ class WorkPlugin : Plugin() {
         }
         val result = transport().request(path, if (payload == null) "GET" else "POST", payload, authorization.access.token)
         check(session.allows(view))
+        if (preview) check(!destroyed && !stopped && receiptGeneration.get() == generation)
         if (attempt != null && body?.optString("action") == "begin") {
             val pending = Receipt(view, attempt, EquipmentFidoRequest(result))
             synchronized(this) {
@@ -863,6 +867,7 @@ class WorkPlugin : Plugin() {
     }
     private val guardJpeg = guardOriginalDestination("image/jpeg")
     private val guardPdf = guardOriginalDestination("application/pdf")
+    private val guardPng = guardOriginalDestination("image/png")
 
     private fun guardOriginalDestination(type: String) = lazy {
         activity.activityResultRegistry.register(
@@ -882,7 +887,7 @@ class WorkPlugin : Plugin() {
                 check(pendingExport == null && !pickerOpen)
                 val view = guardView(call)
                 val type = if (attachment) checkNotNull(call.getString("type")) else null
-                require(type == null || type in setOf("image/jpeg", "application/pdf"))
+                require(type == null || type in setOf("image/jpeg", "image/png", "application/pdf"))
                 val original = if (attachment) UUID.fromString(call.getString("attachmentId")) else null
                 val request = PendingExport(call, view,
                     UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")), original, type)
@@ -899,6 +904,7 @@ class WorkPlugin : Plugin() {
                                     when (request.type) {
                                         "image/jpeg" -> guardJpeg.value.launch("secpal-guard-original.jpg")
                                         "application/pdf" -> guardPdf.value.launch("secpal-guard-original.pdf")
+                                        "image/png" -> guardPng.value.launch("secpal-guard-original.png")
                                         else -> guardDocument.value.launch("secpal-guard-evidence.json")
                                     }
                                 } catch (_: Exception) {
@@ -947,6 +953,7 @@ class WorkPlugin : Plugin() {
                 Base64.decode(response.getString("bytes"), Base64.NO_WRAP)
             }
             try {
+                if (pending.attachment != null) check(bytes.size in 1..OfflineGuardFiles.FILE_BYTES)
                 check(exportIsCurrent(pending))
                 val output = checkNotNull(context.contentResolver.openOutputStream(destination, "w"))
                 var writing = false
@@ -1001,6 +1008,7 @@ class WorkPlugin : Plugin() {
         if (guardDocument.isInitialized()) guardDocument.value.unregister()
         if (guardJpeg.isInitialized()) guardJpeg.value.unregister()
         if (guardPdf.isInitialized()) guardPdf.value.unregister()
+        if (guardPng.isInitialized()) guardPng.value.unregister()
         super.handleOnDestroy()
     }
 

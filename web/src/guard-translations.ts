@@ -38,7 +38,18 @@ export const guardTranslations = {
     guardAttachmentUploading: "Uploading and checking protected attachments…",
     guardAttachmentRejected:
       "An attachment is missing, invalid, duplicated or unsupported. Check the category and replace the affected file before trying again.",
-    guardAttachmentPreview: "View photo",
+    guardAttachmentPngLimits:
+      "Up to three JPEG, static PNG or PDF files, 4 MiB each and 8 MiB total.",
+    guardAttachmentPng: "Imported PNG original",
+    guardAttachmentPreview: "Open preview",
+    documentPreview: "Processed preview",
+    documentPage: "Page {{page}} of {{total}}",
+    documentZoomIn: "Zoom in",
+    documentZoomOut: "Zoom out",
+    documentRotate: "Rotate 90°",
+    documentUnavailable:
+      "This page is unavailable. Try again later without resubmitting the original.",
+    documentRetry: "Retry page",
     guardAttachmentDownload: "Download original",
     guardPersonalProof:
       "Verify your personal hardware key to change these settings or release a retention hold.",
@@ -283,7 +294,18 @@ export const guardTranslations = {
       "Geschützte Anhänge werden hochgeladen und geprüft…",
     guardAttachmentRejected:
       "Ein Anhang fehlt, ist ungültig, doppelt vorhanden oder wird nicht unterstützt. Prüfen Sie die Kategorie und ersetzen Sie die betroffene Datei.",
-    guardAttachmentPreview: "Foto ansehen",
+    guardAttachmentPngLimits:
+      "Bis zu drei Dateien (JPEG, statisches PNG oder PDF), je 4 MiB und insgesamt 8 MiB.",
+    guardAttachmentPng: "Importiertes PNG-Original",
+    guardAttachmentPreview: "Vorschau öffnen",
+    documentPreview: "Aufbereitete Vorschau",
+    documentPage: "Seite {{page}} von {{total}}",
+    documentZoomIn: "Vergrößern",
+    documentZoomOut: "Verkleinern",
+    documentRotate: "Um 90° drehen",
+    documentUnavailable:
+      "Diese Seite ist nicht verfügbar. Versuchen Sie es später erneut, ohne das Original noch einmal einzureichen.",
+    documentRetry: "Seite erneut abrufen",
     guardAttachmentDownload: "Original herunterladen",
     guardPersonalProof:
       "Bestätige deinen persönlichen Hardwareschlüssel, um diese Einstellungen zu ändern oder eine Löschsperre aufzuheben.",
