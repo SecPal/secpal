@@ -16,7 +16,12 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
 import { assertWithKey, write } from "./identity-client";
-import { permissions, tenantDate, TenantFeedback } from "./tenant-client";
+import { tenantDate, TenantFeedback } from "./tenant-client";
+import {
+  PermissionFields,
+  PermissionList,
+  readPermissions,
+} from "./tenant-permissions";
 import styles from "./tenants.module.css";
 
 type Approval = ApiModels.TenantAuthorityApproval;
@@ -48,19 +53,22 @@ function Evidence({ result }: { result: SetRequest | RecoveryRequest }) {
         <>
           <Text>{t("tenantRecoveryReference", { id: result.tenantId })}</Text>
           <Text>{t("tenantRecoveryRole", { role: result.roleName })}</Text>
-          <Text size="sm">
-            {t("personnelAuthorityPermissions")} ·{" "}
-            {permissions
-              .filter(([value]) => Boolean(value & Number(result.permissions)))
-              .map(([, key]) => t(key))
-              .join(", ")}
-          </Text>
+          <Text size="sm">{t("personnelAuthorityPermissions")}</Text>
+          <PermissionList
+            mask={Number(result.permissions)}
+            duty={result.dutyPermissions}
+          />
         </>
       )}
       <Text>{t("tenantApprovalFingerprint")}</Text>
       <Text component="code">{result.fingerprint}</Text>
     </Stack>
   );
+}
+
+function fieldSelection(form: FormData) {
+  const { permissions, dutyPermissions } = readPermissions(form);
+  return { fieldPermissions: permissions, dutyPermissions };
 }
 
 export function TenantAuthorityReview({ recovery }: { recovery: boolean }) {
@@ -78,12 +86,17 @@ export function TenantAuthorityReview({ recovery }: { recovery: boolean }) {
   });
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    command.mutate({
-      requestId: String(form.get("requestId")),
-      fingerprint: String(form.get("fingerprint")),
-      confirmed: form.has("confirmed"),
-    });
+    const element = event.currentTarget;
+    const form = new FormData(element);
+    command.mutate(
+      {
+        requestId: String(form.get("requestId")),
+        fingerprint: String(form.get("fingerprint")),
+        confirmed: form.has("confirmed"),
+        ...(recovery && fieldSelection(form)),
+      },
+      { onSuccess: () => element.reset() },
+    );
   }
   return (
     <Paper withBorder p={{ base: "md", sm: "xl" }} className={styles.actions}>
@@ -115,6 +128,15 @@ export function TenantAuthorityReview({ recovery }: { recovery: boolean }) {
             maxLength={64}
             autoComplete="off"
           />
+          {recovery && (
+            <details>
+              <summary>{t("tenantFieldReview")}</summary>
+              <Stack>
+                <Text>{t("tenantFieldScope")}</Text>
+                <PermissionFields field />
+              </Stack>
+            </details>
+          )}
           <Checkbox
             name="confirmed"
             label={t(
@@ -270,51 +292,85 @@ export function TenantRecoveryAction({
   membershipId,
   enablePersonnel = false,
   enableOperations = false,
+  field = false,
 }: {
   membershipId: string;
   enablePersonnel?: boolean;
   enableOperations?: boolean;
+  field?: boolean;
 }) {
   const { t } = useTranslation();
+  const [empty, setEmpty] = useState(false);
   const request = useMutation({
-    mutationFn: async () => {
-      const target = { membershipId, enablePersonnel, enableOperations };
+    mutationFn: async (target: ApiModels.TenantRecoveryTarget) => {
       const assertion = await assertWithKey("tenants/recovery/options", target);
       return (await (
         await write("tenants/recovery/request", { request: target, assertion })
       ).json()) as RecoveryRequest;
     },
   });
-  return (
-    <Stack align="flex-start">
-      <Button
-        variant="light"
-        onClick={() => request.mutate()}
-        loading={request.isPending}
-      >
-        {t(
-          enableOperations
-            ? "operationsAuthorityRequest"
-            : enablePersonnel
-              ? "personnelAuthorityRequest"
-              : "tenantRequestRecovery",
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const selection = fieldSelection(new FormData(event.currentTarget));
+    if (field && !selection.fieldPermissions && !selection.dutyPermissions) {
+      setEmpty(true);
+      return;
+    }
+    setEmpty(false);
+    request.mutate({
+      membershipId,
+      enablePersonnel,
+      enableOperations,
+      ...selection,
+    });
+  }
+  const action = (
+    <form onSubmit={submit}>
+      <Stack align="flex-start">
+        {field && (
+          <>
+            <Text>{t("tenantFieldScope")}</Text>
+            <PermissionFields field />
+            {empty && <Text role="alert">{t("tenantFieldEmpty")}</Text>}
+          </>
         )}
-      </Button>
-      <TenantFeedback error={request.error} />
-      {request.data && (
-        <>
-          <Text>
-            {t(
-              enableOperations
-                ? "operationsAuthorityHelp"
+        <Button type="submit" variant="light" loading={request.isPending}>
+          {t(
+            field
+              ? "tenantFieldRequest"
+              : enableOperations
+                ? "operationsAuthorityRequest"
                 : enablePersonnel
-                  ? "personnelAuthorityRequestHelp"
-                  : "tenantRequestRecoveryHelp",
-            )}
-          </Text>
-          <Evidence result={request.data} />
-        </>
-      )}
-    </Stack>
+                  ? "personnelAuthorityRequest"
+                  : "tenantRequestRecovery",
+          )}
+        </Button>
+        <TenantFeedback error={request.error} />
+        {request.data && (
+          <>
+            <Text>
+              {t(
+                field
+                  ? "tenantFieldNext"
+                  : enableOperations
+                    ? "operationsAuthorityHelp"
+                    : enablePersonnel
+                      ? "personnelAuthorityRequestHelp"
+                      : "tenantRequestRecoveryHelp",
+              )}
+            </Text>
+            <Evidence result={request.data} />
+          </>
+        )}
+      </Stack>
+    </form>
+  );
+  return field ? (
+    <details>
+      <summary>{t("tenantFieldRequest")}</summary>
+      {action}
+    </details>
+  ) : (
+    action
   );
 }

@@ -223,11 +223,11 @@ internal static partial class TenantEndpoints
     private static void MapRecoveryRequest(RouteGroupBuilder group)
     {
         group.MapPost("/options", async (HttpContext http, [FromServices] TenantHardware hardware, TenantRecoveryTarget request) =>
-            request.MembershipId != Guid.Empty && ReadManagedSession(http) is { } session
+            request.Valid && ReadManagedSession(http) is { } session
             && await hardware.BeginAuthorityAsync(session, "request-tenant-recovery", request, false, http.RequestAborted) is { } options
                 ? JsonOptions(options) : TenantStore.Denied("authority_approval")).Produces<JsonElement>();
         group.MapPost("/request", async (HttpContext http, [FromServices] TenantHardware hardware, TenantRecoveryProof proof) =>
-            proof.Request is { } request && request.MembershipId != Guid.Empty && ReadManagedSession(http) is { } session
+            proof.Request is { Valid: true } request && ReadManagedSession(http) is { } session
             && await hardware.RequestRecoveryAsync(session, request, ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion),
                 http.RequestAborted) is { } result ? Results.Ok(result) : TenantStore.Denied("authority_approval"))
             .Produces<TenantRecoveryRequest>();
