@@ -49,13 +49,13 @@ cat >/etc/apt/apt.conf.d/99record <<'APT'
 DPkg::Pre-Install-Pkgs { "xargs -r sha256sum >> /evidence/packages.sha256"; };
 APT
 apt-get -y --no-install-recommends --no-remove upgrade
-apt-get -y --no-install-recommends --no-remove install cmake g++ \
+apt-get -y --no-install-recommends --no-remove install cmake g++ make \
   libjpeg-turbo8-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
 test -s /evidence/packages.sha256
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > /evidence/installed
 # Commit to the full sorted lists, including upgrades and all transitive build inputs.
-installed_sha256=c631aec06df2f3991e391f5ccba2859cfa8719c94a5f101caa5738af0af45457
-archives_sha256=80485fe14dda1b82aea35583833e336a3d324e86fce1412e84a7e8fd1de4070b
+installed_sha256=fad1896baf57e980546f5e0178c725c2f184a7967bff23955c8f6b63c7229428
+archives_sha256=0c437b0f599829ee5f1f5fc4668d1f6e221632f090aa41ff988cb0e479b6701e
 sort -o /evidence/packages.sha256 /evidence/packages.sha256
 echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check

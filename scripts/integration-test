@@ -249,10 +249,12 @@ export SECPAL_TEST_FIXTURE="$scratch"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 # Attachment validation resolves the launcher relative to the calling assembly.
 # Reuse the exact executable checked alongside the synthetic WORK artifact.
-fixture_validator="${SECPAL_TEST_FIXTURE_DLL%/*}/guard-validator"
-test -x "$synthetic_dir/guard-validator"
-install -m 0700 "$synthetic_dir/guard-validator" "$fixture_validator"
-cmp "$synthetic_dir/guard-validator" "$fixture_validator"
+for helper in guard-validator guard-page; do
+  fixture_helper="${SECPAL_TEST_FIXTURE_DLL%/*}/$helper"
+  test -x "$synthetic_dir/$helper"
+  install -m 0700 "$synthetic_dir/$helper" "$fixture_helper"
+  cmp "$synthetic_dir/$helper" "$fixture_helper"
+done
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata

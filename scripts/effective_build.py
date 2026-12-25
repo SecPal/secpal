@@ -108,7 +108,10 @@ EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
 
 
 def checked_inputs(revision):
-    return CHECKED_INPUTS if revision in THREE_BASES else CHECKED_INPUTS | EXTRA_INPUTS
+    if revision in THREE_BASES:
+        return CHECKED_INPUTS
+    paths = CHECKED_INPUTS | EXTRA_INPUTS
+    return paths if revision in BEFORE_PAGE else paths | PAGE_INPUTS
 
 
 def base_count(revision):
@@ -158,6 +161,15 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 1a8e095a47ebe8669cab62a93d74e8b62cbd120c
 00307c8d33e2ddc59ce8532e0c071599feee0657
 """.split())
+
+# Last verified four-base publications before the renderer was added.
+BEFORE_PAGE = BEFORE_QPDF_ADD | {BEFORE_REFRESH,
+    "aeb11395f9082c1bb158ae3f7bdd367a29adda95",
+    "00e4735f8110b630de5d3dda1b5687b1c4512ebe",
+    "bbdc066f7c699090d4044f043aeb9428df1b8390",
+}
+PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
+               ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
 # The APK transaction is the first filesystem change after this prefix.
@@ -235,6 +247,15 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     if revision in BEFORE_QPDF_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
+    page_steps = []
+    if revision not in BEFORE_PAGE:
+        page_steps.append(("guard-validator", f"COPY {' '.join(PAGE_INPUTS)} /usr/local/src/"))
+        for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
+            url = NATIVE["page_url"](repo, commit)
+            page_steps.append(("guard-validator", f"ADD --checksum=sha256:{checksum} {url} /usr/local/src/{name}.tgz"))
+    elif not legacy_qpdf and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+            "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"):
+        raise ValueError("Unexpected pre-renderer Dockerfile")
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -274,6 +295,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
                 ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
                                     'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
+                *page_steps,
                 ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
             ]),
             ("runtime", 'WORKDIR /app'),
@@ -684,7 +706,7 @@ def coverage(directory, revision, publication, targets, inventory):
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
         NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
-        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded)
+        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded, page=published not in BEFORE_PAGE)
         runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
                                         final["image"]["id"], "runtime", final["sbom"])
     if revision == published and not matched:
