@@ -934,13 +934,19 @@ class OfflineStartupTest {
     }
 
     @Test
-    fun latePrivateOriginalSurvivesUnavailableStorageAndLostReceiptWithoutALogin() {
+    fun latePrivateOriginalSurvivesUnavailableStorageAndLostReceiptWithoutALogin() = resumeOriginal(false)
+
+    @Test
+    fun latePrivatePngWaitsForCompatibleStorageAfterRestartAndRecoversByReceipt() = resumeOriginal(true)
+
+    private fun resumeOriginal(png: Boolean) {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         fixture { context, endpoint, key, request ->
             val store = OfflineWorkStore(context, endpoint)
             val recipient = UUID.randomUUID().toString()
-            val pdf = Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
-            val files = OfflineGuardFiles.prepare(JSONArray().put(JSONObject().put("source", "imported").put("bytes", pdf)))
+            val bytes = if (png) "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                else Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
+            val files = OfflineGuardFiles.prepare(JSONArray().put(JSONObject().put("source", "imported").put("bytes", bytes)), png)
             val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
                 .put("expectedRecipient", recipient)
             val payload = JSONObject().put("record", record).put("originals", files.originals)
@@ -951,8 +957,10 @@ class OfflineStartupTest {
                 .put("tenant", "org").put("site", "site").put("policy", "active")
             val item = JSONObject(scope.toString()).put("membership", "prior").put("expiresAt", 9999L)
                 .put("confidential", true).put("recipient", recipient).put("submission", envelope)
+            if (png) item.put("requiresPng", true)
             val before = item.toString().toByteArray()
             store.append(request, before, shared = false)
+            var pngAvailable = false
             var fresh = false
             var available = false
             var uploads = 0
@@ -963,13 +971,14 @@ class OfflineStartupTest {
                         .put("id", UUID.randomUUID().toString()).put("rpId", WorkTransport.HOST)
                         .put("issuedAt", 10000L).put("expiresAt", 70000L)
                         .put("attachments", available).put("credentials", JSONArray())
+                        .apply { if (pngAvailable) put("pngAttachments", true) }
                 } else {
                     val body = checkNotNull(data)
                     if (path.endsWith("/submit")) {
                         assertTrue(fresh && available)
                         assertFalse(body.has("archive"))
                         assertEquals(original, body.getString("payload"))
-                        assertEquals(pdf, body.getJSONArray("attachments").getJSONObject(0).getString("bytes"))
+                        assertEquals(bytes, body.getJSONArray("attachments").getJSONObject(0).getString("bytes"))
                         uploads++
                         throw IOException("Synthetic commit followed by a lost receipt")
                     }
@@ -991,6 +1000,12 @@ class OfflineStartupTest {
             start()
             assertArrayEquals(before, store.readPending(request))
             available = true
+            if (png) {
+                start()
+                assertEquals(0, uploads)
+                assertArrayEquals(before, store.readPending(request))
+                pngAvailable = true
+            }
             start()
             assertEquals(1, uploads)
             assertFalse(store.canShowPending(request))

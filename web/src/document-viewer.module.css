@@ -1,0 +1,36 @@
+/* SPDX-FileCopyrightText: 2026 SecPal Contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.dialog {
+  width: min(60rem, 96vw);
+  max-width: 96vw;
+  max-height: 96dvh;
+  padding: var(--mantine-spacing-sm);
+  border: none;
+  border-radius: var(--mantine-radius-md);
+  color: var(--mantine-color-text);
+  background: var(--mantine-color-body);
+  overscroll-behavior: contain;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+
+.viewport {
+  height: min(52dvh, 42rem);
+  overflow: auto;
+  background: var(--mantine-color-gray-8);
+}
+
+.viewport canvas {
+  display: block;
+  margin-inline: auto;
+  object-fit: contain;
+}
+
+@media print {
+  .dialog {
+    display: none;
+  }
+}

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { webViewConnection } from "./work-connection";
 
 test.use({
   launchOptions: {
@@ -81,6 +83,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let loseAnswer = true;
   const previewStarted = deferred();
   const previewResponse = deferred();
+  const pageRequests: unknown[] = [];
+  const exports: unknown[] = [];
+  let unavailable = false;
+  let revoked = false;
   const content = { title: "Synthetic evidence", answers: {} };
   const time = "2026-12-01T04:05:06Z";
   const entry = {
@@ -363,15 +369,36 @@ test("native WORK discards tenant and site state when the session changes", asyn
                   type: "image/jpeg",
                   source: "imported",
                 },
+                { id: "pages", type: "application/pdf", source: "imported" },
+                { id: "still", type: "image/png", source: "imported" },
               ],
             },
           ],
           next: null,
         };
-      if (method === "guard" && input?.operation === "attachment") {
+      if (method === "guard" && input?.operation === "attachment-page") {
+        pageRequests.push(input.body);
         previewStarted.resolve();
         await previewResponse.promise;
-        return { type: "image/jpeg", bytes: "AA==" };
+        const { page, attachmentId } = input.body as unknown as {
+          page: number;
+          attachmentId: string;
+        };
+        return {
+          page,
+          pageCount: attachmentId === "pages" ? 2 : 1,
+          width: 2,
+          height: 1,
+          bytes: deflateSync(
+            Buffer.from(unavailable ? [1] : [page, 20, 30, 40, 50, 60]),
+          ).toString("base64"),
+        };
+      }
+      if (method === "guard" && input?.operation === "attachment-access")
+        return revoked ? { error: "403" } : {};
+      if (method === "exportGuardAttachment") {
+        exports.push(input);
+        return;
       }
       throw new Error(`Unexpected operation ${method}`);
     },
@@ -478,6 +505,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
       path: resolve("dist-work", path === "/" ? "index.html" : `.${path}`),
     });
   });
+  const connection = await webViewConnection(page);
+  await connection(false);
   await page.clock.install();
   await page.goto("https://work-mobile.test/");
   const company = page.getByLabel("Organization");
@@ -541,6 +570,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   expect(declarations).toHaveLength(0);
   async function network(lost: boolean) {
     disconnected = lost;
+    await connection(lost);
     await page.evaluate(() => window.attachmentFixture.foreground(true));
   }
   await button("Correct notice").click();
@@ -713,6 +743,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
     page.waitForEvent("filechooser"),
     page.getByRole("button", { name: "Choose files" }).click(),
   ]);
+  expect(await originalChooser.element().getAttribute("accept")).toContain(
+    "image/png",
+  );
   await originalChooser.setFiles({
     name: "prior-session-original.pdf",
     mimeType: "application/pdf",
@@ -755,7 +788,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
 
   await page.getByRole("tab", { name: "Chronology" }).click();
   await page.getByRole("button", { name: "History" }).click();
-  const review = page.getByRole("button", { name: "View photo" });
+  const open = page.getByRole("button", { name: "Open preview" });
+  const review = open.first();
+  const dialog = page.getByRole("dialog", { name: "Processed preview" });
+  const preview = dialog.getByRole("img");
   await review.click();
   await previewStarted.promise;
   await page.evaluate(() => {
@@ -764,22 +800,71 @@ test("native WORK discards tenant and site state when the session changes", asyn
   });
   await expect(review).toBeEnabled();
   previewResponse.resolve();
-  await expect(
-    page.getByRole("img", { name: "Imported photo original" }),
-  ).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   await review.click();
-  const preview = page.getByRole("img", { name: "Imported photo original" });
   await expect(preview).toBeVisible();
-  const previewUrl = await preview.getAttribute("src");
+  expect(pageRequests[0]).toEqual({
+    entryId: entry.id,
+    version: entry.version,
+    attachmentId: "fixture-original",
+    offlineReview: false,
+    page: 1,
+  });
+  await expect(dialog.locator("img,iframe,object,embed")).toHaveCount(0);
+  const surface = await preview.elementHandle();
   await page.evaluate(() => window.attachmentFixture.foreground(false));
-  await expect(preview).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   expect(
-    await page.evaluate(
-      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
-      previewUrl,
-    ),
-  ).toBe(true);
+    await surface!.evaluate((node) => (node as HTMLCanvasElement).width),
+  ).toBe(0);
   await page.evaluate(() => window.attachmentFixture.foreground(true));
+
+  await open.nth(1).click();
+  await expect(dialog.getByText("Page 1 of 2")).toBeVisible();
+  await dialog.getByRole("button", { name: "Zoom in" }).click();
+  await expect(dialog.getByText("150%")).toBeVisible();
+  await dialog.getByRole("button", { name: "Rotate 90°" }).click();
+  await expect(preview).toHaveAttribute("height", "2");
+  expect(
+    await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  unavailable = true;
+  await dialog.getByRole("button", { name: "Next page" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  unavailable = false;
+  await dialog.getByRole("button", { name: "Retry page" }).click();
+  await expect(dialog.getByText("Page 2 of 2")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Next page" }),
+  ).toBeDisabled();
+  expect(
+    await preview.evaluate(
+      (node) =>
+        (node as HTMLCanvasElement).getContext("2d")!.getImageData(0, 0, 1, 1)
+          .data[0],
+    ),
+  ).toBe(2);
+  await dialog.getByRole("button", { name: "Previous page" }).click();
+  await expect(dialog.getByText("Page 1 of 2")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await open.nth(2).click();
+  await expect(preview).toBeVisible();
+  revoked = true;
+  await page.clock.fastForward(16_000);
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close preview" }).click();
+  expect(exports).toEqual([]);
+  revoked = false;
+  await page.getByRole("button", { name: "Download original" }).nth(2).click();
+  await expect
+    .poll(() => exports)
+    .toMatchObject([
+      { attachmentId: "still", type: "image/png", version: entry.version },
+    ]);
 
   failure = "401";
   await page.clock.fastForward(16_000);
