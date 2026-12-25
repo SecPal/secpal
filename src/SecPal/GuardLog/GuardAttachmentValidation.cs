@@ -9,6 +9,7 @@ namespace SecPal.GuardLog;
 
 internal static class GuardAttachmentValidation
 {
+    internal const string Png = "image/png";
     private const string Pdf = "application/pdf";
     private const string Jpeg = "image/jpeg";
     private const string PdfTool = "/opt/secpal/qpdf/bin/qpdf";
@@ -26,8 +27,15 @@ internal static class GuardAttachmentValidation
         {
             return Pdf;
         }
+        if (!captured && bytes.StartsWith(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 }))
+        {
+            return Png;
+        }
         return IsBoundedJpeg(bytes, captured) ? Jpeg : null;
     }
+
+    internal static bool AllowsOffline(OfflineGuardOriginal original, bool pngAttachments) =>
+        original.Type is Jpeg or Pdf || pngAttachments && original is { Type: Png, Source: "imported", CapturedAt: null };
 
     private static bool IsBoundedJpeg(ReadOnlySpan<byte> bytes, bool captured)
     {
@@ -110,7 +118,7 @@ internal static class GuardAttachmentValidation
 
     internal static async Task<bool> IsValidAsync(string type, byte[] bytes, CancellationToken cancellationToken) => type == Jpeg
         ? await RunAsync("jpeg", bytes, cancellationToken) == 0
-        : await RunAsync("pdf-encryption", bytes, cancellationToken) == 2
+        : type == Pdf && await RunAsync("pdf-encryption", bytes, cancellationToken) == 2
             && await RunAsync("pdf-check", bytes, cancellationToken) == 0;
 
     private static async Task<int> RunAsync(string mode, byte[] bytes, CancellationToken cancellationToken)

@@ -1310,6 +1310,22 @@ export type GuardAttachmentContent = {
   bytes: string;
 };
 
+export type GuardAttachmentPage = {
+  page: number;
+  pageCount: number;
+  width: number;
+  height: number;
+  bytes: string;
+};
+
+export type GuardAttachmentPageTarget = {
+  entryId: string;
+  version: string;
+  attachmentId: string;
+  page: number;
+  offlineReview?: boolean;
+};
+
 export type GuardAttachmentTarget = {
   entryId: string;
   version: string;

@@ -12,7 +12,10 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork
 {
     private const int GuardManifest = 24;
-    private sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, byte[] Bytes);
+    private sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, GuardAttachmentInput Input)
+    {
+        internal byte[] Bytes => Input.Bytes;
+    }
 
     private GuardOriginalUpload[]? DescribeGuardUploads(GuardAttachmentInput[] uploads)
     {
@@ -45,7 +48,7 @@ internal sealed partial class TenantWork
             }
             originals.Add(new(new(Guid.NewGuid(), type, upload.Bytes.Length.ToString(CultureInfo.InvariantCulture), digest, upload.Source,
                 captured ? GuardInput.WithOffset(captureTime) : null),
-                upload.Bytes));
+                upload));
         }
         return [.. originals];
     }
@@ -71,11 +74,17 @@ internal sealed partial class TenantWork
         {
             return GuardLocked();
         }
+        var pending = files.Where(file => file.Original.Type == GuardAttachmentValidation.Png
+            && file.Input.ValidatedPngDigest != file.Original.Sha256).ToArray();
+        if (pending.Length > 0)
+        {
+            return new PendingPngCheck(pending, cancellationToken);
+        }
         try
         {
             foreach (var file in files)
             {
-                if (!await GuardAttachmentValidation.IsValidAsync(file.Original.Type, file.Bytes, cancellationToken))
+                if (file.Original.Type != GuardAttachmentValidation.Png && !await GuardAttachmentValidation.IsValidAsync(file.Original.Type, file.Bytes, cancellationToken))
                 {
                     return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
                 }
@@ -86,6 +95,34 @@ internal sealed partial class TenantWork
             return GuardLocked();
         }
         return null;
+    }
+
+    // This internal non-success result rolls back the admission transaction.
+    // Retry once from the original entry point, including replay, scope and
+    // signed-manifest checks. No parser runs under a tenant lock for PNG.
+    private sealed class PendingPngCheck(GuardOriginalUpload[] files, CancellationToken token) : IResult, IStatusCodeHttpResult
+    {
+        public int? StatusCode => StatusCodes.Status503ServiceUnavailable;
+        public Task ExecuteAsync(HttpContext context) => GuardLocked().ExecuteAsync(context);
+
+        internal async Task<IResult?> ValidateAsync()
+        {
+            foreach (var file in files)
+            {
+                var result = await GuardPageProcessor.ProcessAsync(file.Original.Type, file.Bytes, 1, validateOnly: true, token);
+                if (result.Invalid) return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+                if (!result.Success) return GuardLocked();
+                file.Input.ValidatedPngDigest = file.Original.Sha256;
+            }
+            return null;
+        }
+    }
+
+    internal static async Task<IResult> WithPngValidationAsync(Func<Task<IResult>> run)
+    {
+        var result = await run();
+        if (result is not PendingPngCheck pending) return result;
+        return await pending.ValidateAsync() ?? await run();
     }
 
     private async Task SaveGuardUploadsAsync(Guid site, Guid entry, Guid version, GuardOriginalUpload[] files,
@@ -172,7 +209,7 @@ internal sealed partial class TenantWork
                 CryptographicOperations.ZeroMemory(bytes);
                 return Results.NoContent();
             }
-            return Results.Ok(new GuardAttachmentContent(original.Type, bytes));
+            return Results.Ok(new GuardAttachmentContent(original.Type, bytes) { Original = original });
         }
         catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException)
         {

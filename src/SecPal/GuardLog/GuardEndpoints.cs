@@ -91,6 +91,13 @@ internal static partial class TenantEndpoints
             Guid membershipId, Guid site, GuardAttachmentTarget input) =>
             run(http, store, membershipId, scope => scope.ReadGuardAttachmentAsync(site, input, protection, storage, checkOnly: false)))
             .RequireRateLimiting("guard-attachments").Produces<GuardAttachmentContent>();
+        write.MapPost("/attachment-page", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
+            Guid membershipId, Guid site, GuardAttachmentPageTarget input) =>
+            GuardPageAsync(input, target => run(http, store, membershipId,
+                scope => scope.ReadGuardAttachmentAsync(site, target, protection, storage, checkOnly: false)),
+                http.RequestAborted))
+            .RequireRateLimiting("guard-attachments").Produces<GuardAttachmentPage>();
         write.MapPost("/attachment-access", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
             Guid membershipId, Guid site, GuardAttachmentTarget input) =>
@@ -111,6 +118,49 @@ internal static partial class TenantEndpoints
             run(http, store, membershipId, scope => scope.GuardRetentionRulesAsync(null, input))).Produces(204);
     }
 
+    internal static async Task<IResult> GuardPageAsync(GuardAttachmentPageTarget input,
+        Func<GuardAttachmentTarget, Task<IResult>> read,
+        CancellationToken token)
+    {
+        if (input.Page is < 1 or > GuardPageProcessor.MaxPages) return Results.BadRequest();
+
+        var target = new GuardAttachmentTarget(input.EntryId, input.Version, input.AttachmentId, input.OfflineReview);
+        var first = await read(target);
+        if (first is not IValueHttpResult { Value: GuardAttachmentContent content }) return first;
+
+        GuardPageProcessor.Outcome outcome;
+        try
+        {
+            if (content.Original is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            outcome = await GuardPageProcessor.ProcessAsync(content.Type, content.Bytes, input.Page, validateOnly: false, token);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(content.Bytes);
+        }
+
+        // Re-enter the full session, endpoint, tenant and visibility checks.
+        // Re-open and authenticate the same original, even for an invalid page.
+        var page = outcome.Page;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var fresh = await read(target);
+            if (fresh is not IValueHttpResult { Value: GuardAttachmentContent verified }) return fresh;
+            CryptographicOperations.ZeroMemory(verified.Bytes);
+            if (verified.Original != content.Original) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            if (page is null) return Results.StatusCode(outcome.Invalid ? 422 : 503);
+            token.ThrowIfCancellationRequested();
+            var response = Results.Ok(page);
+            page = null;
+            return response;
+        }
+        finally
+        {
+            if (page is not null) CryptographicOperations.ZeroMemory(page.Bytes);
+        }
+    }
+
     private static async Task<IResult> WithGuardUploads(GuardAttachmentInput[]? files, Func<Task<IResult>> run)
     {
         if (files is null)
@@ -119,7 +169,7 @@ internal static partial class TenantEndpoints
         }
         try
         {
-            return await run();
+            return await TenantWork.WithPngValidationAsync(run);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {

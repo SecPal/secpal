@@ -670,6 +670,46 @@ class OfflineAttachmentProofTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verifier.leaf_hash(withheld, self.nonce)
 
+    def test_mixed_manifests_survive_proof_and_recovery(self):
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC")
+        originals = [self.bytes, png, b"synthetic JPEG commitment"]
+        for media, data in zip(("image/png", "image/jpeg"), originals[1:], strict=True):
+            claim = dict(self.signed["originals"][0], type=media, length=str(len(data)), sha256=verifier.sha(data).hex())
+            self.signed["originals"].append(claim)
+            self.document[25].append(dict(claim, id=str(uuid.uuid4())))
+        self.encode_capture()
+        online = copy.deepcopy(self.document[:24] + self.document[25:])
+        online[0], online[10], online[11] = verifier.ATTACHMENT_FORMAT, None, "browser"
+        for document in (online, self.document):
+            with self.subTest(format=document[0]), tempfile.TemporaryDirectory() as directory:
+                rows, append = self.stream()
+                append(document)
+                head = rows[0]
+                package = dict(format=document[0], algorithm=verifier.ALGORITHM, document=document,
+                               checkpoint=head, nonce=self.nonce, siblings=[])
+                verifier.check_proof(package, head["digest"])
+                path = Path(directory) / "original"
+                for file, data in zip(document[-1], originals, strict=True):
+                    path.write_bytes(data)
+                    verifier.check_original(document, file["id"], path)
+                    path.write_bytes(data + b"!")
+                    with self.assertRaises(ValueError):
+                        verifier.check_original(document, file["id"], path)
+                for change in (dict(type="image/gif"), dict(source="captured", capturedAt="2026-12-11T00:00:00.000000+00:00"),
+                               dict(capturedAt=document[12]), dict(id=document[-1][0]["id"])):
+                    invalid = copy.deepcopy(document)
+                    invalid[-1][1].update(change)
+                    with self.assertRaises(ValueError):
+                        verifier.attachment_manifest(invalid)
+                changed = copy.deepcopy(document)
+                changed[-1][1]["type"] = "image/jpeg"
+                with self.assertRaises(ValueError):
+                    verifier.check_proof(dict(package, document=changed), head["digest"])
+        self.signed["originals"].reverse()
+        self.encode_capture()
+        with self.assertRaisesRegex(ValueError, "description mismatch"):
+            verifier.leaf_hash(self.document, self.nonce)
+
     def test_old_proofs_do_not_gain_attachments(self):
         old = copy.deepcopy(self.document[:-1])
         old[0] = verifier.OFFLINE_FORMAT
