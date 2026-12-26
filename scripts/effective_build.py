@@ -159,13 +159,28 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 00307c8d33e2ddc59ce8532e0c071599feee0657
 """.split())
 
+# Protected first-parent publications with the original refreshed web builder.
+# A new build never selects its own profile by declaring a base digest.
+NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
+aeb11395f9082c1bb158ae3f7bdd367a29adda95
+00e4735f8110b630de5d3dda1b5687b1c4512ebe
+bbdc066f7c699090d4044f043aeb9428df1b8390
+551774b899c4dce6cda99e4db61433524c63d7ab
+8e94dc9c53ed6604b20f8946e9e142053855d946
+""".split())
+NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+    "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+    "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
+    "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+])
+
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
 # The APK transaction is the first filesystem change after this prefix.
 BUILDER_ROOTFS = {
-    "web": ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+    "web": ("sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33", [
         "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
-        "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
-        "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+        "sha256:d931432ffed1eed79f93209c0bd5f5558e9f2166e766ec62c6903b0dbc31cafd",
+        "sha256:35c37da18b187e42ce28bdbb82efbf1bfe812115545da5bd479b851b4ddd9bab",
     ]),
     "backend": ("sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4", [
         "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
@@ -548,9 +563,12 @@ def package_scan(data, identity, stage, sbom=None):
     return resolved_packages(data)
 
 
-def verify_busybox(stage, base, entry):
+def verify_busybox(stage, base, entry, *, revision=None):
     sbom = entry["sbom"]
-    digest, prefix = BUILDER_ROOTFS[stage]
+    if stage == "web" and revision in NODE_26_15_0_REVISIONS:
+        digest, prefix = NODE_26_15_0_ROOTFS
+    else:
+        digest, prefix = BUILDER_ROOTFS[stage]
     # Trivy sorts DiffIDs. Take the order from the same image inspection
     # that records the image ID and check the complete inventory against it.
     layers = entry["image"].get("layers")
@@ -604,7 +622,7 @@ def verify_images(build, *, revision=None):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
     if revision != BEFORE_REFRESH:
-        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage])
+        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage], revision=revision)
                     for index, stage in enumerate(("web", "backend"))}
         if len(versions) != 1:
             raise ValueError("Different BusyBox versions across builders")
