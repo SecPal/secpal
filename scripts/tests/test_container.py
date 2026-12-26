@@ -133,7 +133,8 @@ class ContainerTests(unittest.TestCase):
         old_digest, old_prefix = BUILD["NODE_26_15_0_ROOTFS"]
         old_web = "docker.io/library/node:26.15.0-alpine3.25@" + old_digest
         old_layers = old_prefix + [updated, other]
-        for revision in ("1a8e095a47ebe8669cab62a93d74e8b62cbd120c", "8e94dc9c53ed6604b20f8946e9e142053855d946"):
+        for revision in ("1a8e095a47ebe8669cab62a93d74e8b62cbd120c", "8e94dc9c53ed6604b20f8946e9e142053855d946",
+                         "9b535cc96adcc94edf61cdf317944674e052b7bf", "abcb6983528880c898dee8f353831a959f84ced9"):
             self.assertEqual(verify(packages, base=old_web, layers=old_layers, revision=revision), "1.38.0-r13")
             self.assertEqual(verify(packages, "backend", revision=revision), "1.38.0-r13")
             for base, layers in ((bases[0], None), (old_web, None), (bases[0], old_layers)):

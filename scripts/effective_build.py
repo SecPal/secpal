@@ -159,7 +159,8 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 00307c8d33e2ddc59ce8532e0c071599feee0657
 """.split())
 
-# Protected first-parent publications with the original refreshed web builder.
+# Protected first-parent revisions using the original refreshed web builder.
+# Membership records the source recipe, not whether publication succeeded.
 # A new build never selects its own profile by declaring a base digest.
 NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
 aeb11395f9082c1bb158ae3f7bdd367a29adda95
@@ -167,6 +168,8 @@ aeb11395f9082c1bb158ae3f7bdd367a29adda95
 bbdc066f7c699090d4044f043aeb9428df1b8390
 551774b899c4dce6cda99e4db61433524c63d7ab
 8e94dc9c53ed6604b20f8946e9e142053855d946
+9b535cc96adcc94edf61cdf317944674e052b7bf
+abcb6983528880c898dee8f353831a959f84ced9
 """.split())
 NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
     "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
