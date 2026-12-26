@@ -460,7 +460,9 @@ internal sealed partial class TenantWork
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {
-            return null;
+            if (offline) return null;
+            await row.CloseAsync();
+            return await SubmittedGuardReceiptAsync(site, entry, requestId, request);
         }
 
         try
@@ -475,6 +477,23 @@ internal sealed partial class TenantWork
         {
             return Results.BadRequest();
         }
+    }
+
+    private async Task<IResult?> SubmittedGuardReceiptAsync(Guid site, Guid? entry, Guid requestId, JsonElement request)
+    {
+        // The sender has no recipient read authority. Do not relax entry or
+        // attachment RLS to acknowledge an identical private submission.
+        await using var lookup = connection.Command(
+            "SELECT nonce FROM secpal.guard_submission_receipt($1, $2, NULL)", site, requestId);
+        if (await lookup.ExecuteScalarAsync(cancellationToken) is not byte[] nonce) return null;
+        if (entry.HasValue) return Changed();
+
+        await using var confirm = connection.Command(
+            "SELECT entry_id, event_id FROM secpal.guard_submission_receipt($1, $2, $3)",
+            site, requestId, GuardIntegrity.RequestFingerprint(request, nonce));
+        await using var row = await confirm.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken) && !row.IsDBNull(0) && !row.IsDBNull(1)
+            ? Results.Ok(new GuardReceipt(row.GetGuid(0), row.GetGuid(1))) : Changed();
     }
 
     private async Task AppendGuardEvidenceAsync(Guid site, GuardStream stream, Guid version, GuardEvidence[] history, string kind,
