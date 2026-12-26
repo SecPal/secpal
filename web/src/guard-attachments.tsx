@@ -235,7 +235,9 @@ export function GuardFilePicker({
   const [cameraError, setCameraError] = useState(false);
   const [starting, setStarting] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState(false);
+  const [importError, setImportError] = useState<
+    "offlineAttachmentImportFailed" | "offlinePngUnsupported"
+  >();
   const [encoding, setEncoding] = useState(false);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
@@ -344,15 +346,22 @@ export function GuardFilePicker({
   async function importOriginal() {
     const selectedIn = pickerAuthority;
     if (!selectedIn || selectedIn.aborted || !offlineImport) return;
-    setImportError(false);
+    setImportError(undefined);
     setImporting(true);
     try {
       const file = await offlineImport();
       if (file?.type === "image/png" && offlinePng !== true)
         throw new Error("PNG import not granted");
       if (!selectedIn.aborted && file) add([{ file, source: "imported" }]);
-    } catch {
-      if (!selectedIn.aborted) setImportError(true);
+    } catch (failure) {
+      if (!selectedIn.aborted)
+        setImportError(
+          failure instanceof Error &&
+            "code" in failure &&
+            failure.code === "offline_png_profile"
+            ? "offlinePngUnsupported"
+            : "offlineAttachmentImportFailed",
+        );
     } finally {
       setImporting(false);
     }
@@ -498,7 +507,7 @@ export function GuardFilePicker({
       )}
       {importError && (
         <Alert color="red" role="alert">
-          {t("offlineAttachmentImportFailed")}
+          {t(importError)}
         </Alert>
       )}
       {files.some((file) => file.source === "imported") && (

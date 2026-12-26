@@ -152,6 +152,7 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
   };
   let sessionId: string | undefined;
   let pngAttachments: boolean | undefined;
+  let unsupported = true;
   let saved: unknown;
   await page.exposeFunction(
     "offlineFixture",
@@ -167,7 +168,10 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
         return { sessionId };
       }
       if (method === "signOutOffline") sessionId = undefined;
-      if (method === "importOfflineGuardOriginal") return png;
+      if (method === "importOfflineGuardOriginal")
+        return pngAttachments && unsupported
+          ? { error: { code: "offline_png_profile" } }
+          : png;
       if (method === "recordOfflineGuardEntry") saved = input.record;
       if (method === "offlineLogbook")
         return {
@@ -206,6 +210,11 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
   await expect(page.getByText(/static PNG/)).toBeVisible();
   await page.getByRole("textbox", { name: "Event", exact: true }).fill("PNG");
   await button("Choose files").click();
+  await expect(page.getByRole("alert")).toContainText("ICC profile");
+  await expect(button("Save on this device")).toBeDisabled();
+  unsupported = false;
+  await button("Choose files").click();
+  await expect(page.getByText(/ICC profile/)).toHaveCount(0);
   await expect(page.getByText("Imported PNG original")).toBeVisible();
   await expect(
     page.locator("img[src^='blob:'], canvas, embed, object"),
@@ -287,7 +296,9 @@ async function openWorkPage(page: Page) {
         // Capacitor turns the Android error payload into an Error in the
         // WebView. A rejection across Playwright's binding loses custom fields.
         if (
-          (method === "signInOffline" || method === "signIn") &&
+          (method === "signInOffline" ||
+            method === "signIn" ||
+            method === "importOfflineGuardOriginal") &&
           result &&
           typeof result === "object" &&
           "error" in result

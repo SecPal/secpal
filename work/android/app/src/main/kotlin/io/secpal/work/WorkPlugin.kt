@@ -535,6 +535,8 @@ class WorkPlugin : Plugin() {
                     selected.call.reject("Offline session ended", "offline_session")
                 }
             }
+        } catch (_: UnsupportedOfflinePng) {
+            if (complete.compareAndSet(false, true)) selected.call.reject("Unsupported PNG profile", "offline_png_profile")
         } catch (_: Exception) {
             if (complete.compareAndSet(false, true)) selected.call.reject("Original could not be read", "work_unavailable")
         }

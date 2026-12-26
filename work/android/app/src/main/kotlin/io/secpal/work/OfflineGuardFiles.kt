@@ -20,11 +20,12 @@ internal object OfflineGuardFiles {
     fun pngGranted(response: JSONObject): Boolean =
         response.opt("attachments") == true && response.opt("pngAttachments") == true
 
-    // Reject malformed envelopes and animation before sealing an offline draft.
-    // Never inflate or display imported bytes here. Full validation is server-side.
-    private fun staticPng(bytes: ByteArray): Boolean {
+    // Keep the original framing checks for already sealed evidence. A newer
+    // admission profile must not prevent a digest-only receipt for old bytes.
+    private fun staticPng(bytes: ByteArray, sealedEvidence: Boolean): Boolean {
+        val profile = if (sealedEvidence) null else OfflinePng()
         val data = ByteBuffer.wrap(bytes)
-        if (data.long != 0x89504e470d0a1a0aUL.toLong()) return false
+        data.position(8)
         var pixels = false
         val crc = CRC32()
         while (data.remaining() >= 12) {
@@ -34,7 +35,8 @@ internal object OfflineGuardFiles {
             crc.reset()
             crc.update(bytes, data.position(), length + 4)
             val chunk = data.int
-            data.position(data.position() + length)
+            val start = data.position()
+            data.position(start + length)
             if (crc.value.toInt() != data.int) return false
             if (first && chunk != 0x49484452) return false
             when (chunk) {
@@ -43,22 +45,35 @@ internal object OfflineGuardFiles {
                 0x49444154 -> if (length > 0) pixels = true // IDAT
                 0x49454e44 -> return pixels && length == 0 && !data.hasRemaining() // IEND
             }
+            if (profile != null && !profile.accepts(String(bytes, start - 4, 4, Charsets.ISO_8859_1),
+                    ByteBuffer.wrap(bytes, start, length).slice())) return false
         }
         return false
     }
 
     // Neither the provider name nor its MIME hint is evidence of the original format.
-    fun media(bytes: ByteArray, allowPng: Boolean = false): String = when {
+    fun media(bytes: ByteArray, allowPng: Boolean = false): String = media(bytes, allowPng, sealedEvidence = false)
+
+    private fun media(bytes: ByteArray, allowPng: Boolean, sealedEvidence: Boolean): String = when {
         bytes.size in 8..FILE_BYTES && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
             && bytes[bytes.lastIndex - 1] == 0xff.toByte() && bytes.last() == 0xd9.toByte() -> "image/jpeg"
         bytes.size in 8..FILE_BYTES && bytes.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray()) -> "application/pdf"
-        allowPng && bytes.size in 8..FILE_BYTES && staticPng(bytes) -> "image/png"
+        allowPng && bytes.size in 8..FILE_BYTES && ByteBuffer.wrap(bytes).long == 0x89504e470d0a1a0aUL.toLong() -> {
+            if (!staticPng(bytes, sealedEvidence)) throw UnsupportedOfflinePng()
+            "image/png"
+        }
         else -> throw IllegalArgumentException("Unsupported attachment content")
     }
 
     data class Submission(val uploads: JSONArray, val originals: JSONArray)
 
-    fun prepare(files: JSONArray, allowPng: Boolean = false): Submission {
+    fun prepare(files: JSONArray, allowPng: Boolean = false): Submission =
+        describe(files, allowPng, sealedEvidence = false)
+
+    fun sealedOriginals(files: JSONArray, requiresPng: Boolean): JSONArray =
+        describe(files, requiresPng, sealedEvidence = true).originals
+
+    private fun describe(files: JSONArray, allowPng: Boolean, sealedEvidence: Boolean): Submission {
         require(files.length() <= COUNT)
         val uploads = JSONArray()
         val originals = JSONArray()
@@ -72,7 +87,7 @@ internal object OfflineGuardFiles {
             try {
                 total += bytes.size
                 require(total <= TOTAL_BYTES)
-                val type = media(bytes, allowPng)
+                val type = media(bytes, allowPng, sealedEvidence)
                 val source = input.getString("source")
                 val capturedAt = input.optString("capturedAt").ifBlank { null }
                 require(when (source) {

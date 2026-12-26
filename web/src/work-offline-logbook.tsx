@@ -207,6 +207,8 @@ export const offlineMessages = {
     offlineWhichBook: "Logbook",
     offlineAttachmentImportFailed:
       "This file could not be read in an allowed format.",
+    offlinePngUnsupported:
+      "This PNG was not added. Offline import requires a valid static PNG with at most 25 million pixels and 64 MiB of raw image data, without compressed metadata such as an embedded ICC profile. Choose another original.",
     offlineRecordFailed:
       "The entry could not be saved on this device. Check the original files and available storage, then try again.",
     offlineUncertain:
@@ -274,6 +276,8 @@ export const offlineMessages = {
     offlineWhichBook: "Wachbuch",
     offlineAttachmentImportFailed:
       "Die Datei konnte nicht in einem erlaubten Format gelesen werden.",
+    offlinePngUnsupported:
+      "Diese PNG-Datei wurde nicht hinzugefügt. Offline ist nur ein gültiges statisches PNG mit höchstens 25 Millionen Pixeln und 64 MiB Bildrohdaten ohne komprimierte Metadaten wie ein eingebettetes ICC-Profil möglich. Wählen Sie ein anderes Original.",
     offlineRecordFailed:
       "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
     offlineUncertain:

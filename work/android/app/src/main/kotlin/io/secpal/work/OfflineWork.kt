@@ -1180,13 +1180,6 @@ internal class OfflineWork(
                 continue
             }
             try {
-                // Do not turn temporary PNG unavailability or an older server
-                // into a permanent rejection of an already sealed submission.
-                if (item.optBoolean("requiresPng") && !item.optBoolean("confidential") &&
-                    (refreshed?.pngAttachments != true || !refreshed.transportAvailable(item, now()))) {
-                    blocked.add(request)
-                    continue
-                }
                 if (item.has("amendment") || item.optBoolean("confidential")) {
                     if (item.has("matterGrant")) store.hidePending(request)
                     reconcilePrivate(request, item, refreshed, withdrawn)
@@ -1195,6 +1188,10 @@ internal class OfflineWork(
                         else if (item.has("matterGrant") && item.optString("state") !in setOf("withheld", "clarification"))
                             blocked.add(request)
                     }
+                    continue
+                }
+                if (!ordinaryTransferAvailable(item, refreshed)) {
+                    blocked.add(request)
                     continue
                 }
                 // A lost response or process death can follow a committed
@@ -1255,6 +1252,9 @@ internal class OfflineWork(
             } catch (failure: WorkRequestException) {
                 blocked.add(request)
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
+                // Without a positive PNG negotiation, an older peer's 422
+                // cannot establish that the sealed original is invalid.
+                if (failure.status == 422 && item.optBoolean("requiresPng") && refreshed?.pngAttachments != true) continue
                 if (item.optBoolean("confidential") && failure.status in setOf(403, 409)) {
                     saveDisposition(request, item, "held")
                 } else if (failure.status == 422) saveDisposition(request, item, "rejected")
@@ -1265,6 +1265,13 @@ internal class OfflineWork(
         }
         return changed
     }
+
+    // A current negative capability defers only the upload, never a receipt.
+    // Grantless reconnects (including custody-only recovery) send evidence
+    // under the sealed ticket. The server checks admission and original proof;
+    // no grant is loaded, renewed or inferred from a transfer.
+    private fun ordinaryTransferAvailable(item: JSONObject, refreshed: Grant?): Boolean =
+        !item.optBoolean("requiresPng") || refreshed == null || refreshed.transportAvailable(item, now())
 
     private fun reconcilePrivate(request: UUID, item: JSONObject, refreshed: Grant?, withdrawn: Boolean) {
         val submission = item.getJSONObject("submission")
@@ -1287,7 +1294,7 @@ internal class OfflineWork(
         val receipt = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
         if (item.has("amendment") && !item.optBoolean("confidential")) {
             var status = privateReceiptState(probe, receipt)
-            if (status == "unconfirmed") {
+            if (status == "unconfirmed" && ordinaryTransferAvailable(item, refreshed)) {
                 saveDisposition(request, item, "uncertain")
                 sendRequest("${WorkTransport.API}/offline/submit", "POST", submission.put("reviewReceipt", true))
                 status = privateReceiptState(probe, sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe))
@@ -1493,8 +1500,8 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             item.getString("recipient")
         }
         val claims = capture.optJSONArray("originals") ?: JSONArray()
-        val actual = OfflineGuardFiles.prepare(submission.optJSONArray("attachments") ?: JSONArray(),
-            allowPng = item.optBoolean("requiresPng")).originals
+        val actual = OfflineGuardFiles.sealedOriginals(submission.optJSONArray("attachments") ?: JSONArray(),
+            item.optBoolean("requiresPng"))
         check(actual.length() == claims.length())
         for (index in 0 until actual.length()) {
             val file = actual.getJSONObject(index)
