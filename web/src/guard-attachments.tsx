@@ -19,13 +19,10 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { boundedBase64, decodeDocumentPage } from "./document-page";
+import { DocumentViewer } from "./document-viewer";
 import { GuardFeedback } from "./guard-admin";
-import {
-  currentGuardTime,
-  guardDenied,
-  guardTime,
-  type GuardRequest,
-} from "./guard-client";
+import { currentGuardTime, guardTime, type GuardRequest } from "./guard-client";
 
 type Target = ApiModels.GuardAttachmentTarget;
 type Original = ApiModels.GuardAttachmentView;
@@ -45,6 +42,19 @@ export const GuardAttachmentDevice = createContext<
 const countLimit = 3;
 const fileLimit = 4 * 1024 ** 2;
 const totalLimit = 8 * 1024 ** 2;
+const formats = new Map<string, { extension: string; label: string }>([
+  ["image/jpeg", { extension: "jpg", label: "guardAttachmentPhoto" }],
+  ["image/png", { extension: "png", label: "guardAttachmentPng" }],
+  ["application/pdf", { extension: "pdf", label: "guardAttachmentPdf" }],
+]);
+
+export function offlineOriginal(type: string, value: string) {
+  if (!formats.has(type)) throw new Error("Unsupported original");
+  const bytes = boundedBase64(value, fileLimit);
+  const file = new Blob([bytes], { type });
+  bytes.fill(0);
+  return file;
+}
 
 export function useGuardAttachmentAuthority(
   available = true,
@@ -198,6 +208,7 @@ export function GuardFilePicker({
   onChange,
   required,
   offlineImport,
+  offlinePng,
   photoMode,
   disabled = false,
 }: {
@@ -205,6 +216,7 @@ export function GuardFilePicker({
   onChange: (files: GuardDraftFile[]) => void;
   required?: boolean;
   offlineImport?: () => Promise<Blob | undefined>;
+  offlinePng?: boolean;
   photoMode?: "offline" | "android" | "browser";
   disabled?: boolean;
 }) {
@@ -223,7 +235,9 @@ export function GuardFilePicker({
   const [cameraError, setCameraError] = useState(false);
   const [starting, setStarting] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState(false);
+  const [importError, setImportError] = useState<
+    "offlineAttachmentImportFailed" | "offlinePngUnsupported"
+  >();
   const [encoding, setEncoding] = useState(false);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
@@ -332,13 +346,22 @@ export function GuardFilePicker({
   async function importOriginal() {
     const selectedIn = pickerAuthority;
     if (!selectedIn || selectedIn.aborted || !offlineImport) return;
-    setImportError(false);
+    setImportError(undefined);
     setImporting(true);
     try {
       const file = await offlineImport();
+      if (file?.type === "image/png" && offlinePng !== true)
+        throw new Error("PNG import not granted");
       if (!selectedIn.aborted && file) add([{ file, source: "imported" }]);
-    } catch {
-      if (!selectedIn.aborted) setImportError(true);
+    } catch (failure) {
+      if (!selectedIn.aborted)
+        setImportError(
+          failure instanceof Error &&
+            "code" in failure &&
+            failure.code === "offline_png_profile"
+            ? "offlinePngUnsupported"
+            : "offlineAttachmentImportFailed",
+        );
     } finally {
       setImporting(false);
     }
@@ -350,7 +373,13 @@ export function GuardFilePicker({
         {t(required ? "guardAttachmentRequired" : "guardAttachments")}
       </Text>
       <Text size="sm">
-        {t(photoMode ? "dutyPhotoLimits" : "guardAttachmentLimits")}
+        {t(
+          photoMode
+            ? "dutyPhotoLimits"
+            : offline && offlinePng !== true
+              ? "guardAttachmentLimits"
+              : "guardAttachmentPngLimits",
+        )}
       </Text>
       <Group>
         {photoMode && photoMode !== "browser" ? null : offline ? (
@@ -370,7 +399,7 @@ export function GuardFilePicker({
             accept={
               photoMode
                 ? "image/jpeg,.jpg,.jpeg"
-                : "image/jpeg,application/pdf,.jpg,.jpeg,.pdf"
+                : "image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf"
             }
             onChange={(picked) => {
               reset.current?.();
@@ -448,11 +477,7 @@ export function GuardFilePicker({
               {source === "imported"
                 ? file instanceof File
                   ? file.name
-                  : t(
-                      file.type === "image/jpeg"
-                        ? "guardAttachmentPhoto"
-                        : "guardAttachmentPdf",
-                    )
+                  : t(formats.get(file.type)!.label)
                 : t("guardAttachmentCaptured")}
             </Text>
             <Button
@@ -482,7 +507,7 @@ export function GuardFilePicker({
       )}
       {importError && (
         <Alert color="red" role="alert">
-          {t("offlineAttachmentImportFailed")}
+          {t(importError)}
         </Alert>
       )}
       {files.some((file) => file.source === "imported") && (
@@ -508,87 +533,65 @@ export function GuardOriginalView({
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
   const authority = useGuardAttachmentAuthority();
-  const [preview, setPreview] = useState<string>();
+  const [preview, setPreview] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  const previewUrl = useRef<string>(undefined);
-  function releasePreview() {
-    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
-    previewUrl.current = undefined;
-  }
   useLayoutEffect(() => {
     if (!authority) return;
     const invalidate = () => {
-      releasePreview();
-      setPreview(undefined);
+      setPreview(false);
       setPending(false);
+      setError(null);
     };
     authority.addEventListener("abort", invalidate, { once: true });
-    return () => {
-      authority.removeEventListener("abort", invalidate);
-      releasePreview();
-    };
+    return () => authority.removeEventListener("abort", invalidate);
   }, [authority]);
-  const image = original.type === "image/jpeg";
-  const name = t(
-    original.source === "captured"
-      ? "guardAttachmentCaptured"
-      : image
-        ? "guardAttachmentPhoto"
-        : "guardAttachmentPdf",
-  );
 
-  async function open(inline: boolean) {
-    if (!authority || authority.aborted) return;
+  const format = formats.get(original.type);
+  if (!format) return <Alert role="alert">{t("guardUnavailable")}</Alert>;
+  const name = t(
+    original.source === "captured" ? "guardAttachmentCaptured" : format.label,
+  );
+  const target: Target = {
+    entryId,
+    version,
+    attachmentId: original.id,
+    offlineReview,
+  };
+
+  async function download() {
+    if (!authority || authority.aborted || !format) return;
     setPending(true);
     setError(null);
-    const target = {
-      entryId,
-      version,
-      attachmentId: original.id,
-      offlineReview,
-    };
     try {
-      if (!inline && nativeDownload && !offlineReview) {
+      if (nativeDownload) {
         await nativeDownload(target, original.type);
         return;
       }
       const response = await request<ApiModels.GuardAttachmentContent>(
         "attachment",
         target,
+        authority,
       );
       if (authority.aborted) return;
       if (response.type !== original.type) throw new Error("Unexpected format");
-      const bytes = Uint8Array.from(atob(response.bytes), (byte) =>
-        byte.charCodeAt(0),
-      );
+      const bytes = boundedBase64(response.bytes, fileLimit);
       const url = URL.createObjectURL(
-        new Blob([bytes], { type: response.type }),
+        new Blob([bytes], { type: "application/octet-stream" }),
       );
       bytes.fill(0);
-      if (inline) {
-        releasePreview();
-        previewUrl.current = url;
-        setPreview(url);
-      } else {
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `secpal-guard-original.${image ? "jpg" : "pdf"}`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `secpal-guard-original.${format.extension}`;
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      link.click();
     } catch (failure) {
-      if (!authority.aborted) {
-        const error =
+      if (!authority.aborted)
+        setError(
           failure instanceof Error
             ? failure
-            : new Error("Attachment unavailable");
-        if (guardDenied(error)) {
-          releasePreview();
-          setPreview(undefined);
-        }
-        setError(error);
-      }
+            : new Error("Attachment unavailable"),
+        );
     } finally {
       if (!authority.aborted) setPending(false);
     }
@@ -603,35 +606,41 @@ export function GuardOriginalView({
           <time dateTime={original.capturedAt}>{original.capturedAt}</time>
         </Text>
       )}
-      {authority && !authority.aborted && preview && (
-        <Image src={preview} alt={name} fit="contain" maw={480} mah={360} />
-      )}
       <Group>
-        {image && (
-          <Button
-            size="xs"
-            variant="light"
-            disabled={!authority || pending}
-            onClick={() => {
-              if (preview) {
-                releasePreview();
-                setPreview(undefined);
-              } else void open(true);
-            }}
-          >
-            {t(preview ? "guardAttachmentClose" : "guardAttachmentPreview")}
-          </Button>
-        )}
+        <Button
+          size="xs"
+          variant="light"
+          disabled={!authority || pending}
+          onClick={() => setPreview(true)}
+        >
+          {t("guardAttachmentPreview")}
+        </Button>
         <Button
           size="xs"
           variant="light"
           loading={pending}
-          disabled={!authority}
-          onClick={() => open(false)}
+          disabled={!authority || preview}
+          onClick={download}
         >
           {t("guardAttachmentDownload")}
         </Button>
       </Group>
+      {authority && !authority.aborted && preview && (
+        <DocumentViewer
+          authority={authority}
+          name={name}
+          close={() => setPreview(false)}
+          checkAccess={(signal) => request("attachment-access", target, signal)}
+          load={async (page, count, signal) =>
+            decodeDocumentPage(
+              await request("attachment-page", { ...target, page }, signal),
+              page,
+              original.type === "application/pdf" ? count : 1,
+              signal,
+            )
+          }
+        />
+      )}
       <GuardFeedback error={error} />
     </Stack>
   );

@@ -5,6 +5,7 @@ import { Button, Group, NativeSelect } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type * as ApiModels from "./api.schema";
+import { readPageResponse } from "./document-page";
 import type { GuardRequest } from "./guard-client";
 import { apiRequest, apiWrite } from "./identity-client";
 import { useTenantQuery } from "./tenant-client";
@@ -18,7 +19,7 @@ export function useGuardSite(path: string, available: boolean) {
     true,
     15000,
   );
-  const request: GuardRequest = async (operation, value) => {
+  const request: GuardRequest = async (operation, value, signal) => {
     const company = operation.startsWith("company-");
     const route = company ? operation.slice(8) : operation;
     const target = company
@@ -27,7 +28,9 @@ export function useGuardSite(path: string, available: boolean) {
     const response =
       value === undefined
         ? await apiRequest(target)
-        : await apiWrite(target, value);
+        : await apiWrite(target, value, signal);
+    if (operation === "attachment-page")
+      return readPageResponse(response, signal);
     return response.status === 204 ? undefined : response.json();
   };
   const picker = (

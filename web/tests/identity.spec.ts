@@ -10772,12 +10772,35 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...confidential, expectedRecipient: primaryMember },
     409,
   );
+  const privateSubmission = {
+    record: confidential,
+    attachments: [{ source: "imported", bytes: pdf }],
+  };
   const secret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries-with-attachments",
-    { record: confidential, attachments: [{ source: "imported", bytes: pdf }] },
+    privateSubmission,
     201,
+  );
+  // A lost response must not require recipient access or publish a second entry.
+  expect(
+    await post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      privateSubmission,
+    ),
+  ).toEqual(secret);
+  await post(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    {
+      ...privateSubmission,
+      record: { ...confidential, expectedRecipient: primaryMember },
+    },
+    409,
   );
   publishProofFixture(secret.entryId);
   await post(
@@ -10818,11 +10841,16 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   expect(
     await post(alternate.page, alternateWork, "attachment", privateTarget),
   ).toEqual({ type: "application/pdf", bytes: pdf });
+  const privatePage = { ...privateTarget, page: 1 };
+  expect(
+    await post(alternate.page, alternateWork, "attachment-page", privatePage),
+  ).toMatchObject({ page: 1, bytes: expect.any(String) });
   for (const [page, work] of [
     [a.page, aWork],
     [primary.page, primaryWork],
     [staff.page, staffWork],
   ] as const) {
+    await post(page, work, "attachment-page", privatePage, 404);
     await post(page, work, "attachment", privateTarget, 404);
     await post(page, work, "attachment-access", privateTarget, 404);
   }

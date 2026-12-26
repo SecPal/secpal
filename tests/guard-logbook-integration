@@ -18,6 +18,11 @@ guard_reject() {
 
 guard_check_after_work() {
   local held purge second reference custody live proof fixture proposal released_proposal
+  # Protocol faults are exercised only in a private copy of the test fixture.
+  local page_fixture="$scratch/page-fixture"
+  cp -R "${SECPAL_TEST_FIXTURE_DLL%/*}" "$page_fixture"
+  install -m 0700 tests/guard-page-protocol "$page_fixture/guard-page"
+  dotnet "$page_fixture/SecPal.IdentityFixture.dll" exercise-guard-pages
   guard_organization=$(<"$scratch/guard-tenant")
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"

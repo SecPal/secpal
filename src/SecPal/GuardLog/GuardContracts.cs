@@ -88,7 +88,11 @@ internal static class GuardAttachmentLimits
     // Android JSONObject can escape base64 slashes on the wire.
     internal const int UploadBytes = (TotalBytes * 8 / 3) + 256 * 1024;
 }
-internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null);
+internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null)
+{
+    // Request-local only. Never accepted from either wire format.
+    internal string? ValidatedPngDigest { get; set; }
+}
 internal sealed record OfflineGuardOriginal(string Type, string Length, string Sha256, string Source, string? CapturedAt)
 {
     internal bool Matches(GuardAttachmentOriginal original) =>
@@ -100,7 +104,14 @@ internal sealed record GuardRecordAttachments(GuardRecord Record, GuardAttachmen
 internal sealed record GuardSupplementAttachments(Guid EntryId, GuardChange Change, GuardAttachmentInput[] Attachments);
 internal sealed record GuardAttachmentOriginal(Guid Id, string Type, string Length, string Sha256, string Source, string? CapturedAt);
 internal sealed record GuardAttachmentTarget(Guid EntryId, Guid Version, Guid AttachmentId, bool OfflineReview = false);
-internal sealed record GuardAttachmentContent(string Type, byte[] Bytes);
+[JsonNumberHandling(JsonNumberHandling.Strict)]
+internal sealed record GuardAttachmentPageTarget(Guid EntryId, Guid Version, Guid AttachmentId, int Page, bool OfflineReview = false);
+[JsonNumberHandling(JsonNumberHandling.Strict)]
+internal sealed record GuardAttachmentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
+internal sealed record GuardAttachmentContent(string Type, byte[] Bytes)
+{
+    internal GuardAttachmentOriginal? Original { get; init; }
+}
 internal sealed record GuardAttachmentView(Guid Id, string Type, string Source, string? CapturedAt);
 internal sealed record EquipmentOutcome(Guid Id, string State);
 internal sealed record GuardReceipt(Guid EntryId, Guid Version,

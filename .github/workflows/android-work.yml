@@ -18,6 +18,11 @@ on:
       - 'global.json'
       - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
+      - 'scripts/guard-confinement.h'
+      - 'scripts/build-guard-page'
+      - 'scripts/guard-page.c'
+      - 'scripts/guard-png.h'
+      - 'tests/guard-page'
       - 'tests/guard-validator'
       - 'tests/guard-probe.c'
       - 'scripts/effective_build.py'
@@ -71,6 +76,8 @@ jobs:
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           tests/guard-validator artifacts/android-work-server/guard-validator
+          bash scripts/build-guard-page artifacts/android-work-server
+          tests/guard-page artifacts/android-work-server/guard-page
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium

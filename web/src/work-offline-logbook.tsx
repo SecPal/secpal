@@ -75,6 +75,7 @@ export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
   attachments?: boolean;
+  pngAttachments?: boolean;
   books: ApiModels.GuardBook[];
   templates: ApiModels.GuardTemplate[];
   entries: (Pick<
@@ -103,6 +104,7 @@ export type OfflineSnapshot = {
   privateChanges?: {
     validForMillis: number;
     attachments: boolean;
+    pngAttachments?: boolean;
     entries: OfflineSnapshot["entries"];
     pending: {
       kind: ChangeKind;
@@ -204,7 +206,9 @@ export const offlineMessages = {
     offlineCategory: "Category",
     offlineWhichBook: "Logbook",
     offlineAttachmentImportFailed:
-      "The original could not be read as a supported JPEG or PDF.",
+      "This file could not be read in an allowed format.",
+    offlinePngUnsupported:
+      "This PNG was not added. Offline import requires a valid static PNG with at most 25 million pixels and 64 MiB of raw image data, without compressed metadata such as an embedded ICC profile. Choose another original.",
     offlineRecordFailed:
       "The entry could not be saved on this device. Check the original files and available storage, then try again.",
     offlineUncertain:
@@ -271,7 +275,9 @@ export const offlineMessages = {
     offlineCategory: "Kategorie",
     offlineWhichBook: "Wachbuch",
     offlineAttachmentImportFailed:
-      "Das Original konnte nicht als unterstütztes JPEG oder PDF gelesen werden.",
+      "Die Datei konnte nicht in einem erlaubten Format gelesen werden.",
+    offlinePngUnsupported:
+      "Diese PNG-Datei wurde nicht hinzugefügt. Offline ist nur ein gültiges statisches PNG mit höchstens 25 Millionen Pixeln und 64 MiB Bildrohdaten ohne komprimierte Metadaten wie ein eingebettetes ICC-Profil möglich. Wählen Sie ein anderes Original.",
     offlineRecordFailed:
       "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
     offlineUncertain:
@@ -899,6 +905,9 @@ export function OfflineLogbook({
                         setEdit(undefined);
                       }}
                       offline={{
+                        pngAttachments: personal
+                          ? inbox?.pngAttachments
+                          : snapshot.data.pngAttachments,
                         importOriginal: (
                           personal
                             ? inbox?.attachments
@@ -1409,6 +1418,7 @@ function OfflineDraft({
             }}
             required={required}
             offlineImport={importOriginal}
+            offlinePng={snapshot.pngAttachments}
             disabled={save.isPending}
           />
         )}

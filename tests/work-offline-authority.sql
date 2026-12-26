@@ -993,6 +993,8 @@ DECLARE
     withheld_version uuid := gen_random_uuid();
     withheld_request uuid := gen_random_uuid();
     original uuid := gen_random_uuid();
+    jpeg uuid := gen_random_uuid();
+    pdf uuid := gen_random_uuid();
     received timestamptz := statement_timestamp();
     checkpoint bytea := sha256('synthetic checkpoint'::bytea);
     genesis bytea := decode(repeat('00', 32), 'hex');
@@ -1074,8 +1076,14 @@ BEGIN
             category, template, null, null, null, null, '{"title":"Synthetic withheld evidence","answers":{}}'::jsonb,
             '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb, withheld_request,
             '{"withholdingReason":"authority-changed"}'::jsonb,
-            jsonb_build_array(jsonb_build_object('id', original, 'length', '32'))),
+            jsonb_build_array(jsonb_build_object('id', jpeg, 'type', 'image/jpeg', 'source', 'imported', 'length', '42'),
+                jsonb_build_object('id', original, 'type', 'image/png', 'source', 'imported', 'length', '32'),
+                jsonb_build_object('id', pdf, 'type', 'application/pdf', 'source', 'imported', 'length', '52'))),
         checkpoint, checkpoint, checkpoint, genesis, checkpoint);
+    -- A mixed manifest must not commit with just its legacy originals.
+    INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
+    VALUES (company, site, withheld, withheld_version, jpeg, checkpoint, 70, checkpoint),
+           (company, site, withheld, withheld_version, pdf, checkpoint, 80, checkpoint);
     BEGIN
         SET CONSTRAINTS ALL IMMEDIATE;
         RAISE EXCEPTION 'An offline entry could commit without its original';
