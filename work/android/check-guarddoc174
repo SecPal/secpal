@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Offline, after authenticating the three Actions archives and extracting each
+# separately under its exact artifact name. Never run this in signing custody.
+set -euo pipefail
+[[ $# == 5 ]] || { echo 'Usage: check-guarddoc174 DIR HEAD PROJECTED_TREE RUN ATTEMPT' >&2; exit 2; }
+root=$1 head=$2 tree=$3 run=$4 attempt=$5
+[[ $head =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]]
+[[ $run =~ ^[1-9][0-9]*$ && $attempt =~ ^[1-9][0-9]*$ ]]
+for role in apk verifier server; do
+    dir="$root/android-work-$role-guarddoc174-$run-$attempt"
+    [[ -d $dir && ! -L $dir ]]
+    (
+        cd -- "$dir"
+        cmp -s source-revision.txt <(printf '%s\n' "$head")
+        cmp -s guarddoc174-set.txt <(printf '%s:%s:%s:%s\n' "$head" "$tree" "$run" "$attempt")
+        export LC_ALL=C
+        case $role in
+            apk) files=(app-release-unsigned.apk) ;;
+            verifier) files=(bin/secpal-verify-android-attestation lib/*.jar) ;;
+            server) files=(SecPal.dll guard-validator guard-page) ;;
+        esac
+        for file in "${files[@]}" SHA256SUMS; do
+            [[ -f $file && -s $file && ! -L $file ]]
+        done
+        sha256sum "${files[@]}" | cmp -s - SHA256SUMS
+    )
+done
