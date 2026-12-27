@@ -18,7 +18,7 @@ android {
         buildConfigField 'String', 'WORK_HOST', '"' + workHost + '"'
         minSdk = 35
         targetSdk = 36
-        versionCode = nfc64 ? 2026122401 : 2026122201
+        versionCode = nfc64 ? 2026122701 : 2026122201
         versionName = 'Android WORK qualification'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }

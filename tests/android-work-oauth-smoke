@@ -71,7 +71,7 @@ export SECPAL_ANDROID_WORK_PROFILE=samsung-xcover7-tee
 export SECPAL_ANDROID_WORK_APP_VERSION=2026120803 SECPAL_ANDROID_WORK_MIN_OS_VERSION=170000
 if [[ ${SECPAL_NFC64:-false} == true ]]; then
   export SECPAL_ANDROID_WORK_SIGNER_SHA256=2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2
-  export SECPAL_ANDROID_WORK_APP_VERSION=2026122401
+  export SECPAL_ANDROID_WORK_APP_VERSION=2026122701
 fi
 export SECPAL_ANDROID_WORK_MIN_PATCH_MONTH=202611
 export SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH=20261105 SECPAL_ANDROID_WORK_MIN_BOOT_PATCH=20261105
@@ -164,6 +164,7 @@ if [[ ${SECPAL_NFC64:-false} == true ]]; then
   reject_start "Unexpected isolated Android identity origin" \
     SECPAL_IDENTITY_ORIGIN="https://$other" SECPAL_IDENTITY_RP_ID="$other"
   reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122201
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122401
   reject_start "requires its verifier, test signer and security policy" \
     SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
   reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_PROFILE=grapheneos-pixel8-strongbox
@@ -299,6 +300,11 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     IF '$package' = 'io.secpal.nfc64' THEN
+        BEGIN
+            UPDATE secpal.work_endpoint SET application_version = 2026122401;
+            RAISE EXCEPTION 'Previous NFC64 build accepted with matching package and signer';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
         BEGIN
             UPDATE secpal.work_endpoint SET application_version = 2026122201;
             RAISE EXCEPTION 'Wrong version accepted';

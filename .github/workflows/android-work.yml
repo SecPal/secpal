@@ -244,7 +244,7 @@ jobs:
           apk=app-release-unsigned.apk
           if [[ "$ORG_GRADLE_PROJECT_secpalNfc64" == true ]]; then
             "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/nfc64-badging"
-            grep -F "package: name='io.secpal.nfc64' versionCode='2026122401'" "$RUNNER_TEMP/nfc64-badging"
+            grep -F "package: name='io.secpal.nfc64' versionCode='2026122701'" "$RUNNER_TEMP/nfc64-badging"
             unzip -p "$apk" assets/capacitor.config.json | jq -e '.appId == "io.secpal.nfc64"'
           fi
           sha256sum "$apk" | tee SHA256SUMS

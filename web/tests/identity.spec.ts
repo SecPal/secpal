@@ -4855,7 +4855,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
   const signer = nfc64
     ? "2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2"
     : "11".repeat(32);
-  const version = nfc64 ? 2026122401 : 2026120803;
+  const version = nfc64 ? 2026122701 : 2026120803;
   const certificate = (name: string) => ({
     cert: readFileSync(join(scratch, `${name}.crt`)),
     key: readFileSync(join(scratch, `${name}.key`)),
