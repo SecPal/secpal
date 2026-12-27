@@ -18,6 +18,11 @@ for stage in web backend guard-validator runtime; do
   image="secpal-effective:$stage"
   if [[ "$stage" == runtime ]]; then
     image=secpal-reference:checked
+    # Exercise the actual final ELF, not just its Debian control record.
+    libc=$(awk '$1 == "libc6" {print $2}' "$scratch/evidence/installed")
+    docker run --rm --network none --read-only --cap-drop ALL \
+      --entrypoint /usr/lib/x86_64-linux-gnu/libc.so.6 "$image" |
+      grep -F "GNU C Library (Ubuntu GLIBC $libc)" >&2
     container=$(docker create "$image")
     docker export "$container" -o "$scratch/runtime.tar"
     docker rm -v "$container" >/dev/null

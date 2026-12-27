@@ -110,8 +110,10 @@ EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
 def checked_inputs(revision):
     if revision in THREE_BASES:
         return CHECKED_INPUTS
-    paths = CHECKED_INPUTS | EXTRA_INPUTS
-    return paths if revision in BEFORE_PAGE else paths | PAGE_INPUTS
+    files = CHECKED_INPUTS | EXTRA_INPUTS
+    if revision not in INHERITED_RUNTIME:
+        files["scripts/stage-runtime"] = "recipe/stage-runtime"
+    return files if revision in BEFORE_PAGE else files | PAGE_INPUTS
 
 
 def base_count(revision):
@@ -174,15 +176,18 @@ bbdc066f7c699090d4044f043aeb9428df1b8390
 9b535cc96adcc94edf61cdf317944674e052b7bf
 abcb6983528880c898dee8f353831a959f84ced9
 """.split())
+# Only these protected four-base revisions inherited the MCR operating system.
+INHERITED_RUNTIME = NODE_26_15_0_REVISIONS | {
+    BEFORE_REFRESH, "269941eb4b4adb2e573a68d8e4f58ddf11e409a5",
+}
 NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
     "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
     "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
     "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
 ])
 
-# The Node update reached main before the renderer. Replay that exact
-# Dockerfile without selecting the older Node layers for this publication.
-BEFORE_PAGE = NODE_26_15_0_REVISIONS | {BEFORE_REFRESH, "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"}
+# The first scratch runtime already stages its own OS but predates the renderer.
+BEFORE_PAGE = INHERITED_RUNTIME | {"98cc5800830e0812699905da81742a46c0b62c6d"}
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
                ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
@@ -224,13 +229,17 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     if (not re.fullmatch(r"11\.0\.\d{3}", version)
             or json.loads(sdk) != {"sdk": {"version": version, "rollForward": "disable", "allowPrerelease": False}}):
         raise ValueError("Expected an exact stable .NET SDK")
-    patterns = (
-        r"docker\.io/library/node:26\.\d+\.\d+-alpine3\.25",
-        "mcr.microsoft.com/dotnet/sdk:" + version + "-alpine3.25",
-        "docker.io/library/ubuntu:26.04",
-        r"mcr\.microsoft\.com/dotnet/aspnet:11\.0\.\d+-resolute-chiseled-extra",
-    )
-    stages = (*STAGES, "runtime")
+    inherited = revision in INHERITED_RUNTIME
+    dotnet = r"mcr\.microsoft\.com/dotnet/aspnet:(11\.0\.\d+)-resolute-chiseled-extra"
+    patterns = {
+        "web": r"docker\.io/library/node:26\.\d+\.\d+-alpine3\.25",
+        "backend": re.escape("mcr.microsoft.com/dotnet/sdk:" + version + "-alpine3.25"),
+        "guard-validator": re.escape("docker.io/library/ubuntu:26.04"),
+        "runtime" if inherited else "dotnet": dotnet,
+    }
+    stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", "runtime")
+    stage = None
+    dotnet_version = None
     bases = []
     instructions = []
     for line in dockerfile.replace("\\\n", " ").splitlines():
@@ -242,17 +251,23 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
         op = line.split()[0]
         if op == "FROM":
             index = len(bases)
-            if index >= len(stages):
+            if index >= len(stages) or stage == "runtime":
                 raise ValueError("Additional stage")
-            pattern = patterns[index] if index in (0, 3) else re.escape(patterns[index])
-            match = re.fullmatch(f"FROM ({pattern}@{DIGEST}) AS {stages[index]}", line)
+            stage = stages[index]
+            if not inherited and stage == "runtime":
+                if line != "FROM scratch AS runtime":
+                    raise ValueError("Runtime must start empty")
+                continue
+            match = re.fullmatch(f"FROM ({patterns[stage]}@{DIGEST}) AS {stage}", line)
             if not match:
                 raise ValueError("Unexpected stage or unpinned base")
             bases.append(match[1])
+            if stage == "dotnet":
+                dotnet_version = match[2]
         elif not bases or op not in {"ADD", "COPY", "RUN", "USER", "WORKDIR", "ENV", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT"}:
             raise ValueError("Unexpected Dockerfile instruction")
         else:
-            instructions.append((stages[len(bases)-1], line))
+            instructions.append((stage, line))
     validate_bases(None, bases)
     # The order matters: a user switch, working directory or COPY can change the next RUN.
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
@@ -269,9 +284,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             url = NATIVE["page_url"](repo, commit)
             page_steps.append(("guard-validator", f"ADD --checksum=sha256:{checksum} {url} /usr/local/src/{name}.tgz"))
     elif not legacy_qpdf:
-        expected = ("857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
-                    if revision in NODE_26_15_0_REVISIONS else
-                    "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374")
+        if revision in NODE_26_15_0_REVISIONS:
+            expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
+        elif inherited:
+            expected = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+        else:
+            expected = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
         if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
             raise ValueError("Unexpected pre-renderer Dockerfile")
     if instructions != [
@@ -309,12 +327,21 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", 'COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
+            *([] if inherited else [
+                ("guard-validator", 'COPY scripts/stage-runtime /usr/local/src/'),
+                ("guard-validator", 'RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime'),
+            ]),
             ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
             *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
                 ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
                                     'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
                 *page_steps,
                 ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
+            ]),
+            *([] if inherited else [
+                ("runtime", 'COPY --from=guard-validator /runtime/ /'),
+                ("runtime", 'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
+                ("runtime", f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
             ]),
             ("runtime", 'WORKDIR /app'),
             ("runtime", 'ARG REVISION'),
@@ -646,6 +673,8 @@ def verify_images(build, *, revision=None):
                 or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
+    if revision not in INHERITED_RUNTIME:
+        NATIVE["verify_runtime_root"](build["native"], build["runtime"]["sbom"])
     if revision != BEFORE_REFRESH:
         versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage], revision=revision)
                     for index, stage in enumerate(("web", "backend"))}

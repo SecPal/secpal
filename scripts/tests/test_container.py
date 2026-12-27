@@ -34,6 +34,11 @@ class ContainerTests(unittest.TestCase):
         BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
         for old, new in (
                 ("AS guard-validator", "AS other"),
+                ("FROM scratch AS runtime", "FROM dotnet AS runtime"),
+                ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
+                ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
+                ("--from=dotnet /usr/share/dotnet/", "--from=dotnet /"),
+                ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
                 ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
@@ -83,6 +88,10 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
+    def before_page(self):
+        return "".join(line for line in self.dockerfile.splitlines(keepends=True)
+                       if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line)
+
     def test_qpdf_source_and_offline_stage(self):
         script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()
         version, = (line.split("=")[1] for line in script if line.startswith("version="))
@@ -90,8 +99,7 @@ class ContainerTests(unittest.TestCase):
         add = (f"ADD --checksum=sha256:{digest} https://codeload.github.com/qpdf/qpdf/tar.gz/"
                f"refs/tags/v{version} /usr/local/src/qpdf.tar.gz\n")
         self.assertIn(add, self.dockerfile)
-        prior = "".join(line for line in self.dockerfile.splitlines(keepends=True)
-                        if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line)
+        prior = self.inherited(self.before_page())
         web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
         previous_web = "docker.io/library/node:26.15.0-alpine3.25@" + BUILD["NODE_26_15_0_ROOTFS"][0]
         old_prior = prior.replace(web, previous_web, 1)
@@ -103,11 +111,12 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](wrong, self.bake, self.sdk, revision=revision)
         with self.assertRaises(ValueError):
             BUILD["recipe"](prior, self.bake, self.sdk)
-        online = prior.replace(add, "").replace("RUN --network=none bash", "RUN bash")
+        online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
         for revision in (None, "f" * 40):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
         previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
+        online = prior.replace(add, "").replace("RUN --network=none bash", "RUN bash")
         with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
             BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
         online = online.replace(web, previous_web, 1)
@@ -127,6 +136,58 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](self.dockerfile.replace(add, ""), self.bake, self.sdk)
             with self.assertRaises(ValueError):
                 native["page_sources"](script.replace(digest, "0" * 64))
+
+    def inherited(self, dockerfile):
+        # Reconstruct the prior recipe, including its original external base order.
+        start, tail = dockerfile.split("# Use only the layout", 1)
+        dotnet, tail = tail.split("\n", 1)[1].split("\n\n", 1)
+        guard, runtime = tail.split("FROM scratch AS runtime\n")
+        guard = "".join(line for line in guard.splitlines(keepends=True) if "stage-runtime" not in line)
+        return start + guard + dotnet.replace(" AS dotnet", " AS runtime") + "\n" + runtime.split("\n", 3)[3]
+
+    def test_only_archived_revisions_inherit_the_mcr_os(self):
+        previous = "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"
+        scratch = self.before_page()
+        inherited = self.inherited(scratch)
+        legacy = BUILD["recipe"](inherited, self.bake, self.sdk, revision=previous)
+        current = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        self.assertEqual(legacy, current[:2] + current[2:][::-1])
+        self.assertNotIn("scripts/stage-runtime", BUILD["checked_inputs"](previous))
+        first_scratch = "98cc5800830e0812699905da81742a46c0b62c6d"
+        self.assertEqual(BUILD["recipe"](scratch, self.bake, self.sdk, revision=first_scratch), current)
+        inputs = BUILD["checked_inputs"](first_scratch)
+        self.assertEqual(inputs, BUILD["checked_inputs"](previous) | {"scripts/stage-runtime": "recipe/stage-runtime"})
+        self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
+        self.assertEqual(BUILD["checked_inputs"]("a" * 40), inputs | BUILD["PAGE_INPUTS"])
+        for dockerfile, revision in (
+                (inherited, None), (self.inherited(self.dockerfile), "a" * 40), (self.dockerfile, previous),
+                (scratch, previous), (inherited, first_scratch), (self.dockerfile, first_scratch),
+                (scratch + "# edited\n", first_scratch), (scratch, None), (scratch, "a" * 40)):
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](dockerfile, self.bake, self.sdk, revision=revision)
+
+    def test_runtime_packages_match_the_signed_archives(self):
+        native = BUILD["NATIVE"]
+        verify = native["verify_runtime_root"]
+        components = []
+        debs = {}
+        for name in sorted(native["RUNTIME_PACKAGES"] | set(native["JPEG"])):
+            version = "2.43-2ubuntu2.9" if name == "libc6" else "1"
+            arch = "all" if name in {"tzdata", "tzdata-legacy", "ca-certificates"} else "amd64"
+            components.append(dict(name=name, version=version, purl=f"pkg:deb/ubuntu/{name}@{version}"))
+            if name not in native["JPEG"]:
+                debs[f"{name}_{version}_{arch}.deb"] = "1" * 64
+        libraries = {"usr/lib/x86_64-linux-gnu/" + name: "2" * 64 for name in ("libc.so.6", "ld-linux-x86-64.so.2")}
+        proof = dict(runtime_debs=debs, runtime_libraries=libraries,
+                     archives={"/var/cache/apt/archives/libc6_2.43-2ubuntu2.9_amd64.deb": "1" * 64})
+        verify(proof, dict(components=components))
+        for wrong in (components[1:], components * 2,
+                      [c | {"version": "2.43-2ubuntu2.8"} if c["name"] == "libc6" else c for c in components]):
+            with self.assertRaises(ValueError):
+                verify(proof, dict(components=wrong))
+        for wrong in (dict(runtime_debs={}), dict(archives={}), dict(runtime_libraries={})):
+            with self.assertRaises(ValueError):
+                verify(proof | wrong, dict(components=components))
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)

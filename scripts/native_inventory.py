@@ -148,13 +148,13 @@ def package_notices(owner):
     return sorted(found) or ["NONE"]
 
 
-def inspect_runtime(archive, shipped, linux_x64):
+def inspect_runtime(archive, shipped, linux_x64, libraries=None):
     if set(shipped) != VALIDATOR_FILES | SECRETS:
         raise ValueError("Incomplete validator payload")
     sha1 = {}
     with tarfile.open(archive) as image:
         files = {f.name.removeprefix("./"): f for f in image if not f.isdir()}
-        for name, checksum in (shipped | SODIUM_FILES).items():
+        for name, checksum in ((libraries or {}) | shipped | SODIUM_FILES).items():
             entry = files.get(name)
             if (not entry or not entry.isfile() or not entry.size and name not in SECRETS
                     or name in SECRETS and entry.size
@@ -184,11 +184,44 @@ def capture(directory, linux_x64):
     root = directory / "evidence"
     shipped = {key.removeprefix("./"): value for key, value in
                checksums((root / "shipped.sha256").read_text()).items()}
-    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64)
-    return {"sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
+    libraries = checksums((root / "runtime-libs.sha256").read_text())
+    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries)
+    return {"runtime_debs": checksums((root / "runtime-debs.sha256").read_text()),
+            "runtime_libraries": libraries,
+            "sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
             "archives": checksums((root / "packages.sha256").read_text()),
             "installed": (root / "installed").read_text(),
             "indexes": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in root.glob("*.InRelease")}}
+
+
+RUNTIME_PACKAGES = {
+    "base-files", "ca-certificates", "gcc-16-base", "libc6", "libgcc-s1", "libicu78", "libssl3t64",
+    "libstdc++6", "libzstd1", "openssl", "openssl-provider-legacy", "tzdata", "tzdata-legacy", "zlib1g",
+}
+
+
+def verify_runtime_root(native, sbom):
+    # The Debian controls must cover exactly the new OS and the separately
+    # staged JPEG packages. The snapshot's locked builder used the same libc.
+    packages = [(c["name"], c["version"]) for c in sbom["components"]
+                if c.get("purl", "").startswith("pkg:deb/ubuntu/")]
+    if Counter(name for name, _ in packages) != Counter(RUNTIME_PACKAGES | set(JPEG)):
+        raise ValueError("Unexpected Ubuntu runtime inventory")
+    versions = dict(packages)
+    expected = {f"{name}_{versions[name]}_{'all' if name in ('ca-certificates', 'tzdata', 'tzdata-legacy') else 'amd64'}.deb"
+                for name in RUNTIME_PACKAGES}
+    debs = native["runtime_debs"]
+    if set(debs) != expected or not all(re.fullmatch(SHA, sha) for sha in debs.values()):
+        raise ValueError("Incomplete Ubuntu runtime archives")
+    libc = f"libc6_{versions['libc6']}_amd64.deb"
+    if native["archives"].get("/var/cache/apt/archives/" + libc) != debs[libc]:
+        raise ValueError("Different libc6 archive in builder and runtime")
+    libraries = native["runtime_libraries"]
+    required = {"usr/lib/x86_64-linux-gnu/" + name for name in ("libc.so.6", "ld-linux-x86-64.so.2")}
+    if not required <= libraries.keys() or not all(
+            path.startswith(("usr/lib/", "usr/lib64/")) and path not in OWNERS and re.fullmatch(SHA, sha)
+            for path, sha in libraries.items()):
+        raise ValueError("Incomplete runtime library evidence")
 
 
 def verify_snapshot(native, recipe):

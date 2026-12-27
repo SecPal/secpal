@@ -46,6 +46,7 @@ on:
       - 'scripts/build-guard-pdf-validator'
       - 'scripts/install-validator-dependencies'
       - 'scripts/stage-validator'
+      - 'scripts/stage-runtime'
       - 'deploy/quadlet/secpal-db.container'
       - 'deploy/guard-opentimestamps-requirements.txt'
       - 'src/SecPal/packages.lock.json'
