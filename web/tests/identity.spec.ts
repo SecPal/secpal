@@ -5283,9 +5283,11 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
 
     // Seed only synthetic authenticator eligibility. The proof itself is a
     // fresh, signed WebAuthn assertion accepted by the qualification server.
-    const model = randomUUID();
-    sql(`SELECT secpal.accept_fido_metadata(1, 'fixture', decode(repeat('00', 32), 'hex'),
+    if (!nfc64) {
+      const model = randomUUID();
+      sql(`SELECT secpal.accept_fido_metadata(1, 'fixture', decode(repeat('00', 32), 'hex'),
       current_date + 1, ARRAY['${model}'::uuid], '[]', 'accepted')`);
+    }
     const firstKey = await fixtureTenantKey(
       adminPage,
       operator,

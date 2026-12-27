@@ -15,6 +15,9 @@ internal static class FidoMetadataRefresh
 {
     internal static async Task<int> RunAsync(NpgsqlDataSource dataSource)
     {
+#if SECPAL_NFC64
+        return await Nfc64Fido.RefreshAsync(dataSource);
+#else
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(30),
@@ -22,6 +25,7 @@ internal static class FidoMetadataRefresh
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SecPal-Identity");
         return await RunAsync(dataSource, client, SignedFidoMetadata.VerifyAsync);
+#endif
     }
 
     internal static async Task<int> RunAsync(NpgsqlDataSource dataSource, HttpClient client,

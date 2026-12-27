@@ -8,6 +8,15 @@ source scripts/test-containers
 umask 077
 scratch=$(mktemp -d)
 pid=
+peer=
+stop_peer() {
+  if [[ -n $peer ]]; then
+    python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/secpal-nfc64/fido.sock"); s.sendall(b"X")' || return 1
+    wait "$peer" || return 1
+    peer=
+    sudo -n rmdir /run/secpal-nfc64
+  fi
+}
 db_label=
 db=
 engine=${CONTAINER_ENGINE:-docker}
@@ -25,6 +34,7 @@ cleanup() {
   # Raw fixture logs can contain credential-shaped values, especially in the
   # sensitivity control. Keep them out of CI diagnostics.
   stop_server || failed=1
+  stop_peer || failed=1
   if [[ -n $db_label ]] && ! remove_test_container "$db_label" "$db"; then
     echo "PostgreSQL container cleanup failed ($db_label)" >&2
     failed=1
@@ -96,7 +106,9 @@ for attempt in {1..30}; do
 done
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql > /dev/null
-for role in runtime migration; do
+roles=(runtime migration)
+if [[ ${SECPAL_NFC64:-false} == true ]]; then roles+=(fido_updater); fi
+for role in "${roles[@]}"; do
   password=$(openssl rand -hex 24)
   pg -c "ALTER ROLE secpal_$role WITH PASSWORD '$password'" > /dev/null
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
@@ -155,8 +167,49 @@ if [[ ${SECPAL_NFC64:-false} == true ]]; then
   reject_start "requires its verifier, test signer and security policy" \
     SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
   reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_PROFILE=grapheneos-pixel8-strongbox
+
+  # Only on a fresh hosted runner; never replace a listener or use a live cache.
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+  sudo -n mkdir -m 0755 /run/secpal-nfc64
+  sudo -n chown nobody /run/secpal-nfc64
+  export SECPAL_NFC64_FIDO_PEER_UID SECPAL_NFC64_FIDO_SOURCE_SHA256
+  SECPAL_NFC64_FIDO_PEER_UID=$(id -u nobody)
+  SECPAL_NFC64_FIDO_SOURCE_SHA256=$(printf 'aa%.0s' {1..32})
+  since=$(date -u -d '5 minutes ago' +%s000000)
+  next=$(date -u -d tomorrow +%F)
+  sudo -n -u nobody -- /usr/bin/python3 -I -S - "$since" "$next" < tests/nfc64-fido-peer.py > "$scratch/queries" &
+  peer=$!
+  for attempt in {1..50}; do
+    if [[ -S /run/secpal-nfc64/fido.sock ]]; then break; fi
+    sleep .1
+  done
+  sudo -n setfacl -m "u:$(id -u):rw" /run/secpal-nfc64/fido.sock
+
+  [[ $(pg -Atc "SELECT count(*) FROM information_schema.columns WHERE table_schema='secpal' AND column_name='signed_blob'") == 0 ]]
+  [[ $(pg -Atc "SELECT to_regprocedure('secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)') IS NULL") == t ]]
+  dotnet build tests/IdentityFixture --nologo -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -p:SecPalNfc64=true
+  SECPAL_TEST_FIXTURE="$scratch" SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater" \
+    dotnet tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll verify-test-signer
+  # The only offered BLOB is deliberately malformed. It cannot reach a CRL or MDS service.
+  if SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater" dotnet "$app/SecPal.dll" --refresh-fido-metadata; then exit 1; fi
+  [[ $(<"$scratch/queries") == B ]]
+  [[ $(pg -Atc "SELECT NOT current AND outcome='validation_failed' FROM secpal.fido_metadata_status") == t ]]
+  # Seed only the synthetic model projection for the existing real browser assertion test.
+  [[ $(pg -Atc "SET ROLE secpal_fido_updater; SELECT secpal.nfc64_project_fido(decode(repeat('aa',32),'hex'),
+      to_timestamp($since / 1000000),1,decode(repeat('00',32),'hex'),'$next',ARRAY[gen_random_uuid()],'[]','accepted')" | tail -1) == t ]]
+  start_server "$scratch/peer.log" SECPAL_NFC64_FIDO_PEER_UID=0
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  stop_server
+  [[ $(<"$scratch/queries") == B ]]
+  start_server "$scratch/source.log" "SECPAL_NFC64_FIDO_SOURCE_SHA256=$(printf 'bb%.0s' {1..32})"
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  stop_server
 fi
 start_server "$scratch/server.log"
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  request --fail "http://$host/health/fido-metadata" | jq -e '.current and .outcome == "accepted"'
+  before=$(wc -l < "$scratch/queries")
+fi
 request --fail "http://$host/.well-known/openid-configuration" | jq -e --arg origin "$SECPAL_IDENTITY_ORIGIN" '
   .issuer == ($origin + "/") and .authorization_endpoint == ($origin + "/work/oauth/authorize")
   and .token_endpoint == ($origin + "/work/oauth/token")
@@ -219,7 +272,12 @@ token_form_probe=$(openssl rand -hex 24)
 [[ $(request --output /dev/null --write-out '%{http_code}' --data-urlencode "code_verifier=$token_form_probe" \
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token?probe=$token_query_probe") == 400 ]]
 
-dotnet build tests/IdentityFixture --nologo
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  # The unbound native NFC, OAuth and callback probes above never touch the cache.
+  [[ $(wc -l < "$scratch/queries") == "$before" ]]
+else
+  dotnet build tests/IdentityFixture --nologo
+fi
 export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
@@ -270,6 +328,13 @@ probe_redirect() {
   grep -i '^location: /work/sign-in?request=' "$scratch/redirect.headers" | grep -Fq -- "$redirect_state"
 }
 probe_redirect
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  [[ $(grep -cx B "$scratch/queries") == 1 ]]
+  stop_peer
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/identity/tenants") == 503 ]]
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/nfc/state") == 401 ]]
+fi
 stop_server
 for value in "$redirect_state" "$callback_code" "$callback_state" "$sign_in_probe" "$token_query_probe" "$token_form_probe"; do
   if grep -Fq -- "$value" "$scratch/server.log"; then

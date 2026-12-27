@@ -267,6 +267,9 @@ internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, Identi
 
     private static async Task<HardwareMetadata?> ReadMetadataAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
+#if SECPAL_NFC64
+        return await Nfc64Fido.LoadAsync(connection, cancellationToken);
+#else
         int serial;
         string blob;
         byte[] digest;
@@ -285,6 +288,7 @@ internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, Identi
 
         var verified = await SignedFidoMetadata.VerifyAcceptedSnapshotAsync(blob, digest, cancellationToken);
         return verified.Hardware.IsCurrent && verified.Hardware.Serial == serial ? verified.Hardware : null;
+#endif
     }
 
     private static async Task SaveChallengeAsync(NpgsqlConnection connection, ManagedSession session, string purpose,

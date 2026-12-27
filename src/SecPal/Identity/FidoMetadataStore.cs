@@ -30,6 +30,9 @@ internal sealed class FidoMetadataStore(NpgsqlDataSource dataSource)
 
     internal static async Task<HardwareMetadata> ReadForActivationAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
+#if SECPAL_NFC64
+        return await Nfc64Fido.LoadAsync(connection, cancellationToken);
+#else
         // Keep the selected revision and its projected policy stable through activation.
         await using var command = connection.Command("""
             SELECT serial, signed_blob, payload_digest, false
@@ -49,6 +52,7 @@ internal sealed class FidoMetadataStore(NpgsqlDataSource dataSource)
         }
 
         return verified.Hardware;
+#endif
     }
 
     internal static async Task<string> ReserveRefreshAsync(NpgsqlConnection connection, CancellationToken cancellationToken)

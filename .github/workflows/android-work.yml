@@ -13,6 +13,8 @@ on:
       - 'work/android/**'
       - 'src/SecPal/**'
       - 'tests/android-work-oauth-smoke'
+      - 'tests/nfc64-fido-peer.py'
+      - 'tests/IdentityFixture/Nfc64MetadataFixture.cs'
       - 'scripts/test-containers'
       - 'Dockerfile'
       - 'global.json'

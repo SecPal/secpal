@@ -193,6 +193,18 @@ if (androidWork is not null)
             http.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
+#if SECPAL_NFC64
+        // Require a live match before browser identity and hardware-authorized
+        // management. Native WORK, card presentation and OAuth do not consult MDS.
+        var path = http.Request.Path;
+        if ((path.StartsWithSegments("/health/fido-metadata") || path.StartsWithSegments("/api/work/tenants")
+            || (path.StartsWithSegments("/api/identity") && !path.StartsWithSegments("/api/identity/work-sign-in")))
+            && !await Nfc64Fido.IsCurrentAsync(http.RequestServices.GetRequiredService<NpgsqlDataSource>(), http.RequestAborted))
+        {
+            http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+#endif
         await next();
     });
 }
