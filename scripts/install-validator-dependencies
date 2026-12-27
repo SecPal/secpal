@@ -61,8 +61,9 @@ echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check
 # Resolve the complete minimal OS separately, without changing the builder's
 # installed graph. APT checks the archives against the very same signed indexes.
-mkdir /runtime-debs
-(cd /runtime-debs && apt-get download base-files ca-certificates gcc-16-base libc6 libgcc-s1 \
+install -d -m 0700 -o _apt -g root /runtime-debs
+(cd /runtime-debs && setpriv --reuid=_apt --regid=nogroup --clear-groups --no-new-privs \
+  apt-get download base-files ca-certificates gcc-16-base libc6 libgcc-s1 \
   libicu78 libssl3t64 libstdc++6 libzstd1 openssl openssl-provider-legacy tzdata tzdata-legacy zlib1g)
 rm /usr/bin/pebble
 rm -rf /var/lib/apt/lists/*
