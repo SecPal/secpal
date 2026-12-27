@@ -224,7 +224,13 @@ jobs:
           fi
           grep -F 'CVE-2026-53914: qualify a patched Android Kotlin Gradle plugin before enabling KAPT.' "$RUNNER_TEMP/kapt-activation.log"
           git rev-parse HEAD > artifacts/android-work-apk/source-revision.txt
-          (cd artifacts/android-work-apk && sha256sum app-release-unsigned.apk > SHA256SUMS)
+          cd artifacts/android-work-apk
+          apk=app-release-unsigned.apk
+          sha256sum "$apk" > SHA256SUMS
+          read -r digest _ < SHA256SUMS
+          package=$(apkanalyzer manifest application-id "$apk")
+          code=$(apkanalyzer manifest version-code "$apk")
+          printf '::notice title=Unsigned WORK APK::%s versionCode=%s SHA256=%s\n' "$package" "$code" "$digest"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-work-apk

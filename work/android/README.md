@@ -160,6 +160,10 @@ Check the site action, personal declaration, notice expiry, resume and unchanged
 
 ## Replace a saved registration after an app update
 
+For the guard document candidate use `io.secpal` build `2026122702` on the existing Android origin with the same qualification signer. Before switching, record the **effective** server pin and preserve the previous build and evidence. The server requires `SECPAL_ANDROID_WORK_APP_VERSION=2026122702` for this candidate. This is an exact match on both new and stored attestation evidence, not a minimum or a check of the APK currently installed. Changing the pin excludes earlier versions from normal online access without deleting their registrations. An in-place update alone does not refresh the attestation.
+
+Restoring the old pin excludes the new registration and does not restore an old app binding or approval. Do not rely on an APK downgrade. After an in-place update, qualify a higher-code return build with its own matching pin and fresh registration if the earlier behavior is needed.
+
 For a synthetic qualification update, keep the same app, Android profile, signing identity and data. Match the isolated server policy to the exact new APK version. Do not clear storage, uninstall, revoke the earlier endpoint, relax the version check or use a different user to get past a saved registration.
 
 1. Record the pre-update endpoint and synthetic evidence independently. End personal sessions, finish or cancel outstanding pickers, and install the reviewed update in place. On the signed-out screen choose **Replace device registration** and confirm the native prompt. Cancel once to verify that the binding is unchanged. No registration starts on launch, failed sign-in, failed refresh or upgrade alone.
@@ -245,7 +249,7 @@ OpenIddict handles OAuth authorization code and S256 PKCE. The Android app uses 
    | `SECPAL_ANDROID_WORK_ENABLED` | `1` |
    | `SECPAL_ANDROID_WORK_PROFILE` | `samsung-xcover7-tee` |
    | `SECPAL_ANDROID_WORK_SIGNER_SHA256` | `2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2` |
-   | `SECPAL_ANDROID_WORK_APP_VERSION` | `2026120702` (exact) |
+   | `SECPAL_ANDROID_WORK_APP_VERSION` | Exact code of the [selected qualification build](#replace-a-saved-registration-after-an-app-update) |
    | `SECPAL_ANDROID_WORK_MIN_OS_VERSION` | `170000` |
    | `SECPAL_ANDROID_WORK_MIN_PATCH_MONTH` | `202611` |
    | `SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH` | `20261105` |
