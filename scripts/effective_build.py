@@ -162,26 +162,37 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 00307c8d33e2ddc59ce8532e0c071599feee0657
 """.split())
 
-# Last verified four-base publications before the renderer was added.
-BEFORE_PAGE = BEFORE_QPDF_ADD | {BEFORE_REFRESH,
-    "aeb11395f9082c1bb158ae3f7bdd367a29adda95",
-    "00e4735f8110b630de5d3dda1b5687b1c4512ebe",
-    "bbdc066f7c699090d4044f043aeb9428df1b8390",
-    "551774b899c4dce6cda99e4db61433524c63d7ab",
-    "8e94dc9c53ed6604b20f8946e9e142053855d946",
-    "9b535cc96adcc94edf61cdf317944674e052b7bf",
-    "abcb6983528880c898dee8f353831a959f84ced9",
-}
+# Protected first-parent revisions using the original refreshed web builder.
+# Membership records the source recipe, not whether publication succeeded.
+# A new build never selects its own profile by declaring a base digest.
+NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
+aeb11395f9082c1bb158ae3f7bdd367a29adda95
+00e4735f8110b630de5d3dda1b5687b1c4512ebe
+bbdc066f7c699090d4044f043aeb9428df1b8390
+551774b899c4dce6cda99e4db61433524c63d7ab
+8e94dc9c53ed6604b20f8946e9e142053855d946
+9b535cc96adcc94edf61cdf317944674e052b7bf
+abcb6983528880c898dee8f353831a959f84ced9
+""".split())
+NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+    "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+    "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
+    "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+])
+
+# The Node update reached main before the renderer. Replay that exact
+# Dockerfile without selecting the older Node layers for this publication.
+BEFORE_PAGE = NODE_26_15_0_REVISIONS | {BEFORE_REFRESH, "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"}
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
                ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
 # The APK transaction is the first filesystem change after this prefix.
 BUILDER_ROOTFS = {
-    "web": ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3", [
+    "web": ("sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33", [
         "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
-        "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
-        "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
+        "sha256:d931432ffed1eed79f93209c0bd5f5558e9f2166e766ec62c6903b0dbc31cafd",
+        "sha256:35c37da18b187e42ce28bdbb82efbf1bfe812115545da5bd479b851b4ddd9bab",
     ]),
     "backend": ("sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4", [
         "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
@@ -257,9 +268,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
         for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
             url = NATIVE["page_url"](repo, commit)
             page_steps.append(("guard-validator", f"ADD --checksum=sha256:{checksum} {url} /usr/local/src/{name}.tgz"))
-    elif not legacy_qpdf and hashlib.sha256(dockerfile.encode()).hexdigest() != (
-            "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"):
-        raise ValueError("Unexpected pre-renderer Dockerfile")
+    elif not legacy_qpdf:
+        expected = ("857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
+                    if revision in NODE_26_15_0_REVISIONS else
+                    "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374")
+        if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
+            raise ValueError("Unexpected pre-renderer Dockerfile")
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -574,9 +588,12 @@ def package_scan(data, identity, stage, sbom=None):
     return resolved_packages(data)
 
 
-def verify_busybox(stage, base, entry):
+def verify_busybox(stage, base, entry, *, revision=None):
     sbom = entry["sbom"]
-    digest, prefix = BUILDER_ROOTFS[stage]
+    if stage == "web" and revision in NODE_26_15_0_REVISIONS:
+        digest, prefix = NODE_26_15_0_ROOTFS
+    else:
+        digest, prefix = BUILDER_ROOTFS[stage]
     # Trivy sorts DiffIDs. Take the order from the same image inspection
     # that records the image ID and check the complete inventory against it.
     layers = entry["image"].get("layers")
@@ -630,7 +647,7 @@ def verify_images(build, *, revision=None):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
     if revision != BEFORE_REFRESH:
-        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage])
+        versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage], revision=revision)
                     for index, stage in enumerate(("web", "backend"))}
         if len(versions) != 1:
             raise ValueError("Different BusyBox versions across builders")
