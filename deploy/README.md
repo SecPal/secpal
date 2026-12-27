@@ -198,6 +198,24 @@ The [per-record comparison](validator-headers-20261218.md) covers 158 changed an
 
 The [per-record comparison](validator-headers-20261219.md) covers 41 changed fingerprints between App assessment 50304234831/1 and scheduled assessment 50354410095/1 of the same publication. Replay must preserve zero and 41 actionable findings respectively.
 
+#### Validator header review on 24 December 2026
+
+[Assessment 51474840185/1](https://github.com/SecPal/secpal/actions/runs/51474840185/attempts/1) (archive SHA-256 `197997c6cb8984daa3421035d4cc03d0a5a346cb1c8840ae61b75adcfafd708c`) covers the first main publication with Ubuntu Resolute amd64 `linux-libc-dev 7.0.0-56.56`. The [review table](../scripts/linux-header-dispositions.json) keeps its fingerprints and replay pairs in a separate package entry. Select by exact version and installed payload before comparing records. Replaying `aeb11395f9082c1bb158ae3f7bdd367a29adda95` must reproduce all 510 actionable records, not apply the five later reviews. When integrating, check for intervening main revisions with the old policy and update replay coverage first.
+
+Verify the signed Ubuntu index and the DEB and payload hashes in that entry against the effective build. The 1,039 headers and two documentation files have the same paths as in the previous review. Only the changelog and comments in `linux/iommufd.h` changed. None of the five implementations below is exported. The old fingerprints do not match this package.
+
+The Ubuntu OpenVEX snapshot of 23 December (vex-all.tar.xz SHA-256 `1feedce5681282d1a56ab4f7ac324542d1b427a4dd3ee91cff14f7ce6026ca98`) lists source `linux` as affected. For each of these five HIGH records, the exact product `pkg:deb/ubuntu/linux-libc-dev@7.0.0-56.56?arch=amd64&distro=resolute` instead has a single `not_affected` statement with justification `vulnerable_code_not_present`. The descriptions match the raw advisories after whitespace normalization. None is in the archived KEV catalog.
+
+| ID | Kernel implementation | Canonical VEX JSON SHA-256 |
+| --- | --- | --- |
+| CVE-2022-50240 | Binder VMA handling | `c424c4374ae3b7b3ae7a82aec9fcd67be3b8370f04fb36becc63a0867400e0ec` |
+| CVE-2025-40190 | ext4 extended attribute inode updates | `0707c16c9834e81117dd25e787425bb3ead87ee2e9e21a87351c5398b5861fc8` |
+| CVE-2026-68103 | `drivers/gpu/drm/amd/amdgpu/amdgpu_userq.c` | `ec0e2c00aa4285be310ebd10cbc95310a06fb2087855020296dcd36ac22b00de` |
+| CVE-2026-72198 | NTFS attribute validation | `5b41cef1e4669185c539d9f7d258eec9a6500668112038dfe008a096fc0441cb` |
+| CVE-2026-74578 | `crypto/algif_skcipher.c` | `86917d6241a612ef4937947a4c1944152c887e5d5ec868aa121b2012977ef5bc` |
+
+Compared with 50354410095/1, only the two records with explicit file paths above changed beyond build identity. Their distinct references changed by +31/−35 and +9/−134 respectively. Both still include every reference from the Linux CNA records reviewed on 22 December (2 and 8). The other three retain their advisory content. Retain all raw matches. For the 505 other prioritized records, the same affected statement lists both source and binary, including 355 records with prior non-applicability evidence for a different payload. This is not a file-level analysis. Do not infer either exploitability or non-applicability from package type. Recheck vendor evidence before integration and on changes, even when scanner data has not changed. The assessment does not fetch live VEX data.
+
 ### Historical PostgreSQL helper review
 
 [Assessment 49787704179](https://github.com/SecPal/secpal/actions/runs/49787704179) recorded the same Go library twice, once in `usr/bin/gosu` and once in `var/lib/db/sbom/gosu-1.20-r1.spdx.json`. Both files belong to Wolfi gosu 1.20-r1. The reviewed public PostgreSQL index is `sha256:738852799136b43e3437575b8a972112d1f47a8c50fb5cd4b87c6900ece8e256`, Linux amd64 manifest `sha256:7759d94313dc150f7e446982c32e969a2db3750d7e9375d569ff6986d6a96332`. The static executable SHA-256 is `71bdae3dc9ff876bbc3c7b047511a452cee3f448f9766fd72a16a436fe104bf4`.
