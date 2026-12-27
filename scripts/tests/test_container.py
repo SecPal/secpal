@@ -18,6 +18,12 @@ class ContainerTests(unittest.TestCase):
         self.bake = (ROOT / "docker-bake.hcl").read_text()
         self.sdk = (ROOT / "global.json").read_text()
 
+    def test_web_builder_matches_exact_node_pins(self):
+        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
+        node = (ROOT / ".node-version").read_text().strip()
+        self.assertEqual(json.loads((ROOT / "web/package.json").read_text())["engines"]["node"], node)
+        self.assertEqual(web.partition("@")[0], f"docker.io/library/node:{node}-alpine3.25")
+
     def test_graph(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         self.assertEqual(len(set(bases)), 4)
@@ -89,6 +95,12 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
         previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
+        # Replay the web FROM of that revision, not today's Node update.
+        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
+        previous_web = "docker.io/library/node:26.15.0-alpine3.25@" + BUILD["NODE_26_15_0_ROOTFS"][0]
+        with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
+            BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
+        online = online.replace(web, previous_web, 1)
         BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
         with self.assertRaises(ValueError):
             BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
@@ -99,7 +111,7 @@ class ContainerTests(unittest.TestCase):
         other = "sha256:" + "2" * 64
         foreign = "sha256:" + "3" * 64
 
-        def verify(packages, stage="web", *, layers=None, inventory=None, base=None):
+        def verify(packages, stage="web", *, layers=None, inventory=None, base=None, revision=None):
             index = ("web", "backend").index(stage)
             if layers is None:
                 layers = BUILD["BUILDER_ROOTFS"][stage][1] + [updated, other]
@@ -108,7 +120,7 @@ class ContainerTests(unittest.TestCase):
             properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in inventory]
             entry = {"image": {"layers": layers},
                      "sbom": {"components": packages, "metadata": {"component": {"properties": properties}}}}
-            return BUILD["verify_busybox"](stage, base or bases[index], entry)
+            return BUILD["verify_busybox"](stage, base or bases[index], entry, revision=revision)
 
         def component(name, version="1.38.0-r13", **changes):
             fields = dict(LayerDiffID=updated, PkgType="alpine", SrcName="busybox",
@@ -118,6 +130,20 @@ class ContainerTests(unittest.TestCase):
                         purl=f"pkg:apk/alpine/{name}@{version}?arch=x86_64&distro=3.25.1")
 
         packages = [component(name) for name in ("busybox", "busybox-binsh", "ssl_client")]
+        old_digest, old_prefix = BUILD["NODE_26_15_0_ROOTFS"]
+        old_web = "docker.io/library/node:26.15.0-alpine3.25@" + old_digest
+        old_layers = old_prefix + [updated, other]
+        for revision in ("1a8e095a47ebe8669cab62a93d74e8b62cbd120c", "8e94dc9c53ed6604b20f8946e9e142053855d946",
+                         "9b535cc96adcc94edf61cdf317944674e052b7bf", "abcb6983528880c898dee8f353831a959f84ced9"):
+            self.assertEqual(verify(packages, base=old_web, layers=old_layers, revision=revision), "1.38.0-r13")
+            self.assertEqual(verify(packages, "backend", revision=revision), "1.38.0-r13")
+            for base, layers in ((bases[0], None), (old_web, None), (bases[0], old_layers)):
+                with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
+                    verify(packages, base=base, layers=layers, revision=revision)
+        for revision in (None, "f" * 40):
+            for base, layers in ((old_web, old_layers), (old_web, None), (bases[0], old_layers)):
+                with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
+                    verify(packages, base=base, layers=layers, revision=revision)
         for index, stage in enumerate(("web", "backend")):
             prefix = BUILD["BUILDER_ROOTFS"][stage][1]
             layers = prefix + [updated, other]
