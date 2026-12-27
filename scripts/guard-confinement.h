@@ -1,6 +1,17 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#define QPDF "/opt/secpal/qpdf/bin/qpdf"
+#define DJPEG "/usr/bin/djpeg"
+#define ORIGINAL "/proc/self/fd/0"
+#define UNAVAILABLE 125
+
+int close_inherited(unsigned first);
+int confine(const char *program);
+
+// Compile the Linux policy once, separately from both consumers and their
+// third-party headers. The page policy probe also exercises this implementation.
+#ifdef GUARD_CONFINEMENT_IMPLEMENTATION
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -10,12 +21,10 @@
 #include <linux/landlock.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
-#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -29,10 +38,10 @@
 #error Unsupported guard validator architecture
 #endif
 
-#define QPDF "/opt/secpal/qpdf/bin/qpdf"
-#define DJPEG "/usr/bin/djpeg"
-#define ORIGINAL "/proc/self/fd/0"
-#define UNAVAILABLE 125
+int close_inherited(unsigned first)
+{
+    return syscall(SYS_close_range, first, UINT_MAX, 0);
+}
 
 static int restrict_path(int ruleset, const char *path, __u64 access, int optional)
 {
@@ -153,7 +162,7 @@ static int limit(int resource, rlim_t maximum)
     return setrlimit(resource, &value);
 }
 
-static int confine(const char *program)
+int confine(const char *program)
 {
     if (limit(RLIMIT_AS, 256 * 1024 * 1024) || limit(RLIMIT_CPU, 3) ||
         limit(RLIMIT_CORE, 0) || limit(RLIMIT_FSIZE, 0) || limit(RLIMIT_NOFILE, 32) ||
@@ -161,3 +170,4 @@ static int confine(const char *program)
         return UNAVAILABLE;
     return 0;
 }
+#endif

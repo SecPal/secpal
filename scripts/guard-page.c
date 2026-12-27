@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#define _GNU_SOURCE
 #include "guard-confinement.h"
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
 #include <zlib.h>
@@ -210,7 +214,7 @@ int main(int argc, char **argv)
     if (!page)
         return INVALID;
     alarm(8);
-    if (syscall(SYS_close_range, 2U, UINT_MAX, 0) || confine(NULL))
+    if (close_inherited(2) || confine(NULL))
         return UNAVAILABLE;
     size_t n = 0;
     while (n < sizeof(input)) {

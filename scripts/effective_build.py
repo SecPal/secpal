@@ -167,6 +167,10 @@ BEFORE_PAGE = BEFORE_QPDF_ADD | {BEFORE_REFRESH,
     "aeb11395f9082c1bb158ae3f7bdd367a29adda95",
     "00e4735f8110b630de5d3dda1b5687b1c4512ebe",
     "bbdc066f7c699090d4044f043aeb9428df1b8390",
+    "551774b899c4dce6cda99e4db61433524c63d7ab",
+    "8e94dc9c53ed6604b20f8946e9e142053855d946",
+    "9b535cc96adcc94edf61cdf317944674e052b7bf",
+    "abcb6983528880c898dee8f353831a959f84ced9",
 }
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
                ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}

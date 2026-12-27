@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#define _GNU_SOURCE
 #include "guard-confinement.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 static int stage_original(void)
 {
@@ -52,7 +60,7 @@ int main(int argc, char **argv)
     const int encryption = !strcmp(argv[1], "pdf-encryption");
     if (!diagnostic && !jpeg && !encryption && strcmp(argv[1], "pdf-check"))
         return UNAVAILABLE;
-    if (syscall(SYS_close_range, 3U, UINT_MAX, 0) || stage_original())
+    if (close_inherited(3) || stage_original())
         return UNAVAILABLE;
     if (jpeg) {
         int sink = open("/dev/null", O_WRONLY | O_CLOEXEC);

@@ -92,10 +92,9 @@ jobs:
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
-          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          bash scripts/build-guard-page artifacts/synthetic
           python3 scripts/effective_build.py --linux-x64 artifacts/app artifacts/synthetic
           tests/guard-validator artifacts/synthetic/guard-validator
-          bash scripts/build-guard-page artifacts/synthetic
           tests/guard-page artifacts/synthetic/guard-page
           cc -std=c17 -O2 -Wall -Wextra -Werror tests/guard-page-probe.c -o "$RUNNER_TEMP/guard-page-probe"
           "$RUNNER_TEMP/guard-page-probe"
@@ -128,6 +127,17 @@ jobs:
             python3 scripts/native_inventory.py artifacts/reference/effective-build.json > artifacts/reference/sbom.spdx.json
           jq -e --arg version "$qpdf_version" 'any(.packages[]; .name == "qpdf" and .versionInfo == $version)' artifacts/reference/sbom.spdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
+          # PRs do not publish the image. Report the measured inputs and shipped binaries.
+          docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
+            -W -f='::notice title=Guard build dependency::${Package} ${Version}: ${Depends}\n' libc6-dev zlib1g-dev
+          jq -er '
+            .stages["guard-validator"].linux_headers as $headers |
+            "::notice title=Guard build inputs::linux-libc-dev \($headers.version) payload SHA256 \($headers.payload_sha256)",
+            (.native.files | to_entries[] |
+             select(.key == "app/guard-page" or .key == "app/guard-validator" or
+                    .key == "opt/secpal/qpdf/bin/qpdf" or .key == "usr/bin/djpeg") |
+             "::notice title=Guard runtime SHA256::\(.key) \(.value)")
+          ' artifacts/reference/effective-build.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

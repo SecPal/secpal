@@ -38,12 +38,15 @@ On upgrades, reconcile the root tag, Gitlinks, vendored code, resources, terms, 
 
 ## Rebuild and check
 
-The reference build uses the pinned Ubuntu amd64 validator stage, checksummed `ADD` instructions and offline `scripts/stage-validator`. `scripts/install-validator-dependencies` binds the signed snapshot, package archives and installed toolchain. The manufacturer Makefile builds small static libraries with optional document/automation features disabled. The final link garbage-collects unused sections; `readelf` must report only libc and libm as dynamic dependencies.
+The reference build uses the pinned Ubuntu amd64 validator stage, checksummed `ADD` instructions and offline `scripts/stage-validator`. `scripts/install-validator-dependencies` binds the signed snapshot, package archives and installed toolchain. `scripts/build-guard-page` builds **both** application workers. It compiles the Landlock/seccomp implementation once and links that object into each executable. The worker translation units see declarations only. Compiler dependency files check that neither pulls in the four Linux policy headers, even indirectly. This does not make the toolchain independent of Linux headers: the shared object code still needs the kernel ABI, and libc development headers can use other UAPI definitions. Keep the entire `linux-libc-dev` package in the measured build inventory. QPDF is a separate CMake build; removing the renderer would eliminate neither the QPDF/djpeg launcher's confinement nor the system development toolchain.
+
+The manufacturer Makefile builds small static libraries with optional document/automation features disabled. The final link garbage-collects unused sections; `readelf` must report only libc and libm as dynamic dependencies.
 
 For a standalone check in a disposable offline build environment with that toolchain, supply a read-only directory containing the seven locked `<name>.tgz` inputs. Use an empty target, Python 3, cjpeg and the existing QPDF 12.4.4 installation. Example from the repository root:
 
 ```sh
 bash scripts/build-guard-page /tmp/app /inputs
+tests/guard-validator /tmp/app/guard-validator
 tests/guard-page /tmp/app/guard-page
 cc -std=c17 -O2 -Wall -Wextra -Werror tests/guard-page-probe.c -o /tmp/probe
 /tmp/probe

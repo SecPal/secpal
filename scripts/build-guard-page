@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 export LC_ALL=C
+# Build both workers with the same confinement object, never a runtime library.
 source_dir=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "${1:?Supply the target app directory}"
 target=$(cd "$1" && pwd)
@@ -39,11 +40,28 @@ flags=(-DFZ_ENABLE_CBZ=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_OCR_OUTPUT=0
 make -j2 libs build=small OUT=build/small USE_SYSTEM_LIBS=no HAVE_LIBCRYPTO=no \
   brotli=no mujs=no html=no xps=no svg=no extract=no tesseract=no barcode=no archive=no \
   XCFLAGS="${flags[*]}"
-cc -std=c17 -Os -Wall -Wextra -Werror "${flags[@]}" -Iinclude -Ithirdparty/zlib \
-  "$source_dir/guard-page.c" build/small/libmupdf{,-third}.a -lm \
-  -pie -Wl,--gc-sections,-z,relro,-z,now,-z,noexecstack -s -o guard-page
+common=(-std=c17 -Wall -Wextra -Werror -fstack-protector-strong -fPIE -MD -c)
+cc "${common[@]}" -O2 -x c -DGUARD_CONFINEMENT_IMPLEMENTATION \
+  "$source_dir/guard-confinement.h" -o "$scratch/confinement.o"
+cc "${common[@]}" -O2 "$source_dir/guard-validator.c" -o "$scratch/validator.o"
+cc "${common[@]}" -Os "${flags[@]}" -Iinclude -Ithirdparty/zlib \
+  "$source_dir/guard-page.c" -o "$scratch/page.o"
+# Check the actual compiler dependencies, including transitive includes.
+for header in audit filter landlock seccomp; do
+  grep -Fq "/linux/$header.h" "$scratch/confinement.d"
+  for worker in validator page; do
+    test -s "$scratch/$worker.d"
+    if grep -F "/linux/$header.h" "$scratch/$worker.d"; then
+      echo "Unexpected Linux policy dependency in $worker" >&2
+      exit 1
+    fi
+  done
+done
+link=(-pie -Wl,--gc-sections,-z,relro,-z,now,-z,noexecstack)
+cc "${link[@]}" "$scratch/validator.o" "$scratch/confinement.o" -o "$scratch/guard-validator"
+cc "${link[@]}" "$scratch/page.o" "$scratch/confinement.o" build/small/libmupdf{,-third}.a -lm -s -o guard-page
 [[ $(readelf -d guard-page | awk '/NEEDED/{print $NF}' | sort) == $'[libc.so.6]\n[libm.so.6]' ]]
-install -m755 guard-page "$target/guard-page"
+install -m755 "$scratch/guard-validator" guard-page "$target/"
 install -Dm644 COPYING "$target/guard-page-licenses/mupdf"
 install -Dm644 resources/fonts/urw/OFL.txt "$target/guard-page-licenses/urw"
 cat > "$target/guard-page-licenses/NOTICE" <<'NOTICE'

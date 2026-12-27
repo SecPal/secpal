@@ -66,7 +66,6 @@ jobs:
           pnpm --dir web run build
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
-          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/android-work-server/guard-validator
           python3 scripts/effective_build.py --linux-x64 artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
       - name: Check confined JPEG and PDF validators for Android WORK
@@ -75,8 +74,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
-          tests/guard-validator artifacts/android-work-server/guard-validator
           bash scripts/build-guard-page artifacts/android-work-server
+          tests/guard-validator artifacts/android-work-server/guard-validator
           tests/guard-page artifacts/android-work-server/guard-page
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
