@@ -11209,8 +11209,10 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     );
     await post(primary.page, primaryWork, operation, submission, 404);
     expect(
-      sql(`SELECT count(*) FROM secpal.guard_request WHERE request_id='${id}'
-      AND membership_id='${staffMember}' AND entry_id='${receipt.entryId}' AND event_id='${receipt.version}'`),
+      sql(`SELECT count(*) FROM secpal.guard_request
+        JOIN secpal.guard_attachment USING (tenant_id, site_id, entry_id, event_id)
+        WHERE request_id='${id}' AND membership_id='${staffMember}'
+          AND entry_id='${receipt.entryId}' AND event_id='${receipt.version}'`),
     ).toBe("1");
     return receipt;
   }
@@ -11652,7 +11654,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       ...allVisible.map((id) => ({ site, id })),
       ...warehouse.entries.map((id) => ({ site: warehouse.site, id })),
     ],
-    2,
+    3, // Earlier supplement, mobile entry and mobile supplement.
   );
 
   await post(
