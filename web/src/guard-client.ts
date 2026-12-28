@@ -117,6 +117,12 @@ export function offlineSignInIssue(error: unknown) {
   if (error.code === "offline_authority") return "offlineSignInUnavailable";
 }
 
+export function guardUploadIssue(error: Error) {
+  if (error.name === "AbortError") return "guardUploadInterrupted";
+  if (guardStatus(error) === 429) return "guardUploadBusy";
+  if (guardStatus(error) === 503) return "guardUploadUnavailable";
+}
+
 export function guardRetentionMissing(error: Error) {
   return (
     guardStatus(error) === 409 && guardReasonMatches(error, "guard_retention")

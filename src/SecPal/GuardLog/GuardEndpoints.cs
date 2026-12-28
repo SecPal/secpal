@@ -19,8 +19,9 @@ internal static partial class TenantEndpoints
         GuardConstraints(write, describe);
         MapEquipment(site, write, run, describe);
         MapDuty(write, run);
-        site.MapGet("/setup", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site) =>
-            run(http, store, membershipId, scope => scope.GuardSetupAsync(site))).Produces<GuardSetup>();
+        site.MapGet("/setup", (HttpContext http, [FromServices] TenantStore store,
+            [FromServices] GuardAttachmentStorage storage, Guid membershipId, Guid site) =>
+            run(http, store, membershipId, scope => scope.GuardSetupAsync(site, storage))).Produces<GuardSetup>();
         if (describe)
         {
             site.MapGet("/amendment-holds", (HttpContext http, [FromServices] TenantStore store, Guid membershipId, Guid site) =>
@@ -75,15 +76,15 @@ internal static partial class TenantEndpoints
         write.MapPost("/entries-with-attachments", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
             Guid membershipId, Guid site, GuardRecordAttachments input) =>
-            WithGuardUploads(input.Attachments, () => input.Record is null ? Task.FromResult(Results.BadRequest())
-                : run(http, store, membershipId, scope => scope.RecordGuardEntryAsync(site, input.Record, input.Attachments, protection, storage))))
+            WithGuardUploads(input.Attachments, check => input.Record is null ? Task.FromResult(Results.BadRequest())
+                : run(http, store, membershipId, scope => scope.WithUploads(check).RecordGuardEntryAsync(site, input.Record, input.Attachments, protection, storage))))
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
             .Produces<GuardReceipt>(201).Produces<GuardReceipt>();
         write.MapPost("/supplement-with-attachments", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
             Guid membershipId, Guid site, GuardSupplementAttachments input) =>
-            WithGuardUploads(input.Attachments, () => input.Change is null ? Task.FromResult(Results.BadRequest())
-                : run(http, store, membershipId, scope => scope.ChangeGuardEntryAsync(site, input.EntryId, input.Change, input.Attachments, protection, storage))))
+            WithGuardUploads(input.Attachments, check => input.Change is null ? Task.FromResult(Results.BadRequest())
+                : run(http, store, membershipId, scope => scope.WithUploads(check).ChangeGuardEntryAsync(site, input.EntryId, input.Change, input.Attachments, protection, storage))))
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
             .Produces<GuardReceipt>();
         write.MapPost("/attachment", (HttpContext http, [FromServices] TenantStore store,
@@ -161,7 +162,7 @@ internal static partial class TenantEndpoints
         }
     }
 
-    private static async Task<IResult> WithGuardUploads(GuardAttachmentInput[]? files, Func<Task<IResult>> run)
+    private static async Task<IResult> WithGuardUploads(GuardAttachmentInput[]? files, Func<TenantWork.GuardUploadCheck?, Task<IResult>> run)
     {
         if (files is null)
         {
@@ -169,7 +170,7 @@ internal static partial class TenantEndpoints
         }
         try
         {
-            return await TenantWork.WithPngValidationAsync(run);
+            return await TenantWork.WithGuardValidationAsync(run);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {

@@ -15,10 +15,9 @@ internal static class GuardPageProcessor
 {
     internal const int MaxPages = 100;
     private const int MaxEdge = 1600;
-    private static readonly SemaphoreSlim Slots = new(2, 2);
-    private static readonly string Launcher = Path.Combine(AppContext.BaseDirectory, "guard-page");
+    internal static readonly string Launcher = Path.Combine(AppContext.BaseDirectory, "guard-page");
 
-    internal readonly record struct Outcome(bool Success, bool Invalid, GuardAttachmentPage? Page);
+    internal readonly record struct Outcome(bool Success, bool Invalid, GuardAttachmentPage? Page, bool Busy = false);
 
     // Exercise the sandbox and the PNG decoder before offering offline capture.
     // Merely finding an executable does not imply that isolation is available.
@@ -40,7 +39,8 @@ internal static class GuardPageProcessor
         if (format is null || original.Length is 0 or > GuardAttachmentLimits.FileBytes
             || page is < 1 or > MaxPages || format != "pdf" && page != 1)
             return new(false, true, null);
-        if (!OperatingSystem.IsLinux() || !await Slots.WaitAsync(0, token)) return default;
+        if (!OperatingSystem.IsLinux()) return default;
+        if (!await GuardAttachmentValidation.WorkerSlots.WaitAsync(0, token)) return new(false, false, null, Busy: true);
         try
         {
             var start = new ProcessStartInfo(Launcher)
@@ -89,7 +89,7 @@ internal static class GuardPageProcessor
         }
         finally
         {
-            Slots.Release();
+            GuardAttachmentValidation.WorkerSlots.Release();
         }
     }
 

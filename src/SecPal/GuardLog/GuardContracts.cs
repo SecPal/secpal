@@ -68,7 +68,7 @@ internal sealed record GuardRouteInput(Guid Primary, Guid Alternate);
 internal sealed record GuardRouteChoice(string Route, Guid MembershipId, string Name);
 internal sealed record GuardRouteDirectory(GuardRouteChoice[] Routes, GuardRoute[] Candidates);
 internal sealed record GuardCatalog(GuardTemplate[] Templates);
-internal sealed record GuardSetup(long Permissions, long CompanyPermissions, int DutyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates);
+internal sealed record GuardSetup(long Permissions, long CompanyPermissions, int DutyPermissions, Guid MembershipId, bool CanReadConfidential, bool CriticalHardwareVerified, GuardBook[] Books, GuardTemplate[] Templates, string[] AttachmentFormats);
 internal sealed record GuardRecord(Guid RequestId, Guid BookId, Guid CategoryId, Guid TemplateVersion,
     string OccurredAt, string? CapturedAt, GuardContent Content, bool? Confidential, string? Route, Guid? ExpectedRecipient,
     bool OpenMatter, Guid? MatterId);
@@ -88,11 +88,7 @@ internal static class GuardAttachmentLimits
     // Android JSONObject can escape base64 slashes on the wire.
     internal const int UploadBytes = (TotalBytes * 8 / 3) + 256 * 1024;
 }
-internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null)
-{
-    // Request-local only. Never accepted from either wire format.
-    internal string? ValidatedPngDigest { get; set; }
-}
+internal sealed record GuardAttachmentInput(string Source, byte[] Bytes, string? CapturedAt = null);
 internal sealed record OfflineGuardOriginal(string Type, string Length, string Sha256, string Source, string? CapturedAt)
 {
     internal bool Matches(GuardAttachmentOriginal original) =>

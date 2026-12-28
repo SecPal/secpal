@@ -331,10 +331,14 @@ stop_app
 start_app
 browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
 stop_app
+# Only the disposable copy participates in missing-tool and pause tests.
+app_dir="$scratch/guard-app"
+cp -R "$synthetic_dir" "$app_dir"
 start_app
 SECPAL_TEST_GUARD_PID="$app_pid" browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
 echo "::notice title=Guard HTTP admission::$(<"$scratch/guard-cost")"
 stop_app
+app_dir=$synthetic_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "duty movement posting"
 stop_app

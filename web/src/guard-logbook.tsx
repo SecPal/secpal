@@ -332,7 +332,9 @@ export function ContentView({
 }
 
 function retryable(error: Error | null) {
-  return !!error && (guardStatus(error) === 0 || guardStatus(error) >= 500);
+  if (!error) return false;
+  const status = guardStatus(error);
+  return status === 0 || status === 429 || status >= 500;
 }
 
 function RecordEntry({
@@ -458,6 +460,7 @@ function RecordEntry({
       <Title order={2}>{t(related ? "guardContribute" : "guardNew")}</Title>
       <GuardFeedback
         error={attachmentDenial ?? write.error ?? routes.error}
+        uploading={!!write.error && files.length > 0}
         writing
       />
       {write.isPending && files.length > 0 && (
@@ -594,6 +597,7 @@ function RecordEntry({
               files={files}
               onChange={setFiles}
               required={template.form.attachmentsRequired}
+              onlineFormats={setup.attachmentFormats}
             />
           )}
           <Button
@@ -625,6 +629,7 @@ function RecordEntry({
 
 export function EditEntry({
   entry,
+  onlineFormats,
   kind,
   request,
   offline,
@@ -633,6 +638,7 @@ export function EditEntry({
 }: {
   entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
+  onlineFormats?: string[];
   request?: GuardRequest;
   offline?: {
     save: (
@@ -734,7 +740,11 @@ export function EditEntry({
       {offline && write.isError ? (
         <Alert role="alert">{t("offlineRecordFailed")}</Alert>
       ) : (
-        <GuardFeedback error={attachmentDenial ?? write.error} writing />
+        <GuardFeedback
+          error={attachmentDenial ?? write.error}
+          uploading={files.length > 0}
+          writing
+        />
       )}
       {!offline && write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
@@ -801,6 +811,7 @@ export function EditEntry({
                 onChange={setFiles}
                 offlineImport={offline?.importOriginal}
                 offlinePng={offline?.pngAttachments}
+                onlineFormats={onlineFormats}
                 disabled={write.isPending}
               />
             )}
@@ -1215,6 +1226,7 @@ function Chronology({
                       key={`${entry.version}:${selected.kind}`}
                       entry={entry}
                       kind={selected.kind}
+                      onlineFormats={setup.attachmentFormats}
                       request={request}
                       onSending={onSending}
                       onSaved={() => {

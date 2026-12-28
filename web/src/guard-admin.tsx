@@ -24,6 +24,7 @@ import {
   guardLabel,
   guardRetentionMissing,
   guardStatus,
+  guardUploadIssue,
   type GuardRequest,
 } from "./guard-client";
 
@@ -35,10 +36,12 @@ export function GuardFeedback({
   error,
   saved,
   writing = false,
+  uploading = false,
 }: {
   error: Error | null;
   saved?: boolean;
   writing?: boolean;
+  uploading?: boolean;
 }) {
   const { t } = useTranslation();
   if (error) {
@@ -60,7 +63,7 @@ export function GuardFeedback({
                   : "guardLoadFailed";
     return (
       <Alert color="red" role="alert">
-        {t(message)}
+        {t((uploading && guardUploadIssue(error)) || message)}
       </Alert>
     );
   }

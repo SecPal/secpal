@@ -1667,6 +1667,7 @@ export type GuardSetup = {
   criticalHardwareVerified: boolean;
   books: GuardBook[];
   templates: GuardTemplate[];
+  attachmentFormats: string[];
 };
 
 export type GuardSupplementAttachments = {

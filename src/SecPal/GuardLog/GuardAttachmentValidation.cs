@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace SecPal.GuardLog;
+
+internal enum GuardVerdict { Unavailable, Busy, Invalid, Accepted }
 
 internal static class GuardAttachmentValidation
 {
@@ -19,7 +22,45 @@ internal static class GuardAttachmentValidation
         Convert.FromHexString("c3bb12de30d7357252ec3a5ec781bd2f8a6dd8c69dd7d3de97bbac262d9e1fd4");
     private static readonly string Launcher = Path.Combine(AppContext.BaseDirectory, "guard-validator");
 
-    internal static bool Available => OperatingSystem.IsLinux() && File.Exists(PdfTool) && File.Exists(JpegTool) && File.Exists(Launcher);
+    // One process budget across online, offline, duty photos and page requests.
+    internal static readonly SemaphoreSlim WorkerSlots = new(2, 2);
+
+    internal readonly record struct Formats(bool JpegReady, bool PdfReady, bool PngReady)
+    {
+        internal bool OfflineBundle => JpegReady && PdfReady;
+        internal bool Supports(string type) => type switch
+        {
+            Jpeg => JpegReady,
+            Pdf => PdfReady,
+            Png => PngReady,
+            _ => false
+        };
+        internal string[] Online => new[] { Jpeg, Pdf, Png }.Where(Supports).ToArray();
+    }
+
+    // Advisory only. The actual confined process must still succeed.
+    internal static Formats Available
+    {
+        get
+        {
+            var validator = Executable(Launcher);
+            return new(validator && Executable(JpegTool), validator && Executable(PdfTool),
+                Executable(GuardPageProcessor.Launcher));
+        }
+    }
+
+    private static bool Executable(string path)
+    {
+        try
+        {
+            return OperatingSystem.IsLinux() && File.Exists(path) &&
+                (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured)
     {
@@ -116,10 +157,48 @@ internal static class GuardAttachmentValidation
         return false;
     }
 
-    internal static async Task<bool> IsValidAsync(string type, byte[] bytes, CancellationToken cancellationToken) => type == Jpeg
-        ? await RunAsync("jpeg", bytes, cancellationToken) == 0
-        : type == Pdf && await RunAsync("pdf-encryption", bytes, cancellationToken) == 2
-            && await RunAsync("pdf-check", bytes, cancellationToken) == 0;
+    internal static async Task<GuardVerdict> CheckAsync(string type, byte[] bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (type == Png)
+        {
+            var outcome = await GuardPageProcessor.ProcessAsync(type, bytes, 1, validateOnly: true, token);
+            return outcome.Success ? GuardVerdict.Accepted : outcome.Invalid ? GuardVerdict.Invalid
+                : outcome.Busy ? GuardVerdict.Busy : GuardVerdict.Unavailable;
+        }
+        if (type is not (Jpeg or Pdf)) return GuardVerdict.Invalid;
+        if (!await WorkerSlots.WaitAsync(0, token)) return GuardVerdict.Busy;
+        try
+        {
+            if (type == Jpeg)
+            {
+                return await RunAsync("jpeg", bytes, token) switch
+                {
+                    0 => GuardVerdict.Accepted,
+                    1 or 2 => GuardVerdict.Invalid,
+                    _ => GuardVerdict.Unavailable
+                };
+            }
+            var encrypted = await RunAsync("pdf-encryption", bytes, token);
+            if (encrypted == 0) return GuardVerdict.Invalid;
+            if (encrypted != 2) return GuardVerdict.Unavailable;
+            return await RunAsync("pdf-check", bytes, token) switch
+            {
+                0 => GuardVerdict.Accepted,
+                2 or 3 => GuardVerdict.Invalid,
+                _ => GuardVerdict.Unavailable
+            };
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or OperationCanceledException)
+        {
+            token.ThrowIfCancellationRequested();
+            return GuardVerdict.Unavailable;
+        }
+        finally
+        {
+            WorkerSlots.Release();
+        }
+    }
 
     private static async Task<int> RunAsync(string mode, byte[] bytes, CancellationToken cancellationToken)
     {
@@ -132,30 +211,22 @@ internal static class GuardAttachmentValidation
         };
         start.Environment.Clear();
         start.ArgumentList.Add(mode);
-        using var process = Process.Start(start) ?? throw new IOException("Attachment validator could not start");
+        cancellationToken.ThrowIfCancellationRequested();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        try
+        using var process = Process.Start(start) ?? throw new IOException();
+        // The launcher execs the decoder. Kill even on a blocked pipe and reap
+        // before releasing the slot. Neither a short write nor a timeout passes.
+        using var stop = timeout.Token.Register(() =>
         {
-            await Task.WhenAll(SendAsync(process, bytes, timeout.Token),
-                process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
-                process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token), process.WaitForExitAsync(timeout.Token));
-            if (process.ExitCode == 125)
-            {
-                throw new IOException("Protected attachment validation is unavailable");
-            }
-            return process.ExitCode;
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            await process.WaitForExitAsync(CancellationToken.None);
-            cancellationToken.ThrowIfCancellationRequested();
-            return -1;
-        }
+            try { process.Kill(); }
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
+        });
+        await Task.WhenAll(SendAsync(process, bytes, timeout.Token),
+            process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+            process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token), process.WaitForExitAsync(CancellationToken.None));
+        timeout.Token.ThrowIfCancellationRequested();
+        return process.ExitCode;
     }
 
     private static async Task SendAsync(Process process, byte[] bytes, CancellationToken cancellationToken)

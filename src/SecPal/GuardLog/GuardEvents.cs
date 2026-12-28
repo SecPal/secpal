@@ -196,7 +196,7 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        if (await CheckGuardUploadsAsync(files, storage) is { } validationError)
+        if (CheckGuardUploads(site, input.RequestId, files, storage) is { } validationError)
         {
             return validationError;
         }
@@ -374,7 +374,7 @@ internal sealed partial class TenantWork
         {
             return Results.BadRequest();
         }
-        if (await CheckGuardUploadsAsync(files, storage) is { } validationError)
+        if (CheckGuardUploads(site, input.RequestId, files, storage) is { } validationError)
         {
             return validationError;
         }

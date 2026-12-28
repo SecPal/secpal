@@ -21,6 +21,15 @@ export const guardTranslations = {
     guardRequireAttachments: "Require at least one protected attachment",
     guardAttachmentLimits:
       "Up to three JPEG photos or PDFs, 4 MiB each and 8 MiB total.",
+    guardFormatsLimited:
+      "Currently available: {{formats}}. Up to three files, 4 MiB each and 8 MiB total. PNG must be static.",
+    guardFormatsUnavailable: "Attachment processing is currently unavailable.",
+    guardUploadBusy:
+      "Attachment processing is busy. Wait a moment, then retry the same submission.",
+    guardUploadUnavailable:
+      "Attachment processing is unavailable. Saving is unconfirmed. Retry the same submission later.",
+    guardUploadInterrupted:
+      "Upload interrupted. Saving is unconfirmed. Retry the same submission.",
     guardAttachmentChoose: "Choose files",
     guardAttachmentCamera: "Open camera",
     guardAttachmentCapture: "Take photo",
@@ -276,6 +285,15 @@ export const guardTranslations = {
     guardRequireAttachments: "Mindestens einen geschützten Anhang verlangen",
     guardAttachmentLimits:
       "Bis zu drei JPEG-Fotos oder PDFs, je 4 MiB und insgesamt 8 MiB.",
+    guardFormatsLimited:
+      "Derzeit verfügbar: {{formats}}. Bis zu drei Dateien, je 4 MiB und insgesamt 8 MiB. PNG muss statisch sein.",
+    guardFormatsUnavailable: "Anhänge können derzeit nicht verarbeitet werden.",
+    guardUploadBusy:
+      "Die Anhangsprüfung ist ausgelastet. Warte kurz und sende denselben Vorgang erneut.",
+    guardUploadUnavailable:
+      "Die Anhangsprüfung ist nicht verfügbar. Die Speicherung ist unbestätigt. Sende denselben Vorgang später erneut.",
+    guardUploadInterrupted:
+      "Übertragung abgebrochen. Die Speicherung ist unbestätigt. Sende denselben Vorgang erneut.",
     guardAttachmentChoose: "Dateien auswählen",
     guardAttachmentCamera: "Kamera öffnen",
     guardAttachmentCapture: "Foto aufnehmen",

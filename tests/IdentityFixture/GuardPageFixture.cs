@@ -34,7 +34,9 @@ internal static class GuardPageFixture
         {
             var first = Run(14, stop.Token);
             var second = Run(14, stop.Token);
-            Check(await Run(1) == default);
+            Check((await Run(1)).Busy);
+            foreach (var type in new[] { "application/pdf", "image/jpeg", "image/png" })
+                Check(await GuardAttachmentValidation.CheckAsync(type, pdf, token) == GuardVerdict.Busy);
             stop.Cancel();
             try
             {
@@ -84,6 +86,86 @@ internal static class GuardPageFixture
             }
         }
         await CheckPngAsync();
+        await CheckAdmissionAsync();
+    }
+
+    private static async Task CheckAdmissionAsync()
+    {
+        const string jpeg = "image/jpeg", pdf = "application/pdf", png = "image/png";
+        foreach (var type in new[] { jpeg, pdf, png })
+        {
+            var only = new GuardAttachmentValidation.Formats(type == jpeg, type == pdf, type == png);
+            Check(!only.OfflineBundle && only.Online.SequenceEqual([type]));
+        }
+        Check(new GuardAttachmentValidation.Formats(true, true, false).OfflineBundle);
+
+        // These launchers are protocol peers in the private fixture copy.
+        // Signals, timeout, malformed exits and partial writes never pass.
+        var token = CancellationToken.None;
+        Task<GuardVerdict> Probe(string mode, CancellationToken ct = default) =>
+            GuardAttachmentValidation.CheckAsync(pdf, System.Text.Encoding.ASCII.GetBytes(mode + "\n"), ct);
+        Check(await Probe("valid") == GuardVerdict.Accepted);
+        Check(await Probe("encrypted") == GuardVerdict.Invalid);
+        Check(await Probe("warning") == GuardVerdict.Invalid);
+        Check(await Probe("failed") == GuardVerdict.Unavailable);
+        Check(await Probe("unknown") == GuardVerdict.Unavailable);
+        Check(await Probe("timeout") == GuardVerdict.Unavailable);
+        using (var stop = new CancellationTokenSource())
+        {
+            var blocked = GuardAttachmentValidation.CheckAsync(jpeg, new byte[GuardAttachmentLimits.FileBytes], stop.Token);
+            stop.Cancel();
+            try
+            {
+                await blocked;
+                throw new InvalidOperationException("Blocked validator ignored cancellation");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        Check(await Probe("valid") == GuardVerdict.Accepted);
+
+        var scope = new TenantWork.GuardUploadScope(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null, Guid.NewGuid());
+        TenantWork.GuardOriginalUpload FileFor(string command)
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(command + "\n");
+            return new(new(Guid.NewGuid(), pdf, bytes.Length.ToString(), Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                "imported", null), new("imported", bytes));
+        }
+        var original = FileFor("valid");
+        foreach (var scenario in new[] { "ok", "revoked", "tenant", "endpoint", "request", "digest", "replaced", "missing" })
+        {
+            var attempts = 0;
+            Task<IResult> Run(TenantWork.GuardUploadCheck? check)
+            {
+                attempts++;
+                if (check is null)
+                    return Task.FromResult<IResult>(new TenantWork.GuardUploadCheck(scope, [original], token));
+                if (scenario == "revoked") return Task.FromResult(Results.NotFound());
+                var current = scenario switch
+                {
+                    "tenant" => scope with { Tenant = Guid.NewGuid() },
+                    "endpoint" => scope with { Endpoint = Guid.NewGuid() },
+                    "request" => scope with { Request = Guid.NewGuid() },
+                    _ => scope
+                };
+                var fresh = original with { Original = original.Original with { Id = Guid.NewGuid() } };
+                if (scenario == "digest") fresh = fresh with { Original = fresh.Original with { Sha256 = new string('0', 64) } };
+                if (scenario == "replaced") fresh = FileFor("valid");
+                var matched = check.Consume(current, scenario == "missing" ? [] : [fresh]);
+                Check(!check.Consume(scope, [original]));
+                return Task.FromResult(matched ? Results.Ok() : Results.Conflict());
+            }
+            var result = await TenantWork.WithGuardValidationAsync(Run);
+            Check(attempts == 2 && ((IStatusCodeHttpResult)result).StatusCode == (scenario == "ok" ? 200 : scenario == "revoked" ? 404 : 409));
+        }
+        foreach (var (command, code) in new[] { ("warning", 422), ("failed", 503) })
+        {
+            var result = await TenantWork.WithGuardValidationAsync(check =>
+            {
+                Check(check == null);
+                return Task.FromResult<IResult>(new TenantWork.GuardUploadCheck(scope, [original, FileFor(command)], token));
+            });
+            Check(((IStatusCodeHttpResult)result).StatusCode == code);
+        }
     }
 
     private static async Task CheckPngAsync()
@@ -99,9 +181,9 @@ internal static class GuardPageFixture
         Check(GuardAttachmentValidation.AllowsOffline(claim with { Type = "application/pdf" }, false));
         var forged = JsonSerializer.Deserialize<GuardAttachmentInput>(JsonSerializer.Serialize(new
         {
-            source = "imported", bytes = png, validatedPngDigest = digest
+            source = "imported", bytes = png, validatedPngDigest = digest, checkedUploads = true
         }), GuardInput.Json);
-        Check(forged is { ValidatedPngDigest: null });
+        Check(forged != null && !JsonSerializer.Serialize(forged, GuardInput.Json).Contains("validated", StringComparison.OrdinalIgnoreCase));
 
         var tenant = Guid.NewGuid();
         var site = Guid.NewGuid();

@@ -12,7 +12,7 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork
 {
     private const int GuardManifest = 24;
-    private sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, GuardAttachmentInput Input)
+    internal sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, GuardAttachmentInput Input)
     {
         internal byte[] Bytes => Input.Bytes;
     }
@@ -68,61 +68,85 @@ internal sealed partial class TenantWork
             })
         }, GuardInput.Json);
 
-    private async Task<IResult?> CheckGuardUploadsAsync(GuardOriginalUpload[] files, GuardAttachmentStorage? storage)
+    private GuardUploadCheck? checkedUploads;
+
+    internal TenantWork WithUploads(GuardUploadCheck? check)
     {
-        if (files.Length != 0 && (!GuardAttachmentValidation.Available || storage?.Available != true))
-        {
-            return GuardLocked();
-        }
-        var pending = files.Where(file => file.Original.Type == GuardAttachmentValidation.Png
-            && file.Input.ValidatedPngDigest != file.Original.Sha256).ToArray();
-        if (pending.Length > 0)
-        {
-            return new PendingPngCheck(pending, cancellationToken);
-        }
-        try
-        {
-            foreach (var file in files)
-            {
-                if (file.Original.Type != GuardAttachmentValidation.Png && !await GuardAttachmentValidation.IsValidAsync(file.Original.Type, file.Bytes, cancellationToken))
-                {
-                    return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
-                }
-            }
-        }
-        catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception)
-        {
-            return GuardLocked();
-        }
-        return null;
+        checkedUploads = check;
+        return this;
     }
 
-    // This internal non-success result rolls back the admission transaction.
-    // Retry once from the original entry point, including replay, scope and
-    // signed-manifest checks. No parser runs under a tenant lock for PNG.
-    private sealed class PendingPngCheck(GuardOriginalUpload[] files, CancellationToken token) : IResult, IStatusCodeHttpResult
+    private static IResult GuardCheckUnavailable() =>
+        Results.Json(new TenantDenial("guard_attachment_unavailable"), statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    private IResult? CheckGuardUploads(Guid site, Guid request, GuardOriginalUpload[] files, GuardAttachmentStorage? storage)
     {
+        if (files.Length == 0) return checkedUploads is null ? null : Changed();
+        var formats = GuardAttachmentValidation.Available;
+        if (storage?.Available != true || files.Any(file => !formats.Supports(file.Original.Type)))
+            return GuardCheckUnavailable();
+
+        var scope = new GuardUploadScope(tenant, site, membershipId, actor, WorkEndpoint, request);
+        if (checkedUploads is null) return new GuardUploadCheck(scope, files, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return checkedUploads.Consume(scope, files) ? null : Changed();
+    }
+
+    internal readonly record struct GuardUploadScope(Guid Tenant, Guid Site, Guid Membership, Guid Actor, Guid? Endpoint, Guid Request);
+
+    // Non-success rolls back the first transaction. Never retain a TenantWork,
+    // a connection or a verdict on a deserializable input. The second pass
+    // rebuilds the ordered manifest, including every digest, from the request.
+    internal sealed class GuardUploadCheck(GuardUploadScope scope, GuardOriginalUpload[] files, CancellationToken token)
+        : IResult, IStatusCodeHttpResult
+    {
+        private bool accepted;
         public int? StatusCode => StatusCodes.Status503ServiceUnavailable;
-        public Task ExecuteAsync(HttpContext context) => GuardLocked().ExecuteAsync(context);
+        public Task ExecuteAsync(HttpContext context) => GuardCheckUnavailable().ExecuteAsync(context);
 
         internal async Task<IResult?> ValidateAsync()
         {
             foreach (var file in files)
             {
-                var result = await GuardPageProcessor.ProcessAsync(file.Original.Type, file.Bytes, 1, validateOnly: true, token);
-                if (result.Invalid) return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
-                if (!result.Success) return GuardLocked();
-                file.Input.ValidatedPngDigest = file.Original.Sha256;
+                switch (await GuardAttachmentValidation.CheckAsync(file.Original.Type, file.Bytes, token))
+                {
+                    case GuardVerdict.Accepted:
+                        continue;
+                    case GuardVerdict.Invalid:
+                        return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+                    case GuardVerdict.Busy:
+                        return Results.Json(new TenantDenial("guard_attachment_busy"), statusCode: StatusCodes.Status429TooManyRequests);
+                    default:
+                        return GuardCheckUnavailable();
+                }
             }
+            token.ThrowIfCancellationRequested();
+            accepted = true;
             return null;
+        }
+
+        internal bool Consume(GuardUploadScope current, GuardOriginalUpload[] uploads)
+        {
+            if (!accepted) return false;
+            accepted = false;
+            if (scope != current || files.Length != uploads.Length) return false;
+            for (var i = 0; i < files.Length; i++)
+            {
+                var file = files[i];
+                var fresh = uploads[i];
+                // The storage ID is allocated anew in the committing transaction.
+                if (!ReferenceEquals(file.Input, fresh.Input) || file.Original != (fresh.Original with { Id = file.Original.Id }))
+                    return false;
+            }
+            return true;
         }
     }
 
-    internal static async Task<IResult> WithPngValidationAsync(Func<Task<IResult>> run)
+    internal static async Task<IResult> WithGuardValidationAsync(Func<GuardUploadCheck?, Task<IResult>> run)
     {
-        var result = await run();
-        if (result is not PendingPngCheck pending) return result;
-        return await pending.ValidateAsync() ?? await run();
+        var result = await run(null);
+        if (result is not GuardUploadCheck pending) return result;
+        return await pending.ValidateAsync() ?? await run(pending);
     }
 
     private async Task SaveGuardUploadsAsync(Guid site, Guid entry, Guid version, GuardOriginalUpload[] files,

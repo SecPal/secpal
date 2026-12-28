@@ -17,7 +17,7 @@ internal sealed partial class TenantWork
         if (uploads == null) return [];
         var files = DescribeGuardUploads(uploads);
         return files != null && files.All(file => file.Original.Type == "image/jpeg" &&
-            GuardAttachmentValidation.MediaType(file.Bytes, true) == "image/jpeg") ? files : null;
+            (file.Original.Source == "captured" || GuardAttachmentValidation.MediaType(file.Bytes, true) == "image/jpeg")) ? files : null;
     }
 
     private async Task SaveDutyPhotos(Guid site, Guid id, bool held, GuardOriginalUpload[] files, GuardAttachmentProtection protection)

@@ -209,6 +209,7 @@ export function GuardFilePicker({
   required,
   offlineImport,
   offlinePng,
+  onlineFormats,
   photoMode,
   disabled = false,
 }: {
@@ -217,12 +218,27 @@ export function GuardFilePicker({
   required?: boolean;
   offlineImport?: () => Promise<Blob | undefined>;
   offlinePng?: boolean;
+  onlineFormats?: string[];
   photoMode?: "offline" | "android" | "browser";
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const nativeDownload = useContext(GuardAttachmentDevice);
   const offline = !!offlineImport || photoMode === "offline";
+  // Online hints never change the signed offline grant or remove a draft.
+  const allowed = [...formats.keys()].filter(
+    (type) =>
+      (!photoMode || type === "image/jpeg") &&
+      (offline || !onlineFormats || onlineFormats.includes(type)),
+  );
+  const limited = !offline && allowed.length < (photoMode ? 1 : formats.size);
+  const accept = allowed
+    .flatMap((type) =>
+      type === "image/jpeg"
+        ? [type, ".jpg", ".jpeg"]
+        : [type, "." + formats.get(type)!.extension],
+    )
+    .join(",");
   const authority = useGuardAttachmentAuthority(!disabled, true, offline);
   const pickerAuthority = useGuardAttachmentAuthority(
     !disabled,
@@ -373,13 +389,21 @@ export function GuardFilePicker({
         {t(required ? "guardAttachmentRequired" : "guardAttachments")}
       </Text>
       <Text size="sm">
-        {t(
-          photoMode
-            ? "dutyPhotoLimits"
-            : offline && offlinePng !== true
-              ? "guardAttachmentLimits"
-              : "guardAttachmentPngLimits",
-        )}
+        {limited
+          ? allowed.length
+            ? t("guardFormatsLimited", {
+                formats: allowed
+                  .map((type) => formats.get(type)!.extension.toUpperCase())
+                  .join(", "),
+              })
+            : t("guardFormatsUnavailable")
+          : t(
+              photoMode
+                ? "dutyPhotoLimits"
+                : offline && offlinePng !== true
+                  ? "guardAttachmentLimits"
+                  : "guardAttachmentPngLimits",
+            )}
       </Text>
       <Group>
         {photoMode && photoMode !== "browser" ? null : offline ? (
@@ -396,11 +420,7 @@ export function GuardFilePicker({
           <FileButton
             resetRef={reset}
             multiple
-            accept={
-              photoMode
-                ? "image/jpeg,.jpg,.jpeg"
-                : "image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf"
-            }
+            accept={accept}
             onChange={(picked) => {
               reset.current?.();
               const selectedIn = picking.current;
@@ -419,7 +439,9 @@ export function GuardFilePicker({
                 {...props}
                 type="button"
                 variant="light"
-                disabled={!authority || files.length >= countLimit}
+                disabled={
+                  !authority || !allowed.length || files.length >= countLimit
+                }
                 onClick={() => {
                   picking.current = pickerAuthority;
                   props.onClick();
@@ -435,7 +457,12 @@ export function GuardFilePicker({
             type="button"
             variant="light"
             loading={starting || encoding}
-            disabled={!authority || importing || files.length >= countLimit}
+            disabled={
+              !authority ||
+              !allowed.includes("image/jpeg") ||
+              importing ||
+              files.length >= countLimit
+            }
             onClick={startCamera}
           >
             {t("guardAttachmentCamera")}

@@ -147,7 +147,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             return TenantStore.Denied("offline_endpoint");
         }
 
-        attachments = attachments && storage.Available && GuardAttachmentValidation.Available;
+        attachments = attachments && storage.Available && GuardAttachmentValidation.Available.OfflineBundle;
         pngAttachments = attachments && pngAttachments && await GuardPageProcessor.PngAvailableAsync(token);
         await using var connection = await dataSource.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
@@ -584,8 +584,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 return null;
             }
         }
-        return new OfflineUploadPermit(total, submission => TenantWork.WithPngValidationAsync(
-            () => SubmitAsync(certificate, submission, ticket, capture, digest, admission.Live, token)));
+        return new OfflineUploadPermit(total, submission => TenantWork.WithGuardValidationAsync(
+            check => SubmitAsync(certificate, submission, ticket, capture, digest, admission.Live, check, token)));
     }
 
     private async Task<bool> MayReceiveOriginalsAsync(X509Certificate2 certificate, OfflineGrantTicket ticket, OfflineCapture capture,
@@ -623,7 +623,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         ? JsonSerializer.Deserialize<ConfirmedTarget>(TargetProtector.Unprotect(value), GuardInput.Json) : null;
 
     private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, OfflineGrantTicket ticket,
-        OfflineCapture capture, byte[] payloadHash, bool admittedLive, CancellationToken token)
+        OfflineCapture capture, byte[] payloadHash, bool admittedLive, TenantWork.GuardUploadCheck? check, CancellationToken token)
     {
         ConfirmedTarget? target = null;
         try
@@ -907,7 +907,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, stamp, default, false, [], token)
             {
                 WorkEndpoint = ticket.Endpoint,
-            };
+            }.WithUploads(check);
             if (capture.Duty is { } declaration)
             {
                 var dutyResult = await work.StoreOfflineDuty(ticket.Site, declaration, keys, protection, storage,

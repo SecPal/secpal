@@ -9,7 +9,13 @@ import {
   randomUUID,
   X509Certificate,
 } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
@@ -10375,6 +10381,11 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   )) as ApiModels.GuardSetup;
   const first = setup.books.find((item) => item.general)!.id;
   const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  expect(setup.attachmentFormats.sort()).toEqual([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+  ]);
   // Exercise the real validators, scoped encrypted original and stable replay.
   const dutyRole = randomUUID();
   sql(`SET ROLE secpal_migration;
@@ -11089,9 +11100,26 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toHaveCount(0);
   await staff.page.unroute(entryRoute);
-  await staff.page
-    .getByRole("button", { name: "Denselben Vorgang erneut senden" })
-    .click();
+  const retryUpload = staff.page.getByRole("button", {
+    name: "Denselben Vorgang erneut senden",
+  });
+  let retryBody: string | null = null;
+  for (const [status, message] of [
+    [429, "Die Anhangsprüfung ist ausgelastet"],
+    [503, "Die Anhangsprüfung ist nicht verfügbar"],
+  ] as const) {
+    await staff.page.route(entryRoute, (route) => {
+      const body = route.request().postData();
+      expect(body).toBeTruthy();
+      if (retryBody) expect(body === retryBody).toBe(true);
+      retryBody = body;
+      return route.fulfill({ status, json: {} });
+    });
+    await retryUpload.click();
+    await expect(staff.page.getByText(message, { exact: false })).toBeVisible();
+    await staff.page.unroute(entryRoute);
+  }
+  await retryUpload.click();
   await expect(
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toBeVisible();
@@ -11572,6 +11600,71 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     );
   }
   const duplicate = { source: "imported", bytes: picture };
+  const mixed = {
+    record: attempted,
+    attachments: [
+      duplicate,
+      { source: "imported", bytes: pdf },
+      { source: "imported", bytes: "iVBORw0KGgo=" },
+    ],
+  };
+  // Two valid files cannot commit if the final PNG is incomplete.
+  await post(staff.page, staffWork, "entries-with-attachments", mixed, 422);
+  const tool = join(fixtureDirectory, "guard-app", "guard-validator");
+  if (pid) {
+    for (const [name, formats] of [
+      ["guard-page", ["application/pdf", "image/jpeg"]],
+      ["guard-validator", ["image/png"]],
+    ] as const) {
+      const file = join(fixtureDirectory, "guard-app", name);
+      renameSync(file, file + ".off");
+      try {
+        const current = (await readOperations(
+          staff.page,
+          `${root(staffWork)}/setup`,
+        )) as ApiModels.GuardSetup;
+        expect(current.attachmentFormats.sort()).toEqual(formats);
+        // A different installed format still reaches its decoder.
+        const bad = name === "guard-page" ? "%PDF-bad" : null;
+        await post(
+          staff.page,
+          staffWork,
+          "entries-with-attachments",
+          {
+            record: attempted,
+            attachments: [
+              {
+                source: "imported",
+                bytes: bad
+                  ? Buffer.from(bad).toString("base64")
+                  : "iVBORw0KGgo=",
+              },
+            ],
+          },
+          422,
+        );
+        const failure = await tenantPost(
+          staff.page.request,
+          `${root(staffWork)}/entries-with-attachments`,
+          mixed,
+          503,
+        );
+        expect(await failure.json()).toEqual({
+          reason: "guard_attachment_unavailable",
+        });
+        expect(
+          await post(
+            staff.page,
+            staffWork,
+            "entries-with-attachments",
+            privateSubmission,
+          ),
+        ).toEqual(secret);
+      } finally {
+        renameSync(file + ".off", file);
+      }
+    }
+  }
   await post(
     staff.page,
     staffWork,
@@ -11640,10 +11733,39 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     (item) =>
       item.membershipId === alternateMember && item.roleId === receiverRole,
   )!;
-  await tenantPost(
-    a.page.request,
-    `${aWork}/assignments/${receiver.id}/revoke`,
-  );
+  const revoke = () =>
+    tenantPost(a.page.request, `${aWork}/assignments/${receiver.id}/revoke`);
+  if (pid) {
+    // Hold the real PDF check at launch. Revocation needs the same tenant
+    // lock and the only pooled connection. It must complete before release.
+    renameSync(tool, tool + ".real");
+    writeFileSync(
+      tool,
+      '#!/bin/sh\nset -eu\n: > "$0.ready"\nwhile [ ! -f "$0.go" ]; do sleep 0.02; done\nexec "$0.real" "$@"\n',
+      { mode: 0o700 },
+    );
+    const during = { ...confidential, requestId: requestId() };
+    const pending = post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      { ...privateSubmission, record: during },
+      409,
+    );
+    try {
+      await expect.poll(() => existsSync(tool + ".ready")).toBe(true);
+      await revoke();
+    } finally {
+      writeFileSync(tool + ".go", "");
+      await pending;
+      renameSync(tool + ".real", tool);
+    }
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_request WHERE request_id = '${during.requestId}'`,
+      ),
+    ).toBe("0");
+  } else await revoke();
   await post(
     alternate.page,
     alternateWork,

@@ -211,7 +211,7 @@ internal sealed partial class TenantWork
         if (!DutyCheck.Valid(declaration.EffectiveBrief(), input.Checks, files.Length)
             || !DutyReading.Valid(declaration.Stock?.WithPending(declaration.Changes, declaration.Movements), input.Readings)) return Results.BadRequest();
         if (prior.Digest != null) return Receipt(id, prior.Accepted);
-        if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
+        if (CheckGuardUploads(site, input.RequestId, files, storage) is { } problem) return problem;
         var accepted = provenance.WithholdingReason == null;
         provenance = accepted ? provenance with { AcceptedAt = GuardInput.Instant(now) }
             : provenance with { WithheldAt = GuardInput.Instant(now) };

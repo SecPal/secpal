@@ -22,6 +22,7 @@ guard_check_after_work() {
   local page_fixture="$scratch/page-fixture"
   cp -R "${SECPAL_TEST_FIXTURE_DLL%/*}" "$page_fixture"
   install -m 0700 tests/guard-page-protocol "$page_fixture/guard-page"
+  install -m 0700 tests/guard-validator-protocol "$page_fixture/guard-validator"
   dotnet "$page_fixture/SecPal.IdentityFixture.dll" exercise-guard-pages
   guard_organization=$(<"$scratch/guard-tenant")
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
