@@ -782,8 +782,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
     window.attachmentFixture.uploadEncoded?.();
     window.attachmentFixture.holdUpload = false;
   });
+  await expect(page.getByText(/Upload interrupted/)).toBeVisible();
+  await expect(save).toBeDisabled();
   expect(uploads).toBe(0);
-  await save.click();
+  await button("Retry the same submission").click();
   await expect.poll(() => uploads).toBe(1);
 
   await page.getByRole("tab", { name: "Chronology" }).click();

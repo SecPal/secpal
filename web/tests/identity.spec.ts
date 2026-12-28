@@ -11143,7 +11143,10 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
           hidden: { configurable: true, value: true },
           visibilityState: { configurable: true, value: "hidden" },
         });
-        document.dispatchEvent(new Event("visibilitychange"));
+        // The form listens on document and the query focus manager on window.
+        document.dispatchEvent(
+          new Event("visibilitychange", { bubbles: true }),
+        );
       });
       await route.fulfill({ response });
     });
@@ -11167,7 +11170,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     await staff.page.evaluate(() => {
       Reflect.deleteProperty(document, "hidden");
       Reflect.deleteProperty(document, "visibilityState");
-      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
     });
     if (!entry) {
       // The refreshed chronology already contains the new version.
