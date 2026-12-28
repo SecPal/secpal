@@ -412,6 +412,23 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
 
+    def test_snapshot_binds_both_installed_packages_and_archives(self):
+        from hashlib import sha256
+
+        installed = "base-files\t1\tamd64\nlibc6\t2\tamd64\n"
+        archive = "/var/cache/apt/archives/libc6_2_amd64.deb"
+        digest = "a" * 64
+        line = f"{digest}  {archive}\n"
+        recipe = (f"installed_sha256={sha256(installed.encode()).hexdigest()}\n"
+                  f"archives_sha256={sha256(line.encode()).hexdigest()}\n")
+        verify = BUILD["NATIVE"]["verify_snapshot"]
+        evidence = {"installed": installed, "archives": {archive: digest}}
+        verify(evidence, recipe)
+        for change in ({"installed": installed.splitlines(keepends=True)[1]},
+                       {"archives": {}}, {"archives": {archive: "b" * 64}}):
+            with self.assertRaises(ValueError):
+                verify(evidence | change, recipe)
+
     def test_work_server_requires_head_and_qualification_payload(self):
         from io import BytesIO
         from unittest.mock import Mock

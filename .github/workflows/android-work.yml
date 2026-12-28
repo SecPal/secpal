@@ -42,8 +42,8 @@ permissions:
 jobs:
   work-server:
     runs-on: ubuntu-24.04
-    # The complete image check took 9m51s before the browser and mobile tests.
-    timeout-minutes: 18
+    # Image qualification took 14m11s; setup, browser and mobile checks need another ~5m.
+    timeout-minutes: 22
     env:
       TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
@@ -107,39 +107,6 @@ jobs:
           bash scripts/install-hosted-guard-dependencies --probe
           tests/guard-validator docker "$image"
           tests/guard-page --image "$image"
-      - name: Measure native compiler closure without generic drivers
-        run: |
-          set -euo pipefail
-          docker run --rm --network none -i secpal-effective:guard-validator bash -seuo pipefail <<'PROBE'
-          export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-          cd /evidence
-          awk 'length($1)==64 && $3~/^(main|universe)\/binary-amd64\/Packages\.(gz|xz)$/ {total[substr($3,length($3)-1,2)]+=$2} END{for(i in total)print "::notice title=Signed index size::",i,total[i]}' *.InRelease
-          packages=(binutils cpp cpp-15 g++ g++-15 gcc gcc-15 libgprofng0)
-          echo "::notice title=Drivers::$(dpkg-query -W -f='${Package} ${Version} ${Installed-Size}\n' "${packages[@]}" | xargs)"
-          dpkg -P "${packages[@]}"
-          apt-get check
-          dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > target
-          comm -23 installed target > removed
-          echo "::notice title=Removed::$(cut -f1 removed | xargs)"
-          echo "::notice title=Installed::$(sha256sum target)"
-          awk -F/ 'NR==FNR {split($0,a,"\t");drop[a[1]]=1;next} {split($NF,a,"_"); if (!(a[1] in drop)) print}' removed packages.sha256 > selected
-          echo "::notice title=Archives::$(wc -l < selected) $(sha256sum selected)"
-          export CC=x86_64-linux-gnu-gcc CXX=x86_64-linux-gnu-g++
-          echo "::notice title=Tools::$($CC -print-prog-name=as) $($CC -print-prog-name=ld) $(command -v x86_64-linux-gnu-ar x86_64-linux-gnu-ld x86_64-linux-gnu-readelf | xargs)"
-          cd /tmp
-          if echo 'int main() {return 0;}' | "$CC" -x c - -o test-c 2>log && \
-             echo 'int main() {return 0;}' | "$CXX" -x c++ - -o test-cpp 2>>log; then
-            echo '::notice title=Target::Both target drivers link'
-            printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'project(probe LANGUAGES C CXX)' > CMakeLists.txt
-            if cmake -S . -B /tmp/probe -G 'Unix Makefiles' >log 2>&1; then
-              echo '::notice title=Target::CMake detects both compilers'
-            else
-              echo "::notice title=Target::$(tail -c 700 log | tr '\n' ' ')"
-            fi
-          else
-            echo "::notice title=Target::$(head -c 700 log | tr '\n' ' ')"
-          fi
-          PROBE
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium

@@ -14,6 +14,9 @@ declare -A releases=(
 [[ $(dpkg --print-architecture) == amd64 && -z $(dpkg --print-foreign-architectures) ]]
 test -s /etc/ssl/certs/ca-certificates.crt
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /etc/apt/sources.list.d/* /etc/apt/sources.list
+# APT defaults to smaller xz indexes. Docker's gzip override saves layer space
+# only when lists survive the RUN; we discard them after resolving the locks.
+rm -f /etc/apt/apt.conf.d/docker-gzip-indexes
 cat >/etc/apt/sources.list.d/ubuntu.sources <<SOURCES
 Types: deb
 URIs: https://snapshot.ubuntu.com/ubuntu/$snapshot/
