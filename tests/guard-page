@@ -4,6 +4,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import hashlib
 import signal
 import struct
 import subprocess
@@ -18,7 +19,10 @@ if PROGRAM == ['--image']:
     PROGRAM = ['docker', 'run', '--rm', '-i', '--read-only', '--network=none', '--cap-drop=ALL',
                '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
     # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
-    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf'])
+    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission'])
+    VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
+else:
+    VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
 QPDF = '/opt/secpal/qpdf/bin/qpdf'
 RED = b'\xff\0\0'
 BLUE = b'\0\0\xff'
@@ -46,7 +50,7 @@ def jpeg():
                           input=b'P6\n16 8\n255\n' + (RED * 8 + BLUE * 8) * 8).stdout
 
 
-def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', image=None):
+def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', image=None, flate=False):
     kids = ' '.join(f'{i+3} 0 R' for i in range(pages))
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Count {pages} /Kids [{kids}] >>'.encode()]
     for i in range(pages):
@@ -55,7 +59,10 @@ def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', image=None):
                         f'/Contents {3+pages+i} 0 R >>').encode())
     for i in range(pages):
         content = b'100 0 0 50 0 0 cm /Im Do' if image else paint if i == 0 else b'0 0 1 rg 0 0 100 50 re f'
-        objects.append(f'<< /Length {len(content)} >>\nstream\n'.encode() + content + b'\nendstream')
+        if flate:
+            content = zlib.compress(content)
+        encoding = '/Filter /FlateDecode ' if flate else ''
+        objects.append(f'<< {encoding}/Length {len(content)} >>\nstream\n'.encode() + content + b'\nendstream')
     if image:
         objects.append((b'<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width 16 /Height 8 '
                         b'/BitsPerComponent 8 /Filter /DCTDecode /Length ' + str(len(image)).encode() +
@@ -151,6 +158,75 @@ class Pages(unittest.TestCase):
         self.page('pdf', pdf(paint=b'/Missing Do'), status=2)
         self.page('pdf', pdf(paint=b'q 1 0 0 rg 0 0 5 5 re f bogus Q'), status=2)
 
+    def test_admission(self):
+        # Same bytes, same confined QPDF modes and decision as GuardAttachmentValidation.
+        # Never pass original bytes, tool diagnostics or rendered output to the job log.
+        results = []
+
+        def compare(name, data, expected, *, encrypted=False, warning=False, candidate=None):
+            with self.subTest(case=name):
+                def run(command, mode):
+                    return subprocess.run([*command, mode], input=data, capture_output=True, timeout=15)
+
+                first = run(VALIDATOR, 'pdf-encryption').returncode
+                second = run(VALIDATOR, 'pdf-check').returncode if first == 2 else None
+                result = run(PROGRAM, 'pdf-check')
+                codes = (first, second, result.returncode)
+                results.append(f'{name}:{first}/{second}/{result.returncode}')
+                if (first not in (0, 2) or (first == 0) != encrypted or
+                        first == 2 and second not in (0, 2, 3) or (second == 0) != expected or
+                        warning and second != 3 or result.stdout or result.stderr or
+                        result.returncode != (candidate if candidate is not None else 0 if expected else 2)):
+                    print(f'::error title=PDF comparison::{name}: encryption/check/candidate {codes}', flush=True)
+                    self.fail(f'{name}: unexpected verdict or output')
+
+        original = pdf()
+        compare('two-pages', original, True)
+        compare('text', pdf(paint=b'BT /F1 14 Tf 4 20 Td [(Guard) 0 ( book)] TJ ET', flate=True), True)
+        compare('scan', pdf(image=jpeg()), True)
+        compare('inline', pdf(paint=b'q BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q'), True)
+        # Already covered above as rendering failures. Neither is an admission failure.
+        compare('missing-view-resource', pdf(paint=b'/Missing Do'), True)
+        compare('over-view-limit', pdf(101), True)
+        compare('no-pages', pdf(0), False)
+        compare('missing-xref', original.split(b'xref')[0], False)
+        compare('wrong-size', original.replace(b'/Size 7', b'/Size 6'), False, warning=True)
+        self.assertIn(b'/Length 24', original)
+        compare('bad-length', original.replace(b'/Length 24', b'/Length 12', 1), False)
+        compressed = pdf(flate=True)
+        last = compressed.rindex(b'\nstream\n') + len(b'\nstream\n')
+        compressed[last:last+2] = b'!!'
+        compare('second-page-flate', compressed, False)
+        compare('unfinished-string', pdf(paint=b'BT (unfinished'), False)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.pdf'
+            source.write_bytes(original)
+
+            def rewrite(*options):
+                return subprocess.run([QPDF, *options, source, '-'], capture_output=True, check=True).stdout
+
+            compare('object-streams', rewrite('--object-streams=generate'), True)
+            compare('linearized', rewrite('--linearize'), True, candidate=3)
+            for password in ('', 'synthetic'):
+                compare('password' if password else 'empty-password',
+                        rewrite('--encrypt', password, 'synthetic-owner', '256', '--'), False, encrypted=True)
+
+        limit = 4 * 1024 * 1024
+        # Keep the decimal widths of both Length and startxref constant.
+        overhead = len(pdf(1, paint=b' ' * limit)) - limit
+        exact = pdf(1, paint=b' ' * (limit - overhead))
+        self.assertEqual(len(exact), limit)
+        compare('four-MiB', exact, True)
+        for data in (b'', exact + b' ', jpeg(), png()):
+            result = subprocess.run([*PROGRAM, 'pdf-check'], input=data, capture_output=True, timeout=15)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
+        layout = 'reference' if len(PROGRAM) > 1 else 'standalone'
+        print(f'::notice title=PDF comparison {layout}::' + ' '.join(results), flush=True)
+        if layout == 'standalone':
+            for path in (PROGRAM[0], VALIDATOR[0], QPDF, '/opt/secpal/qpdf/lib/libqpdf.so.30', '/usr/bin/djpeg'):
+                print(f'::notice title=Guard qualification SHA256::{Path(path).name} '
+                      f'{hashlib.sha256(Path(path).read_bytes()).hexdigest()}', flush=True)
+
     def test_encrypted(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'source.pdf'
@@ -168,8 +244,15 @@ class Pages(unittest.TestCase):
             self.page(kind, original, status=2)
 
     def test_interrupt_and_parallel(self):
-        with subprocess.Popen([*PROGRAM, 'png', '1'], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-            child.stdin.write(png()[:8])
+        for args, prefix in ((['png', '1'], png()[:8]), (['pdf-check'], b'%PDF-1.4')):
+            self.interrupt(args, prefix)
+        with ThreadPoolExecutor(4) as pool:
+            samples = [RED, BLUE, WHITE] * 5
+            self.assertEqual(list(pool.map(lambda rgb: self.page('png', png(b'\0' + rgb)), samples)), samples)
+
+    def interrupt(self, args, prefix):
+        with subprocess.Popen([*PROGRAM, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            child.stdin.write(prefix)
             child.stdin.flush()
             # The worker must already be confined while waiting for the rest of the original.
             def filters(pid):
@@ -180,12 +263,16 @@ class Pages(unittest.TestCase):
             while filters(child.pid) <= baseline and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertGreater(filters(child.pid), baseline)
+            proc = Path(f'/proc/{child.pid}')
+            self.assertIn('NoNewPrivs:\t1', (proc / 'status').read_text())
+            limits = (proc / 'limits').read_text()
+            for label, maximum in [('Max cpu time', 3), ('Max address space', 256 * 1024 * 1024),
+                                   ('Max core file size', 0), ('Max file size', 0), ('Max open files', 32)]:
+                line = next(row for row in limits.splitlines() if row.startswith(label))
+                self.assertEqual(line[len(label):].split()[:2], [str(maximum)] * 2)
             child.kill()
             self.assertEqual(child.wait(timeout=2), -signal.SIGKILL)
             self.assertFalse(child.stdout.read())
-        with ThreadPoolExecutor(4) as pool:
-            samples = [RED, BLUE, WHITE] * 5
-            self.assertEqual(list(pool.map(lambda rgb: self.page('png', png(b'\0' + rgb)), samples)), samples)
 
 
 unittest.main()

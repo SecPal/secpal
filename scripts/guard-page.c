@@ -14,6 +14,7 @@
 #include <zlib.h>
 
 #define INVALID 2
+#define UNQUALIFIED 3
 #define EDGE 1600
 #define PIXELS 25000000
 #define MAX_RAW (64 * 1024 * 1024)
@@ -133,6 +134,140 @@ static fz_pixmap *picture(fz_context *ctx, size_t n, int exif)
     return pix;
 }
 
+// Qualification only. Check the original, not a rendered page. The caller still
+// requires both confined QPDF checks. Each invocation exits after one document.
+static int check_stream(fz_context *ctx, pdf_document *doc, int num, size_t n,
+                        size_t *remaining, pdf_lexbuf *lex)
+{
+    // Copy the offset before resolving an indirect Length: resolving objects
+    // can reorganize the xref. Do not rely on a decoder finding its own EOF.
+    pdf_xref_entry *entry = pdf_cache_object(ctx, doc, num);
+    if (!entry || entry->stm_ofs <= 0 || (uint64_t)entry->stm_ofs > n)
+        return 0;
+    size_t start = (size_t)entry->stm_ofs;
+    pdf_obj *length = pdf_dict_get(ctx, entry->obj, PDF_NAME(Length));
+    if (!pdf_is_int(ctx, length))
+        return 0;
+    int64_t size = pdf_to_int64(ctx, length);
+    if (size < 0 || (uint64_t)size > n - start)
+        return 0;
+    size_t end = start + (size_t)size;
+    if (end < n && input[end] == '\r')
+        ++end;
+    if (end < n && input[end] == '\n')
+        ++end;
+    if (n - end < 9 || memcmp(input + end, "endstream", 9))
+        return 0;
+    fz_stream *tail = fz_open_memory(ctx, input + end, n - end);
+    int complete = pdf_lex(ctx, tail, lex) == PDF_TOK_ENDSTREAM && pdf_lex(ctx, tail, lex) == PDF_TOK_ENDOBJ;
+    fz_drop_stream(ctx, tail);
+    if (!complete)
+        return 0;
+
+    fz_stream *decoded = pdf_open_stream_number(ctx, doc, num);
+    byte block[8192];
+    size_t got;
+    while ((got = fz_read(ctx, decoded, block, sizeof(block))) != 0) {
+        if (got > *remaining || diagnostic)
+            return 0;
+        *remaining -= got;
+    }
+    int ok = !decoded->error;
+    fz_drop_stream(ctx, decoded);
+    return ok && !diagnostic;
+}
+
+static int check_contents(fz_context *ctx, pdf_document *doc, pdf_obj *page, pdf_lexbuf *lex)
+{
+    pdf_obj *contents = pdf_dict_get(ctx, page, PDF_NAME(Contents));
+    if (!contents)
+        return 1;
+    // Parse operands and delimiters without executing drawing operators or
+    // requiring fonts, XObjects, page dimensions or a successful rendering.
+    fz_stream *stm = pdf_open_contents_stream(ctx, doc, contents);
+    while (!diagnostic) {
+        pdf_token token = pdf_lex(ctx, stm, lex);
+        switch (token) {
+        case PDF_TOK_EOF: {
+            int ok = !stm->error;
+            fz_drop_stream(ctx, stm);
+            return ok;
+        }
+        case PDF_TOK_OPEN_ARRAY:
+            pdf_drop_obj(ctx, pdf_parse_array(ctx, doc, stm, lex));
+            break;
+        case PDF_TOK_OPEN_DICT:
+            pdf_drop_obj(ctx, pdf_parse_dict(ctx, doc, stm, lex));
+            break;
+        case PDF_TOK_KEYWORD:
+            if (!strcmp(lex->scratch, "BI")) {
+                // Inline images contain binary data. Let MuPDF parse them with
+                // a sink processor; never search for an EI substring ourselves.
+                fz_drop_stream(ctx, stm);
+                fz_cookie cookie = {0};
+                pdf_processor *sink = pdf_new_processor(ctx, sizeof(pdf_processor));
+                pdf_obj *resources = pdf_dict_get_inheritable(ctx, page, PDF_NAME(Resources));
+                pdf_process_contents(ctx, sink, doc, resources, contents, &cookie, NULL);
+                pdf_close_processor(ctx, sink);
+                pdf_drop_processor(ctx, sink);
+                return !cookie.abort && !cookie.errors && !cookie.incomplete && !diagnostic;
+            }
+            break;
+        case PDF_TOK_NAME: case PDF_TOK_INT: case PDF_TOK_REAL: case PDF_TOK_STRING:
+        case PDF_TOK_TRUE: case PDF_TOK_FALSE: case PDF_TOK_NULL:
+            break;
+        default:
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int check_pdf(fz_context *ctx, size_t n)
+{
+    if (n < 5 || memcmp(input, "%PDF-", 5))
+        return INVALID;
+    fz_stream *stream = fz_open_memory(ctx, input, n);
+    pdf_document *doc = pdf_open_document_with_stream(ctx, stream);
+    if (diagnostic || pdf_was_repaired(ctx, doc) || pdf_needs_password(ctx, doc) ||
+        pdf_dict_gets(ctx, pdf_trailer(ctx, doc), "Encrypt") || pdf_check_document(ctx, doc) ||
+        diagnostic || pdf_was_repaired(ctx, doc))
+        return INVALID;
+    // MuPDF recognizes fast web view but does not check the hint tables as
+    // QPDF does. Do not return a positive verdict for that unqualified case.
+    if (pdf_doc_was_linearized(ctx, doc))
+        return UNQUALIFIED;
+    pdf_obj *trailer = pdf_trailer(ctx, doc);
+    int objects = pdf_xref_len(ctx, doc);
+    if (pdf_dict_get_int(ctx, trailer, PDF_NAME(Size)) != objects ||
+        !pdf_name_eq(ctx, pdf_dict_getp(ctx, trailer, "Root/Type"), PDF_NAME(Catalog)) ||
+        !pdf_name_eq(ctx, pdf_dict_getp(ctx, trailer, "Root/Pages/Type"), PDF_NAME(Pages)))
+        return INVALID;
+    pdf_lexbuf lex;
+    pdf_lexbuf_init(ctx, &lex, PDF_LEXBUF_SMALL);
+    size_t remaining = MAX_RAW;
+    for (int i = 1; i < objects; ++i) {
+        if (pdf_object_exists(ctx, doc, i) && pdf_obj_num_is_stream(ctx, doc, i) &&
+            !check_stream(ctx, doc, i, n, &remaining, &lex))
+            return INVALID;
+    }
+    int pages = pdf_count_pages(ctx, doc);
+    if (pages < 1 || pages >= objects)
+        return INVALID;
+    for (int i = 0; i < pages; ++i) {
+        pdf_obj *page = pdf_lookup_page_obj(ctx, doc, i);
+        if (!pdf_name_eq(ctx, pdf_dict_get(ctx, page, PDF_NAME(Type)), PDF_NAME(Page)) ||
+            !pdf_dict_get(ctx, page, PDF_NAME(Parent)) || !check_contents(ctx, doc, page, &lex))
+            return INVALID;
+    }
+    pdf_lexbuf_fin(ctx, &lex);
+    int repaired = pdf_was_repaired(ctx, doc);
+    pdf_drop_document(ctx, doc);
+    fz_drop_stream(ctx, stream);
+    fz_flush_warnings(ctx);
+    return diagnostic || repaired ? INVALID : 0;
+}
+
 static fz_pixmap *document(fz_context *ctx, size_t n, int number, int *count)
 {
     if (n < 5 || memcmp(input, "%PDF-", 5))
@@ -204,16 +339,19 @@ static int render(fz_context *ctx, const char *format, int number, size_t n)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 || argv[2][0] == '0')
-        return INVALID;
+    const int check = argc == 2 && !strcmp(argv[1], "pdf-check");
     int page = 0;
-    for (const char *s = argv[2]; *s; ++s) {
-        if (*s < '0' || *s > '9' || (page = page * 10 + *s - '0') > 100)
+    if (!check) {
+        if (argc != 3 || argv[2][0] == '0')
+            return INVALID;
+        for (const char *s = argv[2]; *s; ++s) {
+            if (*s < '0' || *s > '9' || (page = page * 10 + *s - '0') > 100)
+                return INVALID;
+        }
+        if (!page)
             return INVALID;
     }
-    if (!page)
-        return INVALID;
-    alarm(8);
+    alarm(check ? 5 : 8);
     if (close_inherited(2) || confine(NULL))
         return UNAVAILABLE;
     size_t n = 0;
@@ -236,7 +374,7 @@ int main(int argc, char **argv)
     fz_var(page);
     fz_var(n);
     fz_try(ctx)
-        _exit(render(ctx, argv[1], page, n));
+        _exit(check ? check_pdf(ctx, n) : render(ctx, argv[1], page, n));
     fz_catch(ctx)
         _exit(fz_caught(ctx) == FZ_ERROR_SYSTEM ? UNAVAILABLE : INVALID);
     return UNAVAILABLE;

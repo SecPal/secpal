@@ -77,6 +77,8 @@ jobs:
           bash scripts/build-guard-page artifacts/android-work-server
           tests/guard-validator artifacts/android-work-server/guard-validator
           tests/guard-page artifacts/android-work-server/guard-page
+          dpkg-query -W -f='::notice title=WORK native build input::${Package} ${Version}: ${Depends}\n' \
+            linux-libc-dev libc6-dev zlib1g-dev libjpeg-turbo-progs
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium
