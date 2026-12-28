@@ -86,8 +86,7 @@ jobs:
             "$RUNNER_TEMP/web-installed.json" "$RUNNER_TEMP/web-production.json" artifacts/reference/web.cdx.json
       - name: Test with PostgreSQL and Chromium
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
+          bash scripts/install-hosted-guard-dependencies
           sudo install -d -o "$USER" /opt/secpal/qpdf
           bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
@@ -130,6 +129,9 @@ jobs:
           # PRs do not publish the image. Report the measured inputs and shipped binaries.
           docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
             -W -f='::notice title=Guard build dependency::${Package} ${Version}: ${Depends}\n' libc6-dev zlib1g-dev
+          versions=$(docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
+            -W -f='${Package}=${Version} ' libssl-dev libssl3t64 libjpeg-turbo8-dev libjpeg-turbo8 libjpeg-turbo-progs)
+          echo "::notice title=Reference guard build inputs::$versions"
           jq -er '
             .stages["guard-validator"].linux_headers as $headers |
             "::notice title=Guard build inputs::linux-libc-dev \($headers.version) payload SHA256 \($headers.payload_sha256)",

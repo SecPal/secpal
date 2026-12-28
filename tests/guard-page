@@ -50,23 +50,41 @@ def jpeg():
                           input=b'P6\n16 8\n255\n' + (RED * 8 + BLUE * 8) * 8).stdout
 
 
-def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', image=None, flate=False):
+def scan_pages(width, height, count):
+    # Different RGB sheets, each with its own image stream. Generate one at a time.
+    for color in (RED, BLUE, WHITE)[:count]:
+        # A colored heading and horizontal rules on white.
+        row = WHITE * width
+        pixels = color * (width * 80) + b''.join(
+            b'\0' * len(row) if y % 160 < 8 else row for y in range(80, height))
+        yield subprocess.run(['cjpeg', '-quality', '90'], check=True, capture_output=True,
+                             input=f'P6\n{width} {height}\n255\n'.encode() + pixels).stdout
+
+
+def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), flate=False):
+    if images:
+        pages = len(images)
+    width, height = size
+    page_width, page_height = (595, 842) if height > width else (100, 50)
     kids = ' '.join(f'{i+3} 0 R' for i in range(pages))
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Count {pages} /Kids [{kids}] >>'.encode()]
     for i in range(pages):
-        resources = f'/XObject << /Im {3 + 2 * pages} 0 R >>' if image else '/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
-        objects.append((f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << {resources} >> '
+        resources = f'/XObject << /Im {3 + 2 * pages + i} 0 R >>' if images else '/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
+        objects.append((f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << {resources} >> '
                         f'/Contents {3+pages+i} 0 R >>').encode())
     for i in range(pages):
-        content = b'100 0 0 50 0 0 cm /Im Do' if image else paint if i == 0 else b'0 0 1 rg 0 0 100 50 re f'
+        if images:
+            content = f'{page_width} 0 0 {page_height} 0 0 cm /Im Do'.encode()
+        else:
+            content = paint if i == 0 else b'0 0 1 rg 0 0 100 50 re f'
         if flate:
             content = zlib.compress(content)
         encoding = '/Filter /FlateDecode ' if flate else ''
         objects.append(f'<< {encoding}/Length {len(content)} >>\nstream\n'.encode() + content + b'\nendstream')
-    if image:
-        objects.append((b'<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width 16 /Height 8 '
-                        b'/BitsPerComponent 8 /Filter /DCTDecode /Length ' + str(len(image)).encode() +
-                        b' >>\nstream\n' + image + b'\nendstream'))
+    for image in images:
+        objects.append((f'<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width {width} /Height {height} '
+                        f'/BitsPerComponent 8 /Filter /DCTDecode /Length {len(image)} >>\nstream\n').encode()
+                       + image + b'\nendstream')
     result = bytearray(b'%PDF-1.4\n%' + MARKER + b'\n')
     entries = [b'0000000000 65535 f \n']
     for number, body in enumerate(objects, 1):
@@ -148,7 +166,7 @@ class Pages(unittest.TestCase):
             self.assertEqual(self.page('pdf', pdf(), number, 2, (1600, 800))[:3], rgb)
         text = self.page('pdf', pdf(paint=b'BT /F1 14 Tf 4 20 Td (Guard) Tj ET'), 1, 2, (1600, 800))
         self.assertLess(min(text), 64)
-        scan = self.page('pdf', pdf(image=jpeg()), 1, 2, (1600, 800))
+        scan = self.page('pdf', pdf(images=(jpeg(),) * 2), 1, 2, (1600, 800))
         self.assertGreater(scan[0], 240)
         self.assertGreater(scan[-1], 240)
         self.page('pdf', pdf(100), 100, 100, (1600, 800))
@@ -163,41 +181,41 @@ class Pages(unittest.TestCase):
         # Never pass original bytes, tool diagnostics or rendered output to the job log.
         results = []
 
-        def compare(name, data, expected, *, encrypted=False, warning=False, candidate=None):
+        def check(name, data, expected=0, *, encrypted=False):
             with self.subTest(case=name):
-                def run(command, mode):
-                    return subprocess.run([*command, mode], input=data, capture_output=True, timeout=15)
+                def run(mode):
+                    return subprocess.run([*VALIDATOR, mode], input=data, capture_output=True, timeout=15).returncode
 
-                first = run(VALIDATOR, 'pdf-encryption').returncode
-                second = run(VALIDATOR, 'pdf-check').returncode if first == 2 else None
-                result = run(PROGRAM, 'pdf-check')
-                codes = (first, second, result.returncode)
-                results.append(f'{name}:{first}/{second}/{result.returncode}')
-                if (first not in (0, 2) or (first == 0) != encrypted or
-                        first == 2 and second not in (0, 2, 3) or (second == 0) != expected or
-                        warning and second != 3 or result.stdout or result.stderr or
-                        result.returncode != (candidate if candidate is not None else 0 if expected else 2)):
-                    print(f'::error title=PDF comparison::{name}: encryption/check/candidate {codes}', flush=True)
-                    self.fail(f'{name}: unexpected verdict or output')
+                first = run('pdf-encryption')
+                second = run('pdf-check') if first == 2 else None
+                results.append(f'{name}:{first}/{second}')
+                self.assertEqual((first, second), (0, None) if encrypted else (2, expected), name)
 
         original = pdf()
-        compare('two-pages', original, True)
-        compare('text', pdf(paint=b'BT /F1 14 Tf 4 20 Td [(Guard) 0 ( book)] TJ ET', flate=True), True)
-        compare('scan', pdf(image=jpeg()), True)
-        compare('inline', pdf(paint=b'q BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q'), True)
+        check('two-pages', original)
+        check('text', pdf(paint=b'BT /F1 14 Tf 4 20 Td [(Guard) 0 ( book)] TJ ET', flate=True))
+        check('scan', pdf(images=(jpeg(),) * 2))
+        # Three A4 sheets at 300 dpi exceed 64 MiB decoded, not the upload limit.
+        for dpi, width, height, count in ((300, 2480, 3508, 3), (300, 2480, 3508, 2), (250, 2067, 2923, 3)):
+            images = tuple(scan_pages(width, height, count))
+            self.assertEqual(len(set(images)), count)
+            scan = pdf(images=images, size=(width, height))
+            self.assertLess(len(scan), 1024 * 1024)
+            check(f'scan-{count}x{dpi}dpi-{len(scan)}B', scan)
+        check('inline', pdf(paint=b'q BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q'))
         # Already covered above as rendering failures. Neither is an admission failure.
-        compare('missing-view-resource', pdf(paint=b'/Missing Do'), True)
-        compare('over-view-limit', pdf(101), True)
-        compare('no-pages', pdf(0), False)
-        compare('missing-xref', original.split(b'xref')[0], False)
-        compare('wrong-size', original.replace(b'/Size 7', b'/Size 6'), False, warning=True)
+        check('missing-view-resource', pdf(paint=b'/Missing Do'))
+        check('over-view-limit', pdf(101))
+        check('no-pages', pdf(0), 2)
+        check('missing-xref', original.split(b'xref')[0], 2)
+        check('wrong-size', original.replace(b'/Size 7', b'/Size 6'), 3)
         self.assertIn(b'/Length 24', original)
-        compare('bad-length', original.replace(b'/Length 24', b'/Length 12', 1), False)
+        check('bad-length', original.replace(b'/Length 24', b'/Length 12', 1), 3)
         compressed = pdf(flate=True)
         last = compressed.rindex(b'\nstream\n') + len(b'\nstream\n')
         compressed[last:last+2] = b'!!'
-        compare('second-page-flate', compressed, False)
-        compare('unfinished-string', pdf(paint=b'BT (unfinished'), False)
+        check('second-page-flate', compressed, 2)
+        check('unfinished-string', pdf(paint=b'BT (unfinished'), 3)
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'source.pdf'
             source.write_bytes(original)
@@ -205,24 +223,28 @@ class Pages(unittest.TestCase):
             def rewrite(*options):
                 return subprocess.run([QPDF, *options, source, '-'], capture_output=True, check=True).stdout
 
-            compare('object-streams', rewrite('--object-streams=generate'), True)
-            compare('linearized', rewrite('--linearize'), True, candidate=3)
+            check('object-streams', rewrite('--object-streams=generate'))
+            linearized = rewrite('--linearize')
+            self.assertIn(b'/Linearized', linearized[:1024])
+            check('linearized', linearized)
             for password in ('', 'synthetic'):
-                compare('password' if password else 'empty-password',
-                        rewrite('--encrypt', password, 'synthetic-owner', '256', '--'), False, encrypted=True)
+                check('password' if password else 'empty-password',
+                      rewrite('--encrypt', password, 'synthetic-owner', '256', '--'), encrypted=True)
 
         limit = 4 * 1024 * 1024
         # Keep the decimal widths of both Length and startxref constant.
         overhead = len(pdf(1, paint=b' ' * limit)) - limit
         exact = pdf(1, paint=b' ' * (limit - overhead))
         self.assertEqual(len(exact), limit)
-        compare('four-MiB', exact, True)
-        for data in (b'', exact + b' ', jpeg(), png()):
-            result = subprocess.run([*PROGRAM, 'pdf-check'], input=data, capture_output=True, timeout=15)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
+        check('four-MiB', exact)
+        # A valid PDF must not get an admission verdict from the page worker.
+        result = subprocess.run([*PROGRAM, 'pdf-check'], input=original, capture_output=True, timeout=15)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
         layout = 'reference' if len(PROGRAM) > 1 else 'standalone'
-        print(f'::notice title=PDF comparison {layout}::' + ' '.join(results), flush=True)
+        print(f'::notice title=PDF admission {layout}::' + ' '.join(results), flush=True)
         if layout == 'standalone':
+            self.assertEqual(subprocess.run([*VALIDATOR, 'pdf-encryption'], input=exact + b' ',
+                                            capture_output=True, timeout=15).returncode, 125)
             for path in (PROGRAM[0], VALIDATOR[0], QPDF, '/opt/secpal/qpdf/lib/libqpdf.so.30', '/usr/bin/djpeg'):
                 print(f'::notice title=Guard qualification SHA256::{Path(path).name} '
                       f'{hashlib.sha256(Path(path).read_bytes()).hexdigest()}', flush=True)
@@ -244,7 +266,7 @@ class Pages(unittest.TestCase):
             self.page(kind, original, status=2)
 
     def test_interrupt_and_parallel(self):
-        for args, prefix in ((['png', '1'], png()[:8]), (['pdf-check'], b'%PDF-1.4')):
+        for args, prefix in ((['png', '1'], png()[:8]), (['pdf', '1'], b'%PDF-1.4')):
             self.interrupt(args, prefix)
         with ThreadPoolExecutor(4) as pool:
             samples = [RED, BLUE, WHITE] * 5
