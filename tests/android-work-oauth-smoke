@@ -81,7 +81,9 @@ openssl pkcs12 -export -in "$scratch/oauth.crt" -inkey "$scratch/oauth.key" \
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-start_test_container db --network none -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image"
+# The real server must fetch the current Android attestation status over HTTPS,
+# as in the standalone fixture. Share the namespace, not a published DB port.
+start_test_container db -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" -c listen_addresses=127.0.0.1
 unset POSTGRES_PASSWORD
 db_port=5432
 pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal "$@"; }
@@ -97,7 +99,7 @@ for role in runtime migration; do
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$role" "$password" > "$scratch/$role"
 done
-# Share only PostgreSQL's isolated loopback. The non-root runner UID owns
+# PostgreSQL listens only on loopback. The non-root runner UID owns
 # the private test directories and Unix socket; no application or tool mounts.
 [[ $(id -u) != 0 ]]
 flags=(--pull=never --network "container:$db" --read-only --cap-drop=ALL
