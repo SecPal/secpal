@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-snapshot=20261224T200000Z
+snapshot=20261228T200000Z
 declare -A releases=(
   [resolute]=45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c
-  [resolute-updates]=2176a01c9ab08759436dd4d251bd8b068e195112077def4d523a3a8cdec02ad8
-  [resolute-security]=85fe0ce114ae99ea5f65039a3eb65d3bd31af36cfb998d0f4bbac2dbb5946beb
+  [resolute-updates]=054fdc12dfeb9d2b51450c7a6db20c0a1903463adbc14e8e7a93195586f990c1
+  [resolute-security]=7d883a9243aec4b9d872ffc7ae46f7a2e6a1eddc56d724edcee726b56b11a916
 )
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 26.04 && $VERSION_CODENAME == resolute ]]

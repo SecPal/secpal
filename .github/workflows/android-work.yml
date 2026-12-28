@@ -107,103 +107,39 @@ jobs:
           bash scripts/install-hosted-guard-dependencies --probe
           tests/guard-validator docker "$image"
           tests/guard-page --image "$image"
-      - name: Compare signed Ubuntu candidate inputs with the locked builder
+      - name: Measure native compiler closure without generic drivers
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          vendor=mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra
-          digest=$(docker buildx imagetools inspect "$vendor" | awk '$1=="Digest:" && !seen++ {print $2}')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "::notice title=Microsoft index::$digest"
-          vendor_id=$(docker create "$vendor@$digest" /unused)
-          docker cp "$vendor_id:/var/lib/dpkg/status" "$RUNNER_TEMP/vendor"
-          docker cp "$vendor_id:/var/lib/chisel/manifest.wall" "$RUNNER_TEMP/wall"
-          docker rm "$vendor_id"
-          echo "::notice title=Microsoft amd64::$(sha256sum < "$RUNNER_TEMP/wall") $(awk '/^Package:/ {p=$2} /^Version:/ {print p,$2}' "$RUNNER_TEMP/vendor" | xargs)"
-          old=$(docker create secpal-effective:guard-validator /unused)
-          docker cp "$old:/evidence" "$RUNNER_TEMP/prior"
-          docker rm "$old"
-          awk '$1=="FROM" && ($4=="sdk" || $4=="guard-validator") || /^COPY --from=sdk /' Dockerfile |
-            docker build --network=none -t candidate-base -f - .
-          docker run --rm -i candidate-base bash -seuo pipefail > "$RUNNER_TEMP/candidate" <<'PROBE'
-          trap 'echo "::error title=Resolver::line $LINENO" >&2' ERR
+          docker run --rm --network none -i secpal-effective:guard-validator bash -seuo pipefail <<'PROBE'
           export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-          snapshot=20261228T200000Z
-          rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /etc/apt/sources.list.d/* /etc/apt/sources.list
-          printf '%s\n' "Types: deb" "URIs: https://snapshot.ubuntu.com/ubuntu/$snapshot/" \
-            "Suites: resolute resolute-updates resolute-security" "Components: main universe" \
-            "Architectures: amd64" "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" >/etc/apt/sources.list.d/ubuntu.sources
-          printf '%s\n' 'Acquire::https::CaInfo "/etc/ssl/certs/ca-certificates.crt";' 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/99ca
-          apt-get -o APT::Update::Error-Mode=any update >&2
-          for index in /var/lib/apt/lists/*InRelease; do
-            echo "release $(sha256sum < "$index") $(grep -E '^(Suite|Date|Origin|Codename|Architectures|Version):' "$index" | xargs)"
-          done
-          apt-cache --no-all-versions show base-files ca-certificates gcc-16-base libgcc-s1 \
-            libicu78 libssl3t64 libstdc++6 libzstd1 openssl openssl-provider-legacy tzdata tzdata-legacy zlib1g |
-            awk '/^Package: / {p=$2} /^Version: / {v=$2} /^Architecture: / {a=$2}
-                 /^SHA256: / {print $2 "  " p "_" v "_" a ".deb"}' | sort -u > /stock
-          echo "stock $(sha256sum /stock)"
-          apt-cache --no-all-versions show qpdf libqpdf-dev mupdf-tools libmupdf-dev cmake g++ gcc libc6 linux-libc-dev |
-            awk '/^Package: / {p=$2} /^Version: / {print "available",p,$2} /^Depends: / {print "depends",p,$0}'
-          dpkg-query -W -f='base ${Package} ${Version} ${Architecture} ${Installed-Size}\n'
-          packages=()
-          for group in 'libc6-dev gcc' 'make zlib1g-dev' 'libjpeg-turbo-progs' 'g++ libjpeg-turbo8-dev libssl-dev' 'cmake'; do
-            packages+=($group)
-            apt-get -s --no-install-recommends --no-remove install "${packages[@]}" |
-              awk -v g="${packages[-1]}" '/^Inst / {print "needs",g,$2}'
-          done
-          apt-get -s --no-install-recommends --no-remove install g++-15-x86-64-linux-gnu make zlib1g-dev libjpeg-turbo-progs libjpeg-turbo8-dev libssl-dev cmake |
-            awk '/^Inst / {print "targeted",$2}'
-          apt-get -s --no-install-recommends --no-remove install qpdf |
-            awk '/^Inst / {print "prebuilt",$2}'
-          apt-get -d -y --no-install-recommends --no-remove upgrade >&2
-          apt-get -d -y --no-install-recommends --no-remove install "${packages[@]}" >&2
-          for archive in /var/cache/apt/archives/*.deb; do
-            dpkg-deb -W --showformat='deb ${Package} ${Version} ${Architecture} ${Installed-Size}\n' "$archive"
-            echo "hash $(sha256sum "$archive") $(stat -c %s "$archive")"
-          done
-          apt-cache --no-all-versions show $(dpkg-query -W -f='${Package}\n') $(for deb in /var/cache/apt/archives/*.deb; do dpkg-deb -f "$deb" Package; done) |
-            awk '/^Filename: pool\/universe\// {print "universe",$2}'
+          cd /evidence
+          awk 'length($1)==64 && $3~/^(main|universe)\/binary-amd64\/Packages\.(gz|xz)$/ {total[substr($3,length($3)-1,2)]+=$2} END{for(i in total)print "::notice title=Signed index size::",i,total[i]}' *.InRelease
+          packages=(binutils cpp cpp-15 g++ g++-15 gcc gcc-15 libgprofng0)
+          echo "::notice title=Drivers::$(dpkg-query -W -f='${Package} ${Version} ${Installed-Size}\n' "${packages[@]}" | xargs)"
+          dpkg -P "${packages[@]}"
+          apt-get check
+          dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > target
+          comm -23 installed target > removed
+          echo "::notice title=Removed::$(cut -f1 removed | xargs)"
+          echo "::notice title=Installed::$(sha256sum target)"
+          awk -F/ 'NR==FNR {split($0,a,"\t");drop[a[1]]=1;next} {split($NF,a,"_"); if (!(a[1] in drop)) print}' removed packages.sha256 > selected
+          echo "::notice title=Archives::$(wc -l < selected) $(sha256sum selected)"
+          export CC=x86_64-linux-gnu-gcc CXX=x86_64-linux-gnu-g++
+          echo "::notice title=Tools::$($CC -print-prog-name=as) $($CC -print-prog-name=ld) $(command -v x86_64-linux-gnu-ar x86_64-linux-gnu-ld x86_64-linux-gnu-readelf | xargs)"
+          cd /tmp
+          if echo 'int main() {return 0;}' | "$CC" -x c - -o test-c 2>log && \
+             echo 'int main() {return 0;}' | "$CXX" -x c++ - -o test-cpp 2>>log; then
+            echo '::notice title=Target::Both target drivers link'
+            printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'project(probe LANGUAGES C CXX)' > CMakeLists.txt
+            if cmake -S . -B /tmp/probe -G 'Unix Makefiles' >log 2>&1; then
+              echo '::notice title=Target::CMake detects both compilers'
+            else
+              echo "::notice title=Target::$(tail -c 700 log | tr '\n' ' ')"
+            fi
+          else
+            echo "::notice title=Target::$(head -c 700 log | tr '\n' ' ')"
+          fi
           PROBE
-          cd "$RUNNER_TEMP"
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib, base64, json, gzip
-          report = []
-          rows = [line.split() for line in Path('candidate').read_text().splitlines()]
-          def summary(key, value):
-              report.append([key,value])
-          for row in rows:
-              if row[0] in ('release', 'available', 'stock', 'universe', 'depends'):
-                  summary(row[0], ' '.join(row[1:]))
-          installed = {r[1]: r[2:4] for r in rows if r[0] in ('base','deb')}
-          sizes = {r[1]: int(r[4]) for r in rows if r[0] in ('base','deb')}
-          archives = {r[2]:r[1] for r in rows if r[0]=='hash'}
-          size = {Path(r[2]).name.split('_')[0]:int(r[3]) for r in rows if r[0]=='hash'}
-          def compare(key, lines):
-              before = set(Path('prior',key).read_text().splitlines(keepends=True))
-              after = set(lines)
-              summary(key, f"{len(before)} -> {len(after)} " + hashlib.sha256(''.join(sorted(after)).encode()).hexdigest())
-              for sign, delta in [('-', before-after), ('+', after-before)]:
-                  for line in sorted(delta):
-                      summary(key, sign+' '+line.strip())
-          compare('installed', ['\t'.join([name,*v])+'\n' for name,v in installed.items()])
-          compare('packages.sha256', [f'{h}  {path}\n' for path,h in archives.items()])
-          seen=set()
-          def group(key, names):
-              names=set(names)-seen
-              seen.update(names)
-              summary(key, f"{len(names)} packages {sum(sizes[n] for n in names)} KiB {sum(size.get(n,0) for n in names)} bytes "+' '.join(sorted(names)))
-          group('base', [r[1] for r in rows if r[0]=='base'])
-          for g in ('gcc','zlib1g-dev','libjpeg-turbo-progs','libssl-dev','cmake'):
-              group(g, [r[2] for r in rows if r[:2]==['needs',g]])
-          group('other', installed)
-          summary('targeted omissions', ' '.join(sorted(set(r[2] for r in rows if r[0]=='needs') - set(r[1] for r in rows if r[0]=='targeted'))))
-          summary('prebuilt', ' '.join(r[1] for r in rows if r[0]=='prebuilt'))
-          packed = base64.b64encode(gzip.compress(json.dumps(report).encode())).decode()
-          for pos in range(0,len(packed),2200):
-              print(f"::notice title=Package comparison {pos}::{packed[pos:pos+2200]}")
-          PY
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium
