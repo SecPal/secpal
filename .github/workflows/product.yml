@@ -103,7 +103,9 @@ jobs:
           mkdir -p artifacts/reference
           python3 -B -m unittest discover -s scripts/tests -p test_container.py
           python3 scripts/effective_build.py --check
-          docker buildx bake -f docker-bake.hcl --load
+          docker buildx bake -f docker-bake.hcl --load \
+            --set reference.args.SOURCE_DATE_EPOCH=946684800 --set reference.output=type=docker,rewrite-timestamp=true
+          echo "::notice title=Reference layers::$(docker inspect -f '{{json .RootFS.Layers}}' secpal-reference:checked)"
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
           scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
           qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |

@@ -58,6 +58,16 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Check whether this job can identify a previous run without extra permissions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq .total_count; then
+            echo '::notice title=WORK provenance::Artifact metadata readable'
+          else
+            echo '::notice title=WORK provenance::No confirmed access to artifact metadata'
+          fi
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,9 +94,13 @@ jobs:
           trap 'echo "::error title=WORK image::Build or verification failed at command line $LINENO"' ERR
           revision=$(git rev-parse HEAD)
           python3 scripts/effective_build.py --check
-          GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --load \
+          native_log="$RUNNER_TEMP/work-bake.log"
+          start=$SECONDS
+          GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --progress=plain --load \
+            --set reference.args.SOURCE_DATE_EPOCH=946684800 --set reference.output=type=docker,rewrite-timestamp=true \
             --set reference.target=document-tools --set reference.tags=secpal-document-tools:checked \
-            guard-validator reference
+            guard-validator reference 2>&1 | tee "$native_log"
+          echo "::notice title=WORK native::Bake $((SECONDS-start))s; $(awk '/RUN .*build-guard-/ {steps[$1]=$0} $1 in steps && / (DONE|CACHED)/ {print steps[$1], $0}' "$native_log" | tr '\n' ';')"
           docker build --network=none -t secpal-work:checked -f - artifacts/android-work-server <<'DOCKER'
           FROM secpal-document-tools:checked
           COPY . /app/
@@ -107,6 +121,23 @@ jobs:
           bash scripts/install-hosted-guard-dependencies --probe
           tests/guard-validator docker "$image"
           tests/guard-page --image "$image"
+      - name: Measure saved WORK layers
+        run: |
+          output=artifacts/work-image
+          image=$(jq -er .runtime.image.id "$output/qualification.json")
+          python3 - "$output/server.tar" "$image" <<'PYTHON'
+          import hashlib, json, sys, tarfile
+          with tarfile.open(sys.argv[1]) as archive:
+              manifest, = json.load(archive.extractfile("manifest.json"))
+              config = archive.extractfile(manifest["Config"]).read()
+              assert "sha256:" + hashlib.sha256(config).hexdigest() == sys.argv[2]
+              for i, (name, digest) in enumerate(zip(manifest["Layers"], json.loads(config)["rootfs"]["diff_ids"], strict=True)):
+                  data = archive.extractfile(name)
+                  assert "sha256:" + hashlib.file_digest(data, "sha256").hexdigest() == digest
+                  with tarfile.open(fileobj=archive.extractfile(name), mode="r:") as layer:
+                      late = [f.name for f in layer if f.mtime > 946684800]
+                  print(f"::notice title=WORK layer {i}::{digest} {data.size} bytes; newer: {len(late)} {late[:4]}")
+          PYTHON
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium
@@ -119,7 +150,7 @@ jobs:
         with:
           name: android-work-server
           path: artifacts/work-image/
-          compression-level: 0
+          compression-level: 6
           if-no-files-found: error
 
   work-android:

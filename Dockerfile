@@ -45,17 +45,19 @@ FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a4
 COPY --from=sdk /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/install-validator-dependencies /usr/local/src/
 RUN bash /usr/local/src/install-validator-dependencies
-COPY scripts/stage-runtime /usr/local/src/
-RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
-COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/
+COPY scripts/build-guard-pdf-validator /usr/local/src/
 ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz
-COPY scripts/build-guard-page scripts/guard-confinement.h scripts/guard-page.c scripts/guard-png.h /usr/local/src/
+RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz
+COPY scripts/guard-validator.c scripts/build-guard-page scripts/guard-confinement.h scripts/guard-page.c scripts/guard-png.h /usr/local/src/
 ADD --checksum=sha256:1e2434609bd7eef4c9c180ef67b68d8b37b6b46657e569d9acc0bb9bf9345922 https://codeload.github.com/ArtifexSoftware/mupdf/legacy.tar.gz/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e /usr/local/src/mupdf.tgz
 ADD --checksum=sha256:81d7bc51d37f5f2f48027ce1d50d504e5364ac96355597935c33a22a55eda41a https://codeload.github.com/ArtifexSoftware/thirdparty-freetype2/legacy.tar.gz/0a0221a1347e2f1e07c395263540026e9a0aa7c7 /usr/local/src/freetype.tgz
 ADD --checksum=sha256:9885edde3913b7988bea6c46a8325090db5d342cb5a3c2ae7e7493c80bdd03f1 https://codeload.github.com/ArtifexSoftware/thirdparty-libjpeg/legacy.tar.gz/627faae398468d5d11e3d694dc325432f734b5c4 /usr/local/src/libjpeg.tgz
 ADD --checksum=sha256:ac4b8c16c863ad6ba15cc82934f6ea33ea56934e83297d1ebca28cf03334a3cb https://codeload.github.com/ArtifexSoftware/jbig2dec/legacy.tar.gz/dc15c39bbbddc90f79c14563d2eb5a794106be8f /usr/local/src/jbig2dec.tgz
 ADD --checksum=sha256:8017302566f54b8bc47bb2f38daf5b4bfd6ba0522cf07837db14ca49fab7de93 https://codeload.github.com/ArtifexSoftware/thirdparty-openjpeg/legacy.tar.gz/957029eb875eee1118743f200cb86da9d8289de2 /usr/local/src/openjpeg.tgz
 ADD --checksum=sha256:617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e07fed41 https://codeload.github.com/ArtifexSoftware/thirdparty-lcms2/legacy.tar.gz/d69c64417c4a33a4629957fc0e08f4f4c5abcc3d /usr/local/src/lcms2.tgz
+RUN --network=none bash /usr/local/src/build-guard-page /ship/app /usr/local/src
+COPY scripts/stage-runtime scripts/stage-validator /usr/local/src/
+RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
 RUN --network=none bash /usr/local/src/stage-validator
 
 FROM scratch AS document-tools

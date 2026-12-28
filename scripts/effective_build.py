@@ -288,11 +288,19 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
     page_steps = []
-    if revision not in BEFORE_PAGE:
-        page_steps.append(("guard-validator", f"COPY {' '.join(PAGE_INPUTS)} /usr/local/src/"))
+    if shared:
+        page_steps.extend([
+            ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz"),
+            ("guard-validator", f"COPY scripts/guard-validator.c {' '.join(PAGE_INPUTS)} /usr/local/src/"),
+        ])
         for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
             url = NATIVE["page_url"](repo, commit)
             page_steps.append(("guard-validator", f"ADD --checksum=sha256:{checksum} {url} /usr/local/src/{name}.tgz"))
+        page_steps.extend([
+            ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-page /ship/app /usr/local/src"),
+            ("guard-validator", "COPY scripts/stage-runtime scripts/stage-validator /usr/local/src/"),
+            ("guard-validator", "RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime"),
+        ])
     elif not legacy_qpdf:
         if revision in NODE_26_15_0_REVISIONS:
             expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
@@ -337,11 +345,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", f'COPY --from={ca} /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
-            *([] if inherited else [
+            *([] if inherited or shared else [
                 ("guard-validator", 'COPY scripts/stage-runtime /usr/local/src/'),
                 ("guard-validator", 'RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime'),
             ]),
-            ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
+            ("guard-validator", 'COPY scripts/build-guard-pdf-validator /usr/local/src/' if shared else
+                                'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
             *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
                 ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
                                     'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),

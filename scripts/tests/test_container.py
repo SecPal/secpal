@@ -43,6 +43,8 @@ class ContainerTests(unittest.TestCase):
                 ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
+                ("RUN --network=none bash /usr/local/src/build-guard-pdf-validator", "RUN bash /usr/local/src/build-guard-pdf-validator"),
+                ("RUN --network=none bash /usr/local/src/build-guard-page", "RUN bash /usr/local/src/build-guard-page"),
                 ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
                 ("https://codeload.github.com/qpdf/", "https://example.invalid/"),
                 ("qpdf.tar.gz", "other.tar.gz"),
@@ -98,8 +100,14 @@ class ContainerTests(unittest.TestCase):
         original = original.replace("--from=sdk /etc", "--from=backend /etc")
         original = original.replace("FROM scratch AS document-tools", "FROM scratch AS runtime")
         original = original.replace("COPY --from=guard-validator /ship/", "COPY --from=backend /out ./\nCOPY --from=guard-validator /ship/")
+        original = original.replace("COPY scripts/build-guard-pdf-validator /usr/local/src/\n", "")
+        add, = (line for line in original.splitlines(keepends=True) if "codeload.github.com/qpdf/" in line)
+        original = original.replace(add, "").replace("scripts/stage-runtime scripts/stage-validator", "scripts/stage-runtime")
+        original = original.replace("RUN --network=none bash /usr/local/src/stage-validator",
+                                    "COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/\n"
+                                    + add + "RUN --network=none bash /usr/local/src/stage-validator")
         return "".join(line for line in original.splitlines(keepends=True)
-                       if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line)
+                       if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line and "/usr/local/src/build-guard-" not in line)
 
     def test_qpdf_source_and_offline_stage(self):
         script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()
