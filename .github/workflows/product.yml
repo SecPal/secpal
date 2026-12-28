@@ -173,15 +173,8 @@ jobs:
           docker run --rm -i --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
             --user 65534:65534 --memory 3g --pids-limit 128 --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,size=1400m \
             -v "$cases:/cases:ro" --entrypoint bash secpal-effective:guard-validator -eu -o pipefail <<'SH'
-          cd /evidence
-          grep -v '^ninja-build[[:space:]]' installed | sha256sum | awk '{print "::notice title=Make installed::"$1}'
-          grep -v '/ninja-build_' packages.sha256 | sha256sum | awk '{print "::notice title=Make archives::"$1}'
-          dpkg-query -W -f='::notice title=Codec build::${Package} ${Version} ${Depends}\n' ninja-build make zlib1g-dev zlib1g libjpeg-turbo8-dev
-          sha256sum /usr/lib/x86_64-linux-gnu/{libz.a,libjpeg.a,libz.so.1} /usr/share/doc/{zlib1g,zlib1g-dev,libjpeg-turbo8-dev}/copyright |
-            awk '{print "::notice title=Codec SHA256::"$0}'
-          grep -E '/(ninja-build|zlib1g-dev|libjpeg-turbo8-dev)_' packages.sha256 | awk '{print "::notice title=Build archive::"$0}'
           cd /cases/src
-          tar -xOzf mupdf.tgz --wildcards '*/Makethird' | grep -Ei 'share_jpeg|system_(libjpeg|zlib)' | awk '{print "::notice title=Makethird::"$0}'
+          echo "::notice title=Makethird::$(tar -xOzf mupdf.tgz --wildcards '*/Makethird' | grep -Ei 'share_jpeg|system_(libjpeg|zlib)' | tr '\n' '|')"
           cd /tmp
           cp /cases/src/guard-* .
           measure() {
@@ -189,11 +182,15 @@ jobs:
             for file in /cases/*.*; do
               id=${file##*/}
               status=0
-              "$binary" "${id%%.*}" 1 < "$file" > "$name-$id" || status=$?
+              "$binary" "${id%%.*}" 1 < "$file" | sha256sum > "$name-$id" || status=$?
               if [[ $name == base ]]; then
+                if [[ $id != *short && $status != 0 ]]; then
+                  echo "::error title=Baseline::$id status $status"
+                  exit 1
+                fi
                 report+=" $id:$status"
                 echo "$status" > "$id.status"
-              elif [[ $(sha256sum < "base-$id") != "$(sha256sum < "$name-$id")" || $status != "$(<"$id.status")" ]]; then
+              elif [[ $(<"base-$id") != "$(<"$name-$id")" || $status != "$(<"$id.status")" ]]; then
                 report+=" $id:$status"
               fi
             done
@@ -213,8 +210,9 @@ jobs:
             if [[ $codec == both ]]; then
               sed -i '/^libjpeg thirdparty/d;s@ libjpeg/README@@;s@flags=(@flags=(-DSHARE_JPEG @' build
             fi
-            if ! bash build "/tmp/$codec" /cases/src >log 2>&1; then
-              tail -12 log | cut -c1-350 | awk '{print "::error title=Codec build::"$0}'
+            if ! bash -x build "/tmp/$codec" /cases/src >log 2>&1; then
+              echo "::error title=Build $codec::$(tail -10 log | cut -c1-350 | tr '\n' '|')"
+              grep -Ei 'fatal|error|undefined|failed|not found|cannot|make: \*\*\*' log | cut -c1-300 | tail -5 | awk '{print "::error title=Build detail::"$0}'
               exit 1
             fi
             measure "$codec" "/tmp/$codec/guard-page"
