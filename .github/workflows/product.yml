@@ -141,6 +141,38 @@ jobs:
              "::notice title=Guard runtime SHA256::\(.key) \(.value)")
           ' artifacts/reference/effective-build.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
+          # Qualify the vendor root against this build's complete native stage before switching.
+          docker build --network=none -t secpal-vendor:checked - <<'DOCKER'
+          FROM mcr.microsoft.com/dotnet/aspnet:11.0-azurelinux4.0-distroless-extra@sha256:97a1e67d53cf06612bda86d2de53a4ce7a2243e3bbf8ef2ccc5c5c474ba62ccd
+          WORKDIR /app
+          COPY --from=secpal-effective:backend /out ./
+          COPY --from=secpal-effective:guard-validator /ship/ /
+          COPY --from=secpal-effective:guard-validator /ship/usr/lib/x86_64-linux-gnu/libjpeg.so.8 /usr/lib64/
+          COPY --from=secpal-reference:checked /app/LICENSE /app/
+          COPY --from=secpal-reference:checked /app/LICENSES/ /app/LICENSES/
+          USER 1654
+          ENTRYPOINT ["dotnet", "SecPal.dll"]
+          DOCKER
+          docker save secpal-vendor:checked -o "$RUNNER_TEMP/vendor.tar"
+          docker run --rm --network none -v "$RUNNER_TEMP/vendor.tar:/vendor.tar:ro" "$TRIVY_IMAGE" \
+            image --input /vendor.tar --offline-scan --format cyclonedx > "$RUNNER_TEMP/vendor.cdx.json"
+          jq -r '"::notice title=Vendor OS inventory::" + ([.components[] | select(.type == "operating-system" or (.purl // "" | test("^pkg:(deb|rpm)/"))) | (.purl // .name)] | join(" "))' "$RUNNER_TEMP/vendor.cdx.json"
+          for image in secpal-reference:checked secpal-vendor:checked; do
+            echo "::notice title=Runtime size::$image $(docker image inspect -f '{{.Size}}' "$image")"
+          done
+          for tool in /opt/secpal/qpdf/bin/qpdf /usr/bin/djpeg /app/guard-page; do
+            if ! result=$(docker run --rm --network none --read-only --cap-drop ALL \
+              --entrypoint /lib64/ld-linux-x86-64.so.2 secpal-vendor:checked --list "$tool" 2>&1); then
+              echo "::error title=Vendor loader::$tool ${result//$'\n'/ }"
+              exit 1
+            fi
+            echo "::notice title=Vendor loader::$tool ${result//$'\n'/ }"
+          done
+          scripts/integration-test artifacts/app artifacts/synthetic secpal-vendor:checked
+          tests/guard-validator docker secpal-vendor:checked
+          tests/guard-page --image secpal-vendor:checked
+          jq -e '([.components[].purl // empty] | any(startswith("pkg:rpm/"))) and
+            (["libjpeg-turbo-progs","libjpeg-turbo8"] - [.components[] | select(.purl // "" | startswith("pkg:deb/ubuntu/")) | .name] == [])' "$RUNNER_TEMP/vendor.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
