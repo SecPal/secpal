@@ -10,7 +10,7 @@ umask 077
 scratch=$(mktemp -d)
 server=
 server_label=
-server_log=
+log_pid=
 db_label=
 db=
 engine=${CONTAINER_ENGINE:-docker}
@@ -18,8 +18,12 @@ stop_server() {
   if [[ -n $server_label ]]; then
     local failed=0
     if [[ -n $server ]]; then
-      "$engine" stop "$server" >/dev/null || failed=1
-      "$engine" logs "$server" > "$server_log" 2>&1 || failed=1
+      if ! "$engine" stop "$server" >/dev/null; then
+        failed=1
+        if [[ -n $log_pid ]]; then kill "$log_pid" 2>/dev/null || true; fi
+      fi
+      if [[ -n $log_pid ]]; then wait "$log_pid" || failed=1; fi
+      log_pid=
     fi
     remove_test_container "$server_label" "$server" || return 1
     server_label=
@@ -124,9 +128,13 @@ flags+=(-v /usr/bin/false:/bin/false:ro -e SECPAL_HTTP_SOCKET -e SECPAL_RUNTIME_
 request() { curl --silent --show-error --unix-socket "$SECPAL_HTTP_SOCKET" "$@"; }
 redirect_category=Microsoft.AspNetCore.Http.Result.RedirectResult
 start_server() {
-  server_log=$1
+  local log=$1
   shift
   start_test_container server "${flags[@]}" "$@" "$app"
+  # The browser checks redaction while the server is still handling requests.
+  # Include startup output and drain the stream before the final sensitivity check.
+  "$engine" logs --follow "$server" > "$log" 2>&1 &
+  log_pid=$!
   for attempt in {1..20}; do
     if request --fail "http://$host/health/live" > /dev/null 2>&1; then return; fi
     sleep 1
