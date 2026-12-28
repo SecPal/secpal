@@ -304,6 +304,23 @@ jobs:
           path: ${{ runner.temp }}/work-verifier-attempt-*.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Exercise the shell-free Linux verifier launcher
+        working-directory: work/android/verifier/build/install/secpal-verify-android-attestation
+        run: |
+          set -euo pipefail
+          [[ $(stat -c %a run) == 755 && $(stat -c %a java.args) == 644 ]]
+          printf '%s\n' '#!/java21/bin/java @/verifier/java.args' | cmp - run
+          mapfile -t args < java.args
+          [[ ${#args[@]} == 3 && ${args[0]} == -cp && ${args[2]} == io.secpal.work.VerifyAttestationKt ]]
+          diff <(printf '/verifier/%s\n' lib/*.jar | sort) <(tr : '\n' <<< "${args[1]}" | sort)
+
+          # Relocate only the two mount points in a temp copy; no root writes on the runner.
+          probe=$(mktemp -d)
+          sed "s|/java21/|$JAVA_HOME/|;s|/verifier/|$probe/|" run > "$probe/run"
+          sed "s|/verifier/|$PWD/|g" java.args > "$probe/java.args"
+          chmod 755 "$probe/run"
+          result=$(env -i timeout 10 "$probe/run" <<< '{"challenge":"","chain":[],"restrictedSerials":[]}')
+          [[ "$result" == null ]]
       - name: Record verifier source revision
         run: git rev-parse HEAD > work/android/verifier/build/install/secpal-verify-android-attestation/source-revision.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
