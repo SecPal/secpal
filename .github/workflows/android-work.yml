@@ -42,7 +42,8 @@ permissions:
 jobs:
   work-server:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The complete image check took 9m51s before the browser and mobile tests.
+    timeout-minutes: 18
     env:
       TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
