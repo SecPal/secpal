@@ -333,6 +333,8 @@ export function ContentView({
 
 function retryable(error: Error | null) {
   if (!error) return false;
+  // A DOM AbortError has legacy code 20, not an HTTP status.
+  if (error.name === "AbortError") return true;
   const status = guardStatus(error);
   return status === 0 || status === 429 || status >= 500;
 }
@@ -436,7 +438,13 @@ function RecordEntry({
           (visibility === "confidential" && !choice)
         )
           return;
-        if (attachmentDenial || (files.length && !authority)) return;
+        if (
+          write.isPending ||
+          retry ||
+          attachmentDenial ||
+          (files.length && !authority)
+        )
+          return;
         write.mutate({
           files,
           authority,
@@ -635,6 +643,7 @@ export function EditEntry({
   offline,
   onSaved,
   onSending,
+  onUploadVersion,
 }: {
   entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
@@ -651,6 +660,7 @@ export function EditEntry({
   };
   onSaved: () => void;
   onSending: () => void;
+  onUploadVersion?: (version?: string) => void;
 }) {
   const { t } = useTranslation();
   const correction = kind === "corrected";
@@ -703,6 +713,17 @@ export function EditEntry({
     onMutate: onSending,
   });
   const retry = !offline && retryable(write.error);
+  // A foreground refresh can see the committed supplement before its
+  // receipt. Keep the mutation mounted, never rebase it on that version.
+  const uploadVersion =
+    write.variables?.files.length && (write.isPending || retry)
+      ? write.variables.value.change.expectedVersion
+      : undefined;
+  useLayoutEffect(() => {
+    if (!uploadVersion || !onUploadVersion) return;
+    onUploadVersion(uploadVersion);
+    return () => onUploadVersion(undefined);
+  }, [uploadVersion, onUploadVersion]);
   const blocked =
     !!attachmentDenial ||
     ((!!offline || files.length > 0) && !authority) ||
@@ -715,7 +736,7 @@ export function EditEntry({
       renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked || write.isPending) return;
+        if (blocked || write.isPending || retry) return;
         write.mutate({
           files,
           authority,
@@ -999,6 +1020,7 @@ function Chronology({
     id: string;
     kind: keyof typeof actions | "history";
   } | null>(null);
+  const [uploadVersion, setUploadVersion] = useState<string>();
   const page = useQuery({
     gcTime: 0,
     networkMode: "always",
@@ -1223,7 +1245,8 @@ function Chronology({
                     />
                   ) : (
                     <EditEntry
-                      key={`${entry.version}:${selected.kind}`}
+                      key={`${uploadVersion ?? entry.version}:${selected.kind}`}
+                      onUploadVersion={setUploadVersion}
                       entry={entry}
                       kind={selected.kind}
                       onlineFormats={setup.attachmentFormats}
