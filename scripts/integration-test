@@ -332,7 +332,8 @@ start_app
 browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
 stop_app
 start_app
-browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+SECPAL_TEST_GUARD_PID="$app_pid" browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+echo "::notice title=Guard HTTP admission::$(<"$scratch/guard-cost")"
 stop_app
 start_app
 browser_test identity.spec.ts --project desktop --grep "duty movement posting"

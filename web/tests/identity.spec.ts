@@ -10776,6 +10776,18 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     record: confidential,
     attachments: [{ source: "imported", bytes: pdf }],
   };
+  // Sample the isolated integration server, including reaped children. The
+  // request includes CSRF and database work; no payload or IDs in the report.
+  const pid = process.env.SECPAL_TEST_GUARD_PID;
+  function usage() {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ticks = fields.slice(11, 15).reduce((n, v) => n + Number(v), 0);
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    return { ticks, rss: Number(/VmRSS:\s+(\d+)/.exec(status)![1]) };
+  }
+  const initial = pid && usage();
+  const started = performance.now();
   const secret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
@@ -10792,6 +10804,16 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       privateSubmission,
     ),
   ).toEqual(secret);
+  if (initial) {
+    const elapsed = performance.now() - started;
+    const final = usage();
+    const hz = Number(run("getconf", ["CLK_TCK"]).stdout);
+    expect(hz).toBeGreaterThan(0);
+    writeFileSync(
+      join(fixtureDirectory, "guard-cost"),
+      `PDF + replay: ${elapsed.toFixed(1)} ms wall, ${((final.ticks - initial.ticks) * 1000) / hz} ms CPU, RSS ${initial.rss} to ${final.rss} KiB`,
+    );
+  }
   await post(
     staff.page,
     staffWork,

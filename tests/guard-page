@@ -5,6 +5,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
+import os
 import signal
 import struct
 import subprocess
@@ -94,6 +95,30 @@ def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), fla
     result.extend(f'xref\n0 {len(entries)}\n'.encode() + b''.join(entries))
     result.extend(f'trailer\n<< /Root 1 0 R /Size {len(entries)} >>\nstartxref\n{offset}\n%%EOF\n'.encode())
     return result
+
+
+def measure(name, data, commands):
+    # Linux standalone only. Per-child rusage, not the Python generator's
+    # cumulative high-water mark. No original, path or parser output in CI.
+    cpu = peak = 0
+    start = time.monotonic()
+    for command, expected in commands:
+        signal.alarm(15)
+        try:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) as child:
+                with child.stdin:
+                    child.stdin.write(data)
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                if child.returncode != expected:
+                    raise RuntimeError(f'{name}: unexpected worker exit {child.returncode}')
+                cpu += usage.ru_utime + usage.ru_stime
+                peak = max(peak, usage.ru_maxrss)
+        finally:
+            signal.alarm(0)
+    return (f'{name}:{len(commands)} starts, {(time.monotonic()-start)*1000:.2f} ms wall, '
+            f'{cpu*1000:.2f} ms CPU, {peak} KiB peak RSS')
 
 
 class Pages(unittest.TestCase):
@@ -243,6 +268,12 @@ class Pages(unittest.TestCase):
         layout = 'reference' if len(PROGRAM) > 1 else 'standalone'
         print(f'::notice title=PDF admission {layout}::' + ' '.join(results), flush=True)
         if layout == 'standalone':
+            modes = [([*VALIDATOR, 'pdf-encryption'], 2), ([*VALIDATOR, 'pdf-check'], 0)]
+            sheets = pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508))
+            samples = [measure('linearized', linearized, modes), measure('3x300dpi', sheets, modes),
+                       measure('jpeg', jpeg(), [([*VALIDATOR, 'jpeg'], 0)]),
+                       measure('png', png(), [([*PROGRAM, 'png', '1'], 0)])]
+            print('::notice title=Guard native admission::' + '; '.join(samples), flush=True)
             self.assertEqual(subprocess.run([*VALIDATOR, 'pdf-encryption'], input=exact + b' ',
                                             capture_output=True, timeout=15).returncode, 125)
             for path in (PROGRAM[0], VALIDATOR[0], QPDF, '/opt/secpal/qpdf/lib/libqpdf.so.30', '/usr/bin/djpeg'):
