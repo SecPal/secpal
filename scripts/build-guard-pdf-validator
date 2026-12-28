@@ -23,7 +23,7 @@ tar -xzf "$archive" -C "$scratch"
 source_dir="$scratch/qpdf-$version"
 # Upstream's cli install also requires fix-qdf and zlib-flate. Link the one
 # shipped target and its shared library directly in their final layout.
-cmake -S "$source_dir" -B "$scratch/build" -G Ninja \
+cmake -S "$source_dir" -B "$scratch/build" -G "Unix Makefiles" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$prefix/bin" \
   -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$prefix/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
   -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DBUILD_DOC=OFF -DBUILD_STATIC_LIBS=OFF -DREQUIRE_CRYPTO_OPENSSL=ON

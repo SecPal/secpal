@@ -21,7 +21,8 @@ if PROGRAM == ['--image']:
                '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
     # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
     sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission',
-                     'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits'])
+                     'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits',
+                     'Pages.test_independent_codecs'])
     VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
 else:
     VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
@@ -127,8 +128,8 @@ def measure(name, data, commands):
 
 
 class Pages(unittest.TestCase):
-    def page(self, kind, original, number=1, count=1, size=(1, 1), status=0):
-        result = subprocess.run([*PROGRAM, kind, str(number)], input=original, capture_output=True, timeout=12)
+    def page(self, kind, original, number=1, count=1, size=(1, 1), status=0, *, program=PROGRAM):
+        result = subprocess.run([*program, kind, str(number)], input=original, capture_output=True, timeout=12)
         self.assertEqual(result.stderr, b'')
         self.assertEqual(result.returncode, status)
         if status:
@@ -176,6 +177,26 @@ class Pages(unittest.TestCase):
         self.assertGreater(pixels[0], 240)
         self.assertGreater(pixels[-1], 240)
 
+    @unittest.skipIf(len(PROGRAM) == 1, 'mask libraries only inside disposable images')
+    def test_independent_codecs(self):
+        # Break each external codec at its real path. The validator must fail
+        # closed; neither failure may disable PNG admission or page rendering.
+        with tempfile.TemporaryDirectory() as folder:
+            empty = Path(folder) / 'empty'
+            empty.touch(mode=0o444)
+            for library, mode, original in (('libjpeg.so.8', 'jpeg', jpeg()), ('libz.so.1', 'pdf-check', pdf())):
+                with self.subTest(library=library):
+                    mount = ['--mount', f'type=bind,src={empty},dst=/usr/lib/x86_64-linux-gnu/{library},readonly']
+                    command = [*VALIDATOR[:-3], *mount, *VALIDATOR[-3:], mode]
+                    result = subprocess.run(command, input=original, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, 127)  # loader, not a document verdict
+                    with_mask = [*PROGRAM[:-3], *mount, *PROGRAM[-3:]]
+                    self.assertEqual(self.page('png', png(), program=with_mask), RED)
+                    scan = pdf(images=(jpeg(),), flate=True)
+                    pixels = self.page('pdf', scan, size=(1600, 800), program=with_mask)
+                    self.assertGreater(pixels[0], 240)
+                    self.assertGreater(pixels[-1], 240)
+
     def test_png_not_repaired(self):
         data = zlib.compress(b'\0' + RED)
         for i, bad in enumerate((png()[:-1], png() + b'!', png()[:-1] + b'\x00', png(width=0), png(width=25000001),
@@ -186,6 +207,8 @@ class Pages(unittest.TestCase):
                                  png(before=chunk(b'tIME', bytes(7))), png(before=chunk(b'tRNS', RED)), png(before=chunk(b'eXIf', exif(9))),
                                  png(b'\0\x01', color=3, before=chunk(b'PLTE', BLUE)), png(b'\0\0', color=3),
                                  png(data=chunk(b'IDAT', data[:-1])), png(data=chunk(b'IDAT', data + data)),
+                                 # Bad Adler-32 with a valid outer PNG CRC.
+                                 png(data=chunk(b'IDAT', data[:-1] + bytes([data[-1] ^ 1]))),
                                  png(data=chunk(b'IDAT', data[:3]) + chunk(b'tEXt', b'X\0Y') + chunk(b'IDAT', data[3:])),
                                  *(png(before=chunk(tag, bytes(8))) for tag in (b'acTL', b'fcTL', b'fdAT')))):
             with self.subTest(case=i):
@@ -194,6 +217,7 @@ class Pages(unittest.TestCase):
     def test_pdf(self):
         for number, rgb in enumerate((RED, BLUE), 1):
             self.assertEqual(self.page('pdf', pdf(), number, 2, (1600, 800))[:3], rgb)
+        self.assertEqual(self.page('pdf', pdf(flate=True), 1, 2, (1600, 800))[:3], RED)
         text = self.page('pdf', pdf(paint=b'BT /F1 14 Tf 4 20 Td (Guard) Tj ET'), 1, 2, (1600, 800))
         self.assertLess(min(text), 64)
         scan = self.page('pdf', pdf(images=(jpeg(),) * 2), 1, 2, (1600, 800))
@@ -322,6 +346,9 @@ class Pages(unittest.TestCase):
             self.assertGreater(filters(child.pid), baseline)
             proc = Path(f'/proc/{child.pid}')
             self.assertIn('NoNewPrivs:\t1', (proc / 'status').read_text())
+            mappings = (proc / 'maps').read_text()
+            self.assertNotIn('/libz.so', mappings)
+            self.assertNotIn('/libjpeg.so', mappings)
             limits = (proc / 'limits').read_text()
             for label, maximum in [('Max cpu time', 3), ('Max address space', 256 * 1024 * 1024),
                                    ('Max core file size', 0), ('Max file size', 0), ('Max open files', 32)]:

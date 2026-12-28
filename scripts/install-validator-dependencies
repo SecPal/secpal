@@ -54,12 +54,12 @@ DPkg::Pre-Install-Pkgs {
 APT
 apt-get -y --no-install-recommends --no-remove upgrade
 apt-get -y --no-install-recommends --no-remove install cmake g++ make \
-  libjpeg-turbo8-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
+  libjpeg-turbo8-dev libjpeg-turbo-progs libssl-dev zlib1g-dev
 test -s /evidence/packages.sha256
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > /evidence/installed
 # Commit to the full sorted lists, including upgrades and all transitive build inputs.
-installed_sha256=fad1896baf57e980546f5e0178c725c2f184a7967bff23955c8f6b63c7229428
-archives_sha256=0c437b0f599829ee5f1f5fc4668d1f6e221632f090aa41ff988cb0e479b6701e
+installed_sha256=09247961e7738570cc3fe3f4fc02d96525b31a342146e3e422850cd362297b1c
+archives_sha256=f5ca0d13fb500a1c5f377788e55543cd23c6eb0be8ee73d80e558d8d94f58a28
 sort -o /evidence/packages.sha256 /evidence/packages.sha256
 echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check

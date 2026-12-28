@@ -137,7 +137,10 @@ class ContainerTests(unittest.TestCase):
         native = BUILD["NATIVE"]
         script = (ROOT / "scripts/build-guard-page").read_text()
         sources = native["page_sources"](script)
-        self.assertEqual(len(sources), 7)
+        self.assertEqual(len(sources), 6)
+        self.assertNotIn("zlib", sources)
+        self.assertNotIn("thirdparty-zlib", self.dockerfile)
+        self.assertIn("USE_SYSTEM_ZLIB=yes", script)
         for name, (_, digest, url) in sources.items():
             add = f"ADD --checksum=sha256:{digest} {url} /usr/local/src/{name}.tgz"
             self.assertIn(add, self.dockerfile)
@@ -431,6 +434,30 @@ class ContainerTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
                 native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
 
+    def test_static_zlib_matches_the_snapshot_and_shared_library(self):
+        native = BUILD["NATIVE"]
+        version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+        installed = dict.fromkeys(("zlib1g-dev", "zlib1g"), version)
+        runtime = {"components": [{"name": "zlib1g", "version": version}]}
+        archive = "/var/cache/apt/archives/zlib1g-dev_1%3a1.3.dfsg+really1.3.1-1ubuntu3.2_amd64.deb"
+        evidence = {"archives": {archive: "a" * 64}, "static_archives": {native["LIBZ"]: native["LIBZ_SHA256"]}}
+        recipe = "snapshot=20261224T200000Z"
+        check = native["static_zlib"]
+        self.assertEqual(check(evidence, installed, runtime, recipe), (version, "a" * 64,
+            "https://snapshot.ubuntu.com/ubuntu/20261224T200000Z/pool/main/z/zlib/"
+            "zlib1g-dev_1.3.dfsg+really1.3.1-1ubuntu3.2_amd64.deb"))
+        self.assertEqual(native["source_purl"]("zlib", version),
+                         "pkg:generic/zlib@1%3A1.3.dfsg%2Breally1.3.1-1ubuntu3.2")
+        for change in ({}, {native["LIBZ"]: "b" * 64}, {"/tmp/libz.a": native["LIBZ_SHA256"]}):
+            with self.assertRaises(ValueError):
+                check(evidence | {"static_archives": change}, installed, runtime, recipe)
+        with self.assertRaises(ValueError):
+            check(evidence, installed | {"zlib1g": "other"}, runtime, recipe)
+        with self.assertRaises(ValueError):
+            check(evidence, installed, {"components": [{"name": "zlib1g", "version": "other"}]}, recipe)
+        with self.assertRaises(KeyError):
+            check(evidence | {"archives": {}}, installed, runtime, recipe)
+
     def test_headers_require_the_exact_archive_and_measured_payload(self):
         native = BUILD["NATIVE"]
         verify = native["verify_headers"]
@@ -532,7 +559,9 @@ class ContainerTests(unittest.TestCase):
             self.assertEqual(len(contains), 5 + len(native["PAGE_FILES"]))
             linked = {link["relatedSpdxElement"] for link in result["relationships"]
                       if link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"}
-            self.assertEqual(linked, {"SPDXRef-SourceBuild-" + name for name in native["PAGE_SOURCES"]})
+            self.assertEqual(linked, {"SPDXRef-SourceBuild-" + name for name in (*native["PAGE_SOURCES"], "zlib")})
+            zlib, = [pkg for pkg in result["packages"] if pkg["name"] == "zlib"]
+            self.assertIn(native["LIBZ_SHA256"], zlib["sourceInfo"])
             self.assertTrue(all(link["spdxElementId"].startswith("SPDXRef-SourceBuild-") for link in contains))
             for package in packages:
                 package["filesAnalyzed"] = True
@@ -561,6 +590,8 @@ class ContainerTests(unittest.TestCase):
             native["verify"](build, doc, None)
             for key, predicate in (
                     ("relationships", lambda row: row["relationshipType"] == "STATIC_LINK"),
+                    ("relationships", lambda row: row["relatedSpdxElement"] == "SPDXRef-SourceBuild-zlib"
+                     and row["relationshipType"] == "STATIC_LINK"),
                     ("packages", lambda row: row["name"] == "mupdf"),
                     ("files", lambda row: row["fileName"] == "./app/guard-page")):
                 missing = [row for row in doc[key] if not predicate(row)]
@@ -610,7 +641,7 @@ class ContainerTests(unittest.TestCase):
             document["relationships"].append(native["file_relationship"](path, owner, file_id))
         result = native["inventory"](document, scan)
         self.assertIn("app/guard-page", result["guard-page"]["files"])
-        for name in native["PAGE_SOURCES"]:
+        for name in native["PAGE_LINKS"]:
             self.assertIn("app/guard-page-licenses/" + name, result[name]["files"])
             self.assertFalse(result[name]["in_scanner_inventory"])
         legacy = native["inventory"](document, scan, page=False)

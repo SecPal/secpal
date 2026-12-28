@@ -23,7 +23,7 @@ The worker closes inherited descriptors including stderr and installs the resour
 
 ## Sources, attribution and maintenance
 
-The lock in `scripts/build-guard-page` lists name, ArtifexSoftware repository, full commit and SHA-256 of each GitHub legacy source tarball. The root is [MuPDF 1.28.7](https://github.com/ArtifexSoftware/mupdf/tree/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e); the other six revisions are its `thirdparty/` Gitlinks. These are vendor trees, **not** substitute distribution packages or Python wheels. Version labels below are source baselines, not claims about patches in the forks.
+The lock in `scripts/build-guard-page` lists name, ArtifexSoftware repository, full commit and SHA-256 of each GitHub legacy source tarball. The root is [MuPDF 1.28.7](https://github.com/ArtifexSoftware/mupdf/tree/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e); the other five revisions are its `thirdparty/` Gitlinks. These are vendor trees, **not** substitute distribution packages or Python wheels. Version labels below are source baselines, not claims about patches in the forks.
 
 | Source | Baseline | Redistribution terms / shipped notice |
 | --- | --- | --- |
@@ -31,12 +31,18 @@ The lock in `scripts/build-guard-page` lists name, ArtifexSoftware repository, f
 | Bundled URW Base 14 fonts | MuPDF tree | OFL-1.1, `resources/fonts/urw/OFL.txt` |
 | FreeType | 2.14.3 | FTL, `docs/FTL.TXT` |
 | Independent JPEG Group libjpeg | 10 | IJG, `README` |
-| zlib | 1.3.2 | Zlib, `LICENSE` |
+| Ubuntu zlib (static) | same revision as `zlib1g` | Zlib, `zlib1g-dev/copyright` |
 | jbig2dec | 0.20 | AGPL-3.0-or-later, `LICENSE` |
 | OpenJPEG | 2.5.3 | BSD-2-Clause, `LICENSE` |
 | Little CMS (lcms2mt) | 2.19 | MIT, `LICENSE` |
 
-This software is based in part on the work of the FreeType Team. This software is based in part on the work of the Independent JPEG Group. The worker ships the notices in `guard-page-licenses/` next to the executable. Preserve them with the artifact. For distribution and network use, provide the complete corresponding source, including the exact third-party trees and build instructions, under the applicable licenses; retain the input archives. A hash, a link to a moving upstream branch or an SBOM alone does not provide corresponding source.
+This software is based in part on the work of the FreeType Team. This software is based in part on the work of the Independent JPEG Group. The worker ships the notices in `guard-page-licenses/` next to the executable. Preserve them with the artifact. For distribution and network use, provide the complete corresponding source, including the exact third-party trees, Ubuntu sources and patches, and build instructions, under the applicable licenses; retain the input archives. A hash, a link to a moving upstream branch or an SBOM alone does not provide corresponding source.
+
+The page worker uses Ubuntu's `zlib1g-dev` (already needed for QPDF). MuPDF and the strict PNG check use system headers and link `libz.a` together. This removes one source tree, build and update stream, **not** a copy of the code. QPDF still loads `libz.so.1`. The two programs run in different processes. Keep the page worker independent of both external codecs: a missing JPEG or zlib shared object may prevent validation but must not disable PNG admission or prevent viewing stored pages. No loader or library search after confinement.
+
+Keep the JPEG inputs separate. QPDF and strict djpeg share Ubuntu libjpeg-turbo. MuPDF still uses the locked IJG library. Even a static link to the Ubuntu turbo archive with MuPDF's `SHARE_JPEG` adds a direct dependency on `ld-linux-x86-64.so.2` in the checked target (already the ELF interpreter). It also changes JPEG memory management. Do not widen the dependency check or infer equivalent quality, diagnostics or resource behavior from a successful link.
+
+For a snapshot change, compare the `zlib1g-dev` DEB and contents with the signed Ubuntu index, including its pool path, license file and static archive. Review the library and notice hashes in `scripts/native_inventory.py`. Check the linker map for PNG and inflate inputs; repeat the final-image missing-library, compressed PDF, JPEG and PNG tests. The build inventory records the actual DEB and archive; the runtime SPDX component `zlib` identifies the linked portion by Ubuntu version, DEB URL and both hashes. It is not a second installed OS package. Assess `zlib1g-dev` in the builder and `zlib1g` in both OS inventories. Rebuild the worker on updates; replacing the shared object alone cannot update statically linked code.
 
 On upgrades, reconcile the root tag, Gitlinks, vendored code, resources, terms, advisories and archive digests. Review the build options, `Dockerfile` downloads, `scripts/native_inventory.py` pins and license digests together. `scripts/effective_build.py` checks the recipe and binds the worker sources and shared headers. The final SPDX inventory records the linked components with `STATIC_LINK` relationships to the worker package, alongside the delivered file hashes. Generic entries can have **no automatic scanner mapping**. Review those sources and vendor patches explicitly in the normal assessment; a binary scan with no matches is not clearance. Keep the separately installed libjpeg-turbo validator, QPDF, build packages including GNU Make, and Linux headers in scope.
 
@@ -44,9 +50,9 @@ On upgrades, reconcile the root tag, Gitlinks, vendored code, resources, terms, 
 
 The shared `document-tools` target uses the pinned Ubuntu amd64 validator stage, checksummed `ADD` instructions and offline `scripts/stage-validator`. `scripts/install-validator-dependencies` binds the signed snapshot, package archives and installed toolchain. `scripts/build-guard-page` builds **both** application workers. It compiles the Landlock/seccomp implementation once and links that object into each executable. The worker translation units see declarations only. Compiler dependency files check that neither pulls in the four Linux policy headers, even indirectly. This does not make the toolchain independent of Linux headers: the shared object code still needs the kernel ABI, and libc development headers can use other UAPI definitions. Keep the entire `linux-libc-dev` package in the measured build inventory. QPDF is a separate CMake build; removing the renderer would eliminate neither the QPDF/djpeg launcher's confinement nor the system development toolchain.
 
-The manufacturer Makefile builds small static libraries with optional document/automation features disabled. The final link garbage-collects unused sections; `readelf` must report only libc and libm as dynamic dependencies.
+GNU Make builds both the QPDF CMake target and MuPDF. The manufacturer Makefile builds small static libraries with optional document/automation features disabled. The final link garbage-collects unused sections; `readelf` must report only libc and libm as dynamic dependencies.
 
-For a standalone check in a disposable offline build environment with that toolchain, supply a read-only directory containing the seven locked `<name>.tgz` inputs. Use an empty target, Python 3, cjpeg and the existing QPDF 12.4.4 installation. Example from the repository root:
+For a standalone check in a disposable offline build environment with that toolchain, supply a read-only directory containing the six locked `<name>.tgz` inputs. Use an empty target, Python 3, cjpeg and the existing QPDF 12.4.4 installation. Example from the repository root:
 
 ```sh
 bash scripts/build-guard-page /tmp/app /inputs

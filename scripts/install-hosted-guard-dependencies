@@ -8,7 +8,7 @@ set -euo pipefail
 [[ $ID == ubuntu && $VERSION_CODENAME == noble && $(dpkg --print-architecture) == amd64 ]]
 inputs=(linux-libc-dev libc6-dev libjpeg-turbo-progs)
 if [[ ${1:-} != --probe ]]; then
-  inputs+=(libssl-dev libjpeg-turbo8-dev zlib1g-dev ninja-build)
+  inputs+=(libssl-dev libjpeg-turbo8-dev zlib1g-dev make)
 fi
 before=$(dpkg-query -W -f='${Package}=${Version}\n' | awk '/^(linux-libc-dev|libc6-dev|libssl-dev|libjpeg-turbo8-dev)=/{printf "%s ", $0}')
 echo "::notice title=Noble runner before guard setup::$before"

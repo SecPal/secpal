@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import tarfile
+from urllib.parse import quote
 
 PAGE = "app/guard-page"
 NOTICES = PAGE + "-licenses/"
@@ -22,8 +23,6 @@ PAGE_SOURCES = {
                   "81d7bc51d37f5f2f48027ce1d50d504e5364ac96355597935c33a22a55eda41a"),
     "libjpeg": ("10", "thirdparty-libjpeg", "627faae398468d5d11e3d694dc325432f734b5c4",
                  "9885edde3913b7988bea6c46a8325090db5d342cb5a3c2ae7e7493c80bdd03f1"),
-    "zlib": ("1.3.2", "thirdparty-zlib", "da607da739fa6047df13e66a2af6b8bec7c2a498",
-              "c4cf0e58fba64a4b32ce0a0bf93d478f96d3d263b5374e4515011a273315228c"),
     "jbig2dec": ("0.20", "jbig2dec", "dc15c39bbbddc90f79c14563d2eb5a794106be8f",
                   "ac4b8c16c863ad6ba15cc82934f6ea33ea56934e83297d1ebca28cf03334a3cb"),
     "openjpeg": ("2.5.3", "thirdparty-openjpeg", "957029eb875eee1118743f200cb86da9d8289de2",
@@ -31,6 +30,11 @@ PAGE_SOURCES = {
     "lcms2": ("2.19", "thirdparty-lcms2", "d69c64417c4a33a4629957fc0e08f4f4c5abcc3d",
                "617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e07fed41"),
 }
+# Separate the embedded zlib component from the installed shared zlib1g.
+# The static input is an archive from the builder's existing zlib1g-dev.
+PAGE_LINKS = (*PAGE_SOURCES, "zlib")
+LIBZ = "/usr/lib/x86_64-linux-gnu/libz.a"
+LIBZ_SHA256 = "ea721fe100082db930078ad02e2e5e76825a05b71206f32c70cc3c00fee75c80"
 PAGE_NOTICES = {NOTICES + name: checksum for name, checksum in {
     "freetype": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
     "jbig2dec": "1bf5258afe453934484fd0cea97508b72301633a6a78b0ae8a9ee44ac78f26d9",
@@ -39,11 +43,11 @@ PAGE_NOTICES = {NOTICES + name: checksum for name, checksum in {
     "mupdf": "57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6",
     "openjpeg": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6",
     "urw": "3b709798a0943cbf824ed21b6b2c735e482cf6cb8fa11441e57381c2650253ca",
-    "zlib": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+    "zlib": "9e5b96d63773a5d177ba264254390f792be07e41748ebd94730981c6cac31cc6",
     "NOTICE": "af3000d52eb036009b6917c469513de8224b1c31853cb28799a32036d14449ba",
 }.items()}
 PAGE_FILES = {PAGE: "guard-page", NOTICES + "NOTICE": "guard-page", NOTICES + "urw": "mupdf",
-              **{NOTICES + name: name for name in PAGE_SOURCES}}
+              **{NOTICES + name: name for name in PAGE_LINKS}}
 
 
 def page_url(repo, revision):
@@ -103,7 +107,7 @@ FILE_NOTICES = {
     PAGE: ["NONE"],  # Embedded copyrights, but no per-file license statement.
     NOTICES + "NOTICE": ["AGPL-3.0-or-later"],
     NOTICES + "urw": ["OFL-1.1"],
-    **{NOTICES + name: [LICENSES[name]] for name in PAGE_SOURCES},
+    **{NOTICES + name: [LICENSES[name]] for name in PAGE_LINKS},
     "app/guard-validator": ["NONE"],
     QPDF + "bin/qpdf": ["NONE"],
     QPDF + "lib/libqpdf.so.30": ["Apache-2.0", "Artistic-2.0"],
@@ -204,6 +208,7 @@ def capture(directory, linux_x64, *, work_revision=None):
     sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries, work_revision=work_revision)
     return {"runtime_debs": checksums((root / "runtime-debs.sha256").read_text()),
             "runtime_libraries": libraries,
+            "static_archives": checksums((root / "static.sha256").read_text()),
             "sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
             "archives": checksums((root / "packages.sha256").read_text()),
             "installed": (root / "installed").read_text(),
@@ -272,6 +277,19 @@ def verify_headers(archives, headers):
         raise ValueError("Unverified Linux header archive or payload")
 
 
+def static_zlib(native, installed, runtime, recipe):
+    version = installed["zlib1g-dev"]
+    shared, = [c["version"] for c in runtime["components"] if c["name"] == "zlib1g"]
+    if (version != installed["zlib1g"] or version != shared
+            or native["static_archives"] != {LIBZ: LIBZ_SHA256}):
+        raise ValueError("Different static and shared zlib inputs")
+    snapshot, = re.findall(r"^snapshot=(\d{8}T\d{6}Z)$", recipe, re.M)
+    archive = "zlib1g-dev_" + version.replace(":", "%3a") + "_amd64.deb"
+    digest = native["archives"]["/var/cache/apt/archives/" + archive]
+    filename = "zlib1g-dev_" + version.split(":")[-1] + "_amd64.deb"
+    return version, digest, f"https://snapshot.ubuntu.com/ubuntu/{snapshot}/pool/main/z/zlib/{filename}"
+
+
 def bindings(build, read):
     native = build["native"]
     page = "scripts/guard-page.c" in build["inputs"]
@@ -314,6 +332,7 @@ def bindings(build, read):
         sources["guard-page"] = (build["revision"], build["inputs"]["scripts/guard-page.c"],
                                  f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-page.c')
         sources.update(page_sources(read("scripts/build-guard-page")))
+        sources["zlib"] = static_zlib(native, installed, build["runtime"]["sbom"], recipe)
     script = read("scripts/build-guard-pdf-validator")
     version, = re.findall(r"^version=([0-9.]+)$", script, re.M)
     digest, = re.findall(r"^digest=([0-9a-f]{64})$", script, re.M)
@@ -368,6 +387,10 @@ def file_relationship(path, package, file_id):
     return dict(spdxElementId=file_id, relationshipType=kind, relatedSpdxElement=package)
 
 
+def source_purl(name, version):
+    return f"pkg:generic/{name}@{quote(version, safe='')}"
+
+
 def spdx_records(build, document, read):
     sources = bindings(build, read)
     owners = {}
@@ -388,14 +411,15 @@ def spdx_records(build, document, read):
                                   copyrightText=("2026 SecPal Contributors" if name in ("guard-validator", "guard-page")
                                                  else "NOASSERTION"),
                                   downloadLocation=location, licenseDeclared=LICENSES[name],
-                                  sourceInfo=f"Source SHA256 {checksum}",
+                                  sourceInfo=(f"Ubuntu zlib1g-dev SHA256 {checksum}; {LIBZ} SHA256 {LIBZ_SHA256}"
+                                              if name == "zlib" else f"Source SHA256 {checksum}"),
                                   externalRefs=[dict(referenceCategory="PACKAGE-MANAGER", referenceType="purl",
-                                                     referenceLocator=f"pkg:generic/{name}@{version}")]))
+                                                     referenceLocator=source_purl(name, version))]))
             links.append(dict(spdxElementId="SPDXRef-DOCUMENT", relationshipType="DESCRIBES",
                               relatedSpdxElement=identifier))
         owners[name] = identifier
     if "guard-page" in owners:
-        for name in PAGE_SOURCES:
+        for name in PAGE_LINKS:
             links.append(dict(spdxElementId=owners["guard-page"], relationshipType="STATIC_LINK",
                               relatedSpdxElement=owners[name]))
     files = []
@@ -445,7 +469,7 @@ def inventory(document, scan, *, page=True):
         elif owner == "libsodium":
             expected = f"pkg:nuget/{owner}@{version}"
         else:
-            expected = f"pkg:generic/{owner}@{version}"
+            expected = source_purl(owner, version)
         kind = "ubuntu" if owner in JPEG else "dotnet-core" if owner == "libsodium" else "generic"
         present = (kind, owner, version, purl) in assessed
         if purl != expected or (owner in (*JPEG, "libsodium") and not present):
@@ -480,8 +504,8 @@ def verify_runtime_packages(sbom, document, scan=None):
             if ref["referenceType"] != "purl":
                 continue
             version, purl = package["versionInfo"], ref["referenceLocator"]
-            if name in ("guard-validator", "qpdf", "guard-page", *PAGE_SOURCES):
-                if purl != f"pkg:generic/{name}@{version}":
+            if name in ("guard-validator", "qpdf", "guard-page", *PAGE_LINKS):
+                if purl != source_purl(name, version):
                     raise ValueError("Unexpected source build identifier")
                 source_builds.add(purl)
             else:
