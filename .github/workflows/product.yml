@@ -141,6 +141,85 @@ jobs:
              "::notice title=Guard runtime SHA256::\(.key) \(.value)")
           ' artifacts/reference/effective-build.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
+      - name: Compare system codec builds offline (PR measurement only)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          export cases=$(mktemp -d)
+          trap 'rm -rf "$cases"' EXIT
+          python3 - <<'PY'
+          import os, pathlib, runpy, subprocess, sys, unittest.mock
+          d = pathlib.Path(os.environ["cases"])
+          sys.argv = ["test", "guard-page"]
+          with unittest.mock.patch("unittest.main"):
+              f = runpy.run_path("tests/guard-page")
+          (d/"png.red").write_bytes(f["png"]())
+          (d/"png.short").write_bytes(f["png"]()[:-1])
+          (d/"pdf.flate").write_bytes(f["pdf"](flate=True))
+          (d/"jpeg.scan").write_bytes(next(f["scan_pages"](2480,3508,1)))
+          (d/"jpeg.bars").write_bytes(f["jpeg"]())
+          raster = b"P6\n257 129\n255\n" + bytes(v for j in range(129) for i in range(257) for v in (i%256,j,(i+j)%256))
+          for case, flags in (("normal", []), ("progressive", ["-progressive"]), ("fine", ["-sample","1x1"])):
+              data = subprocess.run(["cjpeg", *flags], input=raster, capture_output=True, check=True).stdout
+              (d/f"jpeg.{case}").write_bytes(data)
+              (d/f"pdf.{case}").write_bytes(f["pdf"](images=[data],size=(257,129)))
+              (d/f"jpeg.{case}short").write_bytes(data[:-32]+data[-2:])
+          PY
+          mkdir "$cases/src"
+          cid=$(docker create secpal-effective:guard-validator)
+          docker cp "$cid:/usr/local/src/." "$cases/src/"
+          docker rm "$cid"
+          chmod -R a+rX "$cases"
+          docker run --rm -i --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --user 65534:65534 --memory 3g --pids-limit 128 --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,size=1400m \
+            -v "$cases:/cases:ro" --entrypoint bash secpal-effective:guard-validator -eu -o pipefail <<'SH'
+          cd /evidence
+          grep -v '^ninja-build[[:space:]]' installed | sha256sum | awk '{print "::notice title=Make installed::"$1}'
+          grep -v '/ninja-build_' packages.sha256 | sha256sum | awk '{print "::notice title=Make archives::"$1}'
+          dpkg-query -W -f='::notice title=Codec build::${Package} ${Version} ${Depends}\n' ninja-build make zlib1g-dev zlib1g libjpeg-turbo8-dev
+          sha256sum /usr/lib/x86_64-linux-gnu/{libz.a,libjpeg.a,libz.so.1} /usr/share/doc/{zlib1g,zlib1g-dev,libjpeg-turbo8-dev}/copyright |
+            awk '{print "::notice title=Codec SHA256::"$0}'
+          grep -E '/(ninja-build|zlib1g-dev|libjpeg-turbo8-dev)_' packages.sha256 | awk '{print "::notice title=Build archive::"$0}'
+          cd /cases/src
+          tar -xOzf mupdf.tgz --wildcards '*/Makethird' | grep -Ei 'share_jpeg|system_(libjpeg|zlib)' | awk '{print "::notice title=Makethird::"$0}'
+          cd /tmp
+          cp /cases/src/guard-* .
+          measure() {
+            local name=$1 binary=$2 report= status
+            for file in /cases/*.*; do
+              id=${file##*/}
+              status=0
+              "$binary" "${id%%.*}" 1 < "$file" > "$name-$id" || status=$?
+              if [[ $name == base ]]; then
+                report+=" $id:$status"
+                echo "$status" > "$id.status"
+              elif [[ $(sha256sum < "base-$id") != "$(sha256sum < "$name-$id")" || $status != "$(<"$id.status")" ]]; then
+                report+=" $id:$status"
+              fi
+            done
+            echo "::notice title=Render $name::$(stat -c%s "$binary") bytes; base or changes:$report"
+          }
+          measure base /ship/app/guard-page
+          for codec in z both; do
+            extra=
+            libs=/usr/lib/x86_64-linux-gnu/libz.a
+            if [[ $codec == both ]]; then
+              extra='USE_SYSTEM_LIBJPEG=yes'
+              libs+=" /usr/lib/x86_64-linux-gnu/libjpeg.a"
+            fi
+            sed -e '/^zlib thirdparty/d' -e 's@ zlib/LICENSE@@' -e 's@ -Ithirdparty/zlib@@' \
+              -e "s@USE_SYSTEM_LIBS=no@USE_SYSTEM_LIBS=no USE_SYSTEM_ZLIB=yes $extra@" \
+              -e "s@ -lm -s@ $libs -lm -s@" /cases/src/build-guard-page > build
+            if [[ $codec == both ]]; then
+              sed -i '/^libjpeg thirdparty/d;s@ libjpeg/README@@;s@flags=(@flags=(-DSHARE_JPEG @' build
+            fi
+            if ! bash build "/tmp/$codec" /cases/src >log 2>&1; then
+              tail -12 log | cut -c1-350 | awk '{print "::error title=Codec build::"$0}'
+              exit 1
+            fi
+            measure "$codec" "/tmp/$codec/guard-page"
+          done
+          SH
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
