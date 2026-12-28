@@ -81,7 +81,7 @@ Renew the snapshot before the seven-day build window expires or sooner for packa
 ```bash
 set -eu
 candidate=$(mktemp -d)
-sdk=$(awk '$1 == "FROM" && $4 == "backend" {print $2}' Dockerfile)
+sdk=$(awk '$1 == "FROM" && $4 == "sdk" {print $2}' Dockerfile)
 ubuntu=$(awk '$1 == "FROM" && $4 == "guard-validator" {print $2}' Dockerfile)
 ca=$(docker create --platform linux/amd64 "$sdk")
 trap 'docker rm -v "$ca" >/dev/null' EXIT
@@ -107,9 +107,11 @@ Run `python3 scripts/effective_build.py --check` and use `docker buildx bake -f 
 
 ### Minimal Ubuntu runtime
 
-The runtime starts from scratch. Keep the four external bases in Dockerfile order: Node, SDK, ASP.NET, Ubuntu. Scratch is not a fifth upstream image. Keep assessing the **whole** pinned MCR image even though only its unchanged .NET distribution, directory/link layout and accounts ship. Do not execute its OS or inherit its layers. On an ASP.NET update align both version variables, inspect the layout, package set, CA bundle and licensing, and requalify the container.
+The `document-tools` target takes the Microsoft Chiseled Extra filesystem, accounts, CA bundle, ICU, time zones, package metadata and .NET distribution together. Keep the four external bases in Dockerfile order: Node, SDK, ASP.NET, Ubuntu. The named SDK stage supplies the CA bundle without requiring WORK to build the reference application. Keep assessing the **whole** pinned MCR image. Recheck account, layout, CA trust, versions, licensing and language support on updates.
 
-The Ubuntu builder downloads all 14 runtime packages through APT against the same three signed, digest-pinned snapshot indexes. [Offline assembly](../scripts/stage-runtime) uses the Chiseled Extra file set as the upper bound. Rebuild the regular OS files, copyright notices, CA bundle and Debian control records from those archives. Do not carry over the old Chisel manifest or dpkg database. A changed CA bundle, package list or missing path blocks assembly. Check corresponding sources at the same Ubuntu snapshot using the archived package versions, architectures, SHA-256 values and Debian source fields. Keep the .NET licenses and third-party notices under /usr/share/dotnet.
+The pinned manufacturer image still has superseded libc6. [Offline servicing](../scripts/stage-runtime) updates that one package from the existing locked Ubuntu builder transaction. The new layer starts empty to exclude both the old library bytes and the now-stale Chisel manifest from delivery. No separate OS archive downloads, CA regeneration or selection of slices from a full distribution. Preserve the unchanged Microsoft .NET files and notices. Only the libc6 control record and its existing regular files change. Compare the other 13 package identities, including archive hashes, to the signed snapshot candidates; those hashes identify upstream inputs, not new downloads.
+
+For a new MCR digest, verify the linux/amd64 image and its `/var/lib/chisel/manifest.wall` (SHA-256 over compressed bytes). Read the decompressed JSON lines. Check the two libc6 slices, the loader symlink and the SHA-256 of C-sorted absolute regular-file paths, one per line. For the other package records hash C-sorted lines of the form `SHA256  name_version_arch.deb` with final newlines. Review changes against the signed indexes before updating pins. Prefer removing the servicing step when the supported vendor image carries the corrections itself. Keep exact versions and corresponding sources for both the vendor packages and the update.
 
 For [assessment 52124037975/1](https://github.com/SecPal/secpal/actions/runs/52124037975/attempts/1) require Resolute libc6 at least 2.43-2ubuntu2.9. Compare its archive against the locked builder transaction. Product verification executes the final libc, checks the exported library bytes against the staged hashes and reconciles every OS package with the runtime inventory, including the two separately staged JPEG packages. Test the final image through the normal integration path. Only an assessment of the published digest establishes its finding status. Prior protected revisions retain the original graph and evidence requirements. The installed dispatcher needs the matching effective_build.py and native_inventory.py before processing the new graph; replay current and archived evidence independently before the separate administrative update.
 

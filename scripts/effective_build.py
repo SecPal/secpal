@@ -237,7 +237,16 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
         "guard-validator": re.escape("docker.io/library/ubuntu:26.04"),
         "runtime" if inherited else "dotnet": dotnet,
     }
-    stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", "runtime")
+    shared = revision not in BEFORE_PAGE
+    final = "document-tools" if shared else "runtime"
+    ca = "sdk" if shared else "backend"
+    stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", final)
+    internal = {} if inherited else {final: "scratch"}
+    if shared:
+        stages = ("web", "sdk", "backend", "dotnet", "guard-validator", final, "runtime")
+        internal.update(backend="sdk", runtime=final)
+        patterns["sdk"] = patterns.pop("backend")
+    pending = iter(stages)
     stage = None
     dotnet_version = None
     bases = []
@@ -250,13 +259,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             continue
         op = line.split()[0]
         if op == "FROM":
-            index = len(bases)
-            if index >= len(stages) or stage == "runtime":
+            stage = next(pending, None)
+            if stage is None:
                 raise ValueError("Additional stage")
-            stage = stages[index]
-            if not inherited and stage == "runtime":
-                if line != "FROM scratch AS runtime":
-                    raise ValueError("Runtime must start empty")
+            if stage in internal:
+                if line != f"FROM {internal[stage]} AS {stage}":
+                    raise ValueError("Unexpected internal stage")
                 continue
             match = re.fullmatch(f"FROM ({patterns[stage]}@{DIGEST}) AS {stage}", line)
             if not match:
@@ -268,6 +276,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             raise ValueError("Unexpected Dockerfile instruction")
         else:
             instructions.append((stage, line))
+    if next(pending, None) is not None:
+        raise ValueError("Incomplete stage graph")
     validate_bases(None, bases)
     # The order matters: a user switch, working directory or COPY can change the next RUN.
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
@@ -324,7 +334,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("backend", 'COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/'),
             ("backend", 'COPY --from=web /src/web/dist web/dist'),
             ("backend", 'RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out'),
-            ("guard-validator", 'COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
+            ("guard-validator", f'COPY --from={ca} /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
             *([] if inherited else [
@@ -339,23 +349,24 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
                 ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
             ]),
             *([] if inherited else [
-                ("runtime", 'COPY --from=guard-validator /runtime/ /'),
-                ("runtime", 'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
-                ("runtime", f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
+                (final, 'COPY --from=guard-validator /runtime/ /'),
+                (final, 'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
+                (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
             ]),
-            ("runtime", 'WORKDIR /app'),
-            ("runtime", 'ARG REVISION'),
-            ("runtime", 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
+            (final, 'WORKDIR /app'),
+            (final, 'ARG REVISION'),
+            (final, 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
                         '      org.opencontainers.image.revision="${REVISION}"  '
                         '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
-            ("runtime", 'ENV ASPNETCORE_HTTP_PORTS=8080'),
-            ("runtime", 'COPY --from=backend /out ./'),
-            ("runtime", 'COPY --from=guard-validator /ship/ /'),
-            ("runtime", 'COPY LICENSE ./'),
-            ("runtime", 'COPY LICENSES/ ./LICENSES/'),
-            ("runtime", 'USER 1654'),
-            ("runtime", 'EXPOSE 8080'),
-            ("runtime", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+            (final, 'ENV ASPNETCORE_HTTP_PORTS=8080'),
+            *([] if shared else [("runtime", 'COPY --from=backend /out ./')]),
+            (final, 'COPY --from=guard-validator /ship/ /'),
+            (final, 'COPY LICENSE ./'),
+            (final, 'COPY LICENSES/ ./LICENSES/'),
+            (final, 'USER 1654'),
+            (final, 'EXPOSE 8080'),
+            (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+            *([("runtime", 'COPY --from=backend /out ./')] if shared else []),
     ]:
         raise ValueError("Unexpected build instructions or stage order")
     return bases
@@ -660,9 +671,9 @@ def verify_busybox(stage, base, entry, *, revision=None):
     return versions.pop()
 
 
-def verify_images(build, *, revision=None):
+def verify_identities(build, stages):
     identities = set()
-    for stage in (*STAGES, "runtime"):
+    for stage in (*stages, "runtime"):
         entry = build["runtime"] if stage == "runtime" else build["stages"][stage]
         image = entry["image"]
         properties = entry["sbom"]["metadata"]["component"]["properties"]
@@ -673,8 +684,12 @@ def verify_images(build, *, revision=None):
                 or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
+
+
+def verify_images(build, *, revision=None):
+    verify_identities(build, STAGES)
     if revision not in INHERITED_RUNTIME:
-        NATIVE["verify_runtime_root"](build["native"], build["runtime"]["sbom"])
+        NATIVE["verify_runtime_root"](build["native"], build["runtime"]["sbom"], vendor=revision not in BEFORE_PAGE)
     if revision != BEFORE_REFRESH:
         versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage], revision=revision)
                     for index, stage in enumerate(("web", "backend"))}
@@ -699,10 +714,17 @@ def verify_current(build, spdx, member, revision, *, inventory=None):
     NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
 
 
-def record(directory, revision):
-    inputs = {path: digest(Path(path)) for path in (*checked_inputs(revision), PNPM_ARCHIVE)}
+def record(directory, revision, *, work=False):
+    paths = set(checked_inputs(revision))
+    if work:
+        paths.add("src/SecPal/packages.work-qualification.lock.json")
+        paths.add(".github/workflows/android-work.yml")
+    else:
+        paths.add(PNPM_ARCHIVE)
+    inputs = {path: digest(Path(path)) for path in sorted(paths)}
     stages = {}
-    for stage in (*STAGES, "runtime"):
+    builders = ("guard-validator",) if work else STAGES
+    for stage in (*builders, "runtime"):
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
         image = json.loads((directory / f"{stage}-identity.json").read_bytes())
         stages[stage] = {"image": image, "sbom": sbom}
@@ -713,8 +735,15 @@ def record(directory, revision):
     bases = recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json")))
     runtime = stages.pop("runtime")
     build = dict(revision=revision, inputs=inputs, bases=bases, stages=stages, runtime=runtime,
-                 native=NATIVE["capture"](directory, linux_x64))
-    verify_images(build)
+                 native=NATIVE["capture"](directory, linux_x64, work_revision=revision if work else None))
+    if work:
+        # A qualification image is not a reference publication or its attestation.
+        build["qualification"] = "android-work-server"
+        build["bases"] = bases[1:]  # SDK CA roots, ASP.NET and native builder; no web stage.
+        verify_identities(build, builders)
+        NATIVE["verify_runtime_root"](build["native"], runtime["sbom"], vendor=True)
+    else:
+        verify_images(build)
     NATIVE["bindings"](build, lambda path: Path(path).read_text())
     return build
 
@@ -828,5 +857,7 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--check":
         fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
         print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
+    elif sys.argv[1] == "--work":
+        print(json.dumps(record(Path(sys.argv[2]), sys.argv[3], work=True)))
     else:
         print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))

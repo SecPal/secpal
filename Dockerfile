@@ -25,7 +25,8 @@ COPY web/src/ ./src/
 COPY web/public/brand/ ./public/brand/
 RUN --network=none pnpm run build
 
-FROM mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.25@sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4 AS backend
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.25@sha256:ba7d6452ab5d25ece26febea838d550a0f673f6212c0840f55c6a6c0ba7e23b4 AS sdk
+FROM sdk AS backend
 RUN apk --no-cache --repositories-file /dev/null --repository https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client
 WORKDIR /src
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -37,11 +38,11 @@ COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/
 COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out
 
-# Use only the layout, application account and official .NET payload, never its OS layers.
+# Microsoft Chiseled Extra with a single locked Ubuntu servicing delta (see stage-runtime).
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:62902a8f21a98ade71a906ba685357939da9c385528ca7b36a3708f04e676e7f AS dotnet
 
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS guard-validator
-COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=sdk /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/install-validator-dependencies /usr/local/src/
 RUN bash /usr/local/src/install-validator-dependencies
 COPY scripts/stage-runtime /usr/local/src/
@@ -58,7 +59,7 @@ ADD --checksum=sha256:8017302566f54b8bc47bb2f38daf5b4bfd6ba0522cf07837db14ca49fa
 ADD --checksum=sha256:617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e07fed41 https://codeload.github.com/ArtifexSoftware/thirdparty-lcms2/legacy.tar.gz/d69c64417c4a33a4629957fc0e08f4f4c5abcc3d /usr/local/src/lcms2.tgz
 RUN --network=none bash /usr/local/src/stage-validator
 
-FROM scratch AS runtime
+FROM scratch AS document-tools
 COPY --from=guard-validator /runtime/ /
 COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
 ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION=11.0.1 ASPNET_VERSION=11.0.1
@@ -68,10 +69,12 @@ LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 ENV ASPNETCORE_HTTP_PORTS=8080
-COPY --from=backend /out ./
 COPY --from=guard-validator /ship/ /
 COPY LICENSE ./
 COPY LICENSES/ ./LICENSES/
 USER 1654
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "SecPal.dll"]
+
+FROM document-tools AS runtime
+COPY --from=backend /out ./

@@ -4,38 +4,34 @@
 set -euo pipefail
 export LC_ALL=C
 
-# Start empty. Use the pinned Chiseled Extra image as a path ceiling, not
-# as a source of OS binaries or of package/version claims for the new root.
-mkdir /runtime /unpacked
-cd /mcr
-find . \( -path ./usr/share/dotnet -o -path ./var/lib/chisel \) -prune -o \
-  \( -type d -o -type l -o -path ./etc/passwd -o -path ./etc/group \) -print0 |
-  tar --no-recursion --null -T - -cf - | tar -C /runtime -xpf -
+# Keep the vendor filesystem, not a reconstruction from individual archives.
+# Flatten only to keep the superseded libc and Chisel manifest out of every
+# shipped layer. Docker copies the Microsoft runtime directory unchanged.
+echo 'bd7a3a73bb7b89f6089f03936df14b58f92b980ba0a895bfb64e99570764805c  /mcr/var/lib/chisel/manifest.wall' | sha256sum --check
+mkdir /runtime
+tar -C /mcr --exclude=./usr/share/dotnet --exclude=./var/lib/chisel -cf - . |
+  tar -C /runtime -xpf -
 
-for deb in /runtime-debs/*.deb; do
-  name=$(dpkg-deb -f "$deb" Package)
-  version=$(dpkg-deb -f "$deb" Version)
-  arch=$(dpkg-deb -f "$deb" Architecture)
-  [[ $arch == amd64 || $arch == all ]]
-  if [[ $name == libc6 ]]; then
-    dpkg --compare-versions "$version" ge 2.43-2ubuntu2.9
-    [[ $version == "$(dpkg-query -W -f='${Version}' libc6)" ]]
-  fi
-  echo "$(sha256sum < "$deb" | cut -d' ' -f1)  ${name}_${version}_${arch}.deb" >> /evidence/runtime-debs.sha256
-  dpkg-deb -x "$deb" /unpacked
-  # Unmodified Debian control records, as in Chiseled's dpkg status file.
-  dpkg-deb -f "$deb" >> /runtime/var/lib/dpkg/status
-  echo >> /runtime/var/lib/dpkg/status
-done
-
-diff -u <(grep '^Package: ' var/lib/dpkg/status | sort) <(grep '^Package: ' /runtime/var/lib/dpkg/status | sort)
-cat /unpacked/usr/share/ca-certificates/mozilla/*.crt > /unpacked/etc/ssl/certs/ca-certificates.crt
-cmp etc/ssl/certs/ca-certificates.crt /unpacked/etc/ssl/certs/ca-certificates.crt
-# Missing paths (including changed SONAME targets) require explicit requalification.
-find etc usr/lib usr/lib64 usr/share/doc usr/share/zoneinfo -type f ! -path etc/passwd ! -path etc/group -print0 |
-  tar -C /unpacked --no-recursion --null -T - -cf - | tar -C /runtime -xpf -
+# Temporary servicing delta until the pinned image itself includes the fix.
+deb=(/runtime-debs/libc6_*_amd64.deb)
+[[ ${#deb[@]} == 1 ]]
+version=$(dpkg-deb -f "$deb" Version)
+dpkg --compare-versions "$version" ge 2.43-2ubuntu2.9
+[[ $version == "$(dpkg-query -W -f='${Version}' libc6)" ]]
+echo "$(sha256sum < "$deb" | cut -d' ' -f1)  libc6_${version}_amd64.deb" >> /evidence/runtime-debs.sha256
+dpkg-deb -x "$deb" /update
+cd /update
+loader=usr/lib64/ld-linux-x86-64.so.2
+[[ $(readlink "$loader") == ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ]]
+[[ $(readlink "/mcr/$loader") == "$(readlink "$loader")" ]]
+# Exact regular-file intersection from the two libc6 slices in manifest.wall.
+find usr -type f -exec test -f /mcr/{} \; -printf '/%p\n' | sort > /paths
+echo 'ab9d56aad2d0c5b761aab4bd6c367a9519a196f5833315a85e10cfbf5c3f18d8  /paths' | sha256sum --check
+cut -c2- /paths | tar --no-recursion -T - -cf - | tar -C /runtime -xpf -
+cut -c2- /paths | xargs sha256sum | (cd /runtime && sha256sum --check)
+status=var/lib/dpkg/status
+awk 'BEGIN {RS=""; ORS="\n\n"} !/^Package: libc6\n/' "/mcr/$status" > "/runtime/$status"
+dpkg-deb -f "$deb" >> "/runtime/$status"
 cd /runtime
-# Measure from the extracted packages, then verify against the exported final image.
-find usr/lib usr/lib64 -type f -print0 | sort -z |
-  (cd /unpacked && xargs -0 sha256sum) > /evidence/runtime-libs.sha256
-rm -rf /runtime-debs /unpacked
+find usr/lib usr/lib64 -type f -print0 | sort -z | xargs -0 sha256sum > /evidence/runtime-libs.sha256
+rm -rf /runtime-debs /update /paths

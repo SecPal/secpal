@@ -148,18 +148,34 @@ def package_notices(owner):
     return sorted(found) or ["NONE"]
 
 
-def inspect_runtime(archive, shipped, linux_x64, libraries=None):
+def verify_work_server(image, files, revision):
+    # A test merge or a production publish must never stand in for the PR head.
+    if image.extractfile(files["app/source-revision.txt"]).read() != (revision + "\n").encode():
+        raise ValueError("Wrong WORK server revision")
+    if "app/OpenIddict.Server.AspNetCore.dll" not in files:
+        raise ValueError("Missing WORK qualification server")
+
+
+def inspect_runtime(archive, shipped, linux_x64, libraries=None, *, work_revision=None):
     if set(shipped) != VALIDATOR_FILES | SECRETS:
         raise ValueError("Incomplete validator payload")
     sha1 = {}
     with tarfile.open(archive) as image:
         files = {f.name.removeprefix("./"): f for f in image if not f.isdir()}
+        if work_revision:
+            verify_work_server(image, files, work_revision)
+        elif {"app/source-revision.txt", "app/OpenIddict.Server.AspNetCore.dll"} & files.keys():
+            raise ValueError("Qualification output in reference image")
         for name, checksum in ((libraries or {}) | shipped | SODIUM_FILES).items():
             entry = files.get(name)
             if (not entry or not entry.isfile() or not entry.size and name not in SECRETS
                     or name in SECRETS and entry.size
                     or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
                 raise ValueError(f"Different or missing delivered file {name}")
+            if name in VALIDATOR_FILES:
+                executable = name in {PAGE, "app/guard-validator", QPDF + "bin/qpdf", "usr/bin/djpeg"}
+                if entry.uid or entry.gid or entry.mode & 0o7777 != (0o755 if executable else 0o644):
+                    raise ValueError(f"Unexpected ownership or mode for {name}")
             if name in FILE_NOTICES and name not in QPDF_NOTICES and name not in PAGE_NOTICES and name not in SODIUM_FILES:
                 check_binary_notices(name, image.extractfile(entry).read())
             # SPDX 2.3 requires SHA1 in addition to the verified SHA256.
@@ -180,12 +196,12 @@ def inspect_runtime(archive, shipped, linux_x64, libraries=None):
     return sha1
 
 
-def capture(directory, linux_x64):
+def capture(directory, linux_x64, *, work_revision=None):
     root = directory / "evidence"
     shipped = {key.removeprefix("./"): value for key, value in
                checksums((root / "shipped.sha256").read_text()).items()}
     libraries = checksums((root / "runtime-libs.sha256").read_text())
-    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries)
+    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries, work_revision=work_revision)
     return {"runtime_debs": checksums((root / "runtime-debs.sha256").read_text()),
             "runtime_libraries": libraries,
             "sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
@@ -200,7 +216,7 @@ RUNTIME_PACKAGES = {
 }
 
 
-def verify_runtime_root(native, sbom):
+def verify_runtime_root(native, sbom, *, vendor=False):
     # The Debian controls must cover exactly the new OS and the separately
     # staged JPEG packages. The snapshot's locked builder used the same libc.
     packages = [(c["name"], c["version"]) for c in sbom["components"]
@@ -216,6 +232,11 @@ def verify_runtime_root(native, sbom):
     libc = f"libc6_{versions['libc6']}_amd64.deb"
     if native["archives"].get("/var/cache/apt/archives/" + libc) != debs[libc]:
         raise ValueError("Different libc6 archive in builder and runtime")
+    if vendor:
+        # Unmodified archive identities from the reviewed Chisel manifest.
+        stock = "".join(sorted(f"{sha}  {name}\n" for name, sha in debs.items() if name != libc))
+        if hashlib.sha256(stock.encode()).hexdigest() != "2f005a01f4dfab9d46965eaca46b7fce802bc0cfc76ad7d5ad92c9d56c667ba0":
+            raise ValueError("Different Chiseled package set")
     libraries = native["runtime_libraries"]
     required = {"usr/lib/x86_64-linux-gnu/" + name for name in ("libc.so.6", "ld-linux-x86-64.so.2")}
     if not required <= libraries.keys() or not all(
@@ -300,7 +321,9 @@ def bindings(build, read):
     for pkg in JPEG:
         archive, = [name for name in archives if Path(name).name == f"{pkg}_{installed[pkg]}_amd64.deb"]
         sources[pkg] = (installed[pkg], archives[archive], archive)
-    dependency = json.loads(read("src/SecPal/packages.lock.json"))["dependencies"]["net11.0"]["libsodium"]
+    lock = ("packages.work-qualification.lock.json" if "src/SecPal/packages.work-qualification.lock.json" in build["inputs"]
+            else "packages.lock.json")
+    dependency = json.loads(read("src/SecPal/" + lock))["dependencies"]["net11.0"]["libsodium"]
     if ("libsodium/" + dependency["resolved"] != SODIUM or dependency["contentHash"] != CONTENT_HASH
             or any(native["files"][path] != value for path, value in SODIUM_FILES.items())):
         raise ValueError("Different libsodium package or payload")

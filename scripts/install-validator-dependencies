@@ -45,8 +45,12 @@ for suite in resolute resolute-updates resolute-security; do
 done
 # APT verifies each Packages index and .deb against the signed release.
 # Retain the exact archives' hashes before Docker's apt post-invoke cleanup.
+mkdir /runtime-debs
 cat >/etc/apt/apt.conf.d/99record <<'APT'
-DPkg::Pre-Install-Pkgs { "xargs -r sha256sum >> /evidence/packages.sha256"; };
+DPkg::Pre-Install-Pkgs {
+  "xargs -r sha256sum >> /evidence/packages.sha256";
+  "grep -E '/libc6_[^/]+_amd64[.]deb$' | xargs -r cp -t /runtime-debs";
+};
 APT
 apt-get -y --no-install-recommends --no-remove upgrade
 apt-get -y --no-install-recommends --no-remove install cmake g++ make \
@@ -59,11 +63,12 @@ archives_sha256=0c437b0f599829ee5f1f5fc4668d1f6e221632f090aa41ff988cb0e479b6701e
 sort -o /evidence/packages.sha256 /evidence/packages.sha256
 echo "$installed_sha256  /evidence/installed" | sha256sum --check
 echo "$archives_sha256  /evidence/packages.sha256" | sha256sum --check
-# Resolve the complete minimal OS separately, without changing the builder's
-# installed graph. APT checks the archives against the very same signed indexes.
-install -d -m 0700 -o _apt -g root /runtime-debs
-(cd /runtime-debs && setpriv --reuid=_apt --regid=nogroup --clear-groups --no-new-privs \
-  apt-get download base-files ca-certificates gcc-16-base libc6 libgcc-s1 \
-  libicu78 libssl3t64 libstdc++6 libzstd1 openssl openssl-provider-legacy tzdata tzdata-legacy zlib1g)
+# Resolve the vendor packages against the signed indexes without fetching
+# them. The digest covers all 13 unmodified package records in manifest.wall.
+apt-cache --no-all-versions show base-files ca-certificates gcc-16-base libgcc-s1 \
+  libicu78 libssl3t64 libstdc++6 libzstd1 openssl openssl-provider-legacy tzdata tzdata-legacy zlib1g |
+  awk '/^Package: / {p=$2} /^Version: / {v=$2} /^Architecture: / {a=$2}
+       /^SHA256: / {print $2 "  " p "_" v "_" a ".deb"}' | sort -u > /evidence/runtime-debs.sha256
+echo '2f005a01f4dfab9d46965eaca46b7fce802bc0cfc76ad7d5ad92c9d56c667ba0  /evidence/runtime-debs.sha256' | sha256sum --check
 rm /usr/bin/pebble
 rm -rf /var/lib/apt/lists/*

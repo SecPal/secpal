@@ -34,7 +34,9 @@ class ContainerTests(unittest.TestCase):
         BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
         for old, new in (
                 ("AS guard-validator", "AS other"),
-                ("FROM scratch AS runtime", "FROM dotnet AS runtime"),
+                ("FROM scratch AS document-tools", "FROM dotnet AS document-tools"),
+                ("FROM sdk AS backend", "FROM web AS backend"),
+                ("FROM document-tools AS runtime", "FROM backend AS runtime"),
                 ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
                 ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
                 ("--from=dotnet /usr/share/dotnet/", "--from=dotnet /"),
@@ -47,7 +49,7 @@ class ContainerTests(unittest.TestCase):
                 ("--network=none ", ""),
                 ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
                 ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
-                ("--from=backend /etc", "--from=runtime /etc"),
+                ("--from=sdk /etc", "--from=runtime /etc"),
                 ("--from=guard-validator /ship/", "--from=web /ship/"),
                 ("--from=web /src/web/dist", "--from=web /src/web"),
                 ("--from=backend /out", "--from=0 /out"),
@@ -89,7 +91,14 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
     def before_page(self):
-        return "".join(line for line in self.dockerfile.splitlines(keepends=True)
+        original = self.dockerfile.split("\nFROM document-tools AS runtime\n")[0]
+        original = original.replace("# Microsoft Chiseled Extra with a single locked Ubuntu servicing delta (see stage-runtime).",
+                                    "# Use only the layout, application account and official .NET payload, never its OS layers.")
+        original = original.replace(" AS sdk\nFROM sdk AS backend", " AS backend")
+        original = original.replace("--from=sdk /etc", "--from=backend /etc")
+        original = original.replace("FROM scratch AS document-tools", "FROM scratch AS runtime")
+        original = original.replace("COPY --from=guard-validator /ship/", "COPY --from=backend /out ./\nCOPY --from=guard-validator /ship/")
+        return "".join(line for line in original.splitlines(keepends=True)
                        if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line)
 
     def test_qpdf_source_and_offline_stage(self):
@@ -160,7 +169,7 @@ class ContainerTests(unittest.TestCase):
         self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
         self.assertEqual(BUILD["checked_inputs"]("a" * 40), inputs | BUILD["PAGE_INPUTS"])
         for dockerfile, revision in (
-                (inherited, None), (self.inherited(self.dockerfile), "a" * 40), (self.dockerfile, previous),
+                (inherited, None), (inherited, "a" * 40), (self.dockerfile, previous),
                 (scratch, previous), (inherited, first_scratch), (self.dockerfile, first_scratch),
                 (scratch + "# edited\n", first_scratch), (scratch, None), (scratch, "a" * 40)):
             with self.assertRaises(ValueError):
@@ -181,6 +190,8 @@ class ContainerTests(unittest.TestCase):
         proof = dict(runtime_debs=debs, runtime_libraries=libraries,
                      archives={"/var/cache/apt/archives/libc6_2.43-2ubuntu2.9_amd64.deb": "1" * 64})
         verify(proof, dict(components=components))
+        with self.assertRaisesRegex(ValueError, "Different Chiseled package set"):
+            verify(proof, dict(components=components), vendor=True)
         for wrong in (components[1:], components * 2,
                       [c | {"version": "2.43-2ubuntu2.8"} if c["name"] == "libc6" else c for c in components]):
             with self.assertRaises(ValueError):
@@ -397,6 +408,21 @@ class ContainerTests(unittest.TestCase):
         for stamp in ("20261218T080000Z", "20261209T080000Z", "latest"):
             with self.assertRaises(ValueError):
                 BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
+
+    def test_work_server_requires_head_and_qualification_payload(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        revision = "a" * 40
+        check = BUILD["NATIVE"]["verify_work_server"]
+        files = {"app/source-revision.txt": (revision + "\n").encode()}
+        image = Mock()
+        image.extractfile.side_effect = BytesIO
+        with self.assertRaises(ValueError):
+            check(image, files, revision)
+        files["app/OpenIddict.Server.AspNetCore.dll"] = b"work"
+        check(image, files, revision)
+        with self.assertRaises(ValueError):
+            check(image, files, "b" * 40)
 
     def test_reject_omitted_validator_file(self):
         native = BUILD["NATIVE"]

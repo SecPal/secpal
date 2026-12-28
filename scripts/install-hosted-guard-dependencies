@@ -6,16 +6,22 @@ set -euo pipefail
 # Noble qualification jobs only. The reference stage has its own snapshot lock.
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_CODENAME == noble && $(dpkg --print-architecture) == amd64 ]]
-inputs=(linux-libc-dev libc6-dev libssl-dev libjpeg-turbo8-dev libjpeg-turbo-progs zlib1g-dev)
+inputs=(linux-libc-dev libc6-dev libjpeg-turbo-progs)
+if [[ ${1:-} != --probe ]]; then
+  inputs+=(libssl-dev libjpeg-turbo8-dev zlib1g-dev ninja-build)
+fi
 before=$(dpkg-query -W -f='${Package}=${Version}\n' | awk '/^(linux-libc-dev|libc6-dev|libssl-dev|libjpeg-turbo8-dev)=/{printf "%s ", $0}')
 echo "::notice title=Noble runner before guard setup::$before"
 # Name the actual development packages: installing their dependents alone
 # leaves preinstalled headers at the runner image's version.
 sudo apt-get -o APT::Update::Error-Mode=any update
-sudo apt-get install -y --no-install-recommends --no-remove "${inputs[@]}" ninja-build
+sudo apt-get install -y --no-install-recommends --no-remove "${inputs[@]}"
 
-versions=$(dpkg-query -W -f='${Package}=${Version} ' "${inputs[@]}" libc6 libssl3t64 libjpeg-turbo8 zlib1g)
+versions=$(dpkg-query -W -f='${Package}=${Version} ' "${inputs[@]}" libc6 libjpeg-turbo8)
 echo "::notice title=Noble guard build inputs::$versions"
-dpkg-query -W -f='::notice title=Noble guard dependency::${Package} ${Version}: ${Depends}\n' libc6-dev zlib1g-dev
+dpkg-query -W -f='::notice title=Noble guard dependency::${Package} ${Version}: ${Depends}\n' libc6-dev
+if [[ ${1:-} != --probe ]]; then
+  dpkg-query -W -f='::notice title=Noble guard dependency::${Package} ${Version}: ${Depends}\n' zlib1g-dev libssl3t64 zlib1g
+fi
 dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-libc-dev)" ge 6.8.0-163.163
 dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6-dev)" ge 2.39-0ubuntu8.14

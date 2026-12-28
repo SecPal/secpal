@@ -20,7 +20,8 @@ if PROGRAM == ['--image']:
     PROGRAM = ['docker', 'run', '--rm', '-i', '--read-only', '--network=none', '--cap-drop=ALL',
                '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
     # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
-    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission'])
+    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission',
+                     'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits'])
     VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
 else:
     VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
@@ -29,6 +30,16 @@ RED = b'\xff\0\0'
 BLUE = b'\0\0\xff'
 WHITE = b'\xff' * 3
 MARKER = b'SecPal-synthetic-location'
+
+
+def rewrite_pdf(source, *options):
+    if len(PROGRAM) == 1:
+        command = [QPDF, *options, source, '-']
+    else:
+        source.chmod(0o444)
+        command = [*PROGRAM[:-3], '-v', f'{source}:/input.pdf:ro', '--entrypoint', QPDF,
+                   PROGRAM[-1], *options, '/input.pdf', '-']
+    return subprocess.run(command, capture_output=True, check=True, timeout=20).stdout
 
 
 def chunk(tag, data=b''):
@@ -240,7 +251,7 @@ class Pages(unittest.TestCase):
             source.write_bytes(original)
 
             def rewrite(*options):
-                return subprocess.run([QPDF, *options, source, '-'], capture_output=True, check=True).stdout
+                return rewrite_pdf(source, *options)
 
             check('object-streams', rewrite('--object-streams=generate'))
             linearized = rewrite('--linearize')
@@ -259,7 +270,7 @@ class Pages(unittest.TestCase):
         # A valid PDF must not get an admission verdict from the page worker.
         result = subprocess.run([*PROGRAM, 'pdf-check'], input=original, capture_output=True, timeout=15)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
-        layout = 'reference' if len(PROGRAM) > 1 else 'standalone'
+        layout = 'image' if len(PROGRAM) > 1 else 'standalone'
         print(f'::notice title=PDF admission {layout}::' + ' '.join(results), flush=True)
         if layout == 'standalone':
             modes = [([*VALIDATOR, 'pdf-encryption'], 2), ([*VALIDATOR, 'pdf-check'], 0)]
@@ -279,8 +290,7 @@ class Pages(unittest.TestCase):
             source = Path(folder) / 'source.pdf'
             source.write_bytes(pdf())
             for password in ('', 'synthetic'):
-                output = subprocess.run([QPDF, '--encrypt', password, 'synthetic-owner', '256', '--', source, '-'],
-                                        capture_output=True, check=True).stdout
+                output = rewrite_pdf(source, '--encrypt', password, 'synthetic-owner', '256', '--')
                 self.page('pdf', output, status=2)
 
     def test_limits(self):

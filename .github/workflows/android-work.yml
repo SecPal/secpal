@@ -16,6 +16,12 @@ on:
       - 'scripts/test-containers'
       - 'Dockerfile'
       - 'global.json'
+      - 'docker-bake.hcl'
+      - '.dockerignore'
+      - 'scripts/install-validator-dependencies'
+      - 'scripts/stage-runtime'
+      - 'scripts/stage-validator'
+      - 'scripts/record-effective-build'
       - 'scripts/install-hosted-guard-dependencies'
       - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
@@ -37,6 +43,8 @@ jobs:
   work-server:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,18 +77,39 @@ jobs:
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           python3 scripts/effective_build.py --linux-x64 artifacts/android-work-server
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
-      - name: Check confined JPEG and PDF validators for Android WORK
+      - name: Build and verify the WORK image with the complete document toolchain
         run: |
-          bash scripts/install-hosted-guard-dependencies
-          sudo install -d -o "$USER" /opt/secpal/qpdf
-          bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
-          bash scripts/build-guard-page artifacts/android-work-server
-          tests/guard-validator artifacts/android-work-server/guard-validator
-          tests/guard-page artifacts/android-work-server/guard-page
+          set -euo pipefail
+          trap 'echo "::error title=WORK image::Build or verification failed at command line $LINENO"' ERR
+          revision=$(git rev-parse HEAD)
+          python3 scripts/effective_build.py --check
+          GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --load \
+            --set reference.target=document-tools --set reference.tags=secpal-document-tools:checked \
+            guard-validator reference
+          docker build --network=none -t secpal-work:checked -f - artifacts/android-work-server <<'DOCKER'
+          FROM secpal-document-tools:checked
+          COPY . /app/
+          DOCKER
+          output=artifacts/work-image
+          mkdir "$output"
+          scripts/record-effective-build "$revision" "$output/qualification.json" --work
+          image=$(jq -er .runtime.image.id "$output/qualification.json")
+          jq -er '.native.files | to_entries[] | select(.key | test("(/guard-(page|validator)|/qpdf|/djpeg|\\.so\\.[0-9]+)$")) |
+            "::notice title=WORK native SHA256::\(.key) \(.value)"' "$output/qualification.json"
+          [[ $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]]
+          docker save "$image" -o "$output/server.tar"
+          docker run --rm --network none -v "$PWD/$output/server.tar:/server.tar:ro" "$TRIVY_IMAGE" \
+            image --input /server.tar --offline-scan --format spdx-json |
+            python3 scripts/native_inventory.py "$output/qualification.json" > "$output/sbom.spdx.json"
+          (cd "$output" && sha256sum server.tar qualification.json sbom.spdx.json > SHA256SUMS)
+          echo "::notice title=WORK server::$revision $image $(sha256sum < "$output/server.tar" | cut -d' ' -f1)"
+          bash scripts/install-hosted-guard-dependencies --probe
+          tests/guard-validator docker "$image"
+          tests/guard-page --image "$image"
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
           pnpm --dir web exec playwright install --with-deps chromium
-          tests/android-work-oauth-smoke artifacts/android-work-server
+          tests/android-work-oauth-smoke "$(jq -er .runtime.image.id artifacts/work-image/qualification.json)"
       - name: Check packaged mobile session lifecycle
         run: |
           pnpm --dir web run build:work
@@ -88,7 +117,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-work-server
-          path: artifacts/android-work-server/
+          path: artifacts/work-image/
+          compression-level: 0
           if-no-files-found: error
 
   work-android:
