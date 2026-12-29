@@ -300,6 +300,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-page /ship/app /usr/local/src"),
             ("guard-validator", "COPY scripts/stage-runtime scripts/stage-validator /usr/local/src/"),
             ("guard-validator", "RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime"),
+            ("guard-validator", "COPY LICENSE /license/app/"),
+            ("guard-validator", "COPY LICENSES/ /licenses/app/LICENSES/"),
         ])
     elif not legacy_qpdf:
         if revision in NODE_26_15_0_REVISIONS:
@@ -359,7 +361,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ]),
             *([] if inherited else [
                 (final, 'COPY --from=guard-validator /runtime/ /'),
-                (final, 'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
+                (final, 'COPY --link --from=guard-validator /managed/ /' if shared else
+                        'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
                 (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
             ]),
             (final, 'WORKDIR /app'),
@@ -368,10 +371,13 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
                         '      org.opencontainers.image.revision="${REVISION}"  '
                         '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
             (final, 'ENV ASPNETCORE_HTTP_PORTS=8080'),
-            *([] if shared else [("runtime", 'COPY --from=backend /out ./')]),
-            (final, 'COPY --from=guard-validator /ship/ /'),
-            (final, 'COPY LICENSE ./'),
-            (final, 'COPY LICENSES/ ./LICENSES/'),
+            *([(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")]
+              if shared else [
+                ("runtime", 'COPY --from=backend /out ./'),
+                (final, 'COPY --from=guard-validator /ship/ /'),
+                (final, 'COPY LICENSE ./'),
+                (final, 'COPY LICENSES/ ./LICENSES/'),
+            ]),
             (final, 'USER 1654'),
             (final, 'EXPOSE 8080'),
             (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),

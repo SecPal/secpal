@@ -20,5 +20,8 @@ for package in libjpeg-turbo-progs libjpeg-turbo8; do
   install -Dm644 "/usr/share/doc/$package/copyright" "/ship/usr/share/doc/$package/copyright"
 done
 echo 'This software is based in part on the work of the Independent JPEG Group.' > /ship/app/JPEG-NOTICE
+# Normalize the complete COPY trees, including their implicit parents.
+# Leave the acquisition and verification records in /evidence alone.
+find /ship /license /licenses -exec touch -h -d @946684800 {} +
 cd /ship
 find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > /evidence/shipped.sha256

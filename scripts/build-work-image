@@ -10,7 +10,6 @@ publish=artifacts/android-work-server
 printf '%s\n' "$revision" | cmp - "$publish/source-revision.txt"
 python3 scripts/effective_build.py --check
 GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --progress=plain --load \
-  --set reference.args.SOURCE_DATE_EPOCH=946684800 --set reference.output=type=docker,rewrite-timestamp=true \
   --set reference.target=document-tools --set reference.tags=secpal-document-tools:checked \
   guard-validator reference
 

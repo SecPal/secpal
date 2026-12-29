@@ -58,11 +58,13 @@ ADD --checksum=sha256:617b5545e4853c630242647eeba0fb849acd407a5ad6446d765ed160e0
 RUN --network=none bash /usr/local/src/build-guard-page /ship/app /usr/local/src
 COPY scripts/stage-runtime scripts/stage-validator /usr/local/src/
 RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
+COPY LICENSE /license/app/
+COPY LICENSES/ /licenses/app/LICENSES/
 RUN --network=none bash /usr/local/src/stage-validator
 
 FROM scratch AS document-tools
 COPY --from=guard-validator /runtime/ /
-COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
+COPY --link --from=guard-validator /managed/ /
 ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION=11.0.1 ASPNET_VERSION=11.0.1
 WORKDIR /app
 ARG REVISION
@@ -70,9 +72,9 @@ LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 ENV ASPNETCORE_HTTP_PORTS=8080
-COPY --from=guard-validator /ship/ /
-COPY LICENSE ./
-COPY LICENSES/ ./LICENSES/
+COPY --link --from=guard-validator /ship/ /
+COPY --link --from=guard-validator /license/ /
+COPY --link --from=guard-validator /licenses/ /
 USER 1654
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "SecPal.dll"]

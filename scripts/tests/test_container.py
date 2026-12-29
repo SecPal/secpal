@@ -39,7 +39,8 @@ class ContainerTests(unittest.TestCase):
                 ("FROM document-tools AS runtime", "FROM backend AS runtime"),
                 ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
                 ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
-                ("--from=dotnet /usr/share/dotnet/", "--from=dotnet /"),
+                ("--from=guard-validator /managed/", "--from=guard-validator /runtime/"),
+                ("--from=guard-validator /licenses/", "--from=guard-validator /license/"),
                 ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
@@ -98,16 +99,27 @@ class ContainerTests(unittest.TestCase):
                                     "# Use only the layout, application account and official .NET payload, never its OS layers.")
         original = original.replace(" AS sdk\nFROM sdk AS backend", " AS backend")
         original = original.replace("--from=sdk /etc", "--from=backend /etc")
-        original = original.replace("FROM scratch AS document-tools", "FROM scratch AS runtime")
-        original = original.replace("COPY --from=guard-validator /ship/", "COPY --from=backend /out ./\nCOPY --from=guard-validator /ship/")
-        original = original.replace("COPY scripts/build-guard-pdf-validator /usr/local/src/\n", "")
-        add, = (line for line in original.splitlines(keepends=True) if "codeload.github.com/qpdf/" in line)
-        original = original.replace(add, "").replace("scripts/stage-runtime scripts/stage-validator", "scripts/stage-runtime")
-        original = original.replace("RUN --network=none bash /usr/local/src/stage-validator",
-                                    "COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/\n"
-                                    + add + "RUN --network=none bash /usr/local/src/stage-validator")
-        return "".join(line for line in original.splitlines(keepends=True)
-                       if "ArtifexSoftware/" not in line and "scripts/build-guard-page" not in line and "/usr/local/src/build-guard-" not in line)
+        prefix = original.split("COPY scripts/build-guard-pdf-validator ")[0]
+        add, = (line for line in original.splitlines() if "codeload.github.com/qpdf/" in line)
+        tail = "ENV APP_UID=" + original.split("ENV APP_UID=")[1]
+        tail = tail.split("COPY --link")[0] + """COPY --from=backend /out ./
+COPY --from=guard-validator /ship/ /
+COPY LICENSE ./
+COPY LICENSES/ ./LICENSES/
+USER 1654
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "SecPal.dll"]
+"""
+        return prefix + f"""COPY scripts/stage-runtime /usr/local/src/
+RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
+COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/
+{add}
+RUN --network=none bash /usr/local/src/stage-validator
+
+FROM scratch AS runtime
+COPY --from=guard-validator /runtime/ /
+COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
+""" + tail
 
     def test_qpdf_source_and_offline_stage(self):
         script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()

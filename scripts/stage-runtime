@@ -6,9 +6,10 @@ export LC_ALL=C
 
 # Keep the vendor filesystem, not a reconstruction from individual archives.
 # Flatten only to keep the superseded libc and Chisel manifest out of every
-# shipped layer. Docker copies the Microsoft runtime directory unchanged.
+# shipped layer. Keep the .NET tree separate, including its parent directories.
 echo 'bd7a3a73bb7b89f6089f03936df14b58f92b980ba0a895bfb64e99570764805c  /mcr/var/lib/chisel/manifest.wall' | sha256sum --check
-mkdir /runtime
+mkdir /runtime /managed
+tar -C /mcr -cf - --no-recursion usr usr/share --recursion usr/share/dotnet | tar -C /managed -xpf -
 tar -C /mcr --exclude=./usr/share/dotnet --exclude=./var/lib/chisel -cf - . |
   tar -C /runtime -xpf -
 
@@ -35,3 +36,14 @@ dpkg-deb -f "$deb" >> "/runtime/$status"
 cd /runtime
 find usr/lib usr/lib64 -type f -print0 | sort -z | xargs -0 sha256sum > /evidence/runtime-libs.sha256
 rm -rf /runtime-debs /update /paths
+
+# Don't let WORKDIR create a new directory stamped with the build time.
+mkdir -p /runtime/app
+find /runtime /managed -exec touch -h -d @946684800 {} +
+# Compare data, links, ownership and modes against the mounted vendor tree.
+vendor_tree() {
+  tar -C "$1" --sort=name --numeric-owner --mtime=@946684800 -cf - usr/share/dotnet | sha256sum
+}
+expected=$(vendor_tree /mcr)
+actual=$(vendor_tree /managed)
+[[ $actual == "$expected" ]]
