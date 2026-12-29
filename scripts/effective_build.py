@@ -728,6 +728,7 @@ def record(directory, revision, *, work=False):
     if work:
         paths.add("src/SecPal/packages.work-qualification.lock.json")
         paths.add(".github/workflows/android-work.yml")
+        paths.add("scripts/build-work-image")
     else:
         paths.add(PNPM_ARCHIVE)
     inputs = {path: digest(Path(path)) for path in sorted(paths)}

@@ -22,6 +22,7 @@ on:
       - 'scripts/stage-runtime'
       - 'scripts/stage-validator'
       - 'scripts/record-effective-build'
+      - 'scripts/build-work-image'
       - 'scripts/install-hosted-guard-dependencies'
       - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
@@ -51,6 +52,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -58,16 +60,6 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Check whether this job can identify a previous run without extra permissions
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_PROMPT_DISABLED: '1'
-        run: |
-          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq .total_count; then
-            echo '::notice title=WORK provenance::Artifact metadata readable'
-          else
-            echo '::notice title=WORK provenance::No confirmed access to artifact metadata'
-          fi
       - name: Download the pinned pnpm release archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,18 +85,10 @@ jobs:
           set -euo pipefail
           trap 'echo "::error title=WORK image::Build or verification failed at command line $LINENO"' ERR
           revision=$(git rev-parse HEAD)
-          python3 scripts/effective_build.py --check
           native_log="$RUNNER_TEMP/work-bake.log"
           start=$SECONDS
-          GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --progress=plain --load \
-            --set reference.args.SOURCE_DATE_EPOCH=946684800 --set reference.output=type=docker,rewrite-timestamp=true \
-            --set reference.target=document-tools --set reference.tags=secpal-document-tools:checked \
-            guard-validator reference 2>&1 | tee "$native_log"
-          echo "::notice title=WORK native::Bake $((SECONDS-start))s; $(awk '/RUN .*build-guard-/ {steps[$1]=$0} $1 in steps && / (DONE|CACHED)/ {print steps[$1], $0}' "$native_log" | tr '\n' ';')"
-          docker build --network=none -t secpal-work:checked -f - artifacts/android-work-server <<'DOCKER'
-          FROM secpal-document-tools:checked
-          COPY . /app/
-          DOCKER
+          scripts/build-work-image 2>&1 | tee "$native_log"
+          echo "::notice title=WORK cold::$((SECONDS-start))s; $(awk '/RUN .*build-guard-/ {steps[$1]=$0} $1 in steps && / (DONE|CACHED)/ {print steps[$1], $0}' "$native_log" | tr '\n' ';')"
           output=artifacts/work-image
           mkdir "$output"
           scripts/record-effective-build "$revision" "$output/qualification.json" --work
@@ -136,7 +120,7 @@ jobs:
                   assert "sha256:" + hashlib.file_digest(data, "sha256").hexdigest() == digest
                   with tarfile.open(fileobj=archive.extractfile(name), mode="r:") as layer:
                       late = [f.name for f in layer if f.mtime > 946684800]
-                  print(f"::notice title=WORK layer {i}::{digest} {data.size} bytes; newer: {len(late)} {late[:4]}")
+                  print(f"::notice title=WORK layer {i}::{digest} {archive.getmember(name).size} bytes; newer: {len(late)} {late[:4]}")
           PYTHON
       - name: Check Android OAuth and shared guard provisioning with Chromium and PostgreSQL
         run: |
@@ -146,6 +130,47 @@ jobs:
         run: |
           pnpm --dir web run build:work
           pnpm --dir web test work-mobile.spec.ts work-offline.spec.ts --project desktop --reporter=list,github
+      - name: Compare the preceding WORK revision in this builder only
+        run: |
+          set -euo pipefail
+          trap 'echo "::error title=WORK reuse::Comparison failed at line $LINENO"' ERR
+          first=$(docker inspect -f '{{json .RootFS.Layers}}' secpal-work:checked)
+          builder=$(docker inspect -f '{{json .RootFS.Layers}}' secpal-effective:guard-validator)
+          previous=d2953320cc0d3fd73e77b9a5de9cf2abbce20f0d
+          [[ $(git rev-parse HEAD^) == "$previous" ]]
+          git diff --exit-code "$previous" HEAD -- Dockerfile docker-bake.hcl .dockerignore scripts/{install-validator-dependencies,build-guard-*,guard-*.c,guard-*.h,stage-*} LICENSE LICENSES
+          original=$PWD/artifacts/work-image
+          build=$PWD/scripts/build-work-image
+          probe="$RUNNER_TEMP/preceding"
+          git worktree add --detach "$probe" "$previous"
+          cd "$probe"
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          pnpm --dir web run build
+          dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
+          dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
+          python3 scripts/effective_build.py --linux-x64 artifacts/android-work-server
+          git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
+          start=$SECONDS
+          "$build" 2>&1 | tee "$RUNNER_TEMP/warm.log"
+          echo "::notice title=WORK warm::$((SECONDS-start))s; $(awk '/RUN .*build-guard-/ {steps[$1]=$0} $1 in steps && / (DONE|CACHED)/ {print steps[$1], $0}' "$RUNNER_TEMP/warm.log" | tr '\n' ';')"
+          scripts/record-effective-build "$previous" qualification.json --work
+          image=$(jq -er .runtime.image.id qualification.json)
+          [[ $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$previous" ]]
+          second=$(docker inspect -f '{{json .RootFS.Layers}}' "$image")
+          echo "::notice title=Previous WORK::$image $second"
+          jq -en --slurpfile a "$original/qualification.json" --slurpfile b qualification.json \
+            '$a[0].native==$b[0].native and $a[0].stages["guard-validator"].linux_headers==$b[0].stages["guard-validator"].linux_headers'
+          [[ $(docker inspect -f '{{json .RootFS.Layers}}' secpal-effective:guard-validator) == "$builder" ]]
+          echo "::notice title=Effective builder::$(jq -r '.stages["guard-validator"].image.id' "$original/qualification.json" qualification.json | xargs) $(sha256sum <<<"$builder")"
+          jq -en --argjson a "$first" --argjson b "$second" '($a|length)==7 and ($b|length)==7 and $a[:6]==$b[:6] and $a[6]!=$b[6]'
+          docker save "$image" -o server.tar
+          echo "::notice title=Previous archive::$(sha256sum server.tar)"
+          # A changed page recipe must reach the new RUN, not return a previous success.
+          sed -i '4i echo page-input-changed >&2; exit 71' scripts/build-guard-page
+          if "$build" > "$RUNNER_TEMP/changed.log" 2>&1; then exit 1; fi
+          grep -E '^#[0-9]+ [0-9.]+ page-input-changed$' "$RUNNER_TEMP/changed.log"
+          (cd "$original" && sha256sum --check SHA256SUMS)
+          echo "::notice title=WORK changed input::$(grep -E '^#[0-9]+ [0-9.]+ page-input-changed$' "$RUNNER_TEMP/changed.log")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-work-server
