@@ -17,5 +17,5 @@ ALTER TABLE secpal.installation_identity_continuity
 ALTER TABLE secpal.work_endpoint
     DROP CONSTRAINT work_endpoint_application_id_check,
     ALTER COLUMN application_id SET NOT NULL,
-    ADD CHECK (application_id = 'io.secpal.nfc64' AND application_version = 2026122701
+    ADD CHECK (application_id = 'io.secpal.nfc64' AND application_version = 2026123001
         AND application_signer = decode('2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2', 'hex'));

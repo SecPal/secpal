@@ -23,8 +23,9 @@ export const workBrowserTranslations = {
     workNfcDisable: "Disable static NFC on this device",
     workNfcPrepare: "Prepare badge assignment",
     workNfcResume: "Reactivate the badge",
+    workNfcRefresh: "Refresh badge status",
     workNfcPresent:
-      "Scan the employee’s badge on the selected WORK device within two minutes. Refresh this page to see the assignment.",
+      "Within two minutes, select “Check badge assignment” on the selected WORK device and scan the employee’s badge. Then refresh the badge status here.",
     workNfcSaved: "NFC settings updated.",
     workSignInTitle: "Sign in to SecPal WORK",
     workSignInBrowser:
@@ -76,8 +77,9 @@ export const workBrowserTranslations = {
     workNfcDisable: "Statisches NFC auf diesem Gerät deaktivieren",
     workNfcPrepare: "Ausweiszuordnung vorbereiten",
     workNfcResume: "Ausweis wieder freigeben",
+    workNfcRefresh: "Ausweisstatus aktualisieren",
     workNfcPresent:
-      "Halte den Ausweis des Mitarbeiters innerhalb von zwei Minuten an das ausgewählte WORK-Gerät. Aktualisiere diese Seite, um die Zuordnung zu sehen.",
+      "Wähle innerhalb von zwei Minuten am ausgewählten WORK-Gerät „Ausweiszuordnung prüfen“ und halte den Ausweis des Mitarbeiters vor. Aktualisiere danach hier den Ausweisstatus.",
     workNfcSaved: "NFC-Einstellungen aktualisiert.",
     workSignInTitle: "Bei SecPal WORK anmelden",
     workSignInBrowser:

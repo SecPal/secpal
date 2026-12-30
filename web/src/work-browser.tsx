@@ -277,9 +277,8 @@ type NfcAction =
 function WorkStaticNfcManagement() {
   const { t } = useTranslation();
   const [endpoint, setEndpoint] = useState("");
-  const [site, setSite] = useState("");
+  const [site, setSite] = useState<string>();
   const [employee, setEmployee] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
   const base = "tenants/work-endpoints/nfc";
   const selected = useQuery({
     queryKey: ["work-nfc-organization"],
@@ -315,17 +314,37 @@ function WorkStaticNfcManagement() {
         employees: NfcEmployee[];
       },
   });
-  const badge = current.data?.employees.find(
-    (candidate) => candidate.membershipId === employee,
-  );
+  const [confirmed, setConfirmed] = useState<typeof current.data>();
   const configuredSite = current.data?.site ?? "";
+  const target = site ?? configuredSite;
+  const validSite = options.data?.sites.some((choice) => choice.id === target);
+  const sameSite = validSite && target === configuredSite;
+  const badge = sameSite
+    ? current.data?.employees.find(
+        (candidate) => candidate.membershipId === employee,
+      )
+    : undefined;
+  const available =
+    !!current.data &&
+    !current.isFetching &&
+    !current.isError &&
+    !options.isError &&
+    !selected.isError &&
+    options.data?.endpoints.some((device) => device.id === endpoint);
+  const ready = available && validSite && confirmed === current.data;
   const change = useMutation({
     mutationFn: async (action: NfcAction) => {
       const policyChange = action === "enable" || action === "disable";
+      if (
+        !ready ||
+        (action !== "enable" && !sameSite) ||
+        (!policyChange && !badge)
+      )
+        throw new Error("NFC selection changed");
       const request = {
         endpointId: endpoint,
         actorMembershipId: actor,
-        siteId: action === "enable" ? site || configuredSite : configuredSite,
+        siteId: target,
         action,
         membershipId: policyChange ? null : badge?.membershipId,
         credentialId: policyChange ? null : badge?.credentialId,
@@ -337,19 +356,19 @@ function WorkStaticNfcManagement() {
       return action;
     },
     onSuccess: async () => {
-      setConfirmed(false);
+      setConfirmed(undefined);
       await current.refetch();
     },
   });
   const choose = (update: (value: string) => void, value: string) => {
     update(value);
-    setConfirmed(false);
+    setConfirmed(undefined);
     change.reset();
   };
   const action = (name: NfcAction, label: string, enabled: boolean) => (
     <Button
       variant={name === "revoke" ? "outline" : "light"}
-      disabled={!enabled || !confirmed || change.isPending}
+      disabled={!enabled || !ready || change.isPending}
       onClick={() => change.mutate(name)}
     >
       {t(label)}
@@ -367,7 +386,7 @@ function WorkStaticNfcManagement() {
         disabled={change.isPending}
         onChange={(event) => {
           choose(setEndpoint, event.currentTarget.value);
-          setSite("");
+          setSite(undefined);
           setEmployee("");
         }}
         data={[
@@ -378,13 +397,29 @@ function WorkStaticNfcManagement() {
           })),
         ]}
       />
+      {endpoint && (
+        <Button
+          variant="default"
+          disabled={change.isPending || current.isFetching}
+          onClick={() => {
+            change.reset();
+            setConfirmed(undefined);
+            void current.refetch();
+          }}
+        >
+          {t("workNfcRefresh")}
+        </Button>
+      )}
       {current.data && (
         <>
           <NativeSelect
             label={t("workNfcSite")}
-            value={site || configuredSite}
+            value={validSite ? target : ""}
             disabled={change.isPending}
-            onChange={(event) => choose(setSite, event.currentTarget.value)}
+            onChange={(event) => {
+              choose(setSite, event.currentTarget.value);
+              setEmployee("");
+            }}
             data={[
               { value: "", label: t("workNfcChooseSite") },
               ...(options.data?.sites ?? []).map((choice) => ({
@@ -393,10 +428,10 @@ function WorkStaticNfcManagement() {
               })),
             ]}
           />
-          {configuredSite && (
+          {sameSite && (
             <NativeSelect
               label={t("workNfcEmployee")}
-              value={employee}
+              value={badge?.membershipId ?? ""}
               disabled={change.isPending}
               onChange={(event) =>
                 choose(setEmployee, event.currentTarget.value)
@@ -415,18 +450,23 @@ function WorkStaticNfcManagement() {
           {badge?.credentialId && <Text>{t("workNfcReplace")}</Text>}
           <Checkbox
             label={t("workNfcConfirm")}
-            checked={confirmed}
-            disabled={change.isPending}
-            onChange={(event) => setConfirmed(event.currentTarget.checked)}
+            checked={confirmed === current.data}
+            disabled={!available || !validSite || change.isPending}
+            onChange={(event) =>
+              setConfirmed(
+                event.currentTarget.checked ? current.data : undefined,
+              )
+            }
           />
           {action(
             "enable",
             "workNfcEnable",
-            !!(site || configuredSite) &&
-              (!current.data.enabled || (!!site && site !== configuredSite)),
+            !!validSite && (!current.data.enabled || !sameSite),
           )}
-          {action("disable", "workNfcDisable", current.data.enabled)}
-          {current.data.enabled &&
+          {sameSite &&
+            action("disable", "workNfcDisable", current.data.enabled)}
+          {sameSite &&
+            current.data.enabled &&
             !badge?.credentialId &&
             action("assign", "workNfcPrepare", !!badge)}
           {badge?.credentialId && (

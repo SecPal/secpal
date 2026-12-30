@@ -175,6 +175,8 @@ async function openWorkPage(page: Page) {
             ...[
               "localStatus",
               "prepareOffline",
+              "refreshNfc",
+              "enrollNfc",
               "signIn",
               "signInOffline",
               "offlineLogbook",
@@ -226,6 +228,61 @@ async function openWorkPage(page: Page) {
 }
 
 for (const language of ["en", "de"]) {
+  test(`NFC assignment refresh is read-only and bound to the displayed request (${language})`, async ({
+    page,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript((lang) => {
+      localStorage.setItem("secpal-language", lang);
+      Object.defineProperty(navigator, "onLine", { value: true });
+    }, language);
+    let enrollment: string | null = null;
+    const calls: unknown[] = [];
+    await page.exposeFunction(
+      "offlineFixture",
+      (method: string, input: unknown) => {
+        if (method === "localStatus")
+          return { id: "qualified", nfc: { enabled: true, enrollment } };
+        calls.push([method, input]);
+        if (method === "refreshNfc") return { enrollment };
+        if (method === "enrollNfc") enrollment = null;
+        return {};
+      },
+    );
+    await page.clock.install();
+    await openWorkPage(page);
+    const refresh = page.getByRole("button", {
+      name: de ? "Ausweiszuordnung prüfen" : "Check badge assignment",
+    });
+    const scan = page.getByRole("button", {
+      name: de
+        ? "Ausweis zur Zuordnung vorhalten"
+        : "Scan badge for assignment",
+    });
+    await expect(refresh).toBeEnabled();
+    await expect.poll(() => calls).toEqual([["prepareOffline", undefined]]);
+    calls.length = 0;
+    await refresh.click();
+    await expect(page.getByRole("status")).toHaveText(
+      de ? "Keine offene Zuordnung." : "No pending assignment.",
+    );
+    enrollment = "first";
+    await refresh.click();
+    await expect(scan).toBeEnabled();
+    enrollment = "second";
+    await page.clock.fastForward(5100);
+    await expect(scan).toHaveCount(0);
+    await refresh.click();
+    await scan.click();
+    await expect(scan).toHaveCount(0);
+    expect(calls).toEqual([
+      ["refreshNfc", undefined],
+      ["refreshNfc", undefined],
+      ["refreshNfc", undefined],
+      ["enrollNfc", { enrollment: "second" }],
+    ]);
+  });
+
   test(`native network status offers only usable sign-in actions (${language})`, async ({
     page,
   }, testInfo) => {

@@ -6,9 +6,21 @@ package io.secpal.work
 import android.app.Activity
 import android.app.AlertDialog
 import android.nfc.NfcAdapter
+import android.nfc.tech.MifareUltralight
 import android.nfc.tech.NfcA
 import android.os.Handler
 import android.os.Looper
+
+// Discovery metadata only. A copyable Type 2 presentation, not chip authentication.
+internal fun isSimpleBadge(id: ByteArray, technologies: Array<out String>, sak: Int, atqa: ByteArray): Boolean {
+    if (id.size != 7 || id[0] != 4.toByte() || sak != 0 || !atqa.contentEquals(byteArrayOf(0x44, 0))) return false
+    val typeA = NfcA::class.java.name
+    return when (technologies.size) {
+        1 -> technologies[0] == typeA
+        2 -> typeA in technologies && MifareUltralight::class.java.name in technologies
+        else -> false
+    }
+}
 
 internal class StaticNfcReader(private val activity: Activity, private val result: (ByteArray?) -> Unit) {
     private val loop = Handler(Looper.getMainLooper())
@@ -32,12 +44,14 @@ internal class StaticNfcReader(private val activity: Activity, private val resul
                 .show()
             adapter.enableReaderMode(activity, { tag ->
                 val id = tag.id
-                if (id.size == 7 && NfcA::class.java.name in tag.techList) {
-                    loop.post { complete(id) }
-                } else {
-                    id.fill(0)
-                    loop.post { complete(null) }
+                val accepted = try {
+                    val typeA = NfcA.get(tag)
+                    typeA != null && isSimpleBadge(id, tag.techList, typeA.sak.toInt(), typeA.atqa)
+                } catch (_: RuntimeException) {
+                    false
                 }
+                if (!accepted) id.fill(0)
+                loop.post { complete(if (accepted) id else null) }
             }, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
             reading = true
             loop.postDelayed(timeout, 30_000)

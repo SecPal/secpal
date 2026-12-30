@@ -46,8 +46,9 @@ internal fun guardEvidenceBytes(response: JSONObject): ByteArray {
     return response.toString().toByteArray(Charsets.UTF_8)
 }
 
-internal fun bindBadgeEnrollment(status: JSONObject): ((ByteArray) -> JSONObject)? {
+internal fun bindBadgeEnrollment(status: JSONObject, displayed: String?): ((ByteArray) -> JSONObject)? {
     val enrollment = runCatching { UUID.fromString(status.getString("enrollment")) }.getOrNull() ?: return null
+    if (enrollment.toString() != displayed) return null
     return { identifier ->
         JSONObject().put("enrollment", enrollment.toString()).put("identifier", Base64.encodeToString(identifier, Base64.NO_WRAP))
     }
@@ -385,8 +386,16 @@ class WorkPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun refreshNfc(call: PluginCall) = execute(call) {
+        check(signedOut() && !enrolling && !stopped && !context.hasNoDefaultNetwork())
+        // Read only the pending assignment, without preparing offline work or starting a scan.
+        refreshBadgeStatus()
+        badgeStatus.also { check(it.has("enabled")) }
+    }
+
+    @PluginMethod
     fun enrollNfc(call: PluginCall) = activity.runOnUiThread {
-        val request = bindBadgeEnrollment(badgeStatus)
+        val request = bindBadgeEnrollment(badgeStatus, call.getString("enrollment"))
         if (request == null) {
             call.reject("No badge assignment is ready", "authorization")
             return@runOnUiThread

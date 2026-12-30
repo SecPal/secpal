@@ -57,7 +57,10 @@ const messages = {
     workTitle: "SecPal WORK",
     workOfflineBadge: "Sign in offline with NFC badge",
     workBadge: "Sign in with NFC badge",
-    workAssignBadge: "Scan the badge for the pending assignment",
+    workCheckBadge: "Check badge assignment",
+    workNoAssignment: "No pending assignment.",
+    workAssignmentChanged: "Assignment changed. Check again before scanning.",
+    workAssignBadge: "Scan badge for assignment",
     workEnroll: "Enroll this device",
     workReplace: "Replace device registration",
     workResume: "Resume device registration",
@@ -94,7 +97,11 @@ const messages = {
     workTitle: "SecPal WORK",
     workOfflineBadge: "Offline mit NFC-Ausweis anmelden",
     workBadge: "Mit NFC-Ausweis anmelden",
-    workAssignBadge: "Ausweis für ausstehende Zuordnung vorhalten",
+    workCheckBadge: "Ausweiszuordnung prüfen",
+    workNoAssignment: "Keine offene Zuordnung.",
+    workAssignmentChanged:
+      "Zuordnung geändert. Prüfe sie vor dem Vorhalten erneut.",
+    workAssignBadge: "Ausweis zur Zuordnung vorhalten",
     workEnroll: "Dieses Gerät registrieren",
     workReplace: "Gerät neu registrieren",
     workResume: "Geräteregistrierung fortsetzen",
@@ -156,7 +163,8 @@ const native = registerPlugin<{
   replaceEndpoint(input: { endpoint: string }): Promise<Endpoint | void>;
   signIn(): Promise<void>;
   signInNfc(): Promise<void>;
-  enrollNfc(): Promise<void>;
+  refreshNfc(): Promise<{ enrollment?: string | null }>;
+  enrollNfc(input: { enrollment: string }): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
   signInOffline(
@@ -240,6 +248,7 @@ function MobileWork() {
   const query = useQueryClient();
   const [retired, setRetired] = useState<string>();
   const [retiredOffline, setRetiredOffline] = useState<string>();
+  const [checked, setChecked] = useState<string | null>();
   const local = useQuery({
     queryKey: ["endpoint"],
     networkMode: "always",
@@ -265,6 +274,7 @@ function MobileWork() {
     onSettled: refresh,
   });
   const enrolled = local.data?.id;
+  const pending = local.data?.nfc?.enrollment ?? null;
   useEffect(() => {
     if (!enrolled || !Capacitor.isNativePlatform()) return;
     let active = true;
@@ -442,15 +452,6 @@ function MobileWork() {
                 {t("workBadge")}
               </Button>
             )}
-            {!disconnected && local.data.nfc?.enrollment && (
-              <Button
-                variant="default"
-                disabled={action.isPending}
-                onClick={() => action.mutate(native.enrollNfc)}
-              >
-                {t("workAssignBadge")}
-              </Button>
-            )}
             {!snapshotLimit &&
               (local.data.offline?.ready ? (
                 <Button
@@ -465,6 +466,46 @@ function MobileWork() {
                 !local.data.offline?.nfcReady &&
                 disconnected && <Text>{t("offlineNoAuthority")}</Text>
               ))}
+            {!disconnected && (
+              <>
+                <Button
+                  variant="default"
+                  disabled={action.isPending}
+                  onClick={() => {
+                    setChecked(undefined);
+                    action.mutate(async () => {
+                      const status = await native.refreshNfc();
+                      setChecked(status.enrollment ?? null);
+                    });
+                  }}
+                >
+                  {t("workCheckBadge")}
+                </Button>
+                {!action.isPending &&
+                  checked !== undefined &&
+                  (checked && checked === pending ? (
+                    <Button
+                      variant="default"
+                      onClick={() => {
+                        setChecked(undefined);
+                        action.mutate(() =>
+                          native.enrollNfc({ enrollment: checked }),
+                        );
+                      }}
+                    >
+                      {t("workAssignBadge")}
+                    </Button>
+                  ) : (
+                    <Text role="status">
+                      {t(
+                        checked === pending
+                          ? "workNoAssignment"
+                          : "workAssignmentChanged",
+                      )}
+                    </Text>
+                  ))}
+              </>
+            )}
             {!disconnected && (
               <Button
                 variant="subtle"

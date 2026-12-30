@@ -16,23 +16,48 @@ import org.junit.Test
 
 class OfflineStaticNfcTest {
     @Test
+    fun onlySimpleTypeAProfilesReachTheStaticBadgeCallback() {
+        val nfcA = "android.nfc.tech.NfcA"
+        val ultralight = "android.nfc.tech.MifareUltralight"
+        val isoDep = "android.nfc.tech.IsoDep"
+        fun accepts(vararg tech: String, sak: Int = 0, atqa: Int = 0, size: Int = 7, manufacturer: Int = 4) =
+            isSimpleBadge(ByteArray(size).apply { this[0] = manufacturer.toByte() },
+                tech, sak, byteArrayOf(0x44, atqa.toByte()))
+
+        assertTrue(accepts(nfcA))
+        assertTrue(accepts(ultralight, nfcA))
+        assertFalse(accepts(nfcA, isoDep, sak = 0x20, atqa = 3))
+        assertFalse(accepts(isoDep, nfcA))
+        assertFalse(accepts(nfcA, ultralight, isoDep))
+        assertFalse(accepts(nfcA, sak = 0x20))
+        assertFalse(accepts(nfcA, atqa = 3))
+        assertFalse(accepts(nfcA, "android.nfc.tech.MifareClassic"))
+        assertFalse(accepts(nfcA, nfcA))
+        assertFalse(accepts(ultralight))
+        assertFalse(accepts(nfcA, size = 4))
+        assertFalse(accepts(nfcA, manufacturer = 8))
+    }
+
+    @Test
     fun assignmentPromptKeepsItsEnrollmentWhenTheServerReplacesIt() {
         val original = UUID.randomUUID().toString()
         val replacement = UUID.randomUUID().toString()
         val status = JSONObject().put("enrollment", original)
-        val firstPrompt = checkNotNull(bindBadgeEnrollment(status))
+        val firstPrompt = checkNotNull(bindBadgeEnrollment(status, original))
         val badge = ByteArray(7) { 1 }
         assertEquals(original, firstPrompt(badge).getString("enrollment"))
 
         status.put("enrollment", replacement)
-        val activePrompt = checkNotNull(bindBadgeEnrollment(status))
+        assertNull(bindBadgeEnrollment(status, original))
+        assertNull(bindBadgeEnrollment(status, null))
+        val activePrompt = checkNotNull(bindBadgeEnrollment(status, replacement))
         // The server compares the submitted reference against its current pending reference.
         val stale = firstPrompt(badge)
         assertEquals(original, stale.getString("enrollment"))
         assertFalse(stale.getString("enrollment") == replacement)
         assertEquals(replacement, activePrompt(badge).getString("enrollment"))
         assertEquals(setOf("enrollment", "identifier"), stale.keys().asSequence().toSet())
-        assertNull(bindBadgeEnrollment(JSONObject()))
+        assertNull(bindBadgeEnrollment(JSONObject(), original))
     }
 
     @Test

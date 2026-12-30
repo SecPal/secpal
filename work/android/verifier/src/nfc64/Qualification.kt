@@ -4,5 +4,5 @@
 package io.secpal.work
 
 internal fun qualifiedApplication(name: String, version: Long, signer: String) =
-    name == "io.secpal.nfc64" && version == 2026122701L &&
+    name == "io.secpal.nfc64" && version == 2026123001L &&
         signer == "2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2"
