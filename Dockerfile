@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-FROM docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS web
+FROM docker.io/library/node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 RUN apk --no-cache --repositories-file /dev/null --repository https://cdn.alpinelinux.org/v3.25/main upgrade busybox busybox-binsh ssl_client
 # pnpm is acquired separately. The frontend build needs no root privileges.
 RUN rm -f /usr/local/bin/npm /usr/local/bin/npx \
@@ -37,15 +37,23 @@ COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/
 COPY --from=web /src/web/dist web/dist
 RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out
 
+# Use only the layout, application account and official .NET payload, never its OS layers.
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:62902a8f21a98ade71a906ba685357939da9c385528ca7b36a3708f04e676e7f AS dotnet
+
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS guard-validator
 COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/install-validator-dependencies /usr/local/src/
 RUN bash /usr/local/src/install-validator-dependencies
+COPY scripts/stage-runtime /usr/local/src/
+RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
 COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/
 ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz
 RUN --network=none bash /usr/local/src/stage-validator
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:62902a8f21a98ade71a906ba685357939da9c385528ca7b36a3708f04e676e7f AS runtime
+FROM scratch AS runtime
+COPY --from=guard-validator /runtime/ /
+COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
+ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION=11.0.1 ASPNET_VERSION=11.0.1
 WORKDIR /app
 ARG REVISION
 LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal" \

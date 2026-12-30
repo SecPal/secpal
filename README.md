@@ -13,7 +13,7 @@ Use the .NET SDK in [global.json](global.json), the Node.js version in [.node-ve
 
 For a container build, download `pnpm-linux-x64-musl.tar.gz` from the same pinned release into `artifacts/pnpm-release/`. The Linux amd64 Alpine builder uses that archive for a non-root frozen-lock install and bundles the static frontend with networking disabled. Only the resulting static assets are passed to the backend stage.
 
-Node.js 26.15.0 lists x64 musl as Tier 2 and x64 glibc as Tier 1. The official Docker image documentation still describes amd64 musl as experimental. SecPal qualifies this combination for the frontend build on Linux amd64. [Node.js 26.15.0 platform support](https://github.com/nodejs/node/blob/v26.15.0/BUILDING.md#supported-platforms) · [Node Docker image variants](https://github.com/nodejs/docker-node#nodealpine)
+Check x64 musl support separately from x64 glibc. The official Docker image documentation still describes amd64 musl as experimental. SecPal qualifies this combination for the frontend build on Linux amd64. [Node.js 26.15.1 platform support](https://github.com/nodejs/node/blob/v26.15.1/BUILDING.md#supported-platforms) · [Node Docker image variants](https://github.com/nodejs/docker-node#nodealpine)
 
 ```sh
 pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"

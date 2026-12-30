@@ -18,6 +18,12 @@ class ContainerTests(unittest.TestCase):
         self.bake = (ROOT / "docker-bake.hcl").read_text()
         self.sdk = (ROOT / "global.json").read_text()
 
+    def test_web_builder_matches_exact_node_pins(self):
+        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
+        node = (ROOT / ".node-version").read_text().strip()
+        self.assertEqual(json.loads((ROOT / "web/package.json").read_text())["engines"]["node"], node)
+        self.assertEqual(web.partition("@")[0], f"docker.io/library/node:{node}-alpine3.25")
+
     def test_graph(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         self.assertEqual(len(set(bases)), 4)
@@ -28,6 +34,11 @@ class ContainerTests(unittest.TestCase):
         BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
         for old, new in (
                 ("AS guard-validator", "AS other"),
+                ("FROM scratch AS runtime", "FROM dotnet AS runtime"),
+                ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
+                ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
+                ("--from=dotnet /usr/share/dotnet/", "--from=dotnet /"),
+                ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
                 ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
@@ -89,9 +100,59 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
         previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
+        online = self.inherited(online)
+        # Replay the web FROM of that revision, not today's Node update.
+        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
+        previous_web = "docker.io/library/node:26.15.0-alpine3.25@" + BUILD["NODE_26_15_0_ROOTFS"][0]
+        with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
+            BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
+        online = online.replace(web, previous_web, 1)
         BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
         with self.assertRaises(ValueError):
             BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
+
+    def inherited(self, dockerfile):
+        # Reconstruct the prior recipe, including its original external base order.
+        start, tail = dockerfile.split("# Use only the layout", 1)
+        dotnet, tail = tail.split("\n", 1)[1].split("\n\n", 1)
+        guard, runtime = tail.split("FROM scratch AS runtime\n")
+        guard = "".join(line for line in guard.splitlines(keepends=True) if "stage-runtime" not in line)
+        return start + guard + dotnet.replace(" AS dotnet", " AS runtime") + "\n" + runtime.split("\n", 3)[3]
+
+    def test_only_archived_revisions_inherit_the_mcr_os(self):
+        previous = "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"
+        inherited = self.inherited(self.dockerfile)
+        legacy = BUILD["recipe"](inherited, self.bake, self.sdk, revision=previous)
+        current = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
+        self.assertEqual(legacy, current[:2] + current[2:][::-1])
+        self.assertNotIn("scripts/stage-runtime", BUILD["checked_inputs"](previous))
+        self.assertIn("scripts/stage-runtime", BUILD["checked_inputs"]("a" * 40))
+        for dockerfile, revision in ((inherited, None), (inherited, "a" * 40), (self.dockerfile, previous)):
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](dockerfile, self.bake, self.sdk, revision=revision)
+
+    def test_runtime_packages_match_the_signed_archives(self):
+        native = BUILD["NATIVE"]
+        verify = native["verify_runtime_root"]
+        components = []
+        debs = {}
+        for name in sorted(native["RUNTIME_PACKAGES"] | set(native["JPEG"])):
+            version = "2.43-2ubuntu2.9" if name == "libc6" else "1"
+            arch = "all" if name in {"tzdata", "tzdata-legacy", "ca-certificates"} else "amd64"
+            components.append(dict(name=name, version=version, purl=f"pkg:deb/ubuntu/{name}@{version}"))
+            if name not in native["JPEG"]:
+                debs[f"{name}_{version}_{arch}.deb"] = "1" * 64
+        libraries = {"usr/lib/x86_64-linux-gnu/" + name: "2" * 64 for name in ("libc.so.6", "ld-linux-x86-64.so.2")}
+        proof = dict(runtime_debs=debs, runtime_libraries=libraries,
+                     archives={"/var/cache/apt/archives/libc6_2.43-2ubuntu2.9_amd64.deb": "1" * 64})
+        verify(proof, dict(components=components))
+        for wrong in (components[1:], components * 2,
+                      [c | {"version": "2.43-2ubuntu2.8"} if c["name"] == "libc6" else c for c in components]):
+            with self.assertRaises(ValueError):
+                verify(proof, dict(components=wrong))
+        for wrong in (dict(runtime_debs={}), dict(archives={}), dict(runtime_libraries={})):
+            with self.assertRaises(ValueError):
+                verify(proof | wrong, dict(components=components))
 
     def test_busybox_requires_all_three_refreshed_alpine_packages(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
@@ -99,7 +160,7 @@ class ContainerTests(unittest.TestCase):
         other = "sha256:" + "2" * 64
         foreign = "sha256:" + "3" * 64
 
-        def verify(packages, stage="web", *, layers=None, inventory=None, base=None):
+        def verify(packages, stage="web", *, layers=None, inventory=None, base=None, revision=None):
             index = ("web", "backend").index(stage)
             if layers is None:
                 layers = BUILD["BUILDER_ROOTFS"][stage][1] + [updated, other]
@@ -108,7 +169,7 @@ class ContainerTests(unittest.TestCase):
             properties = [dict(name="aquasecurity:trivy:DiffID", value=layer) for layer in inventory]
             entry = {"image": {"layers": layers},
                      "sbom": {"components": packages, "metadata": {"component": {"properties": properties}}}}
-            return BUILD["verify_busybox"](stage, base or bases[index], entry)
+            return BUILD["verify_busybox"](stage, base or bases[index], entry, revision=revision)
 
         def component(name, version="1.38.0-r13", **changes):
             fields = dict(LayerDiffID=updated, PkgType="alpine", SrcName="busybox",
@@ -118,6 +179,20 @@ class ContainerTests(unittest.TestCase):
                         purl=f"pkg:apk/alpine/{name}@{version}?arch=x86_64&distro=3.25.1")
 
         packages = [component(name) for name in ("busybox", "busybox-binsh", "ssl_client")]
+        old_digest, old_prefix = BUILD["NODE_26_15_0_ROOTFS"]
+        old_web = "docker.io/library/node:26.15.0-alpine3.25@" + old_digest
+        old_layers = old_prefix + [updated, other]
+        for revision in ("1a8e095a47ebe8669cab62a93d74e8b62cbd120c", "8e94dc9c53ed6604b20f8946e9e142053855d946",
+                         "9b535cc96adcc94edf61cdf317944674e052b7bf", "abcb6983528880c898dee8f353831a959f84ced9"):
+            self.assertEqual(verify(packages, base=old_web, layers=old_layers, revision=revision), "1.38.0-r13")
+            self.assertEqual(verify(packages, "backend", revision=revision), "1.38.0-r13")
+            for base, layers in ((bases[0], None), (old_web, None), (bases[0], old_layers)):
+                with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
+                    verify(packages, base=base, layers=layers, revision=revision)
+        for revision in (None, "f" * 40):
+            for base, layers in ((old_web, old_layers), (old_web, None), (bases[0], old_layers)):
+                with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
+                    verify(packages, base=base, layers=layers, revision=revision)
         for index, stage in enumerate(("web", "backend")):
             prefix = BUILD["BUILDER_ROOTFS"][stage][1]
             layers = prefix + [updated, other]
