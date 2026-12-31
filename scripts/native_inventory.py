@@ -62,6 +62,24 @@ def page_sources(script):
             for name, (version, repo, commit, digest) in PAGE_SOURCES.items()}
 
 
+OCR = "app/document-ocr"
+OCR_INPUTS = ("scripts/build-document-ocr", "scripts/stage-ocr-models", "scripts/document-ocr.c",
+              "scripts/document-ocr-policy.c", "scripts/document-ocr-formats.c", "scripts/guard-confinement.h")
+OCR_URL = "https://snapshot.ubuntu.com/ubuntu/20261219T120000Z/pool/universe/t/tesseract-lang/"
+OCR_SOURCES = {
+    "leptonica": ("1.87.0", "bf61d070dd84511d34b84c279fe4c473e62a58b71724476efa1a736171755ebb",
+                   "https://codeload.github.com/DanBloomberg/leptonica/legacy.tar.gz/13275a278eb55b5746e33f95fbf5a2c8f604b3ab"),
+    "tesseract": ("5.5.6", "0511a17da9a740eab4fe90ddf8836c3660669303e4250550015ad9d3ead36922",
+                   "https://codeload.github.com/tesseract-ocr/tesseract/legacy.tar.gz/fd17c671c51d6f752f5497345b8cd789297042a6"),
+    "tesseract-ocr-deu": ("4.1.0-2build1", "9fefa09dfe8fdde390a17259b9df3e2fe1fd6294d1ccad9f25a06371f3fc4501",
+                           OCR_URL + "tesseract-ocr-deu_4.1.0-2build1_all.deb"),
+    "tesseract-ocr-eng": ("4.1.0-2build1", "cfd4055be0740a651c80b82dcddee67d4635510a092a2a4dc86eff54589a557e",
+                           OCR_URL + "tesseract-ocr-eng_4.1.0-2build1_all.deb"),
+}
+OCR_LINKS = ("leptonica", "tesseract")
+OCR_MODELS = ("tesseract-ocr-deu", "tesseract-ocr-eng")
+
+
 JPEG = ("libjpeg-turbo-progs", "libjpeg-turbo8")
 QPDF = "opt/secpal/qpdf/"
 OWNERS = {

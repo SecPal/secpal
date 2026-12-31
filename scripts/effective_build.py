@@ -222,7 +222,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     # inheritance. Use an explicit -f to prevent discovery of override files.
     historical = revision == BEFORE_REFRESH
     bake_hash = ("eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0" if historical else
-                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e")
+                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e" if revision in BEFORE_PAGE else
+                 "6e87f7738e97908dec4f5ae5234b3ea80f9756d2c620cdc99bd9bf7999351526")
     if hashlib.sha256(bake.encode()).hexdigest() != bake_hash:
         raise ValueError("Unreviewed Bake graph")
     version = json.loads(sdk)["sdk"]["version"]
@@ -243,8 +244,10 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", final)
     internal = {} if inherited else {final: "scratch"}
     if shared:
-        stages = ("web", "sdk", "backend", "dotnet", "guard-validator", final, "runtime")
-        internal.update(backend="sdk", runtime=final)
+        stages = ("web", "sdk", "backend", "dotnet", "guard-validator", final,
+                  "product", "ocr-builder", "runtime-ocr", "runtime")
+        internal.update({"backend": "sdk", "product": final, "ocr-builder": "guard-validator",
+                         "runtime-ocr": "product", "runtime": "product"})
         patterns["sdk"] = patterns.pop("backend")
     pending = iter(stages)
     stage = None
@@ -288,7 +291,18 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
     page_steps = []
+    product_steps = []
     if shared:
+        product_steps.append(("product", "COPY --from=backend /out ./"))
+        for name, (_, checksum, url) in NATIVE["OCR_SOURCES"].items():
+            archive = name + ".tar.gz" if name in NATIVE["OCR_LINKS"] else Path(url).name
+            product_steps.append(("ocr-builder", f"ADD --checksum=sha256:{checksum} {url} /archives/{archive}"))
+        product_steps.extend([
+            ("ocr-builder", f'COPY {" ".join(NATIVE["OCR_INPUTS"])} /ocr/scripts/'),
+            ("ocr-builder", "COPY LICENSES/Apache-2.0.txt /ocr/LICENSES/"),
+            ("ocr-builder", "RUN --network=none bash /ocr/scripts/build-document-ocr /archives /stage"),
+            ("runtime-ocr", "COPY --from=ocr-builder /stage/app/ /app/"),
+        ])
         page_steps.extend([
             ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz"),
             ("guard-validator", f"COPY scripts/guard-validator.c {' '.join(PAGE_INPUTS)} /usr/local/src/"),
@@ -381,7 +395,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             (final, 'USER 1654'),
             (final, 'EXPOSE 8080'),
             (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
-            *([("runtime", 'COPY --from=backend /out ./')] if shared else []),
+            *product_steps,
     ]:
         raise ValueError("Unexpected build instructions or stage order")
     return bases

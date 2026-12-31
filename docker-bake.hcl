@@ -34,3 +34,15 @@ target "guard-validator" {
   target = "guard-validator"
   tags = ["secpal-effective:guard-validator"]
 }
+
+target "ocr-builder" {
+  inherits = ["reference"]
+  target = "ocr-builder"
+  tags = ["secpal-effective:ocr-builder"]
+}
+
+target "runtime-ocr" {
+  inherits = ["reference"]
+  target = "runtime-ocr"
+  tags = ["secpal-ocr:checked"]
+}

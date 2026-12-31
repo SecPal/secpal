@@ -16,6 +16,7 @@ class ContainerTests(unittest.TestCase):
     def setUp(self):
         self.dockerfile = (ROOT / "Dockerfile").read_text()
         self.bake = (ROOT / "docker-bake.hcl").read_text()
+        self.previous_bake = self.bake.split('\ntarget "ocr-builder"')[0]
         self.sdk = (ROOT / "global.json").read_text()
 
     def test_web_builder_matches_exact_node_pins(self):
@@ -23,6 +24,21 @@ class ContainerTests(unittest.TestCase):
         node = (ROOT / ".node-version").read_text().strip()
         self.assertEqual(json.loads((ROOT / "web/package.json").read_text())["engines"]["node"], node)
         self.assertEqual(web.partition("@")[0], f"docker.io/library/node:{node}-alpine3.25")
+
+    def test_ocr_is_an_explicit_product_only_leaf(self):
+        self.assertIn("FROM product AS runtime-ocr", self.dockerfile)
+        self.assertTrue(self.dockerfile.rstrip().endswith("FROM product AS runtime"))
+        self.assertNotIn("ocr", self.bake.split('group "default" {')[1].split("}")[0])
+        for old, new in (("FROM product AS runtime-ocr", "FROM document-tools AS runtime-ocr"),
+                         ("FROM product AS runtime\n", "FROM runtime-ocr AS runtime\n"),
+                         ("FROM guard-validator AS ocr-builder", "FROM backend AS ocr-builder"),
+                         ("--network=none bash /ocr/scripts/build-document-ocr", "bash /ocr/scripts/build-document-ocr"),
+                         ("--from=ocr-builder /stage/app/", "--from=ocr-builder /stage/"),
+                         ("tesseract-lang/", "other/"), ("DanBloomberg/", "other/")):
+            with self.subTest(old=old):
+                self.assertIn(old, self.dockerfile)
+                with self.assertRaises(ValueError):
+                    BUILD["recipe"](self.dockerfile.replace(old, new), self.bake, self.sdk)
 
     def test_graph(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
@@ -36,7 +52,7 @@ class ContainerTests(unittest.TestCase):
                 ("AS guard-validator", "AS other"),
                 ("FROM scratch AS document-tools", "FROM dotnet AS document-tools"),
                 ("FROM sdk AS backend", "FROM web AS backend"),
-                ("FROM document-tools AS runtime", "FROM backend AS runtime"),
+                ("FROM document-tools AS product", "FROM backend AS product"),
                 ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
                 ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
                 ("--from=guard-validator /managed/", "--from=guard-validator /runtime/"),
@@ -78,7 +94,7 @@ class ContainerTests(unittest.TestCase):
         refresh = BUILD["REFRESH"] + "\n"
         self.assertEqual(self.dockerfile.count(refresh), 2)
         old = self.dockerfile.replace(refresh, "")
-        previous = self.bake.replace('  no-cache-filter = ["web", "backend"]\n', "")
+        previous = self.previous_bake.replace('  no-cache-filter = ["web", "backend"]\n', "")
         historical = BUILD["BEFORE_REFRESH"]
         for dockerfile, bake, revision in (
                 (old, previous, None), (old, previous, "0" * 40), (old, self.bake, None),
@@ -94,7 +110,7 @@ class ContainerTests(unittest.TestCase):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
     def before_page(self):
-        original = self.dockerfile.split("\nFROM document-tools AS runtime\n")[0]
+        original = self.dockerfile.split("\nFROM document-tools AS product\n")[0]
         original = original.replace("# Microsoft Chiseled Extra with a single locked Ubuntu servicing delta (see stage-runtime).",
                                     "# Use only the layout, application account and official .NET payload, never its OS layers.")
         original = original.replace(" AS sdk\nFROM sdk AS backend", " AS backend")
@@ -135,9 +151,9 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
         for revision, expected, wrong in (
                 ("bbdc066f7c699090d4044f043aeb9428df1b8390", old_prior, prior),
                 ("269941eb4b4adb2e573a68d8e4f58ddf11e409a5", prior, old_prior)):
-            BUILD["recipe"](expected, self.bake, self.sdk, revision=revision)
+            BUILD["recipe"](expected, self.previous_bake, self.sdk, revision=revision)
             with self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
-                BUILD["recipe"](wrong, self.bake, self.sdk, revision=revision)
+                BUILD["recipe"](wrong, self.previous_bake, self.sdk, revision=revision)
         with self.assertRaises(ValueError):
             BUILD["recipe"](prior, self.bake, self.sdk)
         online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
@@ -147,11 +163,11 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
         previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
         online = prior.replace(add, "").replace("RUN --network=none bash", "RUN bash")
         with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
-            BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
+            BUILD["recipe"](online, self.previous_bake, self.sdk, revision=previous)
         online = online.replace(web, previous_web, 1)
-        BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
+        BUILD["recipe"](online, self.previous_bake, self.sdk, revision=previous)
         with self.assertRaises(ValueError):
-            BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
+            BUILD["recipe"](online + "# edited\n", self.previous_bake, self.sdk, revision=previous)
 
     def test_renderer_pins(self):
         native = BUILD["NATIVE"]
@@ -181,12 +197,12 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
         previous = "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"
         scratch = self.before_page()
         inherited = self.inherited(scratch)
-        legacy = BUILD["recipe"](inherited, self.bake, self.sdk, revision=previous)
+        legacy = BUILD["recipe"](inherited, self.previous_bake, self.sdk, revision=previous)
         current = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         self.assertEqual(legacy, current[:2] + current[2:][::-1])
         self.assertNotIn("scripts/stage-runtime", BUILD["checked_inputs"](previous))
         first_scratch = "98cc5800830e0812699905da81742a46c0b62c6d"
-        self.assertEqual(BUILD["recipe"](scratch, self.bake, self.sdk, revision=first_scratch), current)
+        self.assertEqual(BUILD["recipe"](scratch, self.previous_bake, self.sdk, revision=first_scratch), current)
         inputs = BUILD["checked_inputs"](first_scratch)
         self.assertEqual(inputs, BUILD["checked_inputs"](previous) | {"scripts/stage-runtime": "recipe/stage-runtime"})
         self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
@@ -196,7 +212,8 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
                 (scratch, previous), (inherited, first_scratch), (self.dockerfile, first_scratch),
                 (scratch + "# edited\n", first_scratch), (scratch, None), (scratch, "a" * 40)):
             with self.assertRaises(ValueError):
-                BUILD["recipe"](dockerfile, self.bake, self.sdk, revision=revision)
+                BUILD["recipe"](dockerfile, self.previous_bake if revision in BUILD["BEFORE_PAGE"] else self.bake,
+                                self.sdk, revision=revision)
 
     def test_runtime_packages_match_the_signed_archives(self):
         native = BUILD["NATIVE"]

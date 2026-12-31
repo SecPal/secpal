@@ -79,5 +79,20 @@ USER 1654
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "SecPal.dll"]
 
-FROM document-tools AS runtime
+FROM document-tools AS product
 COPY --from=backend /out ./
+
+# Opt-in qualification only. No package installation or change to the shared tools.
+FROM guard-validator AS ocr-builder
+ADD --checksum=sha256:bf61d070dd84511d34b84c279fe4c473e62a58b71724476efa1a736171755ebb https://codeload.github.com/DanBloomberg/leptonica/legacy.tar.gz/13275a278eb55b5746e33f95fbf5a2c8f604b3ab /archives/leptonica.tar.gz
+ADD --checksum=sha256:0511a17da9a740eab4fe90ddf8836c3660669303e4250550015ad9d3ead36922 https://codeload.github.com/tesseract-ocr/tesseract/legacy.tar.gz/fd17c671c51d6f752f5497345b8cd789297042a6 /archives/tesseract.tar.gz
+ADD --checksum=sha256:9fefa09dfe8fdde390a17259b9df3e2fe1fd6294d1ccad9f25a06371f3fc4501 https://snapshot.ubuntu.com/ubuntu/20261219T120000Z/pool/universe/t/tesseract-lang/tesseract-ocr-deu_4.1.0-2build1_all.deb /archives/tesseract-ocr-deu_4.1.0-2build1_all.deb
+ADD --checksum=sha256:cfd4055be0740a651c80b82dcddee67d4635510a092a2a4dc86eff54589a557e https://snapshot.ubuntu.com/ubuntu/20261219T120000Z/pool/universe/t/tesseract-lang/tesseract-ocr-eng_4.1.0-2build1_all.deb /archives/tesseract-ocr-eng_4.1.0-2build1_all.deb
+COPY scripts/build-document-ocr scripts/stage-ocr-models scripts/document-ocr.c scripts/document-ocr-policy.c scripts/document-ocr-formats.c scripts/guard-confinement.h /ocr/scripts/
+COPY LICENSES/Apache-2.0.txt /ocr/LICENSES/
+RUN --network=none bash /ocr/scripts/build-document-ocr /archives /stage
+
+FROM product AS runtime-ocr
+COPY --from=ocr-builder /stage/app/ /app/
+
+FROM product AS runtime
