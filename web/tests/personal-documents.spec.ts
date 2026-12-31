@@ -350,6 +350,16 @@ test("camera pages: framing counts against the byte limit and never truncates at
   expect(() => captureBody(Array(18).fill(large))).toThrow();
 });
 
+test("camera pages: charge 200 MP before scaling, independently of RGB and bytes", () => {
+  const jpeg = new Blob(["frame"], { type: "image/jpeg" });
+  const page = { jpeg, width: 4000, height: 4000, turns: 1 };
+  const full = [...Array(12).fill(page), { ...page, width: 2000 }];
+  expect(captureBody(full).size).toBe(139);
+  expect(() =>
+    captureBody([...full, { ...page, width: 1, height: 1 }]),
+  ).toThrow();
+});
+
 test("camera pages: a late second frame cannot restore the draft after leaving", async ({
   page,
 }) => {

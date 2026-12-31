@@ -20,6 +20,7 @@ function framed(pages: CapturePage[]) {
 export function captureSize(pages: CapturePage[]) {
   if (!pages.length || pages.length > maxPages) return null;
   let bytes = framed(pages) ? 9 + 5 * pages.length : 0;
+  let sourcePixels = 0;
   let rgb = 0;
   for (const { jpeg, width, height, turns } of pages) {
     if (
@@ -35,6 +36,8 @@ export function captureSize(pages: CapturePage[]) {
       width * height > 16000000
     )
       return null;
+    sourcePixels += width * height;
+    if (sourcePixels > 200_000_000) return null;
     bytes += jpeg.size;
     // Match guard-page's single-precision image scale and rounding.
     // Quarter turns swap axes but do not change the pixel budget.
