@@ -19,9 +19,9 @@ internal static class ConvertedPages
     internal static bool Complete(DocumentConversion conversion)
     {
         if (conversion.Status != DocumentConversionStatus.Success ||
-            conversion.ContentType is not ("application/pdf" or "image/jpeg" or "image/png") ||
+            conversion.ContentType is not ("application/pdf" or "image/jpeg" or "image/png" or DocumentConverter.CaptureType) ||
             conversion.Pages.Count is < 1 or > DocumentLimits.Pages ||
-            conversion.ContentType != "application/pdf" && conversion.Pages.Count != 1)
+            conversion.ContentType is ("image/jpeg" or "image/png") && conversion.Pages.Count != 1)
             return false;
 
         var remaining = DocumentLimits.RgbBytes;

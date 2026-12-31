@@ -22,6 +22,7 @@ internal interface IDocumentConverter
 
 internal sealed class DocumentConverter : IDocumentConverter
 {
+    internal const string CaptureType = "application/vnd.secpal.capture";
     private enum Frames { Malformed, Incomplete, Unusable, Complete }
     private static readonly SemaphoreSlim Slot = new(1, 1);
     private static readonly DocumentConversion Pending = new(DocumentConversionStatus.Pending, null, []);
@@ -33,8 +34,13 @@ internal sealed class DocumentConverter : IDocumentConverter
         if (original.Length is 0 or > DocumentLimits.OriginalBytes) return Rejected;
         var format = original.AsSpan().StartsWith("%PDF-"u8) ? "pdf"
             : original is [0xff, 0xd8, 0xff, ..] ? "jpeg"
-            : original is [137, 80, 78, 71, 13, 10, 26, 10, ..] ? "png" : null;
+            : original is [137, 80, 78, 71, 13, 10, 26, 10, ..] ? "png"
+            : original.AsSpan().StartsWith("SPCAP001"u8) ? "capture" : null;
         if (format is null) return Rejected;
+        // The worker must return exactly the number of framed originals,
+        // not an arbitrary (internally consistent) prefix of the submission.
+        var captures = format == "capture" ? CaptureCount(original) : 0;
+        if (format == "capture" && captures == 0) return Rejected;
         if (!OperatingSystem.IsLinux() || !await Slot.WaitAsync(0, token)) return Pending;
 
         List<DocumentPage> pages = [];
@@ -61,7 +67,7 @@ internal sealed class DocumentConverter : IDocumentConverter
                 catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
             });
             var send = SendAsync(process.StandardInput.BaseStream, original, timeout.Token);
-            var read = ReadAsync(process.StandardOutput.BaseStream, format == "pdf", pages, timeout.Token);
+            var read = ReadAsync(process.StandardOutput.BaseStream, format == "pdf", captures, pages, timeout.Token);
             var diagnostics = process.StandardError.BaseStream.ReadAsync(new byte[1], timeout.Token).AsTask();
             await Task.WhenAll(send, read, diagnostics, process.WaitForExitAsync(CancellationToken.None));
             timeout.Token.ThrowIfCancellationRequested();
@@ -71,7 +77,13 @@ internal sealed class DocumentConverter : IDocumentConverter
             if (process.ExitCode == 2 || (process.ExitCode == 0 && frames == Frames.Unusable)) return Rejected;
             if (process.ExitCode != 0 || frames != Frames.Complete) return Pending;
             accepted = true;
-            return new(DocumentConversionStatus.Success, format == "pdf" ? "application/pdf" : $"image/{format}", pages);
+            var type = format switch
+            {
+                "pdf" => "application/pdf",
+                "capture" => CaptureType,
+                _ => $"image/{format}"
+            };
+            return new(DocumentConversionStatus.Success, type, pages);
         }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or OperationCanceledException)
         {
@@ -84,6 +96,24 @@ internal sealed class DocumentConverter : IDocumentConverter
                 foreach (var page in pages) CryptographicOperations.ZeroMemory(page.Bytes);
             Slot.Release();
         }
+    }
+
+    // Framing only. Never parse image metadata or trust a claimed media type
+    // here. Each complete JPEG stream must pass the isolated decoder.
+    private static int CaptureCount(ReadOnlySpan<byte> original)
+    {
+        if (original.Length < 9 || original[8] is 0 or > DocumentLimits.Pages) return 0;
+        var count = original[8];
+        var rest = original[9..];
+        for (var i = 0; i < count; i++)
+        {
+            if (rest.Length < 5 || rest[0] > 3 || (count == 1 && rest[0] == 0)) return 0;
+            var size = BinaryPrimitives.ReadUInt32BigEndian(rest[1..]);
+            rest = rest[5..];
+            if (size > rest.Length || rest[..(int)size] is not [0xff, 0xd8, 0xff, .., 0xff, 0xd9]) return 0;
+            rest = rest[(int)size..];
+        }
+        return rest.IsEmpty ? count : 0;
     }
 
     private static async Task<bool> SendAsync(Stream input, byte[] original, CancellationToken token)
@@ -99,18 +129,18 @@ internal sealed class DocumentConverter : IDocumentConverter
         }
     }
 
-    private static async Task<Frames> ReadAsync(Stream output, bool pdf, List<DocumentPage> pages, CancellationToken token)
+    private static async Task<Frames> ReadAsync(Stream output, bool pdf, int captures, List<DocumentPage> pages, CancellationToken token)
     {
         // Never inflate or parse an image supplied by the worker. Validate exact RGB8
         // frames first; only the trusted side encodes the passive page representation.
         var version = new byte[4];
         if (await output.ReadAtLeastAsync(version, version.Length, false, token) != version.Length
-            || !version.AsSpan().SequenceEqual("SPC1"u8)) return Frames.Malformed;
+            || !version.AsSpan().SequenceEqual(captures > 0 ? "SPJ1"u8 : "SPC1"u8)) return Frames.Malformed;
         var header = new byte[8];
         var rgb = ArrayPool<byte>.Shared.Rent(DocumentLimits.Edge * DocumentLimits.Edge * 3);
         try
         {
-            int count = 1, remaining = DocumentLimits.RgbBytes;
+            int count = captures > 0 ? captures : 1, remaining = DocumentLimits.RgbBytes;
             var usable = true;
             for (var number = 1; number <= count; number++)
             {

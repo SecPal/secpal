@@ -12,17 +12,21 @@ Read stdout through a bounded pipe. Require EOF, exit 0, and exactly `[1, page, 
 ## Complete document conversion (separate from guard admission)
 
 `SecPal.Documents.DocumentConverter` calls the same executable as
-`guard-page convert pdf|jpeg|png` with an empty environment. It selects a decoder
+`guard-page convert pdf|jpeg|png|capture` with an empty environment. It selects a decoder
 from the actual input prefix; no filename, password or client MIME assertion.
 This mode is for the common document intake, **not** a new guard upload path.
 It never calls QPDF, djpeg, OCR or a network service. The single-page modes
 and their original size and encryption rules remain separate.
 
 One confined process reads one original (1 byte–32 MiB), then replies with
-ASCII `SPC1` followed by the same RGB8 frames as above for **all** pages, once
-in order, at most 128 MiB of samples in total. The first count is binding;
-images have exactly one page. Frames are provisional even when individually
-complete. Require a complete input write, the protocol prefix, all frames,
+ASCII `SPC1` (`SPJ1` for capture sets) followed by the same RGB8 frames as
+above for **all** pages, once in order, at most 128 MiB of samples in total.
+The first count is binding for PDFs; individual images have exactly one page.
+For [capture sets](personal-documents.md#several-photos-one-submission),
+.NET independently checks the framing, JPEG boundaries and expected count.
+The distinct reply prefix prevents an older converter's unknown-format
+exit 2 from erasing a valid submission. Frames are provisional even when
+individually complete. Require a complete input write, the protocol prefix, all frames,
 consistent counts, exact dimensions and lengths, EOF, no diagnostics and
 exit 0. Only .NET encodes the checked samples as zlib streams within the
 `document-page.ts` bound. Do not retain partial output. The caller owns the
@@ -40,6 +44,12 @@ original and successful page buffers and must clear them after use.
   row, a single column or a solid colour. Even blank backs count. This intake
   minimum is not proof of legibility and does not change guard admission,
   single-page display or recovery of stored views.
+- Capture: read each bounded JPEG with the same strict conversion checks,
+  compose clockwise turns after EXIF (including mirrors) and render directly
+  into the final orientation. Up to 100 images, 32 scans each, 25 million
+  source pixels each and 200 million total before scaling. The whole set
+  shares one process, 3 CPU seconds, an 8-second alarm and the 10-second
+  parent timeout. No per-photo renewal of budgets.
 - PDF: open once via MuPDF, render each page on white and release it before
   continuing. No separate PDF conformance test. Require no repairs, incomplete
   rendering, warnings or reported errors. Reject XFA. For encrypted PDFs

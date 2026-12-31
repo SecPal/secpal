@@ -150,7 +150,7 @@ static fz_pixmap *canvas(fz_context *ctx, int w, int h)
     return pix;
 }
 
-static fz_pixmap *picture(fz_context *ctx, size_t n, int exif)
+static fz_pixmap *picture(fz_context *ctx, size_t n, int exif, size_t *source_pixels)
 {
     // EXIF transforms of the unit square; swap output axes for 5..8.
     static const fz_matrix transform[] = {
@@ -163,6 +163,12 @@ static fz_pixmap *picture(fz_context *ctx, size_t n, int exif)
     fz_image *image = fz_new_image_from_buffer(ctx, buffer);
     if (image->w <= 0 || image->h <= 0 || image->w > PIXELS / image->h)
         return NULL;
+    if (source_pixels) {
+        size_t pixels = image->w * image->h;
+        if (pixels > *source_pixels)
+            return NULL;
+        *source_pixels -= pixels;
+    }
     float scale = fminf(1, EDGE / fmaxf(image->w, image->h));
     int w = fmaxf(1, roundf((exif >= 5 ? image->h : image->w) * scale));
     int h = fmaxf(1, roundf((exif >= 5 ? image->w : image->h) * scale));
@@ -245,13 +251,50 @@ static int permitted(fz_context *ctx, pdf_document *doc, pdf_obj *trailer)
         pdf_crypt_permissions(ctx, doc->crypt) == -4 && pdf_document_permissions(ctx, doc) == -4;
 }
 
+// Conversion only. One confinement, CPU limit and alarm for the whole
+// submission. Each decoder sees only its own slice of the unchanged input.
+static int captures(fz_context *ctx, size_t n, size_t *remaining)
+{
+    if (n < 9 || memcmp(input, "SPCAP001", 8) || !input[8] || input[8] > 100)
+        return INVALID;
+    int count = input[8];
+    input += 9;
+    n -= 9;
+    size_t source_pixels = 200000000;
+    for (int page = 1; page <= count; ++page) {
+        if (n < 5)
+            return INVALID;
+        unsigned turns = input[0];
+        size_t length = u32(input + 1, 0);
+        input += 5;
+        n -= 5;
+        if (turns > 3 || (count == 1 && !turns) || !length || length > n)
+            return INVALID;
+        int exif = jpeg_orientation(length);
+        if (!exif)
+            return INVALID;
+        // Compose a clockwise turn AFTER the EXIF transform, including mirrors.
+        static const int clockwise[] = {0, 6, 7, 8, 5, 2, 3, 4, 1};
+        for (unsigned i = 0; i < turns; ++i)
+            exif = clockwise[exif];
+        fz_pixmap *pix = picture(ctx, length, exif, &source_pixels);
+        if (send_page(ctx, pix, page, count, remaining))
+            return INVALID;
+        input += length;
+        n -= length;
+    }
+    return n ? INVALID : 0;
+}
+
 static int render(fz_context *ctx, const char *format, int number, size_t n)
 {
     size_t remaining = 128 * 1024 * 1024;
+    if (converting && !strcmp(format, "capture"))
+        return captures(ctx, n, &remaining);
     if (number == 1 && !strcmp(format, "png"))
-        return send_page(ctx, picture(ctx, n, png_orientation(n)), 1, 1, &remaining);
+        return send_page(ctx, picture(ctx, n, png_orientation(n), NULL), 1, 1, &remaining);
     if (number == 1 && !strcmp(format, "jpeg"))
-        return send_page(ctx, picture(ctx, n, jpeg_orientation(n)), 1, 1, &remaining);
+        return send_page(ctx, picture(ctx, n, jpeg_orientation(n), NULL), 1, 1, &remaining);
     if (strcmp(format, "pdf") || n < 5 || memcmp(input, "%PDF-", 5))
         return INVALID;
 
@@ -305,7 +348,9 @@ int main(int argc, char **argv)
         n += size;
     }
     if (converting)
-        send_bytes((const byte *)"SPC1", 4);
+        // Older converters reject unknown formats with SPC1 and exit 2.
+        // Never let that look like an authoritative capture rejection.
+        send_bytes((const byte *)(!strcmp(argv[2], "capture") ? "SPJ1" : "SPC1"), 4);
     if (!n || n == capacity)
         return INVALID;
     fz_context *ctx = fz_new_context(NULL, NULL, 32 * 1024 * 1024);
