@@ -83,6 +83,15 @@ export function PersonalPreview({
     };
   }, [authority, original, location]);
   if (grant === undefined) return <Text role="status">{t("loading")}</Text>;
+  function onAccessError(error: unknown, signal: AbortSignal): never {
+    if (
+      !signal.aborted &&
+      error instanceof IdentityError &&
+      [401, 403, 404, 409].includes(error.status)
+    )
+      fail(error);
+    throw error;
+  }
   return (
     <DocumentViewer
       name={`${original.employer} · ${original.id}`}
@@ -118,6 +127,26 @@ export function PersonalPreview({
           throw error;
         }
       }}
+      searchPages={
+        grant
+          ? async (query, signal) => {
+              try {
+                const { locations } = await searchDocuments(
+                  [grant],
+                  query,
+                  signal,
+                );
+                return new Map(
+                  locations.flatMap(({ page, match }) =>
+                    match ? [[page, match] as const] : [],
+                  ),
+                );
+              } catch (error) {
+                return onAccessError(error, signal);
+              }
+            }
+          : undefined
+      }
       load={async (page, _count, signal, mode) => {
         try {
           if (grant && mode !== "overview")
@@ -129,13 +158,7 @@ export function PersonalPreview({
             );
           return await loadPersonalPage(original, page, signal, grant?.viewId);
         } catch (error) {
-          if (
-            !signal.aborted &&
-            error instanceof IdentityError &&
-            [401, 403, 404, 409].includes(error.status)
-          )
-            fail(error);
-          throw error;
+          return onAccessError(error, signal);
         }
       }}
     />

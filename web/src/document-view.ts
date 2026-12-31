@@ -15,6 +15,11 @@ export type PageLoader = (
   mode?: "overview" | "resume",
 ) => Promise<DocumentPage>;
 
+export type PageSearch = (
+  query: string,
+  signal: AbortSignal,
+) => Promise<ReadonlyMap<number, DocumentMatch>>;
+
 export type ViewRequest = {
   page: number;
   count?: number;
@@ -45,13 +50,14 @@ function thumbnail(page: DocumentPage): DocumentPage {
   return { page: page.page, pageCount: page.pageCount, width, height, rgb };
 }
 
-// One request at a time; no text index, result list, blob URL or shared cache.
+// One request at a time; no retained index, results, blob URL or shared cache.
 // A loader transfers ownership of a fresh buffer for every call.
 export async function loadView(
   load: PageLoader,
   { page, count, overview, search, resume }: ViewRequest,
   readText: boolean,
   signal: AbortSignal,
+  searchPages?: PageSearch,
 ): Promise<DocumentView> {
   const retained: Uint8Array[] = [];
   signal.addEventListener(
@@ -103,28 +109,34 @@ export async function loadView(
 
   // Search from the current word, wrap once, and return to the starting
   // page on a miss. Do not retain earlier pages while waiting for the next.
-  const steps = search && count ? count : 0;
+  const steps = search && count && !search.expected ? count : 0;
+  // A released document supplies the first hit per page in a single request.
+  // Never fall back to a raster scan on a failed or empty server search.
+  const hits =
+    steps && search && searchPages
+      ? await searchPages(search.query, signal)
+      : undefined;
   for (let step = 0; ; step++) {
     const number = step === 0 ? page : ((page - 1 + step) % steps) + 1;
+    if (hits && step < steps && !hits.has(number)) continue;
     const current = await read(number);
     let keep = false;
     try {
       signal.throwIfAborted();
-      const match =
+      const expected = search?.expected ?? hits?.get(number);
+      const start = step === 0 && search ? search.start : 0;
+      let match =
         search &&
-        findDocumentMatch(
-          current.text,
-          search.query,
-          step === 0 ? search.start : 0,
-        );
-      // A server hit belongs to one exact page and word range. Never wrap
-      // or silently substitute another occurrence after a rendition change.
+        findDocumentMatch(current.text, search.query, hits ? 0 : start);
+      // Verify the exact server range before highlighting or continuing
+      // within a page. A changed hit must not silently become a different one.
       if (
-        search?.expected &&
-        (match?.first !== search.expected.first ||
-          match?.last !== search.expected.last)
+        (hits || expected) &&
+        (match?.first !== expected?.first || match?.last !== expected?.last)
       )
         throw new Error("Document match changed");
+      if (hits && start && search)
+        match = findDocumentMatch(current.text, search.query, start);
       if (match || step === steps) {
         retained.push(current.rgb);
         keep = true;
