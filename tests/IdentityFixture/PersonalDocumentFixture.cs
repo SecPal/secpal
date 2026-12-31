@@ -10,17 +10,9 @@ internal static partial class PersonalDocumentFixture
     private const string Origin = "https://documents.synthetic.invalid";
 
     // Freshly migrated, disposable integration database only. Never share a live identity.
-    internal static async Task ExerciseAsync(string directory, string? samples = null)
+    private static async Task SeedAsync(NpgsqlConnection db, IdentityProcess process, ManagedSession session,
+        Guid tenant, Guid link, Guid period)
     {
-        await using var owner = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
-        await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
-        var process = new IdentityProcess();
-        var secret = IdentitySecrets.Create();
-        var session = new ManagedSession(Guid.NewGuid(), IdentitySecrets.Hash(secret)!);
-        var tenant = Guid.NewGuid();
-        var link = Guid.NewGuid();
-        var period = Guid.NewGuid();
-        await using var db = await owner.OpenConnectionAsync();
         await using (var seed = db.Command("""
             DO $$
             BEGIN
@@ -74,6 +66,20 @@ internal static partial class PersonalDocumentFixture
         {
             await seed.ExecuteNonQueryAsync();
         }
+    }
+
+    internal static async Task ExerciseAsync(string directory, string? samples = null)
+    {
+        await using var owner = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
+        await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
+        var process = new IdentityProcess();
+        var secret = IdentitySecrets.Create();
+        var session = new ManagedSession(Guid.NewGuid(), IdentitySecrets.Hash(secret)!);
+        var tenant = Guid.NewGuid();
+        var link = Guid.NewGuid();
+        var period = Guid.NewGuid();
+        await using var db = await owner.OpenConnectionAsync();
+        await SeedAsync(db, process, session, tenant, link, period);
         await using var app = await runtime.OpenConnectionAsync();
         await using var visible = app.Command("SELECT count(*) FROM secpal.personal_employments($1, $2, $3)",
             session.Hash, process.Id, Origin);

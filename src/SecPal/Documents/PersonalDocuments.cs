@@ -27,6 +27,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     private readonly SemaphoreSlim worker = new(1);
     private sealed record Processing(Guid Id, CancellationTokenSource Stop, TaskCompletionSource Cleared);
     private Processing? active;
+    private bool recoveryVerified;
 
     internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
         CancellationToken token = default) => AuthorizedAsync(session, target, () =>
@@ -274,16 +275,21 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 {
                     store.Reconcile(id);
                     using var item = store.Find(id);
-                    if (item is not null && Current(item) is Queued or Retry)
-                        store.RemoveView(id);
+                    if (item is null) continue;
+                    var status = Current(item);
+                    if (status is Queued or Retry) store.RemoveView(id);
+                    // The initial sweep gates startup. Do not reread the entire
+                    // store every 15 seconds, or skip verification after a failure.
+                    if (!recoveryVerified && !store.Closed(id)) store.VerifyContent(item, token);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
                 {
                     failed = true;
                 }
             }
             if (failed)
-                throw new IOException("Incomplete document cleanup.");
+                throw new IOException("Incomplete document recovery or cleanup.");
+            recoveryVerified = true;
             if (active is not null && store.Closed(active.Id))
                 drained = active.Cleared.Task;
         }
