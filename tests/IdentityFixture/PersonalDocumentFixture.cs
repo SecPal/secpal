@@ -105,7 +105,11 @@ internal static partial class PersonalDocumentFixture
         Console.WriteLine("USER session and employment boundaries passed.");
         await LifecycleAsync(directory, runtime, db, process, session, tenant, link, period);
         if (samples is not null)
+        {
+            await HttpAsync(Path.Combine(directory, "application"), runtime, db, process, session, secret,
+                tenant, link, period, samples);
             await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
+        }
         await HttpAsync(directory, runtime, db, process, session, secret, tenant, link, period);
     }
 

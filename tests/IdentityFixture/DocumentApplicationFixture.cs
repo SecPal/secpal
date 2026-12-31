@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using SecPal.Documents;
+using SecPal.Identity;
+
+internal static partial class PersonalDocumentFixture
+{
+    // Run before installing the protocol peer, only in the private copy made by tests/guard-page.
+    private static async Task ApplicationAsync(WebApplication app, NpgsqlConnection db, HttpClient client,
+        ManagedSession session, DocumentCase target, string confirmation, Send post, string samples)
+    {
+        var service = app.Services.GetRequiredService<PersonalDocuments>();
+        var vault = app.Services.GetRequiredService<DocumentStorage>();
+        var path = $"{Documents}/{target.Id}";
+        var folder = Path.Combine(app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!, "content", target.Id.ToString("N"));
+        var source = File.ReadAllBytes(Path.Combine(samples, "qualification"));
+        var receipt = await Read(await post(path + "/submit", source, confirmation));
+        var sealedSource = File.ReadAllBytes(Path.Combine(folder, "source"));
+        Check(Status(receipt) == "queued" && receipt.GetProperty("pageCount").GetInt32() == 0 &&
+            sealedSource.Length == source.Length + 28 && sealedSource.AsSpan().IndexOf(source) < 0, "protected receipt only");
+        Check(Status(await Read(await post(path + "/resume"))) == "retry" &&
+            (await client.GetAsync(path + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no converter: no acceptance");
+        var converter = Path.Combine(AppContext.BaseDirectory, "guard-page");
+        File.Move(converter + ".ready", converter);
+        var accepted = await Read(await post(path + "/resume"));
+        Check(Status(accepted) == "accepted" && accepted.GetProperty("pageCount").GetInt32() == 2, "resume without resubmission");
+
+        var pixels = new List<byte[]>();
+        Guid revision = default;
+        for (int page = 1; page <= 2; page++)
+        {
+            using var raster = await client.GetAsync($"{path}/pages/{page}");
+            var data = await Read(raster);
+            var view = Guid.Parse(raster.Headers.GetValues("X-Document-View").Single());
+            Check(view != Guid.Empty && (page == 1 || revision == view) && data.GetProperty("page").GetInt32() == page &&
+                data.GetProperty("pageCount").GetInt32() == 2, "same complete assigned view");
+            revision = view;
+            pixels.Add(PixelDigest(data.GetProperty("bytes").GetBytesFromBase64()));
+        }
+        Check(!pixels[0].SequenceEqual(pixels[1]), "distinct pages");
+        var selection = new Selection(target.Id, revision, confirmation);
+        var assigned = (await service.RequestsAsync(session, target.Id, default)).Single();
+        using (var entry = vault.Find(target.Id)!)
+        {
+            Check(entry.Case == assigned && entry.ViewId == revision && vault.ReadOriginal(entry).SequenceEqual(source),
+                "sealed original and revision match USER submission");
+        }
+        Task<HttpResponseMessage> Recognize(int page) => post(selection.Page(page), proof: confirmation);
+        Task<HttpResponseMessage> Search() => SearchAsync(post, "training record", selection);
+        Task<HttpResponseMessage> Export() => post(selection.Pdf, proof: confirmation);
+        Check((await GetUseAsync(client, selection)).StatusCode == HttpStatusCode.NotFound &&
+            (await Recognize(2)).StatusCode == HttpStatusCode.NotFound && (await Search()).StatusCode == HttpStatusCode.NotFound &&
+            (await Export()).StatusCode == HttpStatusCode.NotFound, "acceptance alone grants no use");
+        await AllowAsync(db, selection, pdf: false);
+        var use = await Read(await GetUseAsync(client, selection));
+        Check(use.GetProperty("viewId").GetGuid() == revision && !use.GetProperty("export").GetBoolean(), "text grant only");
+        var missing = await Read(await Search());
+        Check(missing.GetProperty("hits").GetArrayLength() == 0 && missing.GetProperty("missing").GetArrayLength() == 2 &&
+            (await Export()).StatusCode == HttpStatusCode.NotFound, "no implicit OCR, search is not export");
+        var pending = await Read(await Recognize(2));
+        Check(Status(pending) == "missing" && pending.GetProperty("retry").GetBoolean() &&
+            !File.Exists(Path.Combine(folder, "view", "ocr-2")), "absent OCR: no false result");
+
+        var worker = Path.Combine(AppContext.BaseDirectory, "document-ocr");
+        var withOcr = File.Exists(worker + ".ready");
+        if (withOcr)
+        {
+            File.Move(worker + ".ready", worker);
+            try
+            {
+                for (int page = 1; page <= 2; page++)
+                {
+                    var text = await Read(await Recognize(page));
+                    Check(Status(text) == "uncertain" && !text.GetProperty("retry").GetBoolean(), "real OCR completed");
+                }
+            }
+            finally { File.Move(worker, worker + ".ready"); }
+            // No worker now: both search and delivery must use the sealed page-specific result.
+            var search = await Read(await Search());
+            var hits = search.GetProperty("hits");
+            Check(search.GetProperty("missing").GetArrayLength() == 0 && hits.GetArrayLength() == 1 &&
+                hits[0].GetProperty("id").GetGuid() == target.Id && hits[0].GetProperty("viewId").GetGuid() == revision &&
+                hits[0].GetProperty("page").GetInt32() == 2 && hits[0].GetProperty("first").GetInt32() == 0 &&
+                hits[0].GetProperty("last").GetInt32() == 1, "real two-word hit on page two only");
+            var words = (await Read(await GetUseAsync(client, selection, 2))).GetProperty("words");
+            Check(words[0].GetProperty("text").GetString() == "Training" && words[1].GetProperty("text").GetString() == "record" &&
+                words[0].GetProperty("left").GetInt32() < words[1].GetProperty("left").GetInt32(), "visible word positions");
+        }
+        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            Check(File.ReadAllBytes(file).AsSpan().IndexOf("Training"u8) < 0, "no plaintext original or OCR");
+        await DenyAsync(db, selection);
+        Check((await Search()).StatusCode == HttpStatusCode.NotFound, "no cached hit after revocation");
+        await AllowAsync(db, selection, pdf: true);
+        // A separate raster-only consumer must not inherit the USER text grant.
+        var rasterOnly = await service.ExportAsync(session, assigned, revision,
+            (_, _, _, use) => use is DocumentUse.Export or DocumentUse.CopyText);
+        Check(rasterOnly is not null && rasterOnly.Text.All(s => s == Recognition.Pending) &&
+            rasterOnly.Bytes.AsSpan().IndexOf("/ToUnicode"u8) < 0, "no implicit OCR on internal raster path");
+        Array.Clear(rasterOnly!.Bytes);
+        using var pdf = await Export();
+        var bytes = await pdf.Content.ReadAsByteArrayAsync();
+        Check(pdf.IsSuccessStatusCode && pdf.Content.Headers.ContentType?.MediaType == "application/pdf" &&
+            pdf.Headers.CacheControl?.NoStore == true && pdf.Headers.GetValues("X-Document-Text").Single() ==
+            (withOcr ? "uncertain" : "incomplete") && (bytes.AsSpan().IndexOf("/ToUnicode"u8) >= 0) == withOcr &&
+            bytes.AsSpan().IndexOf("SecPal-synthetic-location"u8) < 0, "derived PDF text state and origin");
+        var output = await new DocumentConverter().ConvertAsync(bytes, default);
+        Check(output.Status == DocumentConversionStatus.Success && output.Pages.Count == 2 &&
+            output.Pages.All(p => PixelDigest(p.Bytes).SequenceEqual(pixels[p.Page - 1])), "PDF exactly matches visible pages");
+        Check(await service.EraseAsync(assigned) && vault.Closed(target.Id) && !Directory.Exists(folder), "joint application erasure");
+        Check((await client.GetAsync(path)).StatusCode == HttpStatusCode.NotFound &&
+            (await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound &&
+            (await Recognize(2)).StatusCode == HttpStatusCode.NotFound && (await Search()).StatusCode == HttpStatusCode.NotFound &&
+            (await Export()).StatusCode == HttpStatusCode.NotFound &&
+            (await post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.NotFound, "no revival under stale release");
+        foreach (var sample in new[] { "reject-copy", "reject-bad-second" })
+        {
+            var refused = target with { Id = Guid.NewGuid() };
+            await IssueAsync(db, refused);
+            var url = $"{Documents}/{refused.Id}";
+            var open = await Read(await client.GetAsync(url));
+            var proof = open.GetProperty("confirmation").GetString();
+            var input = File.ReadAllBytes(Path.Combine(samples, sample));
+            Check(Status(await Read(await post(url + "/submit", input, proof))) == "queued", sample);
+            Check((await post(url + "/resume")).StatusCode == HttpStatusCode.UnprocessableEntity &&
+                vault.Closed(refused.Id) && (await client.GetAsync(url)).StatusCode == HttpStatusCode.NotFound &&
+                !Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(folder)!).Any(), "rejection without partial view");
+        }
+        Console.WriteLine(withOcr
+            ? "USER application: conversion, OCR, sealed page-two hit, searchable PDF and joint erasure passed."
+            : "USER application: conversion, pending OCR, incomplete PDF and joint erasure passed (no OCR stage supplied).");
+    }
+
+    private static byte[] PixelDigest(byte[] packed)
+    {
+        using var stream = new ZLibStream(new MemoryStream(packed), CompressionMode.Decompress);
+        return SHA256.HashData(stream);
+    }
+}

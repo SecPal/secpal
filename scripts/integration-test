@@ -272,7 +272,13 @@ pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
   export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
   dotnet "$app_dir/SecPal.dll" --migrate
   dotnet "$app_dir/SecPal.dll" --migrate
-  python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing
+  ocr=()
+  if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
+    ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
+  elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
+    ocr=(--ocr "$app_dir")
+  fi
+  python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
 )
 pg -c 'DROP DATABASE secpal_documents'
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]

@@ -23,7 +23,7 @@ internal static partial class PersonalDocumentFixture
     private const string Documents = "/api/identity/documents";
 
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
-        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period)
+        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null)
     {
         // Isolate from the earlier storage-only cases in this disposable database.
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
@@ -65,7 +65,7 @@ internal static partial class PersonalDocumentFixture
         File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
         builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] = root;
         builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] = keyFile;
-        builder.Services.AddPersonalDocuments(builder.Configuration, converter);
+        builder.Services.AddPersonalDocuments(builder.Configuration, samples is null ? converter : new DocumentConverter());
         await using var app = builder.Build();
         app.Use(async (http, next) =>
         {
@@ -110,6 +110,13 @@ internal static partial class PersonalDocumentFixture
         Check((await client.GetAsync($"{Documents}/{Guid.NewGuid()}")).StatusCode == HttpStatusCode.NotFound, "unknown request");
         Check((await client.GetAsync(path + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no unverified page");
         Check((await client.PostAsync(path + "/resume", null)).StatusCode == HttpStatusCode.Forbidden, "no CSRF");
+        if (samples is not null)
+        {
+            await ApplicationAsync(app, db, client, session, target, confirmation, Post, samples);
+            await app.StopAsync();
+            return;
+        }
+
         var source = RandomNumberGenerator.GetBytes(100_000);
         source[0] = 1;
         Check((await Post(path + "/submit", source)).StatusCode == HttpStatusCode.Conflict, "missing confirmation");
@@ -205,14 +212,6 @@ internal static partial class PersonalDocumentFixture
         await app.StopAsync();
         Console.WriteLine("Kestrel USER document routes, sessions, CSRF, confirmation, retry, pages, revocation and erasure passed.");
 
-        static string Status(JsonElement json) => json.GetProperty("status").GetString()!;
-        static async Task<JsonElement> Read(HttpResponseMessage response)
-        {
-            response.EnsureSuccessStatusCode();
-            Check(response.Headers.CacheControl?.NoStore == true, "no-store");
-            return await response.Content.ReadFromJsonAsync<JsonElement>();
-        }
-
         async Task<HttpResponseMessage> Post(string url, byte[]? body = null, string? proof = null,
             string origin = Origin, string media = "application/octet-stream", string? cookie = null)
         {
@@ -234,6 +233,15 @@ internal static partial class PersonalDocumentFixture
             }
             return await client.SendAsync(post);
         }
+    }
+
+    private static string Status(JsonElement json) => json.GetProperty("status").GetString()!;
+
+    private static async Task<JsonElement> Read(HttpResponseMessage response)
+    {
+        response.EnsureSuccessStatusCode();
+        Check(response.Headers.CacheControl?.NoStore == true, "no-store");
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
 
     private static async Task<string> SessionCookieAsync(WebApplication app, Guid account, string secret)

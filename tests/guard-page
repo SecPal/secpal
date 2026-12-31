@@ -75,7 +75,8 @@ def scan_pages(width, height, count):
                              input=f'P6\n{width} {height}\n255\n'.encode() + pixels).stdout
 
 
-def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), flate=False):
+def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), flate=False,
+        following=b'0 0 1 rg 0 0 100 50 re f'):
     if images:
         pages = len(images)
     width, height = size
@@ -90,7 +91,7 @@ def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), fla
         if images:
             content = f'{page_width} 0 0 {page_height} 0 0 cm /Im Do'.encode()
         else:
-            content = paint if i == 0 else b'0 0 1 rg 0 0 100 50 re f'
+            content = paint if i == 0 else following
         if flate:
             content = zlib.compress(content)
         encoding = '/Filter /FlateDecode ' if flate else ''
@@ -389,7 +390,7 @@ class Pages(unittest.TestCase):
             self.assertFalse(child.stdout.read())
 
 
-def conversion(fixture, processing):
+def conversion(fixture, processing, ocr):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -425,15 +426,28 @@ def conversion(fixture, processing):
         if processing:
             # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
             (root / 'many').write_bytes(pdf(26))
-            subprocess.run(['dotnet', fixture, 'exercise-personal-documents', root], check=True, timeout=120)
+            (root / 'qualification').write_bytes(pdf(
+                paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
+                following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True))
+            # Only the disposable copy can install workers or run protocol peers.
+            app = shutil.copytree(fixture.parent, root / 'application', ignore=shutil.ignore_patterns('document-ocr*'))
+            (app / 'guard-page').rename(app / 'guard-page.ready')
+            if ocr:
+                shutil.copy2(ocr / 'document-ocr', app / 'document-ocr.ready')
+                models = app / 'document-ocr-data'
+                models.mkdir()
+                for language in ('deu', 'eng'):
+                    shutil.copyfile(ocr / 'document-ocr-data' / (language + '.traineddata'), models / (language + '.traineddata'))
+            subprocess.run(['dotnet', app / fixture.name, 'exercise-personal-documents', root], check=True, timeout=120)
         peer = shutil.copytree(fixture.parent, root / 'peer') / fixture.name
         shutil.copyfile(Path(__file__).with_name('guard-page-protocol'), peer.with_name('guard-page'))
         subprocess.run(['dotnet', peer, 'exercise-document-conversion', 'protocol'], check=True, timeout=30)
 
 
 if PROGRAM == ['--conversion']:
-    if sys.argv[2:] not in ([], ['--processing']):
-        raise SystemExit('expected fixture DLL and optionally --processing')
-    conversion(Path(sys.argv[1]).resolve(), bool(sys.argv[2:]))
+    args = sys.argv[2:]
+    if args not in ([], ['--processing']) and not (len(args) == 3 and args[:2] == ['--processing', '--ocr']):
+        raise SystemExit('expected fixture DLL and optionally --processing [--ocr STAGED_APP]')
+    conversion(Path(sys.argv[1]).resolve(), bool(args), Path(args[2]) if len(args) == 3 else None)
 else:
     unittest.main()

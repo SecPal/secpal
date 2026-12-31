@@ -23,6 +23,34 @@ internal static partial class PersonalDocumentFixture
         internal string Pdf => $"{Path}/{ViewId}/pdf";
     }
 
+    private static async Task AllowAsync(NpgsqlConnection db, Selection selection, bool pdf)
+    {
+        await using var release = db.Command("""
+            INSERT INTO secpal.personal_document_release(request_id, view_id, source_permits_use, allow_text,
+                allow_search, allow_copy, allow_pdf) VALUES ($1,$2,true,true,true,true,$3)
+            """, selection.Id, selection.ViewId, pdf);
+        Check(await release.ExecuteNonQueryAsync() == 1, "setup: exact use grant");
+    }
+
+    private static async Task DenyAsync(NpgsqlConnection db, Selection selection)
+    {
+        await using var revoke = db.Command("DELETE FROM secpal.personal_document_release WHERE request_id = $1", selection.Id);
+        Check(await revoke.ExecuteNonQueryAsync() == 1, "setup: revoke use");
+    }
+
+    private static async Task<HttpResponseMessage> GetUseAsync(HttpClient client, Selection item, int? page = null,
+        string? cookie = null)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, page is null ? item.Path : item.Page(page.Value));
+        message.Headers.Add("X-Document-Confirmation", item.Confirmation);
+        if (cookie is not null) message.Headers.Add("Cookie", cookie);
+        return await client.SendAsync(message);
+    }
+
+    private static Task<HttpResponseMessage> SearchAsync(Send post, string query, params Selection[] documents) =>
+        post(Documents + "/search", JsonSerializer.SerializeToUtf8Bytes(new { query, documents }, JsonSerializerOptions.Web),
+            media: "application/json");
+
     private static DocumentConversion UsePages()
     {
         static DocumentPage Make(int page)
@@ -42,23 +70,8 @@ internal static partial class PersonalDocumentFixture
         var root = app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!;
         var convert = converter.Convert;
         converter.Convert = _ => Task.FromResult(UsePages());
-        await using var release = db.Command("""
-            INSERT INTO secpal.personal_document_release(request_id, view_id, source_permits_use, allow_text,
-                allow_search, allow_copy, allow_pdf) VALUES ($1,$2,true,true,true,true,$3)
-            """, Guid.Empty, Guid.Empty, false);
-        await using var revoke = db.Command("DELETE FROM secpal.personal_document_release WHERE request_id = $1", Guid.Empty);
-        async Task Allow(Selection selection, bool pdf = false)
-        {
-            release.Parameters[0].Value = selection.Id;
-            release.Parameters[1].Value = selection.ViewId;
-            release.Parameters[2].Value = pdf;
-            Check(await release.ExecuteNonQueryAsync() == 1, "setup: exact use grant");
-        }
-        async Task Deny(Selection selection)
-        {
-            revoke.Parameters[0].Value = selection.Id;
-            Check(await revoke.ExecuteNonQueryAsync() == 1, "setup: revoke use");
-        }
+        Task Allow(Selection selection, bool pdf = false) => AllowAsync(db, selection, pdf);
+        Task Deny(Selection selection) => DenyAsync(db, selection);
         async Task<Selection> Accept()
         {
             var id = Guid.NewGuid();
@@ -71,22 +84,10 @@ internal static partial class PersonalDocumentFixture
             var request = await client.GetFromJsonAsync<JsonElement>($"{Documents}/{id}");
             return new(id, viewId, request.GetProperty("confirmation").GetString()!);
         }
-        async Task<HttpResponseMessage> Get(Selection item, int? page = null, string? cookie = null)
-        {
-            using var message = new HttpRequestMessage(HttpMethod.Get, page is null ? item.Path : item.Page(page.Value));
-            message.Headers.Add("X-Document-Confirmation", item.Confirmation);
-            if (cookie is not null) message.Headers.Add("Cookie", cookie);
-            return await client.SendAsync(message);
-        }
-        static async Task<JsonElement> Json(HttpResponseMessage response)
-        {
-            response.EnsureSuccessStatusCode();
-            Check(response.Headers.CacheControl?.NoStore == true, "use: no-store");
-            return await response.Content.ReadFromJsonAsync<JsonElement>();
-        }
+        Task<HttpResponseMessage> Get(Selection item, int? page = null, string? cookie = null) =>
+            GetUseAsync(client, item, page, cookie);
         Task<HttpResponseMessage> Recognize(Selection item, int page = 1) => post(item.Page(page), proof: item.Confirmation);
-        Task<HttpResponseMessage> Search(string query, params Selection[] documents) => post(Documents + "/search",
-            JsonSerializer.SerializeToUtf8Bytes(new { query, documents }, JsonSerializerOptions.Web), media: "application/json");
+        Task<HttpResponseMessage> Search(string query, params Selection[] documents) => SearchAsync(post, query, documents);
         Task<HttpResponseMessage> Pdf(Selection item) => post(item.Pdf, proof: item.Confirmation);
         string Folder(Selection item) => Path.Combine(root, "content", item.Id.ToString("N"));
         async Task Erase(Selection item)
@@ -119,7 +120,7 @@ internal static partial class PersonalDocumentFixture
         }
         await Deny(first);
         await Allow(first);
-        var use = await Json(await Get(first));
+        var use = await Read(await Get(first));
         Check(use.GetProperty("viewId").GetGuid() == first.ViewId && !use.GetProperty("export").GetBoolean(), "use grant");
         Check((await Pdf(first)).StatusCode == HttpStatusCode.NotFound, "copy is not export");
         Check((await Get(first, 1, foreign)).StatusCode == HttpStatusCode.NotFound, "another account");
@@ -132,7 +133,7 @@ internal static partial class PersonalDocumentFixture
             "no transferable search binding");
         Check((await Search("  ", first)).StatusCode == HttpStatusCode.BadRequest, "blank query");
         Check((await Search("word", first, first)).StatusCode == HttpStatusCode.BadRequest, "duplicate selection");
-        Check((await Json(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing OCR");
+        Check((await Read(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing OCR");
         await Allow(second, true);
 
         // This fixture owns an isolated output directory. Never replace a real
@@ -140,7 +141,7 @@ internal static partial class PersonalDocumentFixture
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var worker = Path.Combine(AppContext.BaseDirectory, "document-ocr");
         Check(!File.Exists(worker), "need a disposable fixture output without an OCR worker");
-        Check((await Json(await Recognize(first))).GetProperty("retry").GetBoolean(), "worker absent: retry");
+        Check((await Read(await Recognize(first))).GetProperty("retry").GetBoolean(), "worker absent: retry");
         var marker = worker + ".busy";
         var wait = worker + ".wait";
         await using (var file = new FileStream(worker, FileMode.CreateNew, FileAccess.Write))
@@ -174,20 +175,20 @@ internal static partial class PersonalDocumentFixture
         try
         {
             File.SetUnixFileMode(worker, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            var text = await Json(await Recognize(first));
+            var text = await Read(await Recognize(first));
             var words = text.GetProperty("words");
             Check(text.GetProperty("status").GetString() == "uncertain" && words.GetArrayLength() == 2 &&
                 words[0].GetProperty("text").GetString() == "Grün" && words[1].GetProperty("order").GetInt32() == 1 &&
                 words[1].GetProperty("left").GetInt32() == 2, "copyable positioned OCR only");
-            Check(!(await Json(await Recognize(first, 2))).GetProperty("retry").GetBoolean(), "completed blank page");
-            await Json(await Recognize(second));
-            var search = await Json(await Search("RU\u0308N    HA", first, second));
+            Check(!(await Read(await Recognize(first, 2))).GetProperty("retry").GetBoolean(), "completed blank page");
+            await Read(await Recognize(second));
+            var search = await Read(await Search("RU\u0308N    HA", first, second));
             var hits = search.GetProperty("hits");
             Check(hits.GetArrayLength() == 2 && hits[0].GetProperty("id").GetGuid() == first.Id &&
                 hits[1].GetProperty("viewId").GetGuid() == second.ViewId && hits[1].GetProperty("page").GetInt32() == 1 &&
                 hits[0].GetProperty("first").GetInt32() == 0 && hits[0].GetProperty("last").GetInt32() == 1 &&
                 search.GetProperty("missing").GetArrayLength() == 2, "multi-document page search");
-            Check((await Json(await Search("NEVER_NATIVE", first))).GetProperty("hits").GetArrayLength() == 0,
+            Check((await Read(await Search("NEVER_NATIVE", first))).GetProperty("hits").GetArrayLength() == 0,
                 "no source text search");
             var pdf = await Pdf(second);
             var bytes = await pdf.Content.ReadAsByteArrayAsync();
@@ -202,7 +203,7 @@ internal static partial class PersonalDocumentFixture
             File.Copy(Path.Combine(Folder(first), "view", "ocr-2"), cache, true);
             Check((await Get(first, 1)).StatusCode == HttpStatusCode.ServiceUnavailable, "page substitution denied");
             File.WriteAllBytes(cache, sealedText);
-            Check((await Json(await Get(first, 1))).GetProperty("words").GetArrayLength() == 2, "sealed OCR reload");
+            Check((await Read(await Get(first, 1))).GetProperty("words").GetArrayLength() == 2, "sealed OCR reload");
             // Even a sealed frame left incomplete by a faulty producer must
             // not yield an export just because it expands to enough samples.
             var vault = app.Services.GetRequiredService<DocumentStorage>();
@@ -245,8 +246,8 @@ internal static partial class PersonalDocumentFixture
                 "erase drains OCR, no late revival");
             File.Delete(wait);
             File.Delete(cache);
-            Check((await Json(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing derivative after restore");
-            Check((await Json(await Recognize(first))).GetProperty("words").GetArrayLength() == 2, "rebuild from raster");
+            Check((await Read(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing derivative after restore");
+            Check((await Read(await Recognize(first))).GetProperty("words").GetArrayLength() == 2, "rebuild from raster");
             await Erase(first);
             Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
             File.WriteAllBytes(cache, sealedText);
