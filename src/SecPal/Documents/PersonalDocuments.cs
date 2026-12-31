@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using Npgsql;
+using SecPal.Identity;
+using SecPal.Tenants;
+using static SecPal.Documents.DocumentStatus;
+
+namespace SecPal.Documents;
+
+// Supplied only by a qualified register adapter. It must authenticate successful
+// upload of this exact copy, not selection, dispatch or subsequent approval.
+internal interface IRegisterUploadVerifier
+{
+    Task<bool> VerifySuccessAsync(DocumentCase target, ReadOnlyMemory<byte> digest,
+        ReadOnlyMemory<byte> receipt, CancellationToken token);
+}
+
+// One singleton, including the hosted expiry sweep. No live endpoint or
+// production registration until the owning workflow and custody are qualified.
+internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProcess process, string origin,
+    DocumentStorage store, IDocumentConverter converter, TimeProvider clock, ILogger<PersonalDocuments> logger,
+    IRegisterUploadVerifier? register = null) : BackgroundService
+{
+    private readonly SemaphoreSlim gate = new(1);
+    private readonly SemaphoreSlim worker = new(1);
+    private sealed record Processing(Guid Id, CancellationTokenSource Stop, TaskCompletionSource Cleared);
+    private Processing? active;
+
+    internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
+        CancellationToken token = default) => AuthorizedAsync(session, target, () =>
+    {
+        if (original.Length is 0 or > 32 << 20)
+            return Rejected;
+        using var prior = store.Find(target.Id);
+        if (prior is not null)
+        {
+            return prior.Case == target && CryptographicOperations.FixedTimeEquals(prior.Digest, SHA256.HashData(original))
+                ? Current(prior) : Unavailable;
+        }
+        if (store.Closed(target.Id))
+            return Unavailable;
+
+        var waiting = 0;
+        foreach (var id in store.Slots())
+        {
+            using var item = store.Find(id);
+            if (item?.Status is Queued or Retry && ++waiting >= 32)
+                return Busy;
+        }
+        using var entry = new DocumentEntry(target, clock.GetUtcNow(), Queued, SHA256.HashData(original),
+            RandomNumberGenerator.GetBytes(32));
+        store.Enqueue(entry, original);
+        return Queued;
+    }, token);
+
+    internal Task<DocumentStatus> StatusAsync(ManagedSession session, DocumentCase target,
+        CancellationToken token = default) => AuthorizedAsync(session, target, () =>
+    {
+        using var entry = store.Find(target.Id);
+        return entry?.Case == target ? Current(entry) : Unavailable;
+    }, token);
+
+    // Reopen only under a current USER session. Never persist a bearer/session
+    // or hold a database transaction while the isolated converter is running.
+    internal async Task<DocumentStatus> ResumeAsync(ManagedSession session, DocumentCase target,
+        CancellationToken token = default)
+    {
+        if (!await worker.WaitAsync(0, token))
+            return await StatusAsync(session, target, token);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        byte[]? original = null;
+        DocumentConversion? result = null;
+        try
+        {
+            var status = await AuthorizedAsync(session, target, () =>
+            {
+                using var item = store.Find(target.Id);
+                if (item?.Case != target)
+                    return Unavailable;
+                var state = Current(item);
+                if (state is Queued or Retry)
+                {
+                    original = store.ReadOriginal(item);
+                    store.Save(item with { Status = Retry });
+                    active = new(target.Id, timeout, new(TaskCreationOptions.RunContinuationsAsynchronously));
+                }
+                return state;
+            }, token);
+            if (original is null)
+                return status;
+
+            timeout.CancelAfter(TimeSpan.FromMinutes(2));
+            try
+            {
+                result = await converter.ConvertAsync(original, timeout.Token);
+                if (result.Status != DocumentConversionStatus.Rejected)
+                    timeout.Token.ThrowIfCancellationRequested();
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
+            {
+                token.ThrowIfCancellationRequested();
+                return await StatusAsync(session, target, token);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(original);
+            }
+
+            if (result.Status == DocumentConversionStatus.Pending)
+                return await StatusAsync(session, target, token);
+            if (!ConvertedPages.Complete(result))
+            {
+                // A definitive rejection cannot be kept by logging out or
+                // aborting the caller just before cleanup.
+                await gate.WaitAsync();
+                try
+                {
+                    store.Erase(target.Id);
+                    return Rejected;
+                }
+                finally { gate.Release(); }
+            }
+
+            return await AuthorizedAsync(session, target, async stillAuthorized =>
+            {
+                using var item = store.Find(target.Id);
+                if (item?.Case != target || Current(item) != Retry)
+                    return Unavailable;
+                var accepted = item with
+                {
+                    Status = Accepted,
+                    ViewId = Guid.NewGuid(),
+                    ContentType = result.ContentType,
+                    Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
+                };
+                store.RemoveView(target.Id);
+                try
+                {
+                    store.SaveView(accepted, result.Pages);
+                    // Session or deadline can expire while flushing the pages.
+                    if (await stillAuthorized() && Current(item) == Retry)
+                    {
+                        store.Save(accepted);
+                        return Accepted;
+                    }
+                    store.RemoveView(target.Id);
+                    return Unavailable;
+                }
+                catch
+                {
+                    store.RemoveView(target.Id);
+                    throw;
+                }
+            }, token);
+        }
+        finally
+        {
+            if (original is not null)
+                CryptographicOperations.ZeroMemory(original);
+            if (result is not null)
+                foreach (var page in result.Pages)
+                    CryptographicOperations.ZeroMemory(page.Bytes);
+            await gate.WaitAsync();
+            try
+            {
+                active?.Cleared.SetResult();
+                active = null;
+            }
+            finally
+            {
+                gate.Release();
+                worker.Release();
+            }
+        }
+    }
+
+    // Privileged lifecycle operations only. Never map these to USER routes.
+    internal async Task<bool> EraseAsync(DocumentCase target)
+    {
+        Task drained = Task.CompletedTask;
+        await gate.WaitAsync();
+        try
+        {
+            using var entry = store.Find(target.Id);
+            if (entry?.Case != target && !store.Closed(target.Id))
+                return false;
+            if (active?.Id == target.Id)
+                drained = Task.WhenAll(active.Stop.CancelAsync(), active.Cleared.Task);
+            store.Erase(target.Id);
+        }
+        finally { gate.Release(); }
+        // Never hold the gate while waiting for the worker's finally block.
+        await drained;
+        return true;
+    }
+
+    internal async Task<bool> RegisterUploadedAsync(DocumentCase target, ReadOnlyMemory<byte> receipt,
+        CancellationToken token = default)
+    {
+        if (register is null || target.Purpose != DocumentPurpose.RegisterCopy || receipt.IsEmpty)
+            return false;
+        byte[] digest;
+        await gate.WaitAsync(token);
+        try
+        {
+            using var item = store.Find(target.Id);
+            if (item?.Case != target || Current(item) != Accepted)
+                return false;
+            digest = item.Digest.ToArray();
+        }
+        finally { gate.Release(); }
+        try
+        {
+            return await register.VerifySuccessAsync(target, digest, receipt, token) && await EraseAsync(target);
+        }
+        finally { CryptographicOperations.ZeroMemory(digest); }
+    }
+
+    internal async Task SweepAsync(CancellationToken token = default)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            var failed = false;
+            foreach (var id in store.RecoverySet())
+            {
+                try
+                {
+                    store.Reconcile(id);
+                    using var item = store.Find(id);
+                    if (item is not null && Current(item) is Queued or Retry)
+                        store.RemoveView(id);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+                {
+                    failed = true;
+                }
+            }
+            if (failed)
+                throw new IOException("Incomplete document cleanup.");
+        }
+        finally { gate.Release(); }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), clock);
+        do
+        {
+            try { await SweepAsync(stoppingToken); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError("Document cleanup pending; retrying. Check protected storage.");
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    private DocumentStatus Current(DocumentEntry entry)
+    {
+        var now = clock.GetUtcNow();
+        if (now < entry.Received)
+            return Unavailable;
+        if (now < entry.Expires)
+            return entry.Status;
+        if (active?.Id == entry.Case.Id)
+            _ = active.Stop.CancelAsync();
+        store.Erase(entry.Case.Id);
+        return Unavailable;
+    }
+
+    private Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
+        Func<DocumentStatus> action, CancellationToken token) =>
+        AuthorizedAsync(session, target, _ => Task.FromResult(action()), token);
+
+    private async Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
+        Func<Func<Task<bool>>, Task<DocumentStatus>> action, CancellationToken token)
+    {
+        if (target.Account != session.AccountId || target.Id == Guid.Empty || !Enum.IsDefined(target.Purpose))
+            return Unavailable;
+        await gate.WaitAsync(token);
+        try
+        {
+            await using var db = await database.OpenConnectionAsync(token);
+            await using var transaction = await db.BeginTransactionAsync(token);
+            await db.LockLifecycleAsync(token, shared: true);
+            await TenantStore.LockAsync(db, "tenant", target.Tenant.ToByteArray(bigEndian: true), token);
+            await using var access = db.Command("SELECT secpal.personal_document_access($1, $2, $3, $4, $5, $6, $7)",
+                session.Hash, process.Id, origin, session.AccountId, target.Tenant, target.Link, target.Period);
+            async Task<bool> StillAuthorized() =>
+                await access.ExecuteScalarAsync(token) is true && target.DeleteAt > clock.GetUtcNow();
+            return await StillAuthorized() ? await action(StillAuthorized) : Unavailable;
+        }
+        finally { gate.Release(); }
+    }
+}

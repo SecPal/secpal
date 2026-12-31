@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace SecPal.Documents;
+
+internal enum DocumentPurpose { Qualification, RegisterCopy }
+internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy }
+
+// Resolved by the owning server workflow, never bound from a client DTO.
+internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
+    DocumentPurpose Purpose, DateTimeOffset DeleteAt);
+
+internal sealed record PageSize(int Width, int Height);
+internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
+    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null) : IDisposable
+{
+    internal DateTimeOffset Expires => Status != DocumentStatus.Accepted && Received.AddMinutes(15) < Case.DeleteAt
+        ? Received.AddMinutes(15) : Case.DeleteAt;
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(Key);
+        CryptographicOperations.ZeroMemory(Digest);
+    }
+}
+
+// One writer per instance. Control is independent of content restore. An empty slot
+// is a permanent deny marker, never an invitation to generate a replacement key.
+internal sealed class DocumentStorage : IDisposable
+{
+    private readonly string control;
+    private readonly string content;
+    private readonly byte[] wrappingKey;
+    private readonly FileStream lease;
+    private readonly HashSet<Guid> pendingErasure = [];
+
+    internal DocumentStorage(string control, string content, byte[] wrappingKey)
+    {
+        if (wrappingKey.Length != 32 || !Directory.Exists(control) || !Directory.Exists(content)
+            || !Path.IsPathFullyQualified(control) || !Path.IsPathFullyQualified(content) || control == content)
+            throw new InvalidOperationException("Private document storage required.");
+        this.control = control;
+        this.content = content;
+        lease = new FileStream(Path.Combine(control, ".lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        this.wrappingKey = wrappingKey.ToArray();
+    }
+
+    private string Slot(Guid id) => Path.Combine(control, $"{id:N}.slot");
+    private string Folder(Guid id) => Path.Combine(content, id.ToString("N"));
+    private string Source(Guid id) => Path.Combine(Folder(id), "source");
+    private string View(Guid id) => Path.Combine(Folder(id), "view");
+
+    internal bool Closed(Guid id) => pendingErasure.Contains(id) ||
+        (File.Exists(Slot(id)) && new FileInfo(Slot(id)).Length == 0);
+
+    internal DocumentEntry? Find(Guid id)
+    {
+        ObjectDisposedException.ThrowIf(lease.SafeFileHandle.IsClosed, this);
+        if (!File.Exists(Slot(id)) || Closed(id))
+            return null;
+        var bytes = Open(Slot(id), wrappingKey, $"slot:{id:N}", 16384);
+        try
+        {
+            var entry = JsonSerializer.Deserialize<DocumentEntry>(bytes);
+            return entry?.Case.Id == id ? entry : throw new InvalidDataException();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    internal void Enqueue(DocumentEntry entry, byte[] original)
+    {
+        var id = entry.Case.Id;
+        Directory.CreateDirectory(Folder(id));
+        try
+        {
+            Seal(Source(id), entry.Key, $"original:{id:N}", original);
+            Save(entry, create: true);
+        }
+        catch
+        {
+            RemoveContent(id);
+            throw;
+        }
+    }
+
+    internal void Save(DocumentEntry entry, bool create = false)
+    {
+        var slot = Slot(entry.Case.Id);
+        if (!create && (!File.Exists(slot) || Closed(entry.Case.Id)))
+            throw new InvalidOperationException("Closed document.");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(entry);
+        try
+        {
+            Seal(slot + ".tmp", wrappingKey, $"slot:{entry.Case.Id:N}", bytes);
+            File.Move(slot + ".tmp", slot, overwrite: !create);
+        }
+        catch
+        {
+            File.Delete(slot + ".tmp");
+            throw;
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal byte[] ReadOriginal(DocumentEntry entry)
+    {
+        var bytes = Open(Source(entry.Case.Id), entry.Key, $"original:{entry.Case.Id:N}", 32 << 20);
+        if (CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), entry.Digest))
+            return bytes;
+        CryptographicOperations.ZeroMemory(bytes);
+        throw new InvalidDataException();
+    }
+
+    internal void SaveView(DocumentEntry accepted, IReadOnlyList<DocumentPage> pages)
+    {
+        var folder = View(accepted.Case.Id);
+        Directory.CreateDirectory(folder);
+        foreach (var page in pages)
+            Seal(Path.Combine(folder, page.Page.ToString()), accepted.Key, PageBinding(accepted, page.Page), page.Bytes);
+    }
+
+    internal byte[] ReadPage(DocumentEntry entry, int page) =>
+        Open(Path.Combine(View(entry.Case.Id), page.ToString()), entry.Key, PageBinding(entry, page), 8 << 20);
+
+    private static string PageBinding(DocumentEntry entry, int page)
+    {
+        var size = entry.Pages![page - 1];
+        return FormattableString.Invariant($"page:{entry.Case.Id:N}:{entry.ViewId:N}:{page}:{entry.Pages.Length}:{size.Width}:{size.Height}");
+    }
+
+    // Drop the only wrapped document key first. Any failed unlink is visible
+    // to the caller and to the next sweep; it cannot re-enable the document.
+    internal void Erase(Guid id)
+    {
+        pendingErasure.Add(id);
+        using (var marker = new FileStream(Slot(id), FileMode.Create, FileAccess.Write, FileShare.None))
+            marker.Flush(flushToDisk: true);
+        File.Delete(Slot(id) + ".tmp");
+        RemoveContent(id);
+        pendingErasure.Remove(id);
+    }
+
+    private void RemoveContent(Guid id)
+    {
+        try { Directory.Delete(Folder(id), recursive: true); }
+        catch (DirectoryNotFoundException) { }
+    }
+
+    internal void RemoveView(Guid id)
+    {
+        try { Directory.Delete(View(id), recursive: true); }
+        catch (DirectoryNotFoundException) { }
+    }
+
+    internal IEnumerable<Guid> Slots() => Directory.EnumerateFiles(control, "*.slot")
+        .Select(path => Guid.ParseExact(Path.GetFileNameWithoutExtension(path), "N"));
+
+    internal IEnumerable<Guid> RecoverySet() => Slots()
+        .Concat(Directory.EnumerateDirectories(content).Select(path => Guid.ParseExact(Path.GetFileName(path), "N")))
+        .Concat(Directory.EnumerateFiles(control, "*.slot.tmp")
+            .Select(path => Guid.ParseExact(Path.GetFileName(path)[..32], "N")))
+        .Concat(pendingErasure).Distinct().ToArray();
+
+    internal void Reconcile(Guid id)
+    {
+        File.Delete(Slot(id) + ".tmp");
+        if (pendingErasure.Contains(id))
+        {
+            Erase(id);
+            return;
+        }
+        if (Directory.Exists(Folder(id)) && (!File.Exists(Slot(id)) || Closed(id)))
+            Erase(id);
+    }
+
+    private static void Seal(string path, byte[] key, string binding, ReadOnlySpan<byte> bytes)
+    {
+        // v1: random 96-bit nonce, 128-bit tag, ciphertext. Never stage plaintext.
+        var encrypted = new byte[28 + bytes.Length];
+        RandomNumberGenerator.Fill(encrypted.AsSpan(0, 12));
+        using var aes = new AesGcm(key, 16);
+        aes.Encrypt(encrypted.AsSpan(0, 12), bytes, encrypted.AsSpan(28), encrypted.AsSpan(12, 16),
+            Encoding.UTF8.GetBytes("SecPal.Documents:v1:" + binding));
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        output.Write(encrypted);
+        output.Flush(flushToDisk: true);
+    }
+
+    private static byte[] Open(string path, byte[] key, string binding, int limit)
+    {
+        using var input = File.OpenRead(path);
+        if (input.Length <= 28 || input.Length > limit + 28)
+            throw new InvalidDataException();
+        var encrypted = new byte[input.Length];
+        input.ReadExactly(encrypted);
+        var bytes = new byte[encrypted.Length - 28];
+        using var aes = new AesGcm(key, 16);
+        aes.Decrypt(encrypted.AsSpan(0, 12), encrypted.AsSpan(28), encrypted.AsSpan(12, 16), bytes,
+            Encoding.UTF8.GetBytes("SecPal.Documents:v1:" + binding));
+        return bytes;
+    }
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(wrappingKey);
+        lease.Dispose();
+    }
+}
