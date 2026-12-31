@@ -3,27 +3,15 @@
 
 // One raw RGB8 page per process. Load only packaged models before locking down;
 // no user input, image codecs, file paths or text are passed to initialization.
-#define GUARD_CONFINEMENT_IMPLEMENTATION
+#define _GNU_SOURCE
 #include "guard-confinement.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <tesseract/capi.h>
 
-// libtesseract.so.5 public C ABI (capi.h); no C++ ABI or Leptonica headers.
-typedef struct TessBaseAPI TessBaseAPI;
-typedef struct TessResultIterator TessResultIterator;
-typedef struct TessPageIterator TessPageIterator;
-enum { WORD = 3 }; // TessPageIteratorLevel.RIL_WORD
-extern TessBaseAPI *TessBaseAPICreate(void);
-extern int TessBaseAPIInit3(TessBaseAPI *, const char *, const char *);
-extern char **TessBaseAPIGetLoadedLanguagesAsVector(const TessBaseAPI *);
-extern void TessBaseAPISetImage(TessBaseAPI *, const unsigned char *, int, int, int, int);
-extern int TessBaseAPIRecognize(TessBaseAPI *, void *);
-extern TessResultIterator *TessBaseAPIGetIterator(TessBaseAPI *);
-extern const TessPageIterator *TessResultIteratorGetPageIteratorConst(const TessResultIterator *);
-extern char *TessResultIteratorGetUTF8Text(const TessResultIterator *, int);
-extern int TessResultIteratorNext(TessResultIterator *, int);
-extern int TessPageIteratorBoundingBox(const TessPageIterator *, int, int *, int *, int *, int *);
-extern void TessDeleteText(const char *);
+extern int restrict_model_load(void);
 
 // The parent fixes cwd to the application directory, never an upload path.
 #define TESSDATA "./document-ocr-data"
@@ -51,9 +39,7 @@ static void number(unsigned value)
 
 int main(void)
 {
-    if (close_inherited(3) || limit(RLIMIT_CORE, 0) || limit(RLIMIT_CPU, 3) ||
-        limit(RLIMIT_AS, 256 * 1024 * 1024) || limit(RLIMIT_FSIZE, 0))
-        _exit(UNAVAILABLE);
+    if (restrict_model_load()) _exit(UNAVAILABLE);
     TessBaseAPI *api = TessBaseAPICreate();
     if (!api || TessBaseAPIInit3(api, TESSDATA, "deu+eng")) _exit(UNAVAILABLE);
     char **langs = TessBaseAPIGetLoadedLanguagesAsVector(api);
@@ -84,15 +70,15 @@ int main(void)
     unsigned count = 0;
     do {
         int x, y, right, bottom;
-        char *word = TessResultIteratorGetUTF8Text(it, WORD);
+        char *word = TessResultIteratorGetUTF8Text(it, RIL_WORD);
         if (!word) {
-            if (count || TessPageIteratorBoundingBox(boxes, WORD, &x, &y, &right, &bottom))
+            if (count || TessPageIteratorBoundingBox(boxes, RIL_WORD, &x, &y, &right, &bottom))
                 _exit(UNAVAILABLE);
             break; // Empty page.
         }
         size_t length = strnlen(word, 1025);
         if (!length || length > 1024 || ++count > 4096 ||
-            !TessPageIteratorBoundingBox(boxes, WORD, &x, &y, &right, &bottom) ||
+            !TessPageIteratorBoundingBox(boxes, RIL_WORD, &x, &y, &right, &bottom) ||
             x < 0 || y < 0 || right <= x || bottom <= y || right > width || bottom > height)
             _exit(UNAVAILABLE);
         number(length);
@@ -102,7 +88,7 @@ int main(void)
         number(bottom - y);
         send_bytes(word, length);
         TessDeleteText(word);
-    } while (TessResultIteratorNext(it, WORD));
+    } while (TessResultIteratorNext(it, RIL_WORD));
     number(0);
     number(count);
     _exit(0);

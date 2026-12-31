@@ -62,6 +62,11 @@ if not args.without_ocr:
                     raise RuntimeError("Missing OCR confinement")
                 limits = (path / "limits").read_text()
                 assert "268435456" in limits
+                # Check the live closure after initialization, not just DT_NEEDED.
+                libraries = {Path(line.split()[-1]).name.split(".so")[0]
+                             for line in (path / "maps").read_text().splitlines() if ".so" in line}
+                assert libraries == {"ld-linux-x86-64", "libc", "libm", "libgcc_s", "libstdc++"}, libraries
+                assert {fd.name for fd in (path / "fd").iterdir()} == {"0", "1"}
                 output, _ = proc.communicate(payload, timeout=4)
                 assert proc.returncode == 125 and not output
             finally:

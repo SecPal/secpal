@@ -38,30 +38,42 @@ do not log or cache them. No original access, signature or proof is implied.
 ## Offline qualification
 
 Run only in a disposable, resource-limited offline Linux build environment with
-reviewed inputs and the repository SDK. The dynamic library in the following
-fixture is a **laboratory reference only**, never a delivery recipe. From a
-private source copy at its root:
+reviewed inputs and the repository SDK. From a private source copy at its root,
+use the existing Ubuntu amd64 native toolchain (CMake, C/C++, binutils,
+Linux headers, Make or Ninja). No system Tesseract or Leptonica, package
+installation, external downloads or runtime library search paths are needed.
+
+`ARCHIVES` must contain the two locked GitHub legacy archives
+`leptonica.tar.gz` and `tesseract.tar.gz` (commits, origin URLs and archive
+hashes in `scripts/build-document-ocr`) and Ubuntu universe packages
+`tesseract-ocr-{deu,eng}_4.1.0-2build1_all.deb` (snapshot and hashes in
+`scripts/stage-ocr-models`). Use verified offline copies. Never mount a live
+cache or credentials into the build. Check the actual output:
 
 ```sh
+bash tests/DocumentOutput/models "$ARCHIVES"
+bash scripts/build-document-ocr "$ARCHIVES" stage
+sha256sum --strict -c stage/inputs.sha256
+(cd stage && sha256sum --strict -c shipped.sha256)
 mkdir empty-feed
 dotnet restore tests/DocumentOutput --locked-mode --source empty-feed
 dotnet build tests/DocumentOutput --no-restore -c Release
-bash tests/DocumentOutput/models "$ARCHIVES"
-bash scripts/stage-ocr-models "$ARCHIVES" model-stage
-cp -r model-stage/app/. tests/DocumentOutput/bin/Release/net11.0/
-cc -std=c17 -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
-  -fPIE -pie -Wl,-z,now,-z,relro,-z,noexecstack scripts/document-ocr.c -l:libtesseract.so.5 \
-  -o tests/DocumentOutput/bin/Release/net11.0/document-ocr
+cp -r stage/app/. tests/DocumentOutput/bin/Release/net11.0/
 python3 -s -P tests/DocumentOutput/check.py
 ```
 
-Set `ARCHIVES` to the verified offline input directory containing
-`tesseract-ocr-{deu,eng}_4.1.0-2build1_all.deb` (Ubuntu universe). The staging
-script checks both archives before extraction, the individual models and
-notices before publishing, and emits `model-sources.tsv` and `models.sha256`
-alongside the payload. Keep only the `app/` tree in the application. The
-worker runs in the fixed application directory and loads only these adjacent
-models; no CLI, optional OSD model or automatic language discovery is required.
+Only `stage/app/` is application content. Keep `inputs.sha256`, the static
+and model source TSVs (name, version, SPDX license, SHA-256, URL), static
+archive hashes, model and shipped-file hashes and `needed` as build evidence.
+The worker statically links both engines, uses only the existing loader and
+C/C++ runtimes, and opens the two models relative to the application directory.
+The shared Apache-2.0 text matches the Tesseract license byte for byte.
+Both model notices are identical. Leptonica's notice is included verbatim.
+No OSD, legacy engine, OpenMP, debug font, CLI, external image codecs, curl
+or archive support. Debug image I/O calls are linked to fail-closed functions
+to keep built-in readers and writers out too. For a reproducibility check build
+again in a separate clean tree with the same toolchain; compare sorted tar
+streams of the entire stage with numeric owner and group normalized to zero.
 
 For a product check, use a fresh copy of the actual framework-dependent
 linux-x64 Release publish as `APP`, not a recompilation of the document sources.
@@ -74,8 +86,7 @@ deps file. Never ship this probe or the fixture's test files.
 cp tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll "$APP/probe.dll"
 python3 -s -P tests/DocumentOutput/check.py --published "$APP" --without-ocr
 # In the isolated test copy only, add the built helper and model payload.
-cp tests/DocumentOutput/bin/Release/net11.0/document-ocr "$APP/"
-cp -r model-stage/app/. "$APP/"
+cp -r stage/app/. "$APP/"
 python3 -s -P tests/DocumentOutput/check.py --published "$APP"
 ```
 
@@ -94,14 +105,11 @@ Limits include 256 MiB address space, 3 CPU seconds, an 8 s parent deadline,
 width, height then RGB to EOF; reply echoes dimensions, then UTF-8 byte length,
 left/top/width/height and bytes per word, zero length and final word count.
 
-Tested inputs: Ubuntu 26.04 amd64 archive snapshot 20261219T120000Z,
-`libtesseract5` 5.5.0-1build1 (Tesseract, Apache-2.0), `tesseract-ocr-deu`
-and `-eng` 4.1.0-2build1 (tessdata_fast, Apache-2.0), `libleptonica6`
-1.86.0-1 (Leptonica, BSD-style two-clause notice). Test reader MuPDF
-1.27.0+ds1-3ubuntu2 (AGPL), Pillow 12.1.1-2ubuntu1.6 and DejaVu 2.37-8build1.
-The distribution build also links archive, curl, image and transport libraries
-even though the worker uses only the raw memory interface. No binaries, models
-or runtime image changes here. Before deployment qualify a minimized, pinned
-build and its full dependency graph, notices, sources, security inventory and
-isolation in the actual runtime. Without the helper, OCR reports failure;
+The native inputs are Tesseract 5.5.6 (Apache-2.0), Leptonica 1.87.0
+(BSD-2-Clause) and tessdata_fast DE/EN 4.1.0-2build1 (Apache-2.0). Test-only
+reader: MuPDF 1.27.0+ds1-3ubuntu2 (AGPL), Pillow 12.1.1-2ubuntu1.6 and DejaVu
+2.37-8build1. Before integration, bind acquisition, toolchain, static links,
+models, notices and installed files into the product's effective build,
+native inventory, SBOM, advisory checks and saved-image tests. Do not copy
+this stage into the shared WORK base. Without the helper, OCR reports failure;
 no download or unrestricted fallback.
