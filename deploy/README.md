@@ -420,6 +420,11 @@ The same locked-identity procedure applies if an unclean PostgreSQL restart clea
 
 An ordinary identity belongs to this installation. The personal account provides passkey sign-in and self-service. Tenant membership and employment are separate from this identity, and signing in with a personal passkey grants no installation administration.
 
+Personal document intake is **off by default**. For a protected synthetic USER
+installation only, follow [host configuration and recovery](../docs/personal-documents.md#regular-host-and-user-api).
+The ordinary image needs no rebuild. Do not enable this on the reference or a
+live installation as part of an upgrade.
+
 ### Invite and activate
 
 1. Open **Installation administration**, then **User identity administration**. Identify the intended person against your existing records, in person or through an independently verified identity process with a trusted callback. Confirm the person's identity and issue the invitation with fresh verification using an eligible administrator key. Use the resulting identity reference in your existing protected identity records if names could be ambiguous.

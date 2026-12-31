@@ -97,7 +97,7 @@ internal sealed class DocumentStorage : IDisposable
     internal void Enqueue(DocumentEntry entry, byte[] original)
     {
         var id = entry.Case.Id;
-        Directory.CreateDirectory(Folder(id));
+        CreateDirectory(Folder(id));
         try
         {
             Seal(Source(id), entry.Key, $"original:{id:N}", original);
@@ -168,7 +168,7 @@ internal sealed class DocumentStorage : IDisposable
     internal void SaveView(DocumentEntry accepted, IReadOnlyList<DocumentPage> pages)
     {
         var folder = View(accepted.Case.Id);
-        Directory.CreateDirectory(folder);
+        CreateDirectory(folder);
         foreach (var page in pages)
             Seal(Path.Combine(folder, page.Page.ToString()), accepted.Key, PageBinding(accepted, page.Page), page.Bytes);
     }
@@ -287,7 +287,7 @@ internal sealed class DocumentStorage : IDisposable
         {
             // Even a full intent store must not prevent dropping the key.
             // Propagate either failure; do not acknowledge partial cleanup.
-            using var marker = new FileStream(Slot(id), FileMode.Create, FileAccess.Write, FileShare.None);
+            using var marker = CreateFile(Slot(id), FileMode.Create);
             marker.Flush(flushToDisk: true);
         }
         File.Delete(Slot(id) + ".tmp");
@@ -340,6 +340,24 @@ internal sealed class DocumentStorage : IDisposable
                 File.Delete(file);
     }
 
+    private static void CreateDirectory(string path)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        Directory.CreateDirectory(path, DocumentVault.PrivateDirectory);
+    }
+
+    private static FileStream CreateFile(string path, FileMode mode)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        return new FileStream(path, new FileStreamOptions
+        {
+            Mode = mode,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = DocumentVault.PrivateFile
+        });
+    }
+
     private static void Seal(string path, byte[] key, string binding, ReadOnlySpan<byte> bytes)
     {
         // v1: random 96-bit nonce, 128-bit tag, ciphertext. Never stage plaintext.
@@ -348,7 +366,7 @@ internal sealed class DocumentStorage : IDisposable
         using var aes = new AesGcm(key, 16);
         aes.Encrypt(encrypted.AsSpan(0, 12), bytes, encrypted.AsSpan(28), encrypted.AsSpan(12, 16),
             Encoding.UTF8.GetBytes("SecPal.Documents:v1:" + binding));
-        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var output = CreateFile(path, FileMode.CreateNew);
         output.Write(encrypted);
         output.Flush(flushToDisk: true);
     }
