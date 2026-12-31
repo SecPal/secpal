@@ -164,7 +164,7 @@ internal static partial class PersonalDocumentFixture
         foreach (var minute in new[] { 0, 14 })
         {
             clock.Now = received.AddMinutes(minute);
-            Check(await processing.ResumeAsync(session, uncertain) == Retry, "blurred second capture: no acceptance");
+            Check(await processing.ResumeAsync(session, uncertain) == LegibilityUnclear, "blurred second capture: no acceptance or technical retry");
             using var item = store.Find(uncertain.Id)!;
             Check(item.ViewId == Guid.Empty && item.Pages is null && item.Expires == received.AddMinutes(15) &&
                 store.ReadOriginal(item).SequenceEqual(blurred), "unchanged receipt and expiry, no partial view");

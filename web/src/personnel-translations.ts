@@ -114,6 +114,8 @@ export const personnelTranslations = {
       "Received – waiting for processing. Do not upload again.",
     personalDocuments_retry:
       "Processing stopped due to a technical issue. Resume later without uploading again.",
+    personalDocuments_legibilityUnclear:
+      "Legibility is unclear on at least one page. The document has been neither accepted nor rejected. Processing the same file again would not help.",
     personalDocuments_accepted:
       "Processing complete. This is not a qualification approval.",
     personalDocumentsHint:
@@ -328,6 +330,8 @@ export const personnelTranslations = {
       "Eingegangen – wartet auf Verarbeitung. Nicht erneut hochladen.",
     personalDocuments_retry:
       "Verarbeitung technisch unterbrochen. Später ohne erneuten Upload fortsetzen.",
+    personalDocuments_legibilityUnclear:
+      "Bei mindestens einer Seite ist die Lesbarkeit unklar. Die Unterlage wurde weder angenommen noch abgelehnt. Eine erneute Verarbeitung derselben Datei hilft nicht.",
     personalDocuments_accepted:
       "Technisch angenommen. Das ist keine fachliche Freigabe der Qualifikation.",
     personalDocumentsHint:

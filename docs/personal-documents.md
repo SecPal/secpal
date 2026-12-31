@@ -21,7 +21,7 @@ Migration 073 adds the qualification-only `secpal.personal_document_request` ass
 Under `/api/identity/documents`:
 
 - GET the collection or `/{id}` for the caller's requests. Each has `id, employer, purpose` (qualification), `deleteAt, status, pageCount, confirmation`. Show the employer, purpose, case and selected input for explicit confirmation. Refresh after returning from file selection. The opaque confirmation expires in ten minutes and binds the live session and exact case; do not log or persist it.
-- POST `/{id}/submit` with that value in `X-Document-Confirmation`, a known-length raw `application/octet-stream` body, no content encoding. POST `/{id}/resume` without a body to process a queued or retryable submission. Both require the ordinary same-origin session and fresh `X-CSRF-Token` from `/api/identity/csrf`. Success returns the current request. States: open → queued → retry or accepted. Busy: 429. Refresh after 409; definitive rejection: 422, no rejection archive. No status or page disclosure for closed or unauthorized ids.
+- POST `/{id}/submit` with that value in `X-Document-Confirmation`, a known-length raw `application/octet-stream` body, no content encoding. POST `/{id}/resume` without a body to process a queued or retryable submission. Both require the ordinary same-origin session and fresh `X-CSRF-Token` from `/api/identity/csrf`. Success returns the current request. States: `open` → `queued` → `retry`, `legibilityUnclear` or `accepted`. Only `queued` and `retry` offer processing. Busy: 429. Refresh after 409; definitive rejection: 422, no rejection archive. No status or page disclosure for closed or unauthorized ids.
 - GET `/{id}/pages/{page}` for one 1-based accepted page: JSON `page, pageCount, width, height, bytes` (Base64 zlib RGB8). Authorization is rechecked after authenticated decryption, immediately before the bounded response. No reusable blob URLs. All responses are no-store.
 
 ### Several photos, one submission
@@ -35,6 +35,13 @@ An addition or replacement over budget leaves the previous pages for
 review, not a silently truncated submission. These local previews use only
 the camera's own JPEGs. Imported files are identified by name, type and
 size; they are neither rendered directly nor uploaded for preview.
+
+An explicit 429 can pause a camera draft in memory, hidden. Refresh checks
+the list and the original session and case binding before showing it again.
+Confirm again before sending. A different employer cannot take over a draft.
+Loss of access, leaving the page or expiry of the original binding clears it.
+Never automatically replay a POST, especially after an unknown outcome.
+This is not a recovery path for imported files.
 
 The body for one unturned photo remains the original JPEG. For
 multiple photos or a single turned photo, submit exactly:
@@ -58,9 +65,10 @@ One queue slot, deadline, conversion budget and deletion apply to the entire
 case. The [confined conversion](guard-page.md#complete-document-conversion-separate-from-guard-admission)
 limits input to 25 million pixels per photo and 200 million across the set;
 rendered RGB is limited to 128 MiB total. A definitive page or limit
-rejection erases the entire submission. A worker outage, interruption,
-incomplete protocol or uncertain detail keeps the original retryable
-within its retention period. No partial view or fallback to raw photos.
+rejection erases the entire submission. A worker outage, interruption or
+incomplete protocol keeps the original retryable within its retention
+period. Unclear legibility after a complete conversion is different: do
+not retry. Neither state provides a partial view or fallback to raw photos.
 
 ## Explicit use of an accepted view
 
@@ -83,9 +91,10 @@ A single authorization barrier checks the complete selection again just before o
 
 - Use one `PersonalDocuments` instance per deployment, also as a hosted service for recovery and expiry. Supply the application's runtime data source, `IdentityProcess`, configured origin, clock, logger, converter and exclusively leased `DocumentStorage`. Do not start a second worker or use shared network storage. Run `SweepAsync` successfully before serving requests after restart. Keep the sweeper running even without a logged-in user.
 - The owning server workflow must resolve an **already authorized** case: a unique, random, never recycled submission slot `Id`, intended tenant, exact employee-membership link, employment period, account, purpose and UTC deletion deadline. Bind it to the employer, purpose and case the user saw and confirmed. Re-resolve on every operation. Never bind `DocumentCase`, a session, a verifier or a retention decision from request data. This slice does not issue cases, decide who may request one, or create a new personnel grant. Only a current explicitly enabled own USER employment is supported; no pre-start, post-employment, administrative, selected WORK or inferred access. Migration 072 checks the live session, origin, process, account, tenant continuity, membership and epoch, exact live link, personal access and current local period under the existing lifecycle and tenant locks.
-- Supply a fresh managed USER session to `SubmitAsync`, `StatusAsync` and `ResumeAsync`. Bound the request **before** buffering; no multipart disk spill. One original per case, at most 32 MiB. The caller owns and clears its input buffer. Same case and bytes retry idempotently; replacements require a new authorized slot. `Queued` is protected receipt, `Busy` means no slot taken (32 pending per instance), `Retry` is unfinished technical work. The workflow schedules `ResumeAsync` while authorized, including after interrupted work; reauthenticate after a process restart. No bearer saved, no unattended acceptance on stale authority. At most one conversion runs. The client schedules retries; only explicit resume processes a case.
+- Supply a fresh managed USER session to `SubmitAsync`, `StatusAsync` and `ResumeAsync`. Bound the request **before** buffering; no multipart disk spill. One original per case, at most 32 MiB. The caller owns and clears its input buffer. Same case and bytes retry idempotently; replacements require a new authorized slot. `Queued` is protected receipt, `Busy` means no slot taken (32 pending per instance), `Retry` is unfinished technical work. The workflow schedules `ResumeAsync` while authorized, including after interrupted work; reauthenticate after a process restart. No bearer saved, no unattended acceptance on stale authority. At most one conversion runs. Only explicit resume processes a queued or technically interrupted case.
 - `IDocumentConverter.ConvertAsync(byte[], CancellationToken)` receives the exact original, never a password. Use [`DocumentConverter`](guard-page.md#complete-document-conversion-separate-from-guard-admission) with the matching confined worker beside the application. The trusted adapter owns isolated decoding, content identification, source restrictions, a minimum visible-detail check, completeness checks and hard time/resource limits. It must honor cancellation, drain the worker, dispose temporary data and return only owned buffers. No parser fallback. `Pending` preserves the encrypted input; `Rejected` erases. `Success` requires PDF/JPEG/PNG identification and 1–100 ordered, consistently counted RGB8 pages (zlib, edges 1–1600, total raw ≤128 MiB; JPEG and PNG exactly one page). The server checks bounds, sequence and exact frames, not the source's true page count independently. The service wipes borrowed bytes and rechecks authorization before publishing the complete view. The page set has its own identity, bound to the immutable original through the sealed manifest. No OCR dependency.
-- Every page counts, including backs: there is no trusted optional-page designation. A single row or column, a 2×2 tile or a solid field with at most one different pixel definitively fails intake. Otherwise the converter looks for [resolved strokes](guard-page.md#complete-document-conversion-separate-from-guard-admission) in the final visible pixels. Uncertain detail on **any** page means `Retry`, not acceptance or rejection. Only the encrypted receipt remains; the original deadline still applies. Retrying identical pixels cannot improve focus. A replacement needs a new authorized slot. There is no review grant, override or special retention for this case. Neither passing this check nor OCR establishes that required information is legible or present.
+- Every page counts, including backs: there is no trusted optional-page designation. A single row or column, a 2×2 tile or a solid field with at most one different pixel definitively fails intake. Otherwise the converter looks for [resolved strokes](guard-page.md#complete-document-conversion-separate-from-guard-admission) in the final visible pixels. If no page definitively fails but **any** page lacks the stroke signal, the qualification stays at `legibilityUnclear`, neither accepted nor rejected. The encrypted receipt still counts towards the 32-slot bound. Its `deleteAt` shows the earlier of receipt + 15 minutes and the case deadline. Normal expiry erases it. A refresh, restart, duplicate submission of the same bytes or explicit resume cannot restart conversion or extend this deadline. Current authority is still required even to see the status.
+- Repeating identical pixels cannot improve focus. Whether to require a new capture in a new authorized case or to allow a separately authorized review is unresolved. This path provides neither a review grant, override, extra rejection nor a retention exception. Neither the stroke check nor OCR decides whether a qualification is valid.
 
 ## Internal raster export
 

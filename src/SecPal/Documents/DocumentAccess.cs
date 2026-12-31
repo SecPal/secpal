@@ -36,12 +36,14 @@ internal sealed partial class PersonalDocuments
             {
                 DocumentStatus.Queued => "queued",
                 DocumentStatus.Retry => "retry",
+                DocumentStatus.LegibilityUnclear => "legibilityUnclear",
                 DocumentStatus.Accepted => "accepted",
                 _ => null
             };
             if (state is not null)
-                result = new(target.Id, target.Employer, "qualification", target.DeleteAt, state,
-                    item?.Pages?.Length ?? 0, confirmation);
+                result = new(target.Id, target.Employer, "qualification",
+                    item?.Status == DocumentStatus.LegibilityUnclear ? item.Expires : target.DeleteAt,
+                    state, item?.Pages?.Length ?? 0, confirmation);
             return item?.Status ?? DocumentStatus.Unavailable;
         }, token);
         return result;

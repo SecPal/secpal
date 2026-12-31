@@ -47,6 +47,7 @@ async function open(
     detailError: 0,
     submitError: 0,
     rejected: false,
+    unclear: false,
     beforePost: () => {},
     waitForUpload: Promise.resolve(),
     writes: [] as Request[],
@@ -145,7 +146,11 @@ async function open(
     }
     if (path === `${base}/${id}/resume`) {
       state.writes.push(request);
-      state.item.status = state.item.status === "queued" ? "retry" : "accepted";
+      state.item.status = state.unclear
+        ? "legibilityUnclear"
+        : state.item.status === "queued"
+          ? "retry"
+          : "accepted";
       state.item.pageCount = state.item.status === "accepted" ? 2 : 0;
       return route.fulfill({ json: state.item });
     }
@@ -178,6 +183,44 @@ async function choose(page: Page, file = pdf, name = "Choose file") {
   const chooser = await picker;
   expect(chooser.isMultiple()).toBe(false);
   await chooser.setFiles(file);
+}
+
+for (const [language, resume, message] of [
+  [
+    "en",
+    "Resume processing",
+    /legibility is unclear.*neither accepted nor rejected.*would not help/i,
+  ],
+  [
+    "de",
+    "Verarbeitung fortsetzen",
+    /Lesbarkeit unklar.*weder angenommen noch abgelehnt.*hilft nicht/i,
+  ],
+] as const) {
+  test(`${language}: unclear legibility stops processing without replay or preview`, async ({
+    page,
+  }) => {
+    const state = await open(page, language, "retry");
+    state.unclear = true;
+    await button(page, resume).click();
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await expect(page.getByText(message)).toBeVisible();
+      await expect(button(page, resume)).toHaveCount(0);
+      await expect(
+        page.getByRole("button", {
+          name: /Choose file|Datei auswählen|Open preview|Vorschau öffnen/,
+        }),
+      ).toHaveCount(0);
+      await expect(page.locator("canvas, iframe, object, embed")).toHaveCount(
+        0,
+      );
+    }
+    expect(state.writes.map((request) => request.url())).toEqual([
+      `https://personal.test${base}/${id}/resume`,
+    ]);
+    expect(state.writes[0]!.postDataBuffer()).toBeNull();
+  });
 }
 
 test("personal employment binds one original to its request, resumes without resending and shows only processed pages", async ({

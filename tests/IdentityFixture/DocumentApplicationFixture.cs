@@ -161,12 +161,17 @@ internal static partial class PersonalDocumentFixture
         var blurredProof = (await Read(await client.GetAsync(blurredPath))).GetProperty("confirmation").GetString();
         var blurredPair = File.ReadAllBytes(Path.Combine(samples, "blurred-pair"));
         Check(Status(await Read(await post(blurredPath + "/submit", blurredPair, blurredProof))) == "queued", "blurred receipt");
-        var retry = await Read(await post(blurredPath + "/resume"));
-        Check(Status(retry) == "retry" && retry.GetProperty("pageCount").GetInt32() == 0 &&
-            (await client.GetAsync(blurredPath + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no partial view on blur");
+        var unclear = await Read(await post(blurredPath + "/resume"));
+        Check(Status(unclear) == "legibilityUnclear" && unclear.GetProperty("pageCount").GetInt32() == 0,
+            "blur is not a technical retry");
+        Check(Status(await Read(await client.GetAsync(blurredPath))) == "legibilityUnclear" &&
+            Status(await Read(await post(blurredPath + "/resume"))) == "legibilityUnclear" &&
+            (await client.GetAsync(blurredPath + "/pages/1")).StatusCode == HttpStatusCode.NotFound,
+            "no partial view or retry on blur");
         using (var entry = vault.Find(blurred.Id)!)
         {
-            Check(vault.ReadOriginal(entry).SequenceEqual(blurredPair), "blur is not definitive rejection");
+            Check(unclear.GetProperty("deleteAt").GetDateTimeOffset() == entry.Expires &&
+                vault.ReadOriginal(entry).SequenceEqual(blurredPair), "blur retains only the original until receipt expiry");
             Check(await service.EraseAsync(entry.Case) && vault.Closed(blurred.Id), "explicit cleanup of blurred pair");
         }
 

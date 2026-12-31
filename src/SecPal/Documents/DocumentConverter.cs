@@ -10,7 +10,7 @@ using System.Security.Cryptography;
 
 namespace SecPal.Documents;
 
-internal enum DocumentConversionStatus { Pending, Rejected, Success }
+internal enum DocumentConversionStatus { Pending, Rejected, Success, LegibilityUnclear }
 internal sealed record DocumentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
 internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages);
 
@@ -75,6 +75,8 @@ internal sealed class DocumentConverter : IDocumentConverter
             var frames = await read;
             if (await diagnostics != 0 || !await send || frames == Frames.Malformed) return Pending;
             if (process.ExitCode == 2 || (process.ExitCode == 0 && frames == Frames.Unusable)) return Rejected;
+            if (process.ExitCode == 0 && frames == Frames.Uncertain)
+                return new(DocumentConversionStatus.LegibilityUnclear, null, []);
             if (process.ExitCode != 0 || frames != Frames.Complete) return Pending;
             accepted = true;
             var type = format switch

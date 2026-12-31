@@ -47,7 +47,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         foreach (var id in store.Slots())
         {
             using var item = store.Find(id);
-            if (item?.Status is Queued or Retry && ++waiting >= 32)
+            if (item?.Status is Queued or Retry or LegibilityUnclear && ++waiting >= 32)
                 return Busy;
         }
         using var entry = new DocumentEntry(target, clock.GetUtcNow(), Queued, SHA256.HashData(original),
@@ -112,6 +112,21 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
 
             if (result.Status == DocumentConversionStatus.Pending)
                 return await StatusAsync(session, target, token);
+            // The complete raster was inconclusive. Keep the receipt and its
+            // deadline, but do not schedule the same pixels as a worker retry.
+            if (result.Status == DocumentConversionStatus.LegibilityUnclear)
+            {
+                if (target.Purpose != DocumentPurpose.Qualification)
+                    return await StatusAsync(session, target, token);
+                return await AuthorizedAsync(session, target, () =>
+                {
+                    using var item = store.Find(target.Id);
+                    if (item?.Case != target || Current(item) != Retry)
+                        return Unavailable;
+                    store.Save(item with { Status = LegibilityUnclear });
+                    return LegibilityUnclear;
+                }, token);
+            }
             if (!ConvertedPages.Complete(result))
             {
                 // A definitive rejection cannot be kept by logging out or
@@ -277,7 +292,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     using var item = store.Find(id);
                     if (item is null) continue;
                     var status = Current(item);
-                    if (status is Queued or Retry) store.RemoveView(id);
+                    if (status is Queued or Retry or LegibilityUnclear) store.RemoveView(id);
                     // The initial sweep gates startup. Do not reread the entire
                     // store every 15 seconds, or skip verification after a failure.
                     if (!recoveryVerified && !store.Closed(id)) store.VerifyContent(item, token);

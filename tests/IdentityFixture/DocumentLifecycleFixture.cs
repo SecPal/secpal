@@ -82,6 +82,8 @@ internal static partial class PersonalDocumentFixture
             new(runtime, process, Origin, store, converter, clock,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<PersonalDocuments>.Instance, register);
 
+        var unclear = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddMinutes(3) };
+        await IssueAsync(db, unclear);
         using (var storage = Storage())
         using (var first = Service(storage))
         {
@@ -91,13 +93,28 @@ internal static partial class PersonalDocumentFixture
             Check(await first.SubmitAsync(session, request, original) == Queued, "duplicate");
             Check(await first.SubmitAsync(session, request, [1]) == Unavailable, "different source");
             Check(await first.ResumeAsync(session, request) == Retry, "technical interruption is not rejection");
+            converter.Convert = _ => Task.FromResult(new DocumentConversion(DocumentConversionStatus.LegibilityUnclear, null, []));
+            Check(await first.SubmitAsync(session, unclear, original) == Queued &&
+                await first.ResumeAsync(session, unclear) == LegibilityUnclear, "uncertain receipt");
             foreach (var file in Directory.GetFiles(control, "*.slot").Concat(Directory.GetFiles(content, "*", SearchOption.AllDirectories)))
                 Check(File.ReadAllBytes(file).AsSpan().IndexOf(original) < 0, "plaintext source");
         }
         using var vault = Storage();
         var copy = request with { Id = Guid.NewGuid(), Purpose = DocumentPurpose.RegisterCopy };
         using var service = Service(vault, new SyntheticReceipt(copy, SHA256.HashData(original)));
+        converter.Convert = _ => throw new InvalidOperationException("Reprocessed an inconclusive raster.");
+        await service.SweepAsync();
         Check(await service.StatusAsync(session, request) == Retry, "pending across restart");
+        Check(await service.ResumeAsync(session, unclear) == LegibilityUnclear &&
+            await service.SubmitAsync(session, unclear, original) == LegibilityUnclear &&
+            await service.SubmitAsync(session, unclear, [1]) == Unavailable, "no replay or replacement after restart");
+        using (var item = vault.Find(unclear.Id)!)
+            Check(item.Expires == unclear.DeleteAt && item.ViewId == Guid.Empty && item.Pages is null, "earlier case deadline");
+        await SetAccess(false);
+        Check(await service.StatusAsync(session, unclear) == Unavailable &&
+            await service.ResumeAsync(session, unclear) == Unavailable, "revocation also hides unclear status");
+        await SetAccess(true);
+        Check(await service.EraseAsync(unclear), "unclear receipt erased");
         Check(await service.StatusAsync(session, request with { Purpose = DocumentPurpose.RegisterCopy }) == Unavailable, "purpose");
         Check(await service.StatusAsync(session with { Hash = new byte[32] }, request) == Unavailable, "bad session");
         converter.Convert = async bytes =>
@@ -250,6 +267,8 @@ internal static partial class PersonalDocumentFixture
             await IssueAsync(db, item);
         foreach (var waiting in queue[..32])
             Check(await service.SubmitAsync(session, waiting, original) == Queued, "queue");
+        converter.Convert = _ => Task.FromResult(new DocumentConversion(DocumentConversionStatus.LegibilityUnclear, null, []));
+        Check(await service.ResumeAsync(session, queue[1]) == LegibilityUnclear, "unclear still occupies a slot");
         Check(await service.SubmitAsync(session, queue[^1], original) == Busy, "capacity is not rejection");
         Check(!vault.Closed(queue[^1].Id) && vault.Find(queue[^1].Id) is null, "overflow not persisted");
         clock.Now += TimeSpan.FromMinutes(5);

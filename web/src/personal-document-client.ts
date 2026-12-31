@@ -16,7 +16,7 @@ export type PersonalDocument = {
   employer: string;
   purpose: "qualification";
   deleteAt: string;
-  status: "open" | "queued" | "retry" | "accepted";
+  status: "open" | "queued" | "retry" | "legibilityUnclear" | "accepted";
   pageCount: number;
   confirmation: string;
   // Conservative local upper bound, never a substitute for server validation.
@@ -38,7 +38,9 @@ function parse(input: unknown, requestedAt = Date.now()): PersonalDocument {
     !/^[\x21-\x7e]+$/.test(item.confirmation) ||
     typeof item.deleteAt !== "string" ||
     !(Date.parse(item.deleteAt) > Date.now()) ||
-    !["open", "queued", "retry", "accepted"].includes(item.status) ||
+    !["open", "queued", "retry", "legibilityUnclear", "accepted"].includes(
+      item.status,
+    ) ||
     !Number.isInteger(item.pageCount) ||
     (item.status === "accepted"
       ? item.pageCount < 1 || item.pageCount > 100

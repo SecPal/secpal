@@ -48,9 +48,13 @@ original and successful page buffers and must clear them after use.
   span at least 1/16 of the largest channel range on the page. This relative
   test keeps the faint 16×8 A1 and the mildly blurred capture, but not a
   single colour boundary or the severely defocused A1 even with one sharp
-  rule. It is a heuristic: **pending only** when evidence is insufficient.
-  A simple isolated mark can be legible; noise or repeated sharp rules can
-  mask lost text. No OCR, additional frame buffer, change to guard admission,
+  rule. After successful exit and complete framing, insufficient evidence
+  means **unclear legibility**, not a technical retry or a rejection. A later
+  definitively blank page still rejects the entire submission.
+  Counterexamples: a crisp black plus on white can lack the required edge
+  changes; adding a second sharp horizontal rule to the blurred A1 can
+  satisfy the check while the letters remain blurred. This is a detail
+  heuristic, not proof of legibility. No OCR, additional frame buffer, change to guard admission,
   single-page display or reassessment of stored views.
 - Capture: read each bounded JPEG with the same strict conversion checks,
   compose clockwise turns after EXIF (including mirrors) and render directly

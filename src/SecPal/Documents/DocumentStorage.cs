@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace SecPal.Documents;
 
 internal enum DocumentPurpose { Qualification, RegisterCopy }
-internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy }
+internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear }
 
 // Resolved by the owning server workflow, never bound from a client DTO.
 internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
