@@ -22,7 +22,7 @@ if PROGRAM == ['--image']:
     # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
     sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission',
                      'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits',
-                     'Pages.test_independent_codecs'])
+                     'Pages.test_independent_codecs', 'Pages.test_conversion'])
     VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
 else:
     VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
@@ -309,6 +309,23 @@ class Pages(unittest.TestCase):
                 print(f'::notice title=Guard qualification SHA256::{Path(path).name} '
                       f'{hashlib.sha256(Path(path).read_bytes()).hexdigest()}', flush=True)
 
+    def test_conversion(self):
+        # Check linkage and protocol in the actual image, not just the hosted build.
+        def convert(original, status):
+            result = subprocess.run([*PROGRAM, 'convert', 'pdf'], input=original, capture_output=True, timeout=15)
+            self.assertEqual((result.returncode, result.stderr), (status, b''))
+            self.assertTrue(result.stdout.startswith(b'SPC1'))
+            return result.stdout[4:]
+
+        frames = convert(pdf(), 0)
+        size = 8 + 1600 * 800 * 3
+        self.assertEqual(len(frames), size * 2)
+        for i, color in enumerate((RED, BLUE)):
+            self.assertEqual(frames[size*i:size*i+11], struct.pack('>BBBBHH', 1, i+1, 2, 3, 1600, 800) + color)
+        self.assertFalse(convert(pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET'), 2))
+        photo = jpeg()
+        self.assertEqual(len(convert(pdf(images=(photo, photo[:-12] + photo[-2:])), 2)), size)
+
     def test_encrypted(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'source.pdf'
@@ -325,7 +342,8 @@ class Pages(unittest.TestCase):
             self.page(kind, original, status=2)
 
     def test_interrupt_and_parallel(self):
-        for args, prefix in ((['png', '1'], png()[:8]), (['pdf', '1'], b'%PDF-1.4')):
+        for args, prefix in ((['png', '1'], png()[:8]), (['pdf', '1'], b'%PDF-1.4'),
+                             (['convert', 'pdf'], b'%PDF-1.4')):
             self.interrupt(args, prefix)
         with ThreadPoolExecutor(4) as pool:
             samples = [RED, BLUE, WHITE] * 5
