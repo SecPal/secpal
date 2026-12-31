@@ -10,7 +10,7 @@ internal static partial class PersonalDocumentFixture
     private const string Origin = "https://documents.synthetic.invalid";
 
     // Freshly migrated, disposable integration database only. Never share a live identity.
-    internal static async Task ExerciseAsync(string directory)
+    internal static async Task ExerciseAsync(string directory, string? samples = null)
     {
         await using var owner = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
         await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
@@ -103,6 +103,8 @@ internal static partial class PersonalDocumentFixture
         }
         Console.WriteLine("USER session and employment boundaries passed.");
         await LifecycleAsync(directory, runtime, db, process, session, tenant, link, period);
+        if (samples is not null)
+            await ProcessingAsync(directory, samples, runtime, process, session, tenant, link, period);
     }
 
     private static void Check(bool success, string scenario)

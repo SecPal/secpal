@@ -22,7 +22,7 @@ internal static class DocumentConversionFixture
             return;
         }
 
-        foreach (var path in Directory.GetFiles(samples, "reject-*"))
+        foreach (var path in Directory.GetFiles(samples, "reject-*").Order(StringComparer.Ordinal))
         {
             var rejected = await Converter.ConvertAsync(File.ReadAllBytes(path), default);
             Check(rejected is { Status: DocumentConversionStatus.Rejected, ContentType: null, Pages.Count: 0 }, Path.GetFileName(path));

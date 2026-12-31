@@ -389,7 +389,7 @@ class Pages(unittest.TestCase):
             self.assertFalse(child.stdout.read())
 
 
-def conversion(fixture):
+def conversion(fixture, processing):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -422,12 +422,18 @@ def conversion(fixture):
             ('other', b'<svg/>')]:
             (root / ('reject-' + label)).write_bytes(data)
         subprocess.run(['dotnet', fixture, 'exercise-document-conversion', root], check=True, timeout=90)
+        if processing:
+            # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
+            (root / 'many').write_bytes(pdf(26))
+            subprocess.run(['dotnet', fixture, 'exercise-personal-documents', root], check=True, timeout=120)
         peer = shutil.copytree(fixture.parent, root / 'peer') / fixture.name
         shutil.copyfile(Path(__file__).with_name('guard-page-protocol'), peer.with_name('guard-page'))
         subprocess.run(['dotnet', peer, 'exercise-document-conversion', 'protocol'], check=True, timeout=30)
 
 
 if PROGRAM == ['--conversion']:
-    conversion(Path(sys.argv[1]).resolve())
+    if sys.argv[2:] not in ([], ['--processing']):
+        raise SystemExit('expected fixture DLL and optionally --processing')
+    conversion(Path(sys.argv[1]).resolve(), bool(sys.argv[2:]))
 else:
     unittest.main()
