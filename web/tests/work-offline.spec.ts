@@ -84,7 +84,11 @@ test("offline guard submits a required original and isolates a late import at ha
           ],
           pending:
             submitted && signIns === 1
-              ? [{ requestId: "pending", state: "pending" }]
+              ? [
+                  { requestId: "pending", state: "pending" },
+                  { requestId: "stopped", state: "pdf-check" },
+                  { requestId: "cancelled", state: "pdf-aborted" },
+                ]
               : [],
           entries: submitted
             ? [
@@ -132,6 +136,12 @@ test("offline guard submits a required original and isolates a late import at ha
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
+  await expect(
+    page.getByText(
+      /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(/PDF submission cancelled/)).toBeVisible();
   await event.fill("Private unsubmitted draft");
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
@@ -142,6 +152,10 @@ test("offline guard submits a required original and isolates a late import at ha
   await signIn.click();
   await expect(event).toHaveValue("");
   releaseImport();
+  await expect(
+    page.getByText(/PDF transfer permanently cancelled/),
+  ).toHaveCount(0);
+  await expect(page.getByText(/PDF submission cancelled/)).toHaveCount(0);
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
   await expect(draftOriginal).toHaveCount(0);
   await expect(save).toBeDisabled();
@@ -333,6 +347,90 @@ async function openWorkPage(page: Page) {
 }
 
 for (const language of ["en", "de"]) {
+  test(`only the sender sees confidential PDF status without a usable form (${language})`, async ({
+    page,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let session: string | undefined;
+    let signIns = 0;
+    await page.exposeFunction(
+      "offlineFixture",
+      (method: string, input: { sessionId?: string }) => {
+        if (method === "localStatus")
+          return {
+            id: "qualified",
+            noDefaultNetwork: true,
+            offline: session ? { sessionId: session } : { ready: true },
+          };
+        if (method === "signInOffline") {
+          session = `offline-${++signIns}`;
+          return { sessionId: session };
+        }
+        if (!session || input.sessionId !== session) return {};
+        if (method === "signOutOffline") session = undefined;
+        if (method === "offlineLogbook")
+          return {
+            siteName: `Site ${signIns}`,
+            timeZone: "UTC",
+            entries: [],
+            books: [],
+            templates: [],
+            pending: [],
+            confidential: {
+              validForMillis: 10000,
+              routes: [],
+              templates: [],
+              pending: false,
+              held: false,
+              pdfCheck: signIns === 1,
+              pdfAborted: signIns === 3,
+            },
+          };
+        return {};
+      },
+    );
+    await page.clock.install();
+    await openWorkPage(page);
+    const check = page.getByText(
+      de
+        ? /PDF-Versand endgültig abgebrochen.*bereits gebucht.*keine Inhalte/
+        : /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
+    );
+    const aborted = page.getByText(
+      de ? /PDF-Vorgang abgebrochen/ : /PDF submission cancelled/,
+    );
+    const sender = page.getByText(
+      de ? "Deine vertrauliche Meldung" : "Your confidential submission",
+    );
+    for (const n of [1, 2, 3]) {
+      await page
+        .getByRole("button", {
+          name: de ? "Offline anmelden" : "Sign in offline",
+        })
+        .click();
+      await expect(page.getByText(`Site ${n}`)).toBeVisible();
+      if (n !== 2) await expect(sender).toBeVisible();
+      else await expect(sender).toHaveCount(0);
+      if (n === 1) await expect(check).toBeVisible();
+      else await expect(check).toHaveCount(0);
+      if (n === 3) {
+        await expect(aborted).toBeVisible();
+        await page.clock.fastForward(10001);
+      }
+      await expect(aborted).toHaveCount(0);
+      if (n === 3) await expect(sender).toHaveCount(0);
+      await page
+        .getByRole("button", { name: de ? "Abmelden" : "Sign out" })
+        .click();
+      await expect(check).toHaveCount(0);
+      await expect(sender).toHaveCount(0);
+    }
+  });
+
   test(`native network status offers only usable sign-in actions (${language})`, async ({
     page,
   }, testInfo) => {

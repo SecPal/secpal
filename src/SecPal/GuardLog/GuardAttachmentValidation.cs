@@ -13,9 +13,7 @@ internal enum GuardVerdict { Unavailable, Busy, Invalid, Accepted }
 internal static class GuardAttachmentValidation
 {
     internal const string Png = "image/png";
-    internal const string Pdf = "application/pdf";
     private const string Jpeg = "image/jpeg";
-    private const string PdfTool = "/opt/secpal/qpdf/bin/qpdf";
     private const string JpegTool = "/usr/bin/djpeg";
     // SHA-256 of Chromium's single APP2 segment for an sRGB canvas, including ICC_PROFILE and its sequence bytes.
     private static readonly byte[] CanvasSrgbProfile =
@@ -47,8 +45,6 @@ internal static class GuardAttachmentValidation
         }
     }
 
-    internal static bool LegacyPdfAvailable => Executable(Launcher) && Executable(PdfTool);
-
     private static bool Executable(string path)
     {
         try
@@ -62,12 +58,8 @@ internal static class GuardAttachmentValidation
         }
     }
 
-    internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured, bool legacyPdf = false)
+    internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured)
     {
-        if (legacyPdf && !captured && bytes.StartsWith("%PDF-"u8))
-        {
-            return Pdf;
-        }
         if (!captured && bytes.StartsWith(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 }))
         {
             return Png;
@@ -163,26 +155,14 @@ internal static class GuardAttachmentValidation
             return outcome.Success ? GuardVerdict.Accepted : outcome.Invalid ? GuardVerdict.Invalid
                 : outcome.Busy ? GuardVerdict.Busy : GuardVerdict.Unavailable;
         }
-        if (type is not (Jpeg or Pdf)) return GuardVerdict.Invalid;
+        if (type != Jpeg) return GuardVerdict.Invalid;
         if (!await WorkerSlots.WaitAsync(0, token)) return GuardVerdict.Busy;
         try
         {
-            if (type == Jpeg)
-            {
-                return await RunAsync("jpeg", bytes, token) switch
-                {
-                    0 => GuardVerdict.Accepted,
-                    1 or 2 => GuardVerdict.Invalid,
-                    _ => GuardVerdict.Unavailable
-                };
-            }
-            var encrypted = await RunAsync("pdf-encryption", bytes, token);
-            if (encrypted == 0) return GuardVerdict.Invalid;
-            if (encrypted != 2) return GuardVerdict.Unavailable;
-            return await RunAsync("pdf-check", bytes, token) switch
+            return await RunAsync(bytes, token) switch
             {
                 0 => GuardVerdict.Accepted,
-                2 or 3 => GuardVerdict.Invalid,
+                1 or 2 => GuardVerdict.Invalid,
                 _ => GuardVerdict.Unavailable
             };
         }
@@ -197,7 +177,7 @@ internal static class GuardAttachmentValidation
         }
     }
 
-    private static async Task<int> RunAsync(string mode, byte[] bytes, CancellationToken cancellationToken)
+    private static async Task<int> RunAsync(byte[] bytes, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(Launcher)
         {
@@ -207,7 +187,7 @@ internal static class GuardAttachmentValidation
             RedirectStandardError = true
         };
         start.Environment.Clear();
-        start.ArgumentList.Add(mode);
+        start.ArgumentList.Add("jpeg");
         cancellationToken.ThrowIfCancellationRequested();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));

@@ -21,27 +21,16 @@ if PROGRAM == ['--image']:
     PROGRAM = ['docker', 'run', '--rm', '-i', '--read-only', '--network=none', '--cap-drop=ALL',
                '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
     # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
-    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_admission',
+    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_photo_boundary',
                      'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits',
                      'Pages.test_independent_codecs', 'Pages.test_conversion'])
     VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
 else:
     VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
-QPDF = '/opt/secpal/qpdf/bin/qpdf'
 RED = b'\xff\0\0'
 BLUE = b'\0\0\xff'
 WHITE = b'\xff' * 3
 MARKER = b'SecPal-synthetic-location'
-
-
-def rewrite_pdf(source, *options):
-    if len(PROGRAM) == 1:
-        command = [QPDF, *options, source, '-']
-    else:
-        source.chmod(0o444)
-        command = [*PROGRAM[:-3], '-v', f'{source}:/input.pdf:ro', '--entrypoint', QPDF,
-                   PROGRAM[-1], *options, '/input.pdf', '-']
-    return subprocess.run(command, capture_output=True, check=True, timeout=20).stdout
 
 
 def chunk(tag, data=b''):
@@ -181,28 +170,18 @@ class Pages(unittest.TestCase):
 
     @unittest.skipIf(len(PROGRAM) == 1, 'mask libraries only inside disposable images')
     def test_independent_codecs(self):
-        # Break each external codec at its real path. The validator must fail
-        # closed; neither failure may disable PNG admission or page rendering.
+        # The external JPEG decoder must fail closed if unavailable. Neither
+        # shared library may be required by the static page worker.
         with tempfile.TemporaryDirectory() as folder:
-            # No legacy validator tree: strict JPEG and static PNG admission
-            # still work, while a pending legacy PDF gets no false verdict.
-            mask = ['--mount', f'type=bind,src={folder},dst=/opt/secpal/qpdf,readonly']
-            for mode, data, status in (('jpeg', jpeg(), 0), ('pdf-encryption', pdf(), 125)):
-                command = [*VALIDATOR[:-3], *mask, *VALIDATOR[-3:], mode]
-                result = subprocess.run(command, input=data, capture_output=True, timeout=15)
-                self.assertEqual(result.returncode, status)
-            no_qpdf = [*PROGRAM[:-3], *mask, *PROGRAM[-3:]]
-            self.assertEqual(self.page('png', png(), program=no_qpdf), RED)
-            self.page('jpeg', jpeg(), size=(16, 8), program=no_qpdf)
-            self.page('pdf', pdf(images=(jpeg(),)), size=(1600, 800), program=no_qpdf)
             empty = Path(folder) / 'empty'
             empty.touch(mode=0o444)
-            for library, mode, original in (('libjpeg.so.8', 'jpeg', jpeg()), ('libz.so.1', 'pdf-check', pdf())):
+            for library in ('libjpeg.so.8', 'libz.so.1'):
                 with self.subTest(library=library):
                     mount = ['--mount', f'type=bind,src={empty},dst=/usr/lib/x86_64-linux-gnu/{library},readonly']
-                    command = [*VALIDATOR[:-3], *mount, *VALIDATOR[-3:], mode]
-                    result = subprocess.run(command, input=original, capture_output=True, timeout=15)
-                    self.assertEqual(result.returncode, 127)  # loader, not a document verdict
+                    if library == 'libjpeg.so.8':
+                        command = [*VALIDATOR[:-3], *mount, *VALIDATOR[-3:], 'jpeg']
+                        result = subprocess.run(command, input=jpeg(), capture_output=True, timeout=15)
+                        self.assertEqual(result.returncode, 127)  # loader, not a document verdict
                     with_mask = [*PROGRAM[:-3], *mount, *PROGRAM[-3:]]
                     self.assertEqual(self.page('png', png(), program=with_mask), RED)
                     scan = pdf(images=(jpeg(),), flate=True)
@@ -243,82 +222,25 @@ class Pages(unittest.TestCase):
         self.page('pdf', pdf(paint=b'/Missing Do'), status=2)
         self.page('pdf', pdf(paint=b'q 1 0 0 rg 0 0 5 5 re f bogus Q'), status=2)
 
-    def test_admission(self):
-        # Same bytes, same confined QPDF modes and decision as GuardAttachmentValidation.
-        # Never pass original bytes, tool diagnostics or rendered output to the job log.
-        results = []
-
-        def check(name, data, expected=0, *, encrypted=False):
-            with self.subTest(case=name):
-                def run(mode):
-                    return subprocess.run([*VALIDATOR, mode], input=data, capture_output=True, timeout=15).returncode
-
-                first = run('pdf-encryption')
-                second = run('pdf-check') if first == 2 else None
-                results.append(f'{name}:{first}/{second}')
-                self.assertEqual((first, second), (0, None) if encrypted else (2, expected), name)
-
-        original = pdf()
-        check('two-pages', original)
-        check('text', pdf(paint=b'BT /F1 14 Tf 4 20 Td [(Guard) 0 ( book)] TJ ET', flate=True))
-        check('scan', pdf(images=(jpeg(),) * 2))
-        # Three A4 sheets at 300 dpi exceed 64 MiB decoded, not the upload limit.
-        for dpi, width, height, count in ((300, 2480, 3508, 3), (300, 2480, 3508, 2), (250, 2067, 2923, 3)):
-            images = tuple(scan_pages(width, height, count))
-            self.assertEqual(len(set(images)), count)
-            scan = pdf(images=images, size=(width, height))
-            self.assertLess(len(scan), 1024 * 1024)
-            check(f'scan-{count}x{dpi}dpi-{len(scan)}B', scan)
-        check('inline', pdf(paint=b'q BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q'))
-        # Already covered above as rendering failures. Neither is an admission failure.
-        check('missing-view-resource', pdf(paint=b'/Missing Do'))
-        check('over-view-limit', pdf(101))
-        check('no-pages', pdf(0), 2)
-        check('missing-xref', original.split(b'xref')[0], 2)
-        check('wrong-size', original.replace(b'/Size 7', b'/Size 6'), 3)
-        self.assertIn(b'/Length 24', original)
-        check('bad-length', original.replace(b'/Length 24', b'/Length 12', 1), 3)
-        compressed = pdf(flate=True)
-        last = compressed.rindex(b'\nstream\n') + len(b'\nstream\n')
-        compressed[last:last+2] = b'!!'
-        check('second-page-flate', compressed, 2)
-        check('unfinished-string', pdf(paint=b'BT (unfinished'), 3)
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / 'source.pdf'
-            source.write_bytes(original)
-
-            def rewrite(*options):
-                return rewrite_pdf(source, *options)
-
-            check('object-streams', rewrite('--object-streams=generate'))
-            linearized = rewrite('--linearize')
-            self.assertIn(b'/Linearized', linearized[:1024])
-            check('linearized', linearized)
-            for password in ('', 'synthetic'):
-                check('password' if password else 'empty-password',
-                      rewrite('--encrypt', password, 'synthetic-owner', '256', '--'), encrypted=True)
-
-        limit = 4 * 1024 * 1024
-        # Keep the decimal widths of both Length and startxref constant.
-        overhead = len(pdf(1, paint=b' ' * limit)) - limit
-        exact = pdf(1, paint=b' ' * (limit - overhead))
-        self.assertEqual(len(exact), limit)
-        check('four-MiB', exact)
-        # A valid PDF must not get an admission verdict from the page worker.
-        result = subprocess.run([*PROGRAM, 'pdf-check'], input=original, capture_output=True, timeout=15)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
-        layout = 'image' if len(PROGRAM) > 1 else 'standalone'
-        print(f'::notice title=PDF admission {layout}::' + ' '.join(results), flush=True)
-        if layout == 'standalone':
-            modes = [([*VALIDATOR, 'pdf-encryption'], 2), ([*VALIDATOR, 'pdf-check'], 0)]
-            sheets = pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508))
-            samples = [measure('linearized', linearized, modes), measure('3x300dpi', sheets, modes),
-                       measure('jpeg', jpeg(), [([*VALIDATOR, 'jpeg'], 0)]),
+    def test_photo_boundary(self):
+        for original in (pdf(), pdf(flate=True), pdf(images=(jpeg(),) * 2)):
+            result = subprocess.run([*VALIDATOR, 'jpeg'], input=original, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.page('png', original, status=2)
+        # Keep coverage for stored multi-page scans; decode one page at a time.
+        scans = tuple(scan_pages(2480, 3508, 3))
+        self.assertEqual(len(set(scans)), 3)
+        sheets = pdf(images=scans, size=(2480, 3508))
+        self.assertLess(len(sheets), 1024 * 1024)
+        for page in (1, 2, 3):
+            self.page('pdf', sheets, page, 3, (1131, 1600))
+        if len(PROGRAM) == 1:
+            samples = [measure('jpeg', jpeg(), [([*VALIDATOR, 'jpeg'], 0)]),
                        measure('png', png(), [([*PROGRAM, 'png', '1'], 0)])]
             print('::notice title=Guard native admission::' + '; '.join(samples), flush=True)
-            self.assertEqual(subprocess.run([*VALIDATOR, 'pdf-encryption'], input=exact + b' ',
+            self.assertEqual(subprocess.run([*VALIDATOR, 'jpeg'], input=b'x' * (4 * 1024 * 1024 + 1),
                                             capture_output=True, timeout=15).returncode, 125)
-            for path in (PROGRAM[0], VALIDATOR[0], QPDF, '/opt/secpal/qpdf/lib/libqpdf.so.30', '/usr/bin/djpeg'):
+            for path in (PROGRAM[0], VALIDATOR[0], '/usr/bin/djpeg'):
                 print(f'::notice title=Guard qualification SHA256::{Path(path).name} '
                       f'{hashlib.sha256(Path(path).read_bytes()).hexdigest()}', flush=True)
 
@@ -354,12 +276,53 @@ class Pages(unittest.TestCase):
         self.assertEqual(turned[-3:], frames[8:11])
 
     def test_encrypted(self):
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / 'source.pdf'
-            source.write_bytes(pdf())
-            for password in ('', 'synthetic'):
-                output = rewrite_pdf(source, '--encrypt', password, 'synthetic-owner', '256', '--')
-                self.page('pdf', output, status=2)
+        # Synthetic black rectangle ("0 0 10 10 re f"), mutool create then
+        # clean -E aes-256 -O owner -U '' / -U synthetic (MuPDF 1.27.0).
+        # Fixed data so CI needs no additional document encoder.
+        from base64 import b64decode
+        for encoded in (
+                (
+                    'JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjcuMAoKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMg'
+                    'MiAwIFIvSW5mbzw8L1Byb2R1Y2VyPENGRjMwMEY3MUQ5NzZDMTE2MTY4NjgzRUQxQTczQjg4RENBMzVGNUY4MTBFQjlGODA4'
+                    'M0IxNEFDOTdDN0JFMkE+Pj4+PgplbmRvYmoKCjIgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAxL0tpZHNbNSAwIFJdPj4K'
+                    'ZW5kb2JqCgozIDAgb2JqCjw8Pj4KZW5kb2JqCgo0IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNvZGU+Pgpz'
+                    'dHJlYW0KhETqd5XEc8LwPqMivH+UQSSGTsYKMdcWeZhYTP/nv1GJc9pwCqt/OPGw/ddD7hV/CmVuZHN0cmVhbQplbmRvYmoK'
+                    'CjUgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA1OTUgODQyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvQ29u'
+                    'dGVudHMgNCAwIFIvUGFyZW50IDIgMCBSPj4KZW5kb2JqCgp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAw'
+                    'NDIgMDAwMDAgbiAKMDAwMDAwMDE3MiAwMDAwMCBuIAowMDAwMDAwMjI0IDAwMDAwIG4gCjAwMDAwMDAyNDUgMDAwMDAgbiAK'
+                    'MDAwMDAwMDM2MSAwMDAwMCBuIAoKdHJhaWxlcgo8PC9TaXplIDYvUm9vdCAxIDAgUi9JRFs8MzA1QTlDQkJCMjJDMUI3OEJD'
+                    'OEUxQUE1MkRENkRDNzA+PEM1OUJEQUJGQjQ3MzVCQzdCQ0Q3QUNCRTA1MjNGREE4Pl0vRW5jcnlwdDw8L0ZpbHRlci9TdGFu'
+                    'ZGFyZC9SIDYvViA1L0xlbmd0aCAyNTYvUCAtNC9FbmNyeXB0TWV0YWRhdGEgdHJ1ZS9TdG1GL1N0ZENGL1N0ckYvU3RkQ0Yv'
+                    'Q0Y8PC9TdGRDRjw8L0F1dGhFdmVudC9Eb2NPcGVuL0NGTS9BRVNWMy9MZW5ndGggMzI+Pj4+L088M0ExQTQwOTIyMTkxOEQ3'
+                    'NDE3QzRBMTU3RUE0NDM5MTM4RDkzNTEyMkZCQjkwQzAwNUNGNzczMTAyMUZCMzVBOUNGQTAxQURBMzYyRTE2MEY2N0NGMkJE'
+                    'RkUyMzE3MkYxPi9VPDYzQUQ0NzZGM0Q1MjgxMDkxNThEQTJEQzI0NkJGNURBNERBNkNBRkE0QUU2RUQxNTRGRTFBREUxOTg0'
+                    'MDlBQzEwQ0M4NUQ5MzRDRThEOUExOUMxNUI1ODNCNDdCOUY4OD4vT0U8RTQwNENDOTg2RDhFQ0NGRDFEOEFGQzVDOTUwNzg5'
+                    'MzAzNEE0NDJDRUU2OEREMkJDRURBRkNGQjQ0Nzk1NUVFRj4vVUU8OTRDQjAwQjBCNzI4QUI1OUYzREUxRjVEMDczMjRBQzAw'
+                    'OUI3OUUwNDVFMjFFRkY4RDc4OEJBRTlENTMzNzQ4QT4vUGVybXM8NzhFOTZERDkyQjdCMjg0QTc4REExNzAwODM3RkUzM0U+'
+                    'Pj4+PgpzdGFydHhyZWYKNDY3CiUlRU9GCg=='),
+                (
+                    'JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjcuMAoKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMg'
+                    'MiAwIFIvSW5mbzw8L1Byb2R1Y2VyPENGRjMwMEY3MUQ5NzZDMTE2MTY4NjgzRUQxQTczQjg4RENBMzVGNUY4MTBFQjlGODA4'
+                    'M0IxNEFDOTdDN0JFMkE+Pj4+PgplbmRvYmoKCjIgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAxL0tpZHNbNSAwIFJdPj4K'
+                    'ZW5kb2JqCgozIDAgb2JqCjw8Pj4KZW5kb2JqCgo0IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNvZGU+Pgpz'
+                    'dHJlYW0KhETqd5XEc8LwPqMivH+UQSSGTsYKMdcWeZhYTP/nv1GJc9pwCqt/OPGw/ddD7hV/CmVuZHN0cmVhbQplbmRvYmoK'
+                    'CjUgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA1OTUgODQyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvQ29u'
+                    'dGVudHMgNCAwIFIvUGFyZW50IDIgMCBSPj4KZW5kb2JqCgp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAw'
+                    'NDIgMDAwMDAgbiAKMDAwMDAwMDE3MiAwMDAwMCBuIAowMDAwMDAwMjI0IDAwMDAwIG4gCjAwMDAwMDAyNDUgMDAwMDAgbiAK'
+                    'MDAwMDAwMDM2MSAwMDAwMCBuIAoKdHJhaWxlcgo8PC9TaXplIDYvUm9vdCAxIDAgUi9JRFs8MzA1QTlDQkJCMjJDMUI3OEJD'
+                    'OEUxQUE1MkRENkRDNzA+PEM1OUJEQUJGQjQ3MzVCQzdCQ0Q3QUNCRTA1MjNGREE4Pl0vRW5jcnlwdDw8L0ZpbHRlci9TdGFu'
+                    'ZGFyZC9SIDYvViA1L0xlbmd0aCAyNTYvUCAtNC9FbmNyeXB0TWV0YWRhdGEgdHJ1ZS9TdG1GL1N0ZENGL1N0ckYvU3RkQ0Yv'
+                    'Q0Y8PC9TdGRDRjw8L0F1dGhFdmVudC9Eb2NPcGVuL0NGTS9BRVNWMy9MZW5ndGggMzI+Pj4+L088RjQ4RTVGODM3QkY4MUU4'
+                    'NTNEQjIxNThBMUY0N0EwNDk5RkYxMTU4MkE5RDg2NjQ3MTQzRUQ5MTNEMjMyOERERUNGQTAxQURBMzYyRTE2MEY2N0NGMkJE'
+                    'RkUyMzE3MkYxPi9VPEQ0Mzk1MUNDQTAyODkwMUJFNTUyM0I3ODg1Q0UxMzg3RkY2NzNFQ0IwQkFBMENCQTgwNEE3OTBBRkQ2'
+                    'OEQ3OEMwQ0M4NUQ5MzRDRThEOUExOUMxNUI1ODNCNDdCOUY4OD4vT0U8NkE0NTk2MjcyRTREMzMyQUVBNkFGNzQzRTk2Qjg1'
+                    'NDJDNTVFNEFDMkI4RUI2NzdFQzlCMTZBNjFCMzgyOEQzNT4vVUU8NzExNEE4NUM5NTMyQjk2OTM3ODYwNjFEMjAxNkI0NEQw'
+                    'OTdENDZCNUJCRjY1MTQ1Q0E4MzlGN0UzODFFQkQxND4vUGVybXM8NzhFOTZERDkyQjdCMjg0QTc4REExNzAwODM3RkUzM0U+'
+                    'Pj4+PgpzdGFydHhyZWYKNDY3CiUlRU9GCg=='),
+        ):
+            original = b64decode(encoded, validate=True)
+            self.assertIn(b'/Encrypt', original)
+            self.page('pdf', original, status=2)
 
     def test_limits(self):
         for number in ('', '0', '-1', '+1', '01', ' 1', '101', '1a', '9' * 1024, '2'):

@@ -5,14 +5,13 @@
 # Protocol faults in a disposable IdentityFixture copy only.
 set -eu
 [ "$#" = 1 ] && [ -z "${SECPAL_TEST_FIXTURE-}" ] || exit 125
-if [ "$1" = jpeg ]; then exec sleep 30; fi
+[ "$1" = jpeg ] || exit 125
 read -r command
-case "$1:$command" in
-    pdf-encryption:encrypted) exit 0 ;;
-    pdf-encryption:timeout) exec sleep 30 ;;
-    pdf-encryption:*) exit 2 ;;
-    pdf-check:valid) exit 0 ;;
-    pdf-check:warning) exit 3 ;;
-    pdf-check:unknown) exit 42 ;;
+case "$command" in
+    timeout) exec sleep 30 ;;
+    valid) exit 0 ;;
+    invalid) exit 1 ;;
+    warning) exit 2 ;;
+    unknown) exit 42 ;;
     *) exit 125 ;;
 esac

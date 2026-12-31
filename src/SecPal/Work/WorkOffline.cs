@@ -55,7 +55,7 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
     Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null, Guid? OriginalMember = null, Guid? MatterAfter = null,
     OfflineTiming? Timing = null, Movement? Movement = null, OfflineDutyInput? Duty = null);
-internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null);
+internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null, bool RetirePdf = false);
 internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
 internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
@@ -451,7 +451,9 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         {
             return Results.Unauthorized();
         }
-        if (probe.Recipient == Guid.Empty && ticket is not null && (ticket.Changes is not null || ticket.Matters is not null))
+        if (probe.RetirePdf && (probe.Register || ticket is not { Attachments: true, PhotoAttachments: false }))
+            return Results.Unauthorized();
+        if (!probe.RetirePdf && probe.Recipient == Guid.Empty && ticket is not null && (ticket.Changes is not null || ticket.Matters is not null))
         {
             await using var lookup = await dataSource.OpenConnectionAsync(token);
             await using var tx = await lookup.BeginTransactionAsync(token);
@@ -477,8 +479,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 return Results.Unauthorized();
             }
         }
-        else if (ticket.Confidential is not { } allowed || probe.Recipient == Guid.Empty
-            || probe.Recipient != allowed.Primary && probe.Recipient != allowed.Alternate)
+        else if (!(probe.RetirePdf && probe.Recipient == Guid.Empty) && (ticket.Confidential is not { } allowed || probe.Recipient == Guid.Empty
+            || probe.Recipient != allowed.Primary && probe.Recipient != allowed.Alternate))
         {
             return Results.Unauthorized();
         }
@@ -487,6 +489,19 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         await using var transaction = await connection.BeginTransactionAsync(token);
         await connection.LockLifecycleAsync(token, shared: true);
         await TenantStore.LockAsync(connection, "tenant", ticket.Tenant.ToByteArray(bigEndian: true), token);
+        if (probe.RetirePdf)
+        {
+            // No registration, archive lease or upload fallback. Old peers never
+            // return these terminal states, even if they ignore the new flag.
+            await using var command = connection.Command("""
+                SELECT secpal.guard_pdf_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid,$12::uuid)
+                """, settings.Origin, certificate.GetCertHash(HashAlgorithmName.SHA256), ticket.Tenant, ticket.Site,
+                ticket.Endpoint, ticket.Membership, probe.Request, ticket.Id, Convert.ToHexStringLower(probe.Digest),
+                Convert.ToBase64String(probe.Signature), PersonnelInput.Db(probe.Recipient == Guid.Empty ? (Guid?)null : probe.Recipient),
+                PersonnelInput.Db(originalMember));
+            var state = await command.ExecuteScalarAsync(token) as string;
+            return state is null ? Results.Unauthorized() : Results.Ok(new { state, probe.Request, probe.Digest });
+        }
         var receipt = await ReceiptAsync(connection, certificate.GetCertHash(HashAlgorithmName.SHA256), ticket,
             probe.Request, probe.Recipient, probe.Digest, probe.Signature, probe.Register, token, originalMember);
         if (receipt is null)
@@ -524,7 +539,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         return new(row.GetString(0), decision?.Approval, decision);
     }
 
-    private async Task<OfflineUploadPermit?> AuthorizeEnvelopeAsync(X509Certificate2 certificate, OfflineAdmission admission,
+    internal async Task<OfflineUploadPermit?> AuthorizeEnvelopeAsync(X509Certificate2 certificate, OfflineAdmission admission,
         OfflineSubmission header, CancellationToken token)
     {
         var digest = SHA256.HashData(header.Payload);
@@ -893,7 +908,6 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, stamp, default, false, [], token)
             {
                 WorkEndpoint = ticket.Endpoint,
-                LegacyPdfTicket = ticket.Attachments && !ticket.PhotoAttachments,
             }.WithUploads(check);
             if (capture.Duty is { } declaration)
             {

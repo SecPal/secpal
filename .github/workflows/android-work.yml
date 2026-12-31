@@ -13,6 +13,7 @@ on:
       - 'work/android/**'
       - 'src/SecPal/**'
       - 'tests/android-work-oauth-smoke'
+      - 'tests/IdentityFixture/**'
       - 'scripts/test-containers'
       - 'Dockerfile'
       - 'global.json'
@@ -24,7 +25,6 @@ on:
       - 'scripts/record-effective-build'
       - 'scripts/build-work-image'
       - 'scripts/install-hosted-guard-dependencies'
-      - 'scripts/build-guard-pdf-validator'
       - 'scripts/guard-validator.c'
       - 'scripts/guard-confinement.h'
       - 'scripts/build-guard-page'
@@ -78,6 +78,8 @@ jobs:
           dotnet restore src/SecPal --locked-mode -p:SecPalAndroidWork=Qualification
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -o artifacts/android-work-server
           python3 scripts/effective_build.py --linux-x64 artifacts/android-work-server
+          dotnet restore tests/IdentityFixture --locked-mode -p:SecPalAndroidWork=Qualification
+          SECPAL_TEST_FIXTURE="$RUNNER_TEMP" dotnet run --no-restore --project tests/IdentityFixture -p:SecPalAndroidWork=Qualification -- exercise-offline-uploads
           git rev-parse HEAD > artifacts/android-work-server/source-revision.txt
       - name: Build and verify the WORK image with the complete document toolchain
         run: |
@@ -89,7 +91,7 @@ jobs:
           mkdir "$output"
           scripts/record-effective-build "$revision" "$output/qualification.json" --work
           image=$(jq -er .runtime.image.id "$output/qualification.json")
-          jq -er '.native.files | to_entries[] | select(.key | test("(/guard-(page|validator)|/qpdf|/djpeg|\\.so\\.[0-9]+)$")) |
+          jq -er '.native.files | to_entries[] | select(.key | test("(/guard-(page|validator)|/djpeg|\\.so\\.[0-9]+)$")) |
             "::notice title=WORK native SHA256::\(.key) \(.value)"' "$output/qualification.json"
           [[ $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]]
           docker save "$image" -o "$output/server.tar"

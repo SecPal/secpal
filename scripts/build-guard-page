@@ -58,8 +58,8 @@ for header in audit filter landlock seccomp; do
 done
 link=(-pie -Wl,--gc-sections,-z,relro,-z,now,-z,noexecstack)
 cc "${link[@]}" "$scratch/validator.o" "$scratch/confinement.o" -o "$scratch/guard-validator"
-# Use the same distro build as QPDF, without a new loader dependency for
-# PNG admission. Verify both the front end and MuPDF use the system archive.
+# Pin the distro zlib archive without a loader dependency for PNG admission.
+# Verify both the front end and MuPDF use the system archive.
 zlib=/usr/lib/x86_64-linux-gnu/libz.a
 grep -Fq /usr/include/zlib.h "$scratch/page.d"
 # Capture the two viewer fallbacks that do not reach MuPDF's diagnostic callbacks.

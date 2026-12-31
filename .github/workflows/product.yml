@@ -87,8 +87,6 @@ jobs:
       - name: Test with PostgreSQL and Chromium
         run: |
           bash scripts/install-hosted-guard-dependencies
-          sudo install -d -o "$USER" /opt/secpal/qpdf
-          bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
           pnpm --dir web exec playwright install --with-deps chromium
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
           bash scripts/build-guard-page artifacts/synthetic
@@ -107,9 +105,6 @@ jobs:
           echo "::notice title=Reference layers::$(docker inspect -f '{{json .RootFS.Layers}}' secpal-reference:checked)"
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
           scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
-          qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
-            sed -n 's/^qpdf version //p')
-          [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           docker run --rm --entrypoint /usr/bin/djpeg secpal-reference:checked -version
           tests/guard-validator docker secpal-reference:checked
           tests/guard-page --image secpal-reference:checked
@@ -125,7 +120,6 @@ jobs:
           scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
           scan image --input /workspace/artifacts/reference/image.tar --format spdx-json |
             python3 scripts/native_inventory.py artifacts/reference/effective-build.json > artifacts/reference/sbom.spdx.json
-          jq -e --arg version "$qpdf_version" 'any(.packages[]; .name == "qpdf" and .versionInfo == $version)' artifacts/reference/sbom.spdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
           # PRs do not publish the image. Report the measured inputs and shipped binaries.
           docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
@@ -138,7 +132,7 @@ jobs:
             "::notice title=Guard build inputs::linux-libc-dev \($headers.version) payload SHA256 \($headers.payload_sha256)",
             (.native.files | to_entries[] |
              select(.key == "app/guard-page" or .key == "app/guard-validator" or
-                    .key == "opt/secpal/qpdf/bin/qpdf" or .key == "usr/bin/djpeg") |
+                    .key == "usr/bin/djpeg") |
              "::notice title=Guard runtime SHA256::\(.key) \(.value)")
           ' artifacts/reference/effective-build.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json

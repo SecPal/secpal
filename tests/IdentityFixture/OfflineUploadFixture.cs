@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using SecPal.GuardLog;
 using SecPal.Work;
@@ -23,8 +24,9 @@ internal static class OfflineUploadFixture
         var endpoint = Guid.NewGuid();
         var approval = Guid.NewGuid();
         var original = new byte[OfflineUploads.EnvelopeLimit + 1];
-        "%PDF-1.7"u8.CopyTo(original);
-        "%%EOF"u8.CopyTo(original.AsSpan(original.Length - 5));
+        original[0] = original[^2] = 0xff;
+        original[1] = 0xd8;
+        original[^1] = 0xd9;
         byte[] payload = "signed capture"u8.ToArray();
         byte[] signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         var document = JsonSerializer.SerializeToUtf8Bytes(new
@@ -209,6 +211,48 @@ internal static class OfflineUploadFixture
 
         Task<OfflineAdmission> Admit(byte[] hash, CancellationToken token) =>
             Task.FromResult(new OfflineAdmission(true, endpoint));
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        // Exercise the real signed-prefix gate. The fixture has no database,
+        // storage or submission path: it must stop before any of those or
+        // decoding an original. Only descriptors are present, never a PDF.
+        var keys = new EphemeralDataProtectionProvider();
+        var offline = new WorkOffline(null!, null!, null!, keys, null!, null!, null!);
+        var protector = keys.CreateProtector("SecPal.Work.OfflineGuardGrant.v1");
+        var prior = new OfflineGrantTicket(Guid.NewGuid(), Guid.NewGuid(), endpoint, Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "fixture", 0, 100,
+            (long)(TenantPermission.CreateGuardEntry | TenantPermission.ReadGuardLog), "revision", Attachments: true);
+        var record = new GuardRecord(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "2026-01-01T00:00:00Z",
+            null, new("Synthetic", null, JsonSerializer.SerializeToElement(new { })), false, null, null, false, null);
+        var authenticator = new byte[37];
+        authenticator[32] = 5;
+        var picture = new OfflineGuardOriginal("image/jpeg", "100", new string('1', 64), "imported", null);
+        var pdf = picture with { Type = "application/pdf", Sha256 = new string('2', 64) };
+        var capture = new OfflineCapture(prior.Id, prior.Installation, endpoint, prior.Tenant, prior.Site, prior.Policy,
+            prior.Membership, "fixture", 1, 2, 3, 4, new byte[32], [1], authenticator, new byte[8], new byte[16], record);
+        var encoded = protector.Protect(JsonSerializer.Serialize(prior, GuardInput.Json));
+        OfflineSubmission Header(OfflineCapture item)
+        {
+            var data = JsonSerializer.SerializeToUtf8Bytes(item, GuardInput.Json);
+            return new(encoded, data, key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        }
+        foreach (var amendment in new OfflineAmendment?[] { null, new(Guid.NewGuid(), Guid.NewGuid(), "supplemented", null) })
+        {
+            var basis = capture with { Amendment = amendment };
+            Check(await offline.AuthorizeEnvelopeAsync(certificate, new(true, endpoint), Header(basis), default)
+                is { OriginalBytes: 0 });
+            foreach (var claims in new OfflineGuardOriginal[][] { [pdf], [picture, pdf], [pdf, picture] })
+            {
+                var prefix = Header(basis with { Originals = claims });
+                var wire = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    prefix.Ticket, prefix.Payload, prefix.Signature, archive = approval, attachments = Array.Empty<object>()
+                }, GuardInput.Json);
+                var outcome = await gate.ReceiveAsync(Context(certificate, wire), Admit, offline.AuthorizeEnvelopeAsync);
+                Check(outcome is IStatusCodeHttpResult { StatusCode: 401 });
+            }
+        }
+
+#endif
         var rejected = Context(certificate);
         var refused = await gate.ReceiveAsync(rejected, Admit, (_, _, header, _) =>
         {

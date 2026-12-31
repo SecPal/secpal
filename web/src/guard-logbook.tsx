@@ -1538,6 +1538,10 @@ function OfflineReview({
           <Stack>
             <Title order={3}>{entry.content.title}</Title>
             <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            {(entry.state === "pdf-aborted" ||
+              entry.state === "pdf-declined") && (
+              <Alert color="orange">{t("guardReviewPdf")}</Alert>
+            )}
             {entry.amendment && (
               <Alert color="orange">
                 <strong>
@@ -1656,6 +1660,9 @@ function OfflineDecision({
   saved: () => void;
 }) {
   const { t } = useTranslation();
+  const photoOnly = entry.attachments.every(
+    (file) => file.type !== "application/pdf",
+  );
   const [outcome, setOutcome] = useState("");
   const [reason, setReason] = useState("");
   const last = useRef<{ outcome: string; reason: string; id: string }>(null);
@@ -1690,10 +1697,10 @@ function OfflineDecision({
         disabled={decide.isPending}
         data={[
           { value: "", label: t("guardOfflineChoose") },
-          ...(entry.state === "withheld"
+          ...(photoOnly && entry.state === "withheld"
             ? [{ value: "clarification", label: t("guardOfflineAsk") }]
             : []),
-          ...(entry.amendment
+          ...(!photoOnly || entry.amendment
             ? []
             : [{ value: "accepted", label: t("guardOfflineAccept") }]),
           { value: "declined", label: t("guardOfflineDecline") },

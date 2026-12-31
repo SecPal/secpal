@@ -21,8 +21,7 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
     internal bool AllowsOriginal(OfflineGuardOriginal original) =>
         (Attachments ^ PhotoAttachments) && (original.Type == "image/jpeg"
             || original is { Source: "imported", CapturedAt: null } &&
-                (PngAttachments && original.Type == GuardAttachmentValidation.Png
-                    || Attachments && original.Type == GuardAttachmentValidation.Pdf));
+                PngAttachments && original.Type == GuardAttachmentValidation.Png);
 }
 internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 

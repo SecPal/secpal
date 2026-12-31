@@ -36,7 +36,7 @@ internal static class GuardPageFixture
             var first = Run(14, stop.Token);
             var second = Run(14, stop.Token);
             Check((await Run(1)).Busy);
-            foreach (var type in new[] { "application/pdf", "image/jpeg", "image/png" })
+            foreach (var type in new[] { "image/jpeg", "image/png" })
                 Check(await GuardAttachmentValidation.CheckAsync(type, pdf, token) == GuardVerdict.Busy);
             stop.Cancel();
             try
@@ -94,8 +94,8 @@ internal static class GuardPageFixture
     {
         const string jpeg = "image/jpeg", pdf = "application/pdf", png = "image/png";
         Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, false) is null);
-        Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, true, legacyPdf: true) is null);
-        Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, false, legacyPdf: true) == pdf);
+        Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, true) is null);
+        Check(await GuardAttachmentValidation.CheckAsync(pdf, "%PDF-1.7"u8.ToArray(), CancellationToken.None) == GuardVerdict.Invalid);
         Check(new GuardAttachmentValidation.Formats(true, true).Online.SequenceEqual([jpeg, png]));
         Check(new GuardAttachmentValidation.Formats(true, false).Online.SequenceEqual([jpeg]));
         Check(new GuardAttachmentValidation.Formats(false, true).Online.SequenceEqual([png]));
@@ -105,9 +105,9 @@ internal static class GuardPageFixture
         // Signals, timeout, malformed exits and partial writes never pass.
         var token = CancellationToken.None;
         Task<GuardVerdict> Probe(string mode, CancellationToken ct = default) =>
-            GuardAttachmentValidation.CheckAsync(pdf, System.Text.Encoding.ASCII.GetBytes(mode + "\n"), ct);
+            GuardAttachmentValidation.CheckAsync(jpeg, System.Text.Encoding.ASCII.GetBytes(mode + "\n"), ct);
         Check(await Probe("valid") == GuardVerdict.Accepted);
-        Check(await Probe("encrypted") == GuardVerdict.Invalid);
+        Check(await Probe("invalid") == GuardVerdict.Invalid);
         Check(await Probe("warning") == GuardVerdict.Invalid);
         Check(await Probe("failed") == GuardVerdict.Unavailable);
         Check(await Probe("unknown") == GuardVerdict.Unavailable);
@@ -129,7 +129,7 @@ internal static class GuardPageFixture
         TenantWork.GuardOriginalUpload FileFor(string command)
         {
             var bytes = System.Text.Encoding.ASCII.GetBytes(command + "\n");
-            return new(new(Guid.NewGuid(), pdf, bytes.Length.ToString(), Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            return new(new(Guid.NewGuid(), jpeg, bytes.Length.ToString(), Convert.ToHexStringLower(SHA256.HashData(bytes)),
                 "imported", null), new("imported", bytes));
         }
         var original = FileFor("valid");
@@ -193,7 +193,7 @@ internal static class GuardPageFixture
             Check(JsonDocument.Parse(encoded).RootElement.TryGetProperty("attachments", out _) == legacy);
             var ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(keysForTicket.Unprotect(keysForTicket.Protect(encoded)), GuardInput.Json)!;
             Check(ticket.AllowsOriginal(jpeg) == (photos ^ legacy));
-            Check(ticket.AllowsOriginal(pdf) == (legacy && !photos));
+            Check(!ticket.AllowsOriginal(pdf));
             Check(ticket.AllowsOriginal(claim) == (allowPng && (photos ^ legacy)));
             Check(!ticket.AllowsOriginal(claim with { Source = "captured" }));
             Check(!ticket.AllowsOriginal(pdf with { Source = "captured" }));

@@ -40,19 +40,16 @@ for stage in "${stages[@]}"; do
     docker run --rm --network none --read-only --cap-drop ALL \
       --entrypoint /usr/lib/x86_64-linux-gnu/libc.so.6 "$image" |
       grep -F "GNU C Library (Ubuntu GLIBC $libc)" >&2
-    # Resolve the shared JPEG and zlib dependencies in the actual final root.
+    # Resolve the shared JPEG dependency in the actual final root.
     loader=(docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges
             --entrypoint /lib64/ld-linux-x86-64.so.2 "$image" --list)
     if [[ ${3:-} == --ocr ]]; then
       "${loader[@]}" /app/document-ocr >&2
       [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]]
     fi
-    pdf=$("${loader[@]}" /opt/secpal/qpdf/bin/qpdf)
     jpeg=$("${loader[@]}" /usr/bin/djpeg)
     library=$(awk '$1 == "libjpeg.so.8" && $2 == "=>" {print $3}' <<<"$jpeg")
     [[ $library == /lib/x86_64-linux-gnu/libjpeg.so.8 || $library == /usr/lib/x86_64-linux-gnu/libjpeg.so.8 ]]
-    grep -F "libjpeg.so.8 => $library " <<<"$pdf" >&2
-    grep -F 'libz.so.1 =>' <<<"$pdf" >&2
     container=$(docker create "$image")
     docker export "$container" -o "$scratch/runtime.tar"
     docker rm -v "$container" >/dev/null

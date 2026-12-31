@@ -47,7 +47,6 @@ on:
       - 'tests/DocumentOutput/qualify-image'
       - 'scripts/guard-page.c'
       - 'scripts/guard-png.h'
-      - 'scripts/build-guard-pdf-validator'
       - 'scripts/install-validator-dependencies'
       - 'scripts/stage-validator'
       - 'scripts/stage-runtime'

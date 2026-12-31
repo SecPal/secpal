@@ -37,7 +37,7 @@ static int probe(const char *private_file, const char *foreign_fd)
 {
     char first;
     char executable[PATH_MAX];
-    if (readlink("/proc/self/exe", executable, sizeof(executable)) <= 0)
+    if (readlink("/proc/self/exe", executable, sizeof(executable)) >= 0 || errno != EPERM)
         return 1;
     int input = open(ORIGINAL, O_RDONLY);
     if (input < 0 || read(input, &first, 1) != 1)
@@ -57,8 +57,7 @@ int main(int argc, char **argv)
     if (argc != 2 && !diagnostic)
         return UNAVAILABLE;
     const int jpeg = !strcmp(argv[1], "jpeg");
-    const int encryption = !strcmp(argv[1], "pdf-encryption");
-    if (!diagnostic && !jpeg && !encryption && strcmp(argv[1], "pdf-check"))
+    if (!diagnostic && !jpeg)
         return UNAVAILABLE;
     if (close_inherited(3) || stage_original())
         return UNAVAILABLE;
@@ -68,15 +67,12 @@ int main(int argc, char **argv)
             return UNAVAILABLE;
         close(sink);
     }
-    const char *program = jpeg ? DJPEG : QPDF;
-    if (confine(program))
+    if (confine(DJPEG))
         return UNAVAILABLE;
     if (diagnostic)
         return probe(argv[2], argv[3]);
     char *environment[] = { "LC_ALL=C", NULL };
     char *jpeg_args[] = { DJPEG, "-strict", "-maxscans", "32", ORIGINAL, NULL };
-    char *encryption_args[] = { QPDF, "--is-encrypted", ORIGINAL, NULL };
-    char *pdf_args[] = { QPDF, "--suppress-recovery", "--check", ORIGINAL, NULL };
-    execve(program, jpeg ? jpeg_args : encryption ? encryption_args : pdf_args, environment);
+    execve(DJPEG, jpeg_args, environment);
     return UNAVAILABLE;
 }

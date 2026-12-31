@@ -102,7 +102,7 @@ e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
 
 EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
     "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
-    "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
+    "scripts/install-web-pnpm", "scripts/guard-validator.c",
     "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
 )}
 
@@ -114,6 +114,21 @@ def checked_inputs(revision):
     if revision not in INHERITED_RUNTIME:
         files["scripts/stage-runtime"] = "recipe/stage-runtime"
     return files if revision in BEFORE_PAGE else files | PAGE_INPUTS
+
+
+def attested_inputs(revision, inputs):
+    files = checked_inputs(revision)
+    # A published pre-renderer image included one additional recipe member.
+    # Pin its path (not just the member count); never add it to new builds.
+    if revision in BEFORE_PAGE and revision not in THREE_BASES:
+        extra = set(inputs) - files.keys() - {PNPM_ARCHIVE}
+        if len(extra) != 1 or hashlib.sha256(next(iter(extra)).encode()).hexdigest() != NATIVE["ARCHIVED_RECIPE"]:
+            raise ValueError("Unexpected archived recipe member")
+        source, = extra
+        files = files | {source: "recipe/" + Path(source).name}
+    if set(inputs) != {*files, PNPM_ARCHIVE}:
+        raise ValueError("Unexpected effective build inputs")
+    return files
 
 
 def base_count(revision):
@@ -137,8 +152,8 @@ def fresh_snapshot(script, now):
 # verified historical revision can use this Dockerfile and Bake graph.
 BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
 
-# Protected main revisions with the refreshed Alpine stages but online QPDF build.
-BEFORE_QPDF_ADD = frozenset("""
+# Protected main revisions preceding checksum-pinned source acquisition.
+BEFORE_SOURCE_ADD = frozenset("""
 24c5bdba14238731924ee6874294f78f24bdcb05
 07bf2481b3ee3ed6adf941bc250fa460817e838b
 8355d3f33fc618ecc3ae8aa922463d4fd5828ffd
@@ -167,7 +182,7 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 # Protected first-parent revisions using the original refreshed web builder.
 # Membership records the source recipe, not whether publication succeeded.
 # A new build never selects its own profile by declaring a base digest.
-NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
+NODE_26_15_0_REVISIONS = BEFORE_SOURCE_ADD | frozenset("""
 aeb11395f9082c1bb158ae3f7bdd367a29adda95
 00e4735f8110b630de5d3dda1b5687b1c4512ebe
 bbdc066f7c699090d4044f043aeb9428df1b8390
@@ -188,6 +203,8 @@ NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e
 
 # The first scratch runtime already stages its own OS but predates the renderer.
 BEFORE_PAGE = INHERITED_RUNTIME | {"98cc5800830e0812699905da81742a46c0b62c6d"}
+PRE_RENDERER_INHERITED_SHA256 = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+PRE_RENDERER_SCRATCH_SHA256 = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
                ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
@@ -286,8 +303,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
         raise ValueError("Unexpected historical Dockerfile")
-    legacy_qpdf = historical or revision in BEFORE_QPDF_ADD
-    if revision in BEFORE_QPDF_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+    if revision in BEFORE_SOURCE_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
     page_steps = []
@@ -304,7 +320,6 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("runtime-ocr", "COPY --from=ocr-builder /stage/app/ /app/"),
         ])
         page_steps.extend([
-            ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz"),
             ("guard-validator", f"COPY scripts/guard-validator.c {' '.join(PAGE_INPUTS)} /usr/local/src/"),
         ])
         for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
@@ -317,15 +332,19 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", "COPY LICENSE /license/app/"),
             ("guard-validator", "COPY LICENSES/ /licenses/app/LICENSES/"),
         ])
-    elif not legacy_qpdf:
+    elif not historical and revision not in BEFORE_SOURCE_ADD:
         if revision in NODE_26_15_0_REVISIONS:
             expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
         elif inherited:
-            expected = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+            expected = PRE_RENDERER_INHERITED_SHA256
         else:
-            expected = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
+            expected = PRE_RENDERER_SCRATCH_SHA256
         if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
             raise ValueError("Unexpected pre-renderer Dockerfile")
+    # Every pre-renderer graph is already pinned in full above. Never
+    # reconstruct or execute those obsolete stages for a new build.
+    if not shared:
+        return bases
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -361,37 +380,18 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", f'COPY --from={ca} /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
-            *([] if inherited or shared else [
-                ("guard-validator", 'COPY scripts/stage-runtime /usr/local/src/'),
-                ("guard-validator", 'RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime'),
-            ]),
-            ("guard-validator", 'COPY scripts/build-guard-pdf-validator /usr/local/src/' if shared else
-                                'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
-            *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
-                ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
-                                    'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
-                *page_steps,
-                ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
-            ]),
-            *([] if inherited else [
-                (final, 'COPY --from=guard-validator /runtime/ /'),
-                (final, 'COPY --link --from=guard-validator /managed/ /' if shared else
-                        'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
-                (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
-            ]),
+            *page_steps,
+            ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
+            (final, 'COPY --from=guard-validator /runtime/ /'),
+            (final, 'COPY --link --from=guard-validator /managed/ /'),
+            (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
             (final, 'WORKDIR /app'),
             (final, 'ARG REVISION'),
             (final, 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
                         '      org.opencontainers.image.revision="${REVISION}"  '
                         '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
             (final, 'ENV ASPNETCORE_HTTP_PORTS=8080'),
-            *([(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")]
-              if shared else [
-                ("runtime", 'COPY --from=backend /out ./'),
-                (final, 'COPY --from=guard-validator /ship/ /'),
-                (final, 'COPY LICENSE ./'),
-                (final, 'COPY LICENSES/ ./LICENSES/'),
-            ]),
+            *[(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")],
             (final, 'USER 1654'),
             (final, 'EXPOSE 8080'),
             (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
@@ -403,10 +403,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
 
 def verify_recipe(revision, build, member):
     validate_bases(revision, build["bases"])
-    files = checked_inputs(revision)
     inputs = build["inputs"]
-    if set(inputs) != {*files, PNPM_ARCHIVE}:
-        raise ValueError("Unexpected effective build inputs")
+    files = attested_inputs(revision, inputs)
     for source, name in files.items():
         if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
             raise ValueError("Effective-stage inputs differ from the assessed source")
@@ -740,8 +738,9 @@ def verify_compiler_inventory(web, member, inventory):
 def verify_current(build, spdx, member, revision, *, inventory=None):
     verify_images(build, revision=revision)
     verify_compiler_inventory(build["stages"]["web"], member, inventory)
-    files = checked_inputs(revision)
-    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
+    files = attested_inputs(revision, build["inputs"])
+    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode(),
+                     page=revision not in BEFORE_PAGE)
 
 
 def verify_ocr_layers(build):
@@ -833,7 +832,8 @@ def coverage(directory, revision, publication, targets, inventory):
     evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
     published = publication["revision"]
     validate_bases(published, evidence["bases"])
-    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
+    attested_inputs(published, evidence["inputs"])
+    if (set(evidence["stages"]) != set(STAGES)
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
             or evidence["revision"] != publication["revision"]):
         raise ValueError("Invalid attested effective-stage inputs")
@@ -865,7 +865,7 @@ def coverage(directory, revision, publication, targets, inventory):
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
-        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
+        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded, page=published not in BEFORE_PAGE)
         inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded, page=published not in BEFORE_PAGE)
         runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
                                         final["image"]["id"], "runtime", final["sbom"])
@@ -917,7 +917,12 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--archive":
         from shutil import copyfile
         directory = Path(sys.argv[2])
-        for source, name in checked_inputs(sys.argv[3]).items():
+        revision = sys.argv[3]
+        files = checked_inputs(revision)
+        if revision in BEFORE_PAGE:
+            build = json.loads((directory / "effective-build.json").read_bytes())
+            files = attested_inputs(revision, build["inputs"])
+        for source, name in files.items():
             (directory / name).parent.mkdir(exist_ok=True, parents=True)
             copyfile(source, directory / name)
     elif sys.argv[1] == "--bases":
