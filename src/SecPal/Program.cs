@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
+using SecPal.Documents;
 using SecPal.GuardLog;
 using SecPal.Identity;
 using SecPal.Installation;
@@ -140,6 +141,10 @@ var identitySettings = IdentitySettings.Read(builder.Configuration);
 if (identitySettings is not null)
 {
     builder.Services.AddIdentityWeb(identitySettings);
+#if SECPAL_DOCUMENT_QUALIFICATION
+    builder.Services.AddPersonalDocuments(builder.Configuration);
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+#endif
     builder.Services.AddMemoryCache();
     builder.Services.AddSingleton<TenantStore>();
     builder.Services.AddSingleton<TenantHardware>();
@@ -248,6 +253,10 @@ else
 
 app.MapIdentityEndpoints(identitySettings);
 app.MapTenantEndpoints(identitySettings, androidWork);
+#if SECPAL_DOCUMENT_QUALIFICATION
+if (identitySettings is not null)
+    await app.MapPersonalDocumentsAsync(identitySettings);
+#endif
 if (androidWork is not null)
 {
     app.MapWorkEndpointEnrollment();

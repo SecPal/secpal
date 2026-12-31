@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using SecPal.Documents;
+using SecPal.Identity;
+
+internal static partial class PersonalDocumentFixture
+{
+    private const string Documents = "/api/identity/documents";
+
+    private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
+        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period)
+    {
+        // Isolate from the earlier storage-only cases in this disposable database.
+        await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
+            await reset.ExecuteNonQueryAsync();
+        var target = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
+            DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddHours(1), "Synthetic");
+        var root = Directory.CreateDirectory(Path.Combine(directory, "http")).FullName;
+        var ring = Directory.CreateDirectory(Path.Combine(root, "ring")).FullName;
+        var certificate = Path.Combine(root, "test.pfx");
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Synthetic", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        File.WriteAllBytes(certificate, cert.Export(X509ContentType.Pfx));
+        var settings = new IdentitySettings(Origin, new Uri(Origin).Host, ring, certificate, null, true, null);
+        var socketPath = Path.Combine(root, "app.sock");
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.ListenUnixSocket(socketPath));
+        builder.Services.AddSingleton(runtime);
+        builder.Services.AddIdentityWeb(settings);
+        builder.Services.AddSingleton(process);
+        var converted = 0;
+        var converter = new Converter
+        {
+            Convert = bytes =>
+            {
+                converted++;
+                return Task.FromResult(bytes[0] == 0 ? new DocumentConversion(DocumentConversionStatus.Rejected, null, [])
+                    : converted == 1 ? new DocumentConversion(DocumentConversionStatus.Pending, null, []) : Complete());
+            }
+        };
+        var disabled = new ServiceCollection();
+        disabled.AddPersonalDocuments(builder.Configuration, converter);
+        Check(disabled.Count == 0, "missing qualification storage disables endpoints");
+        Directory.CreateDirectory(Path.Combine(root, "content"));
+        Directory.CreateDirectory(Path.Combine(root, "control"));
+        File.WriteAllBytes(Path.Combine(root, "control", ".lock"), []);
+        var keyFile = Path.Combine(directory, "document-test-key");
+        File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
+        builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] = root;
+        builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] = keyFile;
+        builder.Services.AddPersonalDocuments(builder.Configuration, converter);
+        await using var app = builder.Build();
+        app.Use(async (http, next) =>
+        {
+            http.Request.Scheme = Uri.UriSchemeHttps;
+            await next();
+        });
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseRateLimiter();
+        app.MapIdentityEndpoints(settings);
+        await app.MapPersonalDocumentsAsync(settings);
+        await app.StartAsync();
+        using var client = new HttpClient(new SocketsHttpHandler
+        {
+            UseCookies = false,
+            UseProxy = false,
+            ConnectCallback = async (_, token) =>
+            {
+                var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), token);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+        }) { BaseAddress = new Uri("http://" + settings.RpId) };
+        Check((await client.GetAsync(Documents)).StatusCode == HttpStatusCode.Unauthorized, "HTTP: anonymous access denied");
+        var login = await SessionCookieAsync(app, session.AccountId, secret);
+        client.DefaultRequestHeaders.Add("Cookie", login);
+        var list = await client.GetAsync(Documents);
+        Check(list.StatusCode == HttpStatusCode.OK && (await Read(list)).GetArrayLength() == 0, "HTTP: no self-grant");
+        await IssueAsync(db, target);
+        var path = $"{Documents}/{target.Id}";
+        var open = (await Read(await client.GetAsync(Documents)))[0];
+        Check(open.GetProperty("id").GetGuid() == target.Id && Status(open) == "open" &&
+            open.GetProperty("employer").GetString() == "Synthetic" &&
+            open.GetProperty("purpose").GetString() == "qualification", "HTTP: authorized request");
+        var confirmation = open.GetProperty("confirmation").GetString()!;
+        Check((await client.GetAsync($"{Documents}/{Guid.NewGuid()}")).StatusCode == HttpStatusCode.NotFound, "unknown request");
+        Check((await client.GetAsync(path + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no unverified page");
+        Check((await client.PostAsync(path + "/resume", null)).StatusCode == HttpStatusCode.Forbidden, "no CSRF");
+        var source = RandomNumberGenerator.GetBytes(100_000);
+        source[0] = 1;
+        Check((await Post(path + "/submit", source)).StatusCode == HttpStatusCode.Conflict, "missing confirmation");
+        Check((await Post(path + "/submit", source, confirmation, origin: "https://other.invalid")).StatusCode
+            == HttpStatusCode.Forbidden, "cross-origin submit");
+        Check((await Post(path + "/submit", source, confirmation, media: "multipart/form-data")).StatusCode
+            == HttpStatusCode.UnsupportedMediaType, "no multipart spooling");
+        Check((await Post(path + "/submit", source, confirmation, media: "text/plain")).StatusCode
+            == HttpStatusCode.UnsupportedMediaType, "no arbitrary content type");
+        var second = IdentitySecrets.Create();
+        await using (var session2 = db.Command("""
+            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
+            SELECT $2, account_id, process_id, expires_at, credential_id, generation FROM secpal.identity_session WHERE hash = $1
+            """, session.Hash, IdentitySecrets.Hash(second)!))
+            Check(await session2.ExecuteNonQueryAsync() == 1, "second session");
+        var alternate = await SessionCookieAsync(app, session.AccountId, second);
+        Check((await Post(path + "/submit", source, confirmation, cookie: alternate)).StatusCode
+            == HttpStatusCode.Conflict, "another active session cannot reuse confirmation");
+        Check(Status(await Read(await Post(path + "/submit", source, confirmation))) == "queued", "HTTP: protected intake");
+        Check(Status(await Read(await Post(path + "/resume"))) == "retry", "HTTP: retry without upload");
+        var accepted = await Read(await Post(path + "/resume"));
+        Check(Status(accepted) == "accepted" && accepted.GetProperty("pageCount").GetInt32() == 2, "HTTP: accepted");
+        var page = await Read(await client.GetAsync(path + "/pages/2"));
+        Check(page.GetProperty("page").GetInt32() == 2 && page.GetProperty("pageCount").GetInt32() == 2 &&
+            page.GetProperty("width").GetInt32() == 1 && page.GetProperty("height").GetInt32() == 1 &&
+            page.GetProperty("bytes").GetBytesFromBase64().SequenceEqual(Page(2).Bytes), "HTTP: RGB page contract");
+        Check((await client.GetAsync(path + "/pages/3")).StatusCode == HttpStatusCode.NotFound, "HTTP: unknown page");
+        Check((await client.GetAsync(path + "/original")).StatusCode == HttpStatusCode.NotFound, "no original route");
+        await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
+        await access.ExecuteNonQueryAsync();
+        Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: access revoked");
+        Check((await Read(await client.GetAsync(Documents))).GetArrayLength() == 0, "HTTP: no counts after revocation");
+        access.CommandText = "UPDATE secpal.tenant_membership SET state = 'active' WHERE tenant_id = $1";
+        await access.ExecuteNonQueryAsync();
+        var documents = app.Services.GetRequiredService<PersonalDocuments>();
+        var assigned = (await documents.RequestsAsync(session, target.Id, default)).Single();
+        Check(await documents.EraseAsync(assigned), "trusted retention");
+        Check((await client.GetAsync(path)).StatusCode == HttpStatusCode.NotFound, "HTTP: closed");
+        Check((await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.NotFound, "HTTP: no replay");
+        Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: no deleted page");
+        var reject = target with { Id = Guid.NewGuid() };
+        await IssueAsync(db, reject);
+        path = $"{Documents}/{reject.Id}";
+        var next = await Read(await client.GetAsync(path));
+        Check((await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.Conflict, "wrong case");
+        await Read(await Post(path + "/submit", [0], next.GetProperty("confirmation").GetString()));
+        Check((await Post(path + "/resume")).StatusCode == HttpStatusCode.UnprocessableEntity, "HTTP: definitive rejection");
+        Check((await Read(await client.GetAsync(Documents))).GetArrayLength() == 0 &&
+            !Directory.EnumerateFileSystemEntries(Path.Combine(root, "content")).Any(), "HTTP: joint erasure");
+        await using var logout = db.Command("DELETE FROM secpal.identity_session WHERE hash = $1", session.Hash);
+        await logout.ExecuteNonQueryAsync();
+        Check((await client.GetAsync(Documents)).StatusCode == HttpStatusCode.Unauthorized, "HTTP: session revoked");
+        await app.StopAsync();
+        Console.WriteLine("Kestrel USER document routes, sessions, CSRF, confirmation, retry, pages, revocation and erasure passed.");
+
+        static string Status(JsonElement json) => json.GetProperty("status").GetString()!;
+        static async Task<JsonElement> Read(HttpResponseMessage response)
+        {
+            response.EnsureSuccessStatusCode();
+            Check(response.Headers.CacheControl?.NoStore == true, "no-store");
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        async Task<HttpResponseMessage> Post(string url, byte[]? body = null, string? proof = null,
+            string origin = Origin, string media = "application/octet-stream", string? cookie = null)
+        {
+            client.DefaultRequestHeaders.Remove("Cookie");
+            client.DefaultRequestHeaders.Add("Cookie", cookie ?? login);
+            var csrf = await client.GetAsync("/api/identity/csrf");
+            csrf.EnsureSuccessStatusCode();
+            var token = (await csrf.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+            using var post = new HttpRequestMessage(HttpMethod.Post, url);
+            post.Headers.Add("Origin", origin);
+            post.Headers.Add("X-CSRF-Token", token);
+            post.Headers.Add("Cookie", (cookie ?? login) + "; " + csrf.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+            if (proof is not null)
+                post.Headers.Add("X-Document-Confirmation", proof);
+            if (body is not null)
+            {
+                post.Content = new ByteArrayContent(body);
+                post.Content.Headers.ContentType = new(media);
+            }
+            return await client.SendAsync(post);
+        }
+    }
+
+    private static async Task<string> SessionCookieAsync(WebApplication app, Guid account, string secret)
+    {
+        using var scope = app.Services.CreateScope();
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        context.Request.Scheme = Uri.UriSchemeHttps;
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, account.ToString("D")),
+            new Claim(IdentityWeb.SessionClaim, secret)
+        ], IdentityWeb.Scheme));
+        await context.SignInAsync(IdentityWeb.Scheme, principal);
+        return context.Response.Headers.SetCookie.Single()!.Split(';')[0];
+    }
+}
