@@ -12,13 +12,13 @@ import {
 } from "@mantine/core";
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DocumentViewer } from "./document-viewer";
+import { DocumentSearch, PersonalPreview } from "./personal-document-tools";
+import type { Location } from "./personal-document-use";
 import { IdentityError } from "./identity-client";
 import {
   checkDocument,
   checkOriginal,
   listDocuments,
-  loadPersonalPage,
   processDocument,
   sameRequest,
   type PersonalDocument,
@@ -45,6 +45,7 @@ type Panel =
       kind: "ready";
       items: PersonalDocument[];
       selection?: Selection;
+      preview?: { item: PersonalDocument; location?: Location; query?: string };
       signal: AbortSignal;
       message?: Notice;
     };
@@ -191,15 +192,21 @@ export function PersonalDocuments() {
     )
       setPanel({ ...panel, items });
   });
+  // Opening or closing a viewer must not restart the session check or
+  // leave a second polling loop behind if a list read is still in flight.
+  const items = panel.kind === "ready" ? panel.items : undefined;
+  const signal = panel.kind === "ready" ? panel.signal : undefined;
   useLayoutEffect(() => {
-    if (panel.kind !== "ready") return;
-    const { items, signal } = panel;
+    if (!items || !signal) return;
     let timer: number;
-    async function verify() {
+    const verify = async () => {
       if (signal.aborted) return;
       timer = window.setTimeout(() => invalidate(null), 10000);
       try {
         const latest = await listDocuments(signal);
+        // A re-login can return identical UUIDs and metadata. Before rotating
+        // proofs, require continuity with the session behind the old list.
+        if (items[0]) await checkDocument(items[0], signal);
         if (signal.aborted) return;
         clearTimeout(timer);
         const byId = new Map(latest.map((item) => [item.id, item]));
@@ -213,7 +220,7 @@ export function PersonalDocuments() {
       } catch (error) {
         if (!signal.aborted) invalidate(error);
       }
-    }
+    };
     timer = window.setTimeout(verify, 15000);
     const expiry = items.reduce(
       (end, item) => Math.min(end, Date.parse(item.deleteAt)),
@@ -236,7 +243,7 @@ export function PersonalDocuments() {
       stop();
       signal.removeEventListener("abort", stop);
     };
-  }, [panel]);
+  }, [items, signal]);
 
   return (
     <section aria-label={t("personalDocuments")} className={styles.item}>
@@ -269,9 +276,39 @@ export function PersonalDocuments() {
         {panel.kind === "ready" && (
           <>
             {!panel.items.length && <Text>{t("personalDocumentsEmpty")}</Text>}
+            {panel.preview && (
+              <PersonalPreview
+                {...panel.preview}
+                authority={panel.signal}
+                fail={fail}
+                close={() => {
+                  if (!panel.signal.aborted)
+                    setPanel({ ...panel, preview: undefined });
+                }}
+              />
+            )}
+            {!panel.preview &&
+              !camera &&
+              !panel.selection &&
+              panel.items.some((item) => item.status === "accepted") && (
+                <DocumentSearch
+                  open={(location, query) =>
+                    setPanel({
+                      ...panel,
+                      preview: { item: location.grant.item, location, query },
+                    })
+                  }
+                  items={panel.items.filter(
+                    (item) => item.status === "accepted",
+                  )}
+                  authority={panel.signal}
+                  fail={fail}
+                />
+              )}
             {panel.items
               .filter(
                 (item) =>
+                  !panel.preview &&
                   (!camera || item.id === camera) &&
                   (!panel.selection || panel.selection.item.id === item.id),
               )
@@ -284,6 +321,7 @@ export function PersonalDocuments() {
                   setCamera={(on) => setCamera(on ? item.id : undefined)}
                   selection={panel.selection}
                   fail={fail}
+                  open={() => setPanel({ ...panel, preview: { item } })}
                   submit={submit}
                   review={refresh}
                   choose={() => {
@@ -317,6 +355,7 @@ function DocumentCard({
   fail,
   submit,
   review,
+  open,
   choose,
   camera,
   setCamera,
@@ -329,11 +368,11 @@ function DocumentCard({
   fail: (error: unknown) => void;
   submit: (item: PersonalDocument, original?: Blob) => void;
   review: (selection?: Selection) => void;
+  open: () => void;
   choose: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [confirmed, setConfirmed] = useState(false);
-  const [preview, setPreview] = useState(false);
   const selected = selection?.item.id === item.id ? selection : undefined;
   const expires = new Date(item.deleteAt).toLocaleString(i18n.language);
   return (
@@ -410,33 +449,9 @@ function DocumentCard({
             </Button>
           )}
         {!selection && item.status === "accepted" && (
-          <Button variant="default" onClick={() => setPreview(true)}>
+          <Button variant="default" onClick={open}>
             {t("guardAttachmentPreview")}
           </Button>
-        )}
-        {preview && (
-          <DocumentViewer
-            name={`${item.employer} · ${item.id}`}
-            authority={authority}
-            close={() => setPreview(false)}
-            checkAccess={async (signal) => {
-              try {
-                await checkDocument(item, signal);
-              } catch (error) {
-                if (!signal.aborted) fail(error);
-                throw error;
-              }
-            }}
-            load={async (page, _count, signal) => {
-              try {
-                return await loadPersonalPage(item, page, signal);
-              } catch (error) {
-                if (!signal.aborted && error instanceof IdentityError)
-                  fail(error);
-                throw error;
-              }
-            }}
-          />
         )}
       </Stack>
     </Paper>

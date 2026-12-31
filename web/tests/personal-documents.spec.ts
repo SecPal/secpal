@@ -359,3 +359,348 @@ test("interrupted submission checks status instead of retrying the original", as
   await expect(button(page, "Resume processing")).toBeVisible();
   expect(state.writes).toHaveLength(1);
 });
+
+const second = "518f4143-7d16-4443-883f-491d6bc85c00";
+const viewId = "618f4143-7d16-4443-883f-491d6bc85c00";
+const otherView = "718f4143-7d16-4443-883f-491d6bc85c00";
+const hit = { id: second, viewId: otherView, page: 2, first: 1, last: 1 };
+const missing = { id, viewId, page: 1, retry: true };
+
+async function released(page: Page, language = "en") {
+  const state = await open(page, language, "accepted");
+  const use = {
+    export: true,
+    recognized: false,
+    retry: false,
+    revoke: "",
+    change: false,
+    wrongRaster: false,
+    pdfStatus: 200,
+    pdfText: "incomplete",
+    afterPdf: () => {},
+    afterSearch: () => {},
+    hits: [hit],
+    missing: [missing],
+    posts: [] as string[],
+    query: "Orchid",
+  };
+  const items = [
+    state.item,
+    {
+      ...state.item,
+      id: second,
+      employer: "Second Ltd",
+      confirmation: "session-other",
+    },
+  ];
+  await page.route(/\/api\/identity\/documents(\/.*)?$/, async (route) => {
+    const req = route.request();
+    expect(new URL(req.url()).search).toBe("");
+    const path = new URL(req.url()).pathname.slice(base.length);
+    if (!path) return route.fulfill({ json: items });
+    if (req.method() === "POST") {
+      use.posts.push(path);
+      expect(req.headers()["x-csrf-token"]).toBe(`fresh-${use.posts.length}`);
+    }
+    if (path === "/search") {
+      expect(req.headers()["content-type"]).toBe("application/json");
+      expect(req.postDataJSON()).toEqual({
+        query: use.query,
+        documents: items.map(({ id, confirmation }, i) => ({
+          id,
+          confirmation,
+          viewId: i ? otherView : viewId,
+        })),
+      });
+      use.afterSearch();
+      return route.fulfill({ json: { hits: use.hits, missing: use.missing } });
+    }
+    const [, key, action, version, kind, number] = path.split("/");
+    const item = items.find((row) => row.id === key)!;
+    if (action === "pages")
+      return route.fulfill({
+        headers: {
+          "X-Document-View":
+            use.wrongRaster || key === second ? otherView : viewId,
+        },
+        json: {
+          page: Number(version),
+          pageCount: 2,
+          width: 2,
+          height: 1,
+          bytes: deflateSync(Buffer.from([10, 20, 30, 40, 50, 60])).toString(
+            "base64",
+          ),
+        },
+      });
+    expect(req.headers()["x-document-confirmation"]).toBe(item.confirmation);
+    if (!action) return route.fulfill({ json: item });
+    expect(action).toBe("use");
+    if (key === use.revoke) return route.fulfill({ status: 404 });
+    const versionId = key === id ? viewId : otherView;
+    if (!version)
+      return route.fulfill({
+        json: {
+          viewId: use.change ? otherView : versionId,
+          export: use.export,
+        },
+      });
+    expect(version).toBe(versionId);
+    expect(req.postDataBuffer()).toBeNull();
+    if (kind === "pdf") {
+      expect(req.method()).toBe("POST");
+      use.afterPdf();
+      return route.fulfill({
+        status: use.pdfStatus,
+        contentType: "application/pdf",
+        headers: {
+          "X-Document-Text": use.pdfText,
+          "Content-Disposition": "attachment; filename=copy.pdf",
+        },
+        body: pdf.buffer,
+      });
+    }
+    expect(kind).toBe("pages");
+    if (req.method() === "POST") use.recognized = !use.retry;
+    const available = use.recognized || number === "2";
+    return route.fulfill({
+      json: {
+        status: available ? "uncertain" : "missing",
+        retry: !available,
+        words: available
+          ? ["Blue", "Orchid"].map((text, order) => ({
+              text,
+              order,
+              left: order,
+              top: 0,
+              width: 1,
+              height: 1,
+            }))
+          : [],
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: /Refresh status|Status aktualisieren/ })
+    .click();
+  await expect(
+    page.getByText("Second Ltd", { exact: true }).first(),
+  ).toBeVisible();
+  return use;
+}
+
+test("explicit OCR and separate PDF permission, including an incomplete text layer", async ({
+  page,
+}) => {
+  const use = await released(page);
+  await button(page, "Open preview").first().click();
+  await expect(page.getByText(/No text recognition/)).toBeVisible();
+  expect(use.posts).toEqual([]);
+  await button(page, "Run text recognition").click();
+  await expect(page.getByText(/Uncertain text recognition/)).toBeVisible();
+  await button(page, "Show text").click();
+  await expect(
+    page.getByRole("textbox", { name: "Recognized text" }),
+  ).toHaveValue("Blue Orchid");
+  const download = page.waitForEvent("download");
+  await button(page, "Download PDF copy").click();
+  expect((await download).suggestedFilename()).toBe("document.pdf");
+  await expect(page.getByText(/PDF.*missing text/)).toBeVisible();
+  expect(use.posts).toEqual([
+    `/${id}/use/${viewId}/pages/1`,
+    `/${id}/use/${viewId}/pdf`,
+  ]);
+  await page.keyboard.press("Escape");
+  use.export = false;
+  await button(page, "Open preview").first().click();
+  await expect(button(page, "Show text")).toBeVisible();
+  await expect(button(page, "Download PDF copy")).toHaveCount(0);
+});
+
+async function searchAll(page: Page) {
+  const search = page.getByRole("searchbox", {
+    name: "Search selected documents",
+  });
+  await search.fill("Orchid");
+  for (const box of await page.getByRole("checkbox").all()) await box.check();
+  await button(page, "Search selected documents").click();
+}
+
+test("search names every missing page and highlights the first hit on its authorized page", async ({
+  page,
+}) => {
+  const use = await released(page);
+  await searchAll(page);
+  await expect(page.getByText(/Missing text.*1/)).toBeVisible();
+  await expect(page.getByText(/unverified/i).first()).toBeVisible();
+  expect(use.posts).toEqual(["/search"]);
+  await page.getByRole("button", { name: /Match.*2/ }).click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(page.getByText(/Match highlighted/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toContainText("Second Ltd");
+  expect(
+    await page
+      .locator("canvas")
+      .evaluate(
+        (c: HTMLCanvasElement) =>
+          c.getContext("2d")!.getImageData(1, 0, 1, 1).data[0],
+      ),
+  ).toBeGreaterThan(40);
+  expect(
+    await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+  ).not.toMatch(/Orchid|session-other/);
+});
+
+test("no partial search results after one document loses access", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.afterSearch = () => {
+    use.revoke = id;
+  };
+  await searchAll(page);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+});
+
+test("a visual-only document cannot enter the search or silently narrow the selection", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.revoke = second;
+  await page.getByRole("checkbox").first().check();
+  await page.getByRole("checkbox").last().click();
+  await expect(page.getByRole("alert")).toContainText(/selection cleared/i);
+  await expect(page.getByRole("checkbox").first()).not.toBeChecked();
+  await expect(button(page, "Search selected documents")).toBeDisabled();
+  await button(page, "Open preview").last().click();
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("searchbox")).toHaveCount(0);
+  await expect(button(page, "Download PDF copy")).toHaveCount(0);
+  expect(use.posts).toEqual([]);
+});
+
+test("opening a visual-only preview discards previously authorized search results", async ({
+  page,
+}) => {
+  const use = await released(page);
+  await searchAll(page);
+  await expect(page.getByRole("button", { name: /Match.*2/ })).toBeVisible();
+  use.revoke = second;
+  await button(page, "Open preview").last().click();
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
+  await expect(page.getByRole("searchbox")).toHaveValue("");
+});
+
+test("wrong rendition in one search result invalidates the entire response", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.hits = [{ ...hit, viewId }];
+  await searchAll(page);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
+});
+
+test("never combine text with a different raster version", async ({ page }) => {
+  const use = await released(page);
+  use.wrongRaster = true;
+  await button(page, "Open preview").first().click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("canvas, textarea")).toHaveCount(0);
+});
+
+test("German: OCR resume is explicit, never loops, and checks stay accessible", async ({
+  page,
+}) => {
+  const use = await released(page, "de");
+  use.retry = true;
+  await page
+    .getByRole("button", { name: /Vorschau/ })
+    .first()
+    .click();
+  const ocr = button(page, "Texterkennung starten");
+  await ocr.click();
+  await expect.poll(() => use.posts.length).toBe(1);
+  await expect(ocr).toBeEnabled();
+  await expect(button(page, "PDF-Kopie herunterladen")).toBeEnabled();
+  const scan = await new AxeBuilder({ page })
+    .include("dialog")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(scan.violations).toEqual([]);
+  expect(use.posts).toHaveLength(1);
+});
+
+test("a visible search is discarded on withdrawal, even for a document without hits", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const use = await released(page);
+  await searchAll(page);
+  await expect(page.getByRole("button", { name: /Match.*2/ })).toBeVisible();
+  const scan = await new AxeBuilder({ page })
+    .include("section[aria-label]")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(scan.violations).toEqual([]);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  use.revoke = id;
+  await page.clock.fastForward(16000);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+});
+
+test("a rendition change during copy erases the view and never writes to the clipboard", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.recognized = true;
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => (document.title = "copied") },
+    }),
+  );
+  await button(page, "Open preview").first().click();
+  await button(page, "Show text").click();
+  const field = await page
+    .getByRole("textbox", { name: "Recognized text" })
+    .elementHandle();
+  await field!.evaluate((input: HTMLTextAreaElement) => input.select());
+  use.change = true;
+  await button(page, "Copy selection").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("canvas, textarea")).toHaveCount(0);
+  expect(
+    await field!.evaluate((input: HTMLTextAreaElement) => input.value),
+  ).toBe("");
+  expect(await page.title()).not.toBe("copied");
+});
+
+test("PDF output limits never mean rejection of the submission; no release after revocation", async ({
+  page,
+}) => {
+  const use = await released(page);
+  const files: string[] = [];
+  page.on("download", (d) => files.push(d.suggestedFilename()));
+  await button(page, "Open preview").first().click();
+  use.pdfStatus = 422;
+  await button(page, "Download PDF copy").click();
+  await expect(page.getByText(/PDF output limit/)).toBeVisible();
+  use.pdfStatus = 200;
+  use.afterPdf = () => {
+    use.export = false;
+  };
+  await button(page, "Download PDF copy").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(files).toEqual([]);
+});

@@ -16,12 +16,14 @@ export type PersonalDocument = {
   confirmation: string;
 };
 
+export const documentId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
 function parse(input: unknown): PersonalDocument {
   const item = input as PersonalDocument;
   if (
     !item ||
     typeof item.id !== "string" ||
-    !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(item.id) ||
+    !documentId.test(item.id) ||
     item.purpose !== "qualification" ||
     typeof item.employer !== "string" ||
     !item.employer.trim() ||
@@ -92,6 +94,12 @@ export function checkOriginal(file: Blob) {
   }
 }
 
+export async function documentToken(signal: AbortSignal): Promise<string> {
+  const { token } = await (await request("csrf", { signal })).json();
+  if (typeof token !== "string" || !token) throw new IdentityError(403);
+  return token;
+}
+
 export async function processDocument(
   item: PersonalDocument,
   signal: AbortSignal,
@@ -102,8 +110,7 @@ export async function processDocument(
     if (item.status !== "open") throw new IdentityError(409);
   } else if (item.status !== "queued" && item.status !== "retry")
     throw new IdentityError(409);
-  const { token } = await (await request("csrf", { signal })).json();
-  if (typeof token !== "string" || !token) throw new IdentityError(403);
+  const token = await documentToken(signal);
   // Recheck after obtaining CSRF. Never silently replace the confirmed binding.
   await checkDocument(item, signal);
   signal.throwIfAborted();
@@ -138,6 +145,7 @@ export async function loadPersonalPage(
   item: PersonalDocument,
   page: number,
   signal: AbortSignal,
+  viewId?: string,
 ) {
   if (item.status !== "accepted" || page < 1 || page > item.pageCount)
     throw new IdentityError(409);
@@ -145,6 +153,8 @@ export async function loadPersonalPage(
   const response = await request(`documents/${item.id}/pages/${page}`, {
     signal,
   });
+  if (viewId && response.headers.get("X-Document-View") !== viewId)
+    throw new IdentityError(409);
   return decodeDocumentPage(
     await readPageResponse(response, signal),
     page,

@@ -85,6 +85,25 @@ export const personnelTranslations = {
     personnelExtensionHelp: "Leave blank to use the company default.",
     personnelMyEmployment: "My employment information",
     personalDocuments: "Requested documents",
+    documentsRasterOnly: "Image only. Text access is unavailable.",
+    documentsSearch: "Search selected documents",
+    documentsDenied:
+      "Text access unavailable. Selection cleared; no search was run.",
+    documentsScope:
+      "Select up to {{limit}} documents. All must allow text access. Recognition is unverified and may miss words.",
+    documentsResults:
+      "First match per page in unverified text. Check the image.",
+    documentsHit: "Match · page {{page}}",
+    documentsMissing: "Missing text · page {{page}}",
+    documentsMissingRetry: "Missing text · page {{page}} · OCR available",
+    documentsPdf: "Download PDF copy",
+    documentsPdfHint:
+      "Processed copy, not the original. Recognition may be incorrect or incomplete. Run recognition on missing pages first.",
+    documentsPdfMissing:
+      "PDF copy: missing text on one or more pages. Other text is unverified.",
+    documentsPdfUncertain: "PDF copy: all recognized text is unverified.",
+    documentsPdfLimit: "PDF output limit exceeded. No copy was created.",
+    documentsPdfFailed: "PDF unavailable. Try again later.",
     personalDocumentsEmpty: "No requests are currently available.",
     personalDocumentsPurpose: "Qualification evidence",
     personalDocumentsEmployer: "Employer:",
@@ -267,6 +286,27 @@ export const personnelTranslations = {
     personnelExtensionHelp: "Für die Unternehmensvorgabe leer lassen.",
     personnelMyEmployment: "Meine Beschäftigungsdaten",
     personalDocuments: "Angeforderte Unterlagen",
+    documentsRasterOnly: "Nur Bildansicht. Textzugriff ist nicht verfügbar.",
+    documentsSearch: "Ausgewählte Unterlagen durchsuchen",
+    documentsDenied:
+      "Kein Textzugriff. Auswahl aufgehoben, keine Suche ausgeführt.",
+    documentsScope:
+      "Bis zu {{limit}} Unterlagen auswählen. Alle müssen für Textzugriff freigegeben sein. Die Erkennung ist ungeprüft und kann Wörter übersehen.",
+    documentsResults:
+      "Erster Treffer je Seite im ungeprüften Text. Bitte am Bild prüfen.",
+    documentsHit: "Treffer · Seite {{page}}",
+    documentsMissing: "Text fehlt · Seite {{page}}",
+    documentsMissingRetry: "Text fehlt · Seite {{page}} · OCR möglich",
+    documentsPdf: "PDF-Kopie herunterladen",
+    documentsPdfHint:
+      "Gebrauchsfassung, nicht das Original. Die Erkennung kann fehlerhaft oder unvollständig sein. Fehlenden Text möglichst vorher erkennen lassen.",
+    documentsPdfMissing:
+      "PDF-Kopie: Auf mindestens einer Seite fehlt Text. Übriger Text ist ungeprüft.",
+    documentsPdfUncertain:
+      "PDF-Kopie: Der gesamte erkannte Text ist ungeprüft.",
+    documentsPdfLimit:
+      "Ausgabegrenze des PDF überschritten. Keine Kopie erstellt.",
+    documentsPdfFailed: "PDF nicht verfügbar. Bitte später erneut versuchen.",
     personalDocumentsEmpty: "Keine Anforderungen verfügbar.",
     personalDocumentsPurpose: "Qualifikationsnachweis",
     personalDocumentsEmployer: "Arbeitgeber:",
