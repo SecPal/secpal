@@ -41,6 +41,20 @@ internal static partial class PersonalDocumentFixture
     private static DocumentConversion Complete() =>
         new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)]);
 
+    private static async Task IssueAsync(NpgsqlConnection db, DocumentCase target)
+    {
+        await using var issue = db.Command("""
+            INSERT INTO secpal.personal_document_request
+                (id, tenant_id, employee_id, membership_id, link_id, period_id, tenant_epoch, identity_epoch, delete_at)
+            SELECT $1, t.id, l.employee_id, m.id, l.id, $2, t.authority_epoch, u.authority_epoch, $3
+            FROM secpal.employee_membership l JOIN secpal.tenant t ON t.id = l.tenant_id
+            JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (t.id, l.membership_id)
+            JOIN secpal.user_identity u ON u.account_id = m.account_id
+            WHERE t.id = $4 AND l.id = $5 AND m.account_id = $6
+            """, target.Id, target.Period, target.DeleteAt, target.Tenant, target.Link, target.Account);
+        Check(await issue.ExecuteNonQueryAsync() == 1, "server issued request");
+    }
+
     private static async Task LifecycleAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, Guid tenant, Guid link, Guid period)
     {
@@ -48,7 +62,8 @@ internal static partial class PersonalDocumentFixture
         var key = RandomNumberGenerator.GetBytes(32);
         var original = RandomNumberGenerator.GetBytes(1024);
         var request = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
-            DocumentPurpose.Qualification, clock.Now.AddHours(1));
+            DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
+        await IssueAsync(db, request);
         var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
         var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
         File.WriteAllBytes(Path.Combine(control, ".lock"), []);
@@ -129,6 +144,7 @@ internal static partial class PersonalDocumentFixture
         })
         {
             var bad = request with { Id = Guid.NewGuid() };
+            await IssueAsync(db, bad);
             converter.Convert = _ => Task.FromResult(failure);
             Check(await service.SubmitAsync(session, bad, original) == Queued, "intake before decision");
             Check(await service.ResumeAsync(session, bad) == Rejected, "reject incomplete or invalid output");
@@ -137,6 +153,7 @@ internal static partial class PersonalDocumentFixture
         }
 
         var inFlight = request with { Id = Guid.NewGuid() };
+        await IssueAsync(db, inFlight);
         var started = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource<DocumentConversion>(TaskCreationOptions.RunContinuationsAsynchronously);
         converter.Convert = bytes =>
@@ -186,6 +203,7 @@ internal static partial class PersonalDocumentFixture
         if (OperatingSystem.IsLinux())
         {
             var broken = request with { Id = Guid.NewGuid() };
+            await IssueAsync(db, broken);
             Check(await service.SubmitAsync(session, broken, original) == Queued, "before failed unlink");
             var blocked = Path.Combine(content, broken.Id.ToString("N"));
             var permissions = File.GetUnixFileMode(blocked);
@@ -204,9 +222,12 @@ internal static partial class PersonalDocumentFixture
         }
 
         var accepted = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddMinutes(5) };
+        await IssueAsync(db, accepted);
         Check(await service.SubmitAsync(session, accepted, original) == Queued, "limited retention");
         Check(await service.ResumeAsync(session, accepted) == Accepted, "accepted before deadline");
         DocumentCase[] queue = [.. Enumerable.Range(0, 33).Select(_ => request with { Id = Guid.NewGuid() })];
+        foreach (var item in queue)
+            await IssueAsync(db, item);
         foreach (var waiting in queue[..32])
             Check(await service.SubmitAsync(session, waiting, original) == Queued, "queue");
         Check(await service.SubmitAsync(session, queue[^1], original) == Busy, "capacity is not rejection");
