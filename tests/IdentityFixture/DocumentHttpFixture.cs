@@ -23,7 +23,8 @@ internal static partial class PersonalDocumentFixture
     private const string Documents = "/api/identity/documents";
 
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
-        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null, bool rejections = false)
+        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null,
+        bool rejections = false, bool regrant = false)
     {
         // Isolate from the earlier storage-only cases in this disposable database.
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
@@ -130,6 +131,17 @@ internal static partial class PersonalDocumentFixture
             == HttpStatusCode.UnsupportedMediaType, "no multipart spooling");
         Check((await Post(path + "/submit", source, confirmation, media: "text/plain")).StatusCode
             == HttpStatusCode.UnsupportedMediaType, "no arbitrary content type");
+        if (regrant)
+        {
+            converter.Convert = _ => Task.FromResult(Unclear());
+            await Read(await Post(path + "/submit", source, confirmation));
+            Check((await Post(path + "/resume")).StatusCode == HttpStatusCode.Conflict &&
+                Status(await Read(await client.GetAsync(path))) == "queued", "no implicit resume");
+            var pending = await Read(await Post(path + "/resume", proof: confirmation));
+            await ReviewAsync(client, Post, path, pending, false, access: db);
+            await app.StopAsync();
+            return;
+        }
         var second = IdentitySecrets.Create();
         await using (var session2 = db.Command("""
             INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
@@ -148,12 +160,12 @@ internal static partial class PersonalDocumentFixture
         Check((await Post(path + "/submit", source, confirmation, cookie: alternate)).StatusCode
             == HttpStatusCode.Conflict, "another active session cannot reuse confirmation");
         Check(Status(await Read(await Post(path + "/submit", source, confirmation))) == "queued", "HTTP: protected intake");
-        Check(Status(await Read(await Post(path + "/resume"))) == "retry", "HTTP: retry without upload");
-        var accepted = await Read(await Post(path + "/resume"));
+        Check(Status(await Read(await Post(path + "/resume", proof: confirmation))) == "retry", "HTTP: retry without upload");
+        var accepted = await Read(await Post(path + "/resume", proof: confirmation));
         Check(Status(accepted) == "accepted" && accepted.GetProperty("pageCount").GetInt32() == 2, "HTTP: accepted");
         var page = await Read(await client.GetAsync(path + "/pages/2"));
         Check(page.GetProperty("page").GetInt32() == 2 && page.GetProperty("pageCount").GetInt32() == 2 &&
-            page.GetProperty("width").GetInt32() == 1 && page.GetProperty("height").GetInt32() == 1 &&
+            page.GetProperty("width").GetInt32() == 3 && page.GetProperty("height").GetInt32() == 2 &&
             page.GetProperty("bytes").GetBytesFromBase64().SequenceEqual(Page(2).Bytes), "HTTP: RGB page contract");
         Check((await client.GetAsync(path + "/pages/3")).StatusCode == HttpStatusCode.NotFound, "HTTP: unknown page");
         Check((await client.GetAsync(path + "/original")).StatusCode == HttpStatusCode.NotFound, "no original route");
@@ -202,7 +214,7 @@ internal static partial class PersonalDocumentFixture
         var convert = converter.Convert;
         converter.Convert = _ => Task.FromResult(Unclear());
         await Read(await Post(reviewPath + "/submit", source, reviewOpen.GetProperty("confirmation").GetString()));
-        await ReviewAsync(client, Post, reviewPath, await Read(await Post(reviewPath + "/resume")), true, alternate, foreign);
+        await ReviewAsync(client, Post, reviewPath, await Read(await Post(reviewPath + "/resume", proof: reviewOpen.GetProperty("confirmation").GetString())), true, alternate, foreign);
         converter.Convert = convert;
         var owner = app.Services.GetRequiredService<PersonalDocuments>();
         Check(await owner.EraseAsync((await owner.RequestsAsync(session, reviewCase.Id, default)).Single()), "review cleanup");
@@ -225,7 +237,7 @@ internal static partial class PersonalDocumentFixture
         var next = await Read(await client.GetAsync(path));
         Check((await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.Conflict, "wrong case");
         await Read(await Post(path + "/submit", [0], next.GetProperty("confirmation").GetString()));
-        Check((await Post(path + "/resume")).StatusCode == HttpStatusCode.UnprocessableEntity, "HTTP: definitive rejection");
+        Check((await Post(path + "/resume", proof: next.GetProperty("confirmation").GetString())).StatusCode == HttpStatusCode.UnprocessableEntity, "HTTP: definitive rejection");
         Check((await Read(await client.GetAsync(Documents))).GetArrayLength() == 0 &&
             !Directory.EnumerateFileSystemEntries(Path.Combine(root, "content")).Any(), "HTTP: joint erasure");
         await using var logout = db.Command("DELETE FROM secpal.identity_session WHERE hash = $1", session.Hash);

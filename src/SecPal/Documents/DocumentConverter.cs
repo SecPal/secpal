@@ -13,7 +13,7 @@ namespace SecPal.Documents;
 internal enum DocumentConversionStatus { Pending, Rejected, Success, LegibilityUnclear }
 internal sealed record DocumentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
 internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages,
-    bool RecognitionUncertain = false);
+    bool RecognitionUncertain = true);
 
 internal interface IDocumentConverter
 {

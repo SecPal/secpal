@@ -37,6 +37,7 @@ async function open(
       employer: "Current Ltd",
       purpose: "qualification",
       deleteAt: "2099-12-31T12:00:00Z",
+      retentionUntil: "2099-12-31T12:00:00Z",
       status: initial,
       pageCount: initial === "accepted" ? 2 : 0,
       reviewId: null as string | null,
@@ -220,6 +221,14 @@ for (const [language, resume, message] of [
   }) => {
     const state = await open(page, language, "retry");
     state.unclear = true;
+    state.item.deleteAt = "2098-01-01T12:00:00Z";
+    await page.reload();
+    await expect(
+      page.getByText(/(Unless accepted|Ohne Annahme).*2098/),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/(After acceptance|Nach Annahme).*2099/),
+    ).toBeVisible();
     await button(page, resume).click();
     for (const reload of [false, true]) {
       if (reload) await page.reload();
@@ -241,6 +250,45 @@ for (const [language, resume, message] of [
       `https://personal.test${base}/${id}/resume`,
     ]);
     expect(state.writes[0]!.postDataBuffer()).toBeNull();
+    expect(state.writes[0]!.headers()["x-document-confirmation"]).toBe(
+      "session-one-2",
+    );
+  });
+}
+
+for (const failure of ["overview", "missing", "draw"] as const) {
+  test(`review: ${failure} cannot confirm the second page`, async ({
+    page,
+  }) => {
+    const state = await open(page, "en", "retry");
+    state.unclear = true;
+    await button(page, "Resume processing").click();
+    await button(page, "Check pages").click();
+    const accept = button(page, "All pages are readable");
+    await expect(accept).toBeDisabled();
+    if (failure === "overview") {
+      await button(page, "Page overview").click();
+      await expect(page.locator("canvas")).toHaveCount(2);
+      await expect(accept).toHaveCount(0);
+      await button(page, "Back to page").click();
+      await expect(accept).toBeDisabled();
+    } else {
+      if (failure === "missing")
+        await page.route("**/review/*/pages/2", (route) =>
+          route.fulfill({ status: 404 }),
+        );
+      else
+        await page.evaluate(() => {
+          CanvasRenderingContext2D.prototype.putImageData = () => {
+            throw new Error("Synthetic display failure");
+          };
+        });
+      await button(page, "Next page").click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(accept).toHaveCount(0);
+      await expect(page.locator("canvas")).toHaveCount(0);
+    }
+    expect(state.writes).toHaveLength(1);
   });
 }
 

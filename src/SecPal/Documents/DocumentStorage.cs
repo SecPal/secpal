@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace SecPal.Documents;
 
 internal enum DocumentPurpose { Qualification, RegisterCopy }
-internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear, AwaitingReplacement }
+internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear, AwaitingReplacement, Replacing }
 
 // Resolved by the owning server workflow, never bound from a client DTO.
 internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
@@ -18,7 +18,7 @@ internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
     byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default) : IDisposable
 {
-    internal DateTimeOffset Expires => Status is not (DocumentStatus.Accepted or DocumentStatus.AwaitingReplacement) && Received.AddMinutes(15) < Case.DeleteAt
+    internal DateTimeOffset Expires => Status is not (DocumentStatus.Accepted or DocumentStatus.AwaitingReplacement or DocumentStatus.Replacing) && Received.AddMinutes(15) < Case.DeleteAt
         ? Received.AddMinutes(15) : Case.DeleteAt;
 
     public void Dispose()
@@ -234,12 +234,21 @@ internal sealed class DocumentStorage : IDisposable
 
     internal void Reopen(DocumentEntry item)
     {
-        // Do not issue another upload until erasure (including old derivatives)
-        // has succeeded. A crash between steps leaves a closed, not a live, slot.
-        Erase(item.Case.Id);
-        var open = new DocumentEntry(item.Case, item.Received, DocumentStatus.AwaitingReplacement,
+        // One atomic slot replacement commits the decision and drops the key.
+        // Never infer replacement from an empty slot or a missing folder.
+        var intent = new DocumentEntry(item.Case, item.Received, DocumentStatus.Replacing,
             [], [], Attempt: Guid.NewGuid());
-        WriteSlot(open);
+        Save(intent);
+        FinishReplacement(intent);
+    }
+
+    internal void FinishReplacement(DocumentEntry intent)
+    {
+        if (intent.Status != DocumentStatus.Replacing || intent.Attempt == Guid.Empty)
+            throw new InvalidDataException();
+        File.Delete(Slot(intent.Case.Id) + ".tmp");
+        RemoveContent(intent.Case.Id);
+        Save(intent with { Status = DocumentStatus.AwaitingReplacement });
     }
 
     internal void Erase(Guid id)

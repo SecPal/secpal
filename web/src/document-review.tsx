@@ -29,10 +29,19 @@ export function DocumentReview({
   const { t, i18n } = useTranslation();
   const receipts = useRef(new Map<number, string>());
   const [shown, setShown] = useState(new Set<number>());
-  const expires = new Date(item.deleteAt).toLocaleString(i18n.language);
+  const date = (value: string | number) =>
+    new Date(value).toLocaleString(i18n.language);
+  const title = [
+    t("personalDocumentsPurpose"),
+    item.employer,
+    item.id,
+    t("personalDocumentsDecision", { date: date(item.validUntil) }),
+    t("personalDocumentsIntake", { date: date(item.deleteAt) }),
+    t("personalDocumentsRetention", { date: date(item.retentionUntil) }),
+  ].join(" · ");
   return (
     <DocumentViewer
-      name={`${t("personalDocumentsPurpose")} · ${item.employer} · ${item.id} · ${t("personalDocumentsDelete", { date: expires })}`}
+      name={title}
       authority={authority}
       close={close}
       checkAccess={async (signal) => {

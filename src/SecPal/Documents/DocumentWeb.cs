@@ -15,6 +15,7 @@ internal static class DocumentWeb
 {
     private const int UploadLimit = DocumentLimits.OriginalBytes;
     private const int SearchLimit = 64 << 10;
+    private sealed record SelectionProof(string Binding, Guid Attempt, Guid Epoch);
     private sealed record SearchDocument(Guid Id, Guid ViewId, string Confirmation);
     private sealed record SearchRequest(string Query, SearchDocument[] Documents);
 
@@ -49,9 +50,9 @@ internal static class DocumentWeb
             return;
         await service.SweepAsync();
         var protector = app.Services.GetRequiredService<IDataProtectionProvider>()
-            .CreateProtector("SecPal.Documents.Confirm.v1").ToTimeLimitedDataProtector();
+            .CreateProtector("SecPal.Documents.Confirm.v2").ToTimeLimitedDataProtector();
         var receipts = app.Services.GetRequiredService<IDataProtectionProvider>()
-            .CreateProtector("SecPal.Documents.ReviewPage.v1").ToTimeLimitedDataProtector();
+            .CreateProtector("SecPal.Documents.ReviewPage.v2").ToTimeLimitedDataProtector();
         var uploads = new SemaphoreSlim(2);
         var group = app.MapGroup("/api/identity/documents")
             .RequireAuthorization().RequireRateLimiting("identity-management").ExcludeFromDescription();
@@ -94,7 +95,7 @@ internal static class DocumentWeb
                 var description = await Describe(session, target, http.RequestAborted);
                 if (description is null) return Results.NotFound();
                 if (http.Request.Headers.TryGetValue("X-Document-Confirmation", out var proof) &&
-                    (proof.Count != 1 || !Confirmed(session, target, proof[0]!, description.Attempt, description.ReviewId)))
+                    (proof.Count != 1 || !Matches(Confirm(session, target, proof[0]!, description.ReviewId), description)))
                     return Results.Conflict();
                 return Results.Ok(description);
             }));
@@ -106,23 +107,20 @@ internal static class DocumentWeb
         var writes = ProtectWrites(group.MapGroup(""), settings);
         const string review = "/{id:guid}/review/{view:guid}";
         group.MapGet(review + "/pages/{page:int}", (HttpContext http, Guid id, Guid view, int page) =>
-            WithConfirmation(http, id, async (session, target) =>
-                await service.WritePageAsync(session, target, page, http, view, () =>
-                    receipts.Protect(PageBinding(session, target, view, page), TimeSpan.FromMinutes(10)))
-                    ? Results.Empty : Results.NotFound(), view));
+            WithReview(http, id, view, async (session, target, proof) =>
+                await service.WritePageAsync(session, target, page, http, view, proof, () =>
+                    receipts.Protect(PageBinding(session, target, view, proof, page), TimeSpan.FromMinutes(10)))
+                    ? Results.Empty : Results.NotFound()));
 
         writes.MapPost(review + "/discard", (HttpContext http, Guid id, Guid view) =>
-            WithConfirmation(http, id, async (session, target) =>
+            WithReview(http, id, view, async (session, target, proof) =>
                 await Outcome(session, target, await service.DecideAsync(session, target, view, false,
-                    _ => false, http.RequestAborted), http.RequestAborted), view));
+                    proof, 0, http.RequestAborted), http.RequestAborted)));
 
         writes.MapPost(review + "/readable", (HttpContext http, Guid id, Guid view) =>
-            WithCase(http, id, async (session, target) =>
+            WithReview(http, id, view, async (session, target, proof) =>
             {
                 var request = http.Request;
-                var proof = request.Headers["X-Document-Confirmation"];
-                if (proof.Count != 1 || !Confirmed(session, target, proof[0]!, view: view))
-                    return Results.Conflict();
                 if (!request.HasJsonContentType() || request.Headers.ContentEncoding.Count != 0)
                     return Results.StatusCode(415);
                 if (request.ContentLength is not (>= 1 and <= SearchLimit)) return Results.BadRequest();
@@ -131,21 +129,19 @@ internal static class DocumentWeb
                 catch (JsonException) { return Results.BadRequest(); }
                 if (pages is not { Length: >= 1 and <= DocumentLimits.Pages } || pages.Any(string.IsNullOrEmpty))
                     return Results.BadRequest();
-                bool Shown(int count)
+                try
                 {
-                    if (pages.Length != count) return false;
-                    try
+                    for (var i = 0; i < pages.Length; i++)
                     {
-                        for (var i = 0; i < count; i++)
-                            if (receipts.Unprotect(pages[i], out _) != PageBinding(session, target, view, i + 1))
-                                return false;
-                        return true;
+                        if (receipts.Unprotect(pages[i], out var expires) != PageBinding(session, target, view, proof, i + 1))
+                            return Results.Conflict();
+                        if (expires < proof.Expires) proof = proof with { Expires = expires };
                     }
-                    catch (CryptographicException) { return false; }
                 }
-                var state = await service.DecideAsync(session, target, view, true, Shown, http.RequestAborted);
+                catch (CryptographicException) { return Results.Conflict(); }
+                var state = await service.DecideAsync(session, target, view, true, proof, pages.Length, http.RequestAborted);
                 return await Outcome(session, target, state, http.RequestAborted);
-            })).WithMetadata(new RequestSizeLimitAttribute(SearchLimit));
+            }, body: true)).WithMetadata(new RequestSizeLimitAttribute(SearchLimit));
 
         writes.MapPost("/{id:guid}/submit", (HttpContext http, Guid id) =>
             WithCase(http, id, async (session, target) =>
@@ -162,7 +158,8 @@ internal static class DocumentWeb
                 if (proof.Count != 1) return Results.Conflict();
                 var description = await Describe(session, target, http.RequestAborted);
                 if (description is null) return Results.NotFound();
-                if (!Confirmed(session, target, proof[0]!, description.Attempt))
+                var selection = Confirm(session, target, proof[0]!);
+                if (!Matches(selection, description))
                     return Results.Conflict();
                 if (!await uploads.WaitAsync(0, http.RequestAborted))
                     return Results.StatusCode(429);
@@ -170,7 +167,7 @@ internal static class DocumentWeb
                 try
                 {
                     await request.Body.ReadExactlyAsync(bytes, http.RequestAborted);
-                    var state = await service.SubmitAsync(session, target, bytes, http.RequestAborted, description.Attempt);
+                    var state = await service.SubmitAsync(session, target, bytes, http.RequestAborted, description.Attempt, selection);
                     return await Outcome(session, target, state, http.RequestAborted);
                 }
                 finally
@@ -185,7 +182,10 @@ internal static class DocumentWeb
             {
                 if (http.Request.ContentLength is > 0 || http.Request.Headers.TransferEncoding.Count != 0)
                     return Results.BadRequest();
-                var state = await service.ResumeAsync(session, target, http.RequestAborted);
+                var header = http.Request.Headers["X-Document-Confirmation"];
+                if (header.Count != 1 || Confirm(session, target, header[0]!) is not { } proof)
+                    return Results.Conflict();
+                var state = await service.ResumeAsync(session, target, http.RequestAborted, proof);
                 return await Outcome(session, target, state, http.RequestAborted);
             }));
 
@@ -219,20 +219,30 @@ internal static class DocumentWeb
             {
                 if (await service.RequestsAsync(session, document.Id, http.RequestAborted) is not [var target])
                     return Results.NotFound();
-                if (!Confirmed(session, target, document.Confirmation)) return Results.Conflict();
+                if (Confirm(session, target, document.Confirmation) is null) return Results.Conflict();
                 selection.Add(new(target, document.ViewId));
             }
             return await service.SearchAsync(session, selection.ToArray(), search.Query, http);
         }).WithMetadata(new RequestSizeLimitAttribute(SearchLimit));
 
-        Task<IResult> WithConfirmation(HttpContext http, Guid id, Func<ManagedSession, DocumentCase, Task<IResult>> action,
-            Guid? view = null) =>
+        Task<IResult> WithReview(HttpContext http, Guid id, Guid view,
+            Func<ManagedSession, DocumentCase, DocumentProof, Task<IResult>> action, bool body = false) =>
+            WithCase(http, id, (session, target) =>
+            {
+                if (!body && (http.Request.ContentLength is > 0 || http.Request.Headers.TransferEncoding.Count != 0))
+                    return Task.FromResult(Results.BadRequest());
+                var header = http.Request.Headers["X-Document-Confirmation"];
+                return header.Count == 1 && Confirm(session, target, header[0]!, view) is { } proof
+                    ? action(session, target, proof) : Task.FromResult(Results.Conflict());
+            });
+
+        Task<IResult> WithConfirmation(HttpContext http, Guid id, Func<ManagedSession, DocumentCase, Task<IResult>> action) =>
             WithCase(http, id, (session, target) =>
             {
                 if (http.Request.ContentLength is > 0 || http.Request.Headers.TransferEncoding.Count != 0)
                     return Task.FromResult(Results.BadRequest());
                 var proof = http.Request.Headers["X-Document-Confirmation"];
-                return proof.Count == 1 && Confirmed(session, target, proof[0]!, view: view)
+                return proof.Count == 1 && Confirm(session, target, proof[0]!) is not null
                     ? action(session, target) : Task.FromResult(Results.Conflict());
             });
 
@@ -245,8 +255,9 @@ internal static class DocumentWeb
         }
 
         Task<DocumentDescription?> Describe(ManagedSession session, DocumentCase target, CancellationToken token) =>
-            service.DescribeAsync(session, target, (attempt, view) =>
-                protector.Protect(Binding(session, target, view) + attempt.ToString("N"), TimeSpan.FromMinutes(10)), token);
+            service.DescribeAsync(session, target, (attempt, view, epoch) =>
+                protector.Protect(JsonSerializer.Serialize(new SelectionProof(Binding(session, target, view), attempt, epoch)),
+                    TimeSpan.FromMinutes(10)), token);
 
         async Task<IResult> Outcome(ManagedSession session, DocumentCase target, DocumentStatus state, CancellationToken token)
         {
@@ -259,20 +270,21 @@ internal static class DocumentWeb
             return state == DocumentStatus.Unavailable ? Results.Conflict() : Results.Ok(description);
         }
 
-        static string PageBinding(ManagedSession session, DocumentCase target, Guid view, int page) =>
-            FormattableString.Invariant($"{Binding(session, target)}:{view:N}:{page}");
+        static string PageBinding(ManagedSession session, DocumentCase target, Guid view, DocumentProof proof, int page) =>
+            FormattableString.Invariant($"{Binding(session, target, view)}:{proof.Attempt:N}:{proof.Epoch:N}:{page}");
 
-        bool Confirmed(ManagedSession session, DocumentCase target, string proof, Guid? attempt = null, Guid? view = null)
+        static bool Matches(DocumentProof? proof, DocumentDescription item) =>
+            proof is not null && proof.Attempt == item.Attempt && proof.Epoch == item.Epoch;
+
+        DocumentProof? Confirm(ManagedSession session, DocumentCase target, string proof, Guid? view = null)
         {
             try
             {
-                var binding = protector.Unprotect(proof, out _);
-                var expected = Binding(session, target, view);
-                return binding.StartsWith(expected, StringComparison.Ordinal) &&
-                    Guid.TryParseExact(binding.AsSpan(expected.Length), "N", out var issued) &&
-                    (attempt is null || issued == attempt);
+                var issued = JsonSerializer.Deserialize<SelectionProof>(protector.Unprotect(proof, out var expires));
+                return issued?.Binding == Binding(session, target, view)
+                    ? new(issued.Attempt, issued.Epoch, expires) : null;
             }
-            catch (CryptographicException) { return false; }
+            catch (CryptographicException) { return null; }
         }
 
         static string Binding(ManagedSession session, DocumentCase target, Guid? view = null) =>

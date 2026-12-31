@@ -1905,7 +1905,41 @@ test("USER documents through the published application", async ({
   expect(requests).toEqual([...checks, `GET ${path}`, `POST ${path}/submit`]);
   await button("Resume processing").click();
 
-  async function inspectPages() {
+  // Read the displayed pixels, not the response metadata. The synthetic PDF
+  // has a 100 × 50 media box and the plus spans x=35..65 and y=10..40.
+  async function pixels() {
+    return page
+      .locator("canvas")
+      .evaluate(async (canvas: HTMLCanvasElement) => {
+        const { width, height } = canvas;
+        const data = canvas
+          .getContext("2d")!
+          .getImageData(0, 0, width, height).data;
+        const black = (x: number, y: number) =>
+          data[
+            4 *
+              (Math.floor((height * y) / 50) * width +
+                Math.floor((width * x) / 100))
+          ]! < 32;
+        const digest = await crypto.subtle.digest("SHA-256", data);
+        return {
+          digest: Array.from(new Uint8Array(digest)),
+          plus: [
+            black(50, 25),
+            black(50, 14),
+            black(50, 36),
+            black(39, 25),
+            black(61, 25),
+            black(39, 14),
+            black(61, 36),
+            black(50, 5),
+            black(30, 25),
+          ],
+        };
+      });
+  }
+  let reviewedPixels: Awaited<ReturnType<typeof pixels>>[];
+  async function inspectPages(plus = false) {
     const first = page.waitForResponse(`**${path}/review/*/pages/1`);
     await button("Check pages").click();
     const version = (await first).headers()["x-document-view"];
@@ -1914,14 +1948,32 @@ test("USER documents through the published application", async ({
     await expect(button("All pages are readable")).toBeDisabled();
     await expect(button("Run text recognition")).toHaveCount(0);
     await expect(button("Download PDF copy")).toHaveCount(0);
+    const firstPixels = await pixels();
     const second = page.waitForResponse(`**${path}/review/${version}/pages/2`);
     await button("Next page").click();
     expect((await second).headers()["x-document-view"]).toBe(version);
     await expect(page.getByText("Page 2 of 2")).toBeVisible();
     await expect(button("All pages are readable")).toBeEnabled();
+    const secondPixels = await pixels();
+    expect(secondPixels.digest).not.toEqual(firstPixels.digest);
+    if (plus) {
+      expect(firstPixels.plus[0]).toBe(false);
+      expect(secondPixels.plus).toEqual([
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    }
+    reviewedPixels = [firstPixels, secondPixels];
     return version;
   }
-  let reviewed = await inspectPages();
+  let reviewed = await inspectPages(source === "review");
   if (source === "review") {
     const old = reviewed;
     const directory = join(
@@ -1930,6 +1982,31 @@ test("USER documents through the published application", async ({
       id.replaceAll("-", ""),
     );
     expect(existsSync(join(directory, "view", "2"))).toBe(true);
+    // The entire interruption is between two checks. The user, session,
+    // tenant, request, view and deadlines all remain identical.
+    const revokedCanvas = await page.locator("canvas").elementHandle();
+    const staleReview = page.waitForResponse(
+      (response) => response.url().endsWith(path) && response.status() === 409,
+      { timeout: 22000 },
+    );
+    for (const enabled of [false, true]) {
+      expect(
+        sql(`UPDATE secpal.employment_period p
+        SET personal_access = ${enabled},
+          personal_access_months = CASE WHEN ${enabled} THEN 0 END,
+          personal_access_epoch = CASE WHEN ${enabled} THEN t.authority_epoch END
+        FROM secpal.tenant t, secpal.personal_document_request r
+        WHERE r.id = '${id}' AND p.id = r.period_id AND p.tenant_id = t.id
+        RETURNING p.personal_access`),
+      ).toBe(`${enabled ? "t" : "f"}\nUPDATE 1`);
+    }
+    await staleReview;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(
+      await revokedCanvas!.evaluate((el: HTMLCanvasElement) => el.width),
+    ).toBe(0);
+    await page.reload();
+    expect(await inspectPages(true)).toBe(old);
     const canvas = await page.locator("canvas").elementHandle();
     const challenge = await (await write(page.request, "login/options")).json();
     expect(
@@ -1947,7 +2024,7 @@ test("USER documents through the published application", async ({
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await canvas!.evaluate((el: HTMLCanvasElement) => el.width)).toBe(0);
     await page.reload();
-    expect(await inspectPages()).toBe(old);
+    expect(await inspectPages(true)).toBe(old);
     await button("Delete this version and submit another").click();
     await expect(button("Choose file")).toBeVisible();
     expect(existsSync(directory)).toBe(false);
@@ -1966,6 +2043,10 @@ test("USER documents through the published application", async ({
   const view = (await raster).headers()["x-document-view"];
   expect(view).toBe(reviewed);
   await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  expect(await pixels()).toEqual(reviewedPixels![0]);
+  await button("Next page").click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  expect(await pixels()).toEqual(reviewedPixels![1]);
   await expect(button("Run text recognition")).toHaveCount(0);
   await expect(button("Download PDF copy")).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -1983,6 +2064,9 @@ test("USER documents through the published application", async ({
       .poll(() => existsSync(content), { timeout: 85000 })
       .toBe(false);
     expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+    await expect
+      .poll(() => statSync(join(root, "control", ".lock")).size)
+      .toBe(0);
     expect((await page.request.get(path)).status()).toBe(404);
     return;
   }

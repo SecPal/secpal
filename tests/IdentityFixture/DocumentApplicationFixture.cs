@@ -14,7 +14,8 @@ using SecPal.Identity;
 internal static partial class PersonalDocumentFixture
 {
     private static async Task<JsonElement> ReviewAsync(HttpClient client, Send post, string path,
-        JsonElement pending, bool readable, string? alternate = null, string? foreign = null)
+        JsonElement pending, bool readable, string? alternate = null, string? foreign = null,
+        NpgsqlConnection? access = null)
     {
         Check(Status(pending) == "legibilityUnclear" && pending.GetProperty("pageCount").GetInt32() == 2,
             "complete personal review before acceptance");
@@ -57,11 +58,38 @@ internal static partial class PersonalDocumentFixture
         Check((await Decide(receipts[0])).StatusCode == HttpStatusCode.Conflict &&
             (await Decide(receipts[0], receipts[0])).StatusCode == HttpStatusCode.Conflict,
             "partial or duplicated pages cannot confirm a document");
+        // A complete revoke/regrant between two requests must not revive either proof.
+        if (access is not null)
+        {
+            await using var change = access.Command("""
+                UPDATE secpal.employment_period p SET personal_access = $1,
+                    personal_access_months = CASE WHEN $1 THEN 0 END,
+                    personal_access_epoch = CASE WHEN $1 THEN t.authority_epoch END
+                FROM secpal.tenant t, secpal.personal_document_request r
+                WHERE t.id = p.tenant_id AND r.period_id = p.id AND r.id = $2
+                """, false, pending.GetProperty("id").GetGuid());
+            Check(await change.ExecuteNonQueryAsync() == 1, "personal access off");
+            change.Parameters[0].Value = true;
+            Check(await change.ExecuteNonQueryAsync() == 1, "personal access on");
+            Check((await PageAsync(1)).StatusCode == HttpStatusCode.NotFound &&
+                (await Decide(receipts)).StatusCode == HttpStatusCode.Conflict &&
+                (await post(url + "/discard", proof: proof)).StatusCode == HttpStatusCode.Conflict,
+                "regrant must not revive page access or either old decision");
+            var fresh = await Read(await client.GetAsync(path));
+            Check(fresh.GetProperty("reviewId").GetGuid() == view &&
+                fresh.GetProperty("deleteAt").GetDateTimeOffset() == pending.GetProperty("deleteAt").GetDateTimeOffset(),
+                "regrant keeps rendition and deadline");
+            proof = fresh.GetProperty("confirmation").GetString()!;
+            Check((await Decide(receipts)).StatusCode == HttpStatusCode.Conflict, "old receipts with new proof");
+            return await ReviewAsync(client, post, path, fresh, readable);
+        }
         var result = await Read(readable ? await Decide(receipts) : await post(url + "/discard", proof: proof));
         Check(Status(result) == (readable ? "accepted" : "open") &&
-            !(await Decide(receipts)).IsSuccessStatusCode &&
-            !(await post(url + "/discard", proof: proof)).IsSuccessStatusCode &&
-            !(await PageAsync(1)).IsSuccessStatusCode, "only one decision and no lingering review");
+            result.GetProperty("deleteAt").GetDateTimeOffset() == pending.GetProperty("retentionUntil").GetDateTimeOffset() &&
+            (await Decide(receipts)).StatusCode == HttpStatusCode.Conflict &&
+            (await post(url + "/discard", proof: proof)).StatusCode == HttpStatusCode.Conflict &&
+            (await PageAsync(1)).StatusCode == HttpStatusCode.NotFound &&
+            Status(await Read(await client.GetAsync(path))) == Status(result), "only one decision and no lingering review");
         return result;
     }
 
@@ -78,11 +106,11 @@ internal static partial class PersonalDocumentFixture
         var sealedSource = File.ReadAllBytes(Path.Combine(folder, "source"));
         Check(Status(receipt) == "queued" && receipt.GetProperty("pageCount").GetInt32() == 0 &&
             sealedSource.Length == source.Length + 28 && sealedSource.AsSpan().IndexOf(source) < 0, "protected receipt only");
-        Check(Status(await Read(await post(path + "/resume"))) == "retry" &&
+        Check(Status(await Read(await post(path + "/resume", proof: confirmation))) == "retry" &&
             (await client.GetAsync(path + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no converter: no acceptance");
         var converter = Path.Combine(AppContext.BaseDirectory, "guard-page");
         File.Move(converter + ".ready", converter);
-        var accepted = await ReviewAsync(client, post, path, await Read(await post(path + "/resume")), true);
+        var accepted = await ReviewAsync(client, post, path, await Read(await post(path + "/resume", proof: confirmation)), true);
         Check(Status(accepted) == "accepted" && accepted.GetProperty("pageCount").GetInt32() == 2, "resume without resubmission");
 
         var pixels = new List<byte[]>();
@@ -181,11 +209,11 @@ internal static partial class PersonalDocumentFixture
         File.Move(converter, converter + ".ready");
         try
         {
-            Check(Status(await Read(await post(capturePath + "/resume"))) == "retry" &&
+            Check(Status(await Read(await post(capturePath + "/resume", proof: captureProof))) == "retry" &&
                 (await client.GetAsync(capturePath + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "capture outage");
         }
         finally { File.Move(converter + ".ready", converter); }
-        var resumed = await ReviewAsync(client, post, capturePath, await Read(await post(capturePath + "/resume")), true);
+        var resumed = await ReviewAsync(client, post, capturePath, await Read(await post(capturePath + "/resume", proof: captureProof)), true);
         Check(Status(resumed) == "accepted" && resumed.GetProperty("pageCount").GetInt32() == 2, "resume entire capture");
         var captured = (await service.RequestsAsync(session, photos.Id, default)).Single();
         using (var entry = vault.Find(photos.Id)!)
@@ -214,11 +242,11 @@ internal static partial class PersonalDocumentFixture
         var blurredProof = (await Read(await client.GetAsync(blurredPath))).GetProperty("confirmation").GetString();
         var blurredPair = File.ReadAllBytes(Path.Combine(samples, "blurred-pair"));
         Check(Status(await Read(await post(blurredPath + "/submit", blurredPair, blurredProof))) == "queued", "blurred receipt");
-        var unclear = await Read(await post(blurredPath + "/resume"));
+        var unclear = await Read(await post(blurredPath + "/resume", proof: blurredProof));
         Check(Status(unclear) == "legibilityUnclear" && unclear.GetProperty("pageCount").GetInt32() == 2,
             "blur is not a technical retry");
         Check(Status(await Read(await client.GetAsync(blurredPath))) == "legibilityUnclear" &&
-            Status(await Read(await post(blurredPath + "/resume"))) == "legibilityUnclear" &&
+            Status(await Read(await post(blurredPath + "/resume", proof: blurredProof))) == "legibilityUnclear" &&
             (await client.GetAsync(blurredPath + "/pages/1")).StatusCode == HttpStatusCode.NotFound,
             "no partial view or retry on blur");
         using (var entry = vault.Find(blurred.Id)!)
@@ -234,10 +262,13 @@ internal static partial class PersonalDocumentFixture
                 "stale picker must not fill replacement slot");
             var fresh = replacement.GetProperty("confirmation").GetString();
             Check(Status(await Read(await post(blurredPath + "/submit", pair, fresh))) == "queued", "new version");
-            var next = await Read(await post(blurredPath + "/resume"));
+            Check((await post(blurredPath + "/resume", proof: blurredProof)).StatusCode == HttpStatusCode.Conflict &&
+                Status(await Read(await client.GetAsync(blurredPath))) == "queued", "late resume cannot process replacement");
+            var next = await Read(await post(blurredPath + "/resume", proof: fresh));
             Check(next.GetProperty("reviewId").GetGuid() != entry.ViewId &&
-                !(await post($"{blurredPath}/review/{entry.ViewId}/discard",
-                    proof: unclear.GetProperty("confirmation").GetString())).IsSuccessStatusCode, "late discard cannot erase replacement");
+                (await post($"{blurredPath}/review/{entry.ViewId}/discard",
+                    proof: unclear.GetProperty("confirmation").GetString())).StatusCode == HttpStatusCode.Conflict &&
+                (await Read(await client.GetAsync(blurredPath))).GetProperty("reviewId").GetGuid() == next.GetProperty("reviewId").GetGuid(), "late discard cannot erase replacement");
             await ReviewAsync(client, post, blurredPath, next, true);
             Check(await service.EraseAsync(entry.Case) && vault.Closed(blurred.Id), "cleanup of replacement");
         }
@@ -263,7 +294,7 @@ internal static partial class PersonalDocumentFixture
             var input = File.ReadAllBytes(Path.Combine(samples, sample));
             Check(Status(await Read(await post(url + "/submit", input, proof))) == "queued", sample);
             Check(File.Exists(Path.Combine(content, refused.Id.ToString("N"), "source")), $"stored before processing: {sample}");
-            using var rejection = await post(url + "/resume");
+            using var rejection = await post(url + "/resume", proof: proof);
             Check(rejection.StatusCode == HttpStatusCode.UnprocessableEntity, $"{sample}: {rejection.StatusCode}");
             Check(vault.Closed(refused.Id) && (await client.GetAsync(url)).StatusCode == HttpStatusCode.NotFound &&
                 (await client.GetAsync(url + "/pages/1")).StatusCode == HttpStatusCode.NotFound &&

@@ -109,6 +109,10 @@ export const personnelTranslations = {
     personalDocumentsEmployer: "Employer:",
     personalDocumentsRequest: "Request:",
     personalDocumentsDelete: "Scheduled deletion: {{date}}",
+    personalDocumentsIntake:
+      "Unless accepted, this submission will be deleted on {{date}}.",
+    personalDocumentsRetention: "After acceptance: retained until {{date}}.",
+    personalDocumentsDecision: "This review is valid until {{date}}.",
     personalDocuments_open: "Open – no document received.",
     personalDocuments_queued:
       "Received – waiting for processing. Do not upload again.",
@@ -332,6 +336,10 @@ export const personnelTranslations = {
     personalDocumentsEmployer: "Arbeitgeber:",
     personalDocumentsRequest: "Vorgang:",
     personalDocumentsDelete: "Geplante Löschung: {{date}}",
+    personalDocumentsIntake:
+      "Ohne Annahme wird die Einreichung am {{date}} gelöscht.",
+    personalDocumentsRetention: "Nach Annahme: Aufbewahrung bis {{date}}.",
+    personalDocumentsDecision: "Diese Ansicht ist bis {{date}} gültig.",
     personalDocuments_open: "Offen – noch keine Unterlage eingegangen.",
     personalDocuments_queued:
       "Eingegangen – wartet auf Verarbeitung. Nicht erneut hochladen.",

@@ -16,6 +16,7 @@ export type PersonalDocument = {
   employer: string;
   purpose: "qualification";
   deleteAt: string;
+  retentionUntil: string;
   status: "open" | "queued" | "retry" | "legibilityUnclear" | "accepted";
   pageCount: number;
   confirmation: string;
@@ -40,6 +41,8 @@ function parse(input: unknown, requestedAt = Date.now()): PersonalDocument {
     !/^[\x21-\x7e]+$/.test(item.confirmation) ||
     typeof item.deleteAt !== "string" ||
     !(Date.parse(item.deleteAt) > Date.now()) ||
+    typeof item.retentionUntil !== "string" ||
+    !(Date.parse(item.retentionUntil) >= Date.parse(item.deleteAt)) ||
     !["open", "queued", "retry", "legibilityUnclear", "accepted"].includes(
       item.status,
     ) ||
@@ -68,6 +71,7 @@ export function sameRequest(
     expected.employer === actual.employer &&
     expected.purpose === actual.purpose &&
     expected.deleteAt === actual.deleteAt &&
+    expected.retentionUntil === actual.retentionUntil &&
     expected.status === actual.status &&
     expected.reviewId === actual.reviewId &&
     expected.attempt === actual.attempt &&
@@ -142,12 +146,8 @@ export async function processDocument(
       signal,
       headers: {
         "X-CSRF-Token": token,
-        ...(original
-          ? {
-              "Content-Type": "application/octet-stream",
-              "X-Document-Confirmation": item.confirmation,
-            }
-          : {}),
+        "X-Document-Confirmation": item.confirmation,
+        ...(original ? { "Content-Type": "application/octet-stream" } : {}),
       },
       body: Array.isArray(original) ? captureBody(original) : original,
     },
@@ -156,6 +156,8 @@ export async function processDocument(
   if (
     result.id !== item.id ||
     result.employer !== item.employer ||
+    result.retentionUntil !== item.retentionUntil ||
+    result.attempt !== item.attempt ||
     result.status === "open"
   )
     throw new IdentityError(409);
@@ -193,6 +195,7 @@ export async function decideDocument(
   if (
     result.id !== item.id ||
     result.employer !== item.employer ||
+    result.retentionUntil !== item.retentionUntil ||
     result.status !== (pages ? "accepted" : "open")
   )
     throw new IdentityError(409);

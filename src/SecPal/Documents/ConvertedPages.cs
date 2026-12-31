@@ -97,8 +97,7 @@ internal static class ConvertedPages
                 var page = conversion.Pages[index];
                 if (page.Page != index + 1 || page.PageCount != conversion.Pages.Count)
                     return false;
-                Decode(page, ref remaining, release: false, requireDetail:
-                    conversion.RecognitionUncertain || conversion.Status == DocumentConversionStatus.LegibilityUnclear);
+                Decode(page, ref remaining, release: false, requireDetail: true);
             }
             return true;
         }

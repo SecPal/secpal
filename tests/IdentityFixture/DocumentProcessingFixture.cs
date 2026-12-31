@@ -50,7 +50,8 @@ internal static partial class PersonalDocumentFixture
                 Array.Clear(source);
                 Check(await intake.ResumeAsync(session, target) == LegibilityUnclear, name);
                 using var review = storage.Find(target.Id)!;
-                Check(await intake.DecideAsync(session, target, review.ViewId, true, n => n == count) == Accepted,
+                Check(await intake.DecideAsync(session, target, review.ViewId, true,
+                    await ProofAsync(intake, session, target, clock.Now.AddMinutes(10)), count) == Accepted,
                     "recognition is not reliable even for sharp pages");
             }
 
@@ -173,8 +174,9 @@ internal static partial class PersonalDocumentFixture
                 store.ReadOriginal(item).SequenceEqual(blurred), "unchanged receipt and expiry, no partial view");
         }
         using var late = store.Find(uncertain.Id)!;
+        var proof = await ProofAsync(processing, session, uncertain, clock.Now.AddMinutes(10));
         clock.Now = received.AddMinutes(15);
-        Check(await processing.DecideAsync(session, uncertain, late.ViewId, true, _ => true) == Unavailable,
+        Check(await processing.DecideAsync(session, uncertain, late.ViewId, true, proof, 2) == Unavailable,
             "no late acceptance");
         await processing.SweepAsync();
         Check(store.Closed(uncertain.Id) && !Directory.EnumerateFileSystemEntries(content).Any(), "ordinary receipt expiry");

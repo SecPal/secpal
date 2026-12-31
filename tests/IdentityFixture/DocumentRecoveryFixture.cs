@@ -46,6 +46,84 @@ internal static partial class PersonalDocumentFixture
         throw new InvalidOperationException("Failed slot truncate must surface.");
     }
 
+    private static async Task ReplacementRecoveryAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
+        IdentityProcess process, ManagedSession session, DocumentCase target)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
+        var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
+        File.WriteAllBytes(Path.Combine(control, ".lock"), []);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var clock = new Clock();
+        PersonalDocuments Service(DocumentStorage vault) => new(runtime, process, Origin, vault,
+            new Converter { Convert = _ => Task.FromResult(Unclear()) }, clock, NullLogger<PersonalDocuments>.Instance);
+        foreach (var phase in new[] { "unlink", "interrupted", "expired", "final" })
+        {
+            var request = target with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddHours(1) };
+            await IssueAsync(db, request);
+            var folder = Path.Combine(content, request.Id.ToString("N"));
+            Guid view;
+            DocumentProof proof;
+            using (var vault = new DocumentStorage(control, content, key))
+            using (var service = Service(vault))
+            {
+                Check(await service.SubmitAsync(session, request, [1]) == Queued &&
+                    await service.ResumeAsync(session, request) == LegibilityUnclear, "before failed replacement");
+                using var item = vault.Find(request.Id)!;
+                view = item.ViewId;
+                proof = await ProofAsync(service, session, request, clock.Now.AddMinutes(10));
+                var mode = File.GetUnixFileMode(folder);
+                File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                try
+                {
+                    var failed = false;
+                    try { await service.DecideAsync(session, request, view, false, proof, 0); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
+                    Check(failed && Directory.Exists(folder) &&
+                        await service.StatusAsync(session, request) == Unavailable &&
+                        await service.SubmitAsync(session, request, [2]) == Unavailable,
+                        "failed removal is neither a live review nor an upload slot");
+                }
+                finally { File.SetUnixFileMode(folder, mode); }
+                if (phase == "interrupted") Directory.Delete(folder, recursive: true);
+                if (phase == "final") Check(await service.EraseAsync(request), "final erasure supersedes replacement");
+                if (phase == "expired") clock.Now = request.DeleteAt;
+            }
+            using var restored = new DocumentStorage(control, content, key);
+            using var resumed = Service(restored);
+            await resumed.SweepAsync();
+            Check(!Directory.Exists(folder) && await resumed.DecideAsync(session, request, view, true, proof, 2) == Unavailable,
+                "cleanup without decision replay");
+            if (phase is "expired" or "final")
+            {
+                Check(restored.Closed(request.Id) && await resumed.SubmitAsync(session, request, [2]) == Unavailable,
+                    "no reopening after deadline or final erasure");
+                continue;
+            }
+            await using var membership = db.Command("""
+                UPDATE secpal.tenant_membership m SET state = $1 FROM secpal.personal_document_request r
+                WHERE r.id = $2 AND (m.tenant_id, m.id) = (r.tenant_id, r.membership_id)
+                """, "suspended", request.Id);
+            Check(await membership.ExecuteNonQueryAsync() == 1, "suspend before replacement");
+            using (var blocked = restored.Find(request.Id)!)
+                Check(await resumed.DescribeAsync(session, request, (_, _, _) => "", default) is null &&
+                    await resumed.SubmitAsync(session, request, [2], attempt: blocked.Attempt) == Unavailable,
+                    "cleanup alone does not grant another upload");
+            membership.Parameters[0].Value = "active";
+            Check(await membership.ExecuteNonQueryAsync() == 1, "restore membership");
+            Check(await resumed.StatusAsync(session, request) == AwaitingReplacement, "recover replacement: " + phase);
+            using var open = restored.Find(request.Id)!;
+            await resumed.SweepAsync();
+            using var again = restored.Find(request.Id)!;
+            Check(open.Attempt != Guid.Empty && open.Attempt == again.Attempt && open.Expires == request.DeleteAt &&
+                open.Key.Length == 0 && open.Pages is null && open.Digest.Length == 0 &&
+                await resumed.SubmitAsync(session, request, [1]) == Unavailable &&
+                await resumed.SubmitAsync(session, request, [2], attempt: open.Attempt) == Queued &&
+                await resumed.SubmitAsync(session, request, [3], attempt: open.Attempt) == Unavailable &&
+                await resumed.EraseAsync(request), "one fresh replacement within original deadline");
+        }
+    }
+
     private static async Task RestartErasureAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, DocumentCase target)
     {
@@ -231,7 +309,7 @@ internal static partial class PersonalDocumentFixture
             """, fresh.Hash, process.Id, fresh.AccountId);
         Check(await login.ExecuteNonQueryAsync() == 1, "new synthetic session on current database");
         Check((await service.RequestsAsync(fresh, erased.Id, default)).Single() == erased, "assignment still authorized");
-        Check(await service.DescribeAsync(fresh, erased, (_, _) => "", default) is null &&
+        Check(await service.DescribeAsync(fresh, erased, (_, _, _) => "", default) is null &&
             await service.StatusAsync(fresh, erased) == Unavailable &&
             !await service.WritePageAsync(fresh, erased, 2, new DefaultHttpContext()) &&
             await service.ResumeAsync(fresh, erased) == Unavailable &&

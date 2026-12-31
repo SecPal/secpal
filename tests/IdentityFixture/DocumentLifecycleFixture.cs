@@ -13,7 +13,13 @@ internal static partial class PersonalDocumentFixture
     private sealed class Clock : TimeProvider
     {
         internal DateTimeOffset Now = DateTimeOffset.UtcNow;
-        public override DateTimeOffset GetUtcNow() => Now;
+        internal TimeSpan Step;
+        public override DateTimeOffset GetUtcNow()
+        {
+            var current = Now;
+            Now += Step;
+            return current;
+        }
     }
 
     private sealed class Converter : IDocumentConverter
@@ -34,24 +40,30 @@ internal static partial class PersonalDocumentFixture
     {
         using var buffer = new MemoryStream();
         using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, true))
-            zlib.Write([(byte)index, 2, 3]);
-        return new(index, 2, 1, 1, buffer.ToArray());
+            zlib.Write(Enumerable.Range(0, 18).Select(i => (byte)(i + index)).ToArray());
+        return new(index, 2, 3, 2, buffer.ToArray());
     }
 
-    private static DocumentConversion Unclear()
+    private static byte[] Pixel()
     {
-        static DocumentPage Sheet(int index)
-        {
-            using var buffer = new MemoryStream();
-            using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, true))
-                zlib.Write(Enumerable.Range(0, 18).Select(i => (byte)(i + index)).ToArray());
-            return new(index, 2, 3, 2, buffer.ToArray());
-        }
-        return new(DocumentConversionStatus.LegibilityUnclear, "application/pdf", [Sheet(1), Sheet(2)]);
+        using var buffer = new MemoryStream();
+        using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, true))
+            zlib.Write([1, 2, 3]);
+        return buffer.ToArray();
     }
+
+    private static DocumentConversion Unclear() =>
+        new(DocumentConversionStatus.LegibilityUnclear, "application/pdf", [Page(1), Page(2)]);
 
     private static DocumentConversion Complete() =>
-        new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)]);
+        new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)], RecognitionUncertain: false);
+
+    private static async Task<DocumentProof> ProofAsync(PersonalDocuments service, ManagedSession session,
+        DocumentCase request, DateTimeOffset expires)
+    {
+        var info = await service.DescribeAsync(session, request, (_, _, _) => "", default);
+        return new(info!.Attempt, info.Epoch, expires);
+    }
 
     private static async Task IssueAsync(NpgsqlConnection db, DocumentCase target)
     {
@@ -76,6 +88,7 @@ internal static partial class PersonalDocumentFixture
         var request = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
             DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
         await IssueAsync(db, request);
+        await ReplacementRecoveryAsync(Path.Combine(directory, "replacement"), runtime, db, process, session, request);
         await RestartErasureAsync(Path.Combine(directory, "early"), runtime, db, process, session,
             request with { Id = Guid.NewGuid() });
         var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
@@ -102,9 +115,17 @@ internal static partial class PersonalDocumentFixture
             Check(await first.SubmitAsync(session, request with { Tenant = Guid.NewGuid() }, original) == Unavailable, "wrong employer");
             Check(await first.SubmitAsync(session, request, []) == Rejected, "empty upload");
             Check(await first.SubmitAsync(session, request, original) == Queued, "protected intake");
+            async Task CheckDeadline(string state)
+            {
+                var info = await first.DescribeAsync(session, request, (_, _, _) => "", default);
+                Check(info?.Status == state && info.DeleteAt == clock.Now.AddMinutes(15) &&
+                    info.RetentionUntil == request.DeleteAt, "intake deadline: " + state);
+            }
+            await CheckDeadline("queued");
             Check(await first.SubmitAsync(session, request, original) == Queued, "duplicate");
             Check(await first.SubmitAsync(session, request, [1]) == Unavailable, "different source");
             Check(await first.ResumeAsync(session, request) == Retry, "technical interruption is not rejection");
+            await CheckDeadline("retry");
             converter.Convert = _ => Task.FromResult(Unclear());
             Check(await first.SubmitAsync(session, unclear, original) == Queued &&
                 await first.ResumeAsync(session, unclear) == LegibilityUnclear, "uncertain receipt");
@@ -127,8 +148,9 @@ internal static partial class PersonalDocumentFixture
             Check(item.Expires == unclear.DeleteAt && review != Guid.Empty && item.Pages is { Length: 2 },
                 "restart must retain the complete review, not extend its deadline");
         }
+        var proof = await ProofAsync(service, session, unclear, clock.Now.AddMinutes(10));
         Task<DocumentStatus> Decide(DocumentCase candidate, bool readable) =>
-            service.DecideAsync(session, candidate, review, readable, count => count == 2);
+            service.DecideAsync(session, candidate, review, readable, proof, 2);
         foreach (var changed in new[]
         {
             unclear with { Tenant = Guid.NewGuid() }, unclear with { Employer = "Changed" },
@@ -143,6 +165,9 @@ internal static partial class PersonalDocumentFixture
             await Decide(unclear, true) == Unavailable && await Decide(unclear, false) == Unavailable,
             "revocation also blocks review");
         await SetAccess(true);
+        Check(await Decide(unclear, true) == Unavailable && await Decide(unclear, false) == Unavailable,
+            "a later grant cannot revive a decision");
+        proof = await ProofAsync(service, session, unclear, clock.Now.AddMinutes(10));
         var secondPage = Path.Combine(content, unclear.Id.ToString("N"), "view", "2");
         var savedPage = File.ReadAllBytes(secondPage);
         File.Delete(secondPage);
@@ -197,7 +222,7 @@ internal static partial class PersonalDocumentFixture
         {
             new(DocumentConversionStatus.Rejected, null, []),
             new(DocumentConversionStatus.LegibilityUnclear, null, []),
-            Complete() with { Status = DocumentConversionStatus.LegibilityUnclear },
+            Complete() with { Pages = [Page(1), Page(2) with { Width = 1, Height = 1, Bytes = Pixel() }] },
             Unclear() with { Pages = [Unclear().Pages[0]] },
             Complete() with { Pages = [Page(1)] },
             Complete() with { Pages = [Page(2), Page(1)] },
@@ -304,6 +329,64 @@ internal static partial class PersonalDocumentFixture
             Empty(broken);
         }
 
+        // Legacy unclear slots have no raster. Reconstruct once on explicit resume,
+        // never as part of recovery, and never grant a new intake window.
+        var legacy = request with { Id = Guid.NewGuid() };
+        await IssueAsync(db, legacy);
+        Check(await service.SubmitAsync(session, legacy, original) == Queued, "legacy receipt");
+        using (var receipt = vault.Find(legacy.Id)!)
+            vault.Save(receipt with { Status = LegibilityUnclear });
+        var received = clock.Now;
+        clock.Now = received.AddMinutes(2);
+        var conversions = 0;
+        converter.Convert = _ =>
+        {
+            conversions++;
+            return Task.FromResult(new DocumentConversion(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)]));
+        };
+        await service.SweepAsync();
+        await service.SweepAsync();
+        Check(conversions == 0 && await service.StatusAsync(session, legacy) == Retry &&
+            await service.ResumeAsync(session, legacy) == LegibilityUnclear &&
+            await service.ResumeAsync(session, legacy) == LegibilityUnclear && conversions == 1, "one explicit reconstruction");
+        using (var reviewItem = vault.Find(legacy.Id)!)
+        {
+            Check(reviewItem.Expires == received.AddMinutes(15), "legacy deadline unchanged");
+            // Move across the proof deadline between the initial check and commit.
+            foreach (var readable in new[] { true, false })
+            {
+                var expiring = await ProofAsync(service, session, legacy, clock.Now.AddSeconds(3));
+                clock.Step = TimeSpan.FromSeconds(1);
+                var outcome = await service.DecideAsync(session, legacy, reviewItem.ViewId, readable, expiring, 2);
+                clock.Step = TimeSpan.Zero;
+                Check(clock.Now >= expiring.Expires && outcome == Unavailable &&
+                    await service.StatusAsync(session, legacy) == LegibilityUnclear, "expired proof cannot decide");
+            }
+        }
+        clock.Now = received.AddMinutes(15);
+        await service.SweepAsync();
+        Empty(legacy);
+
+        var delayed = request with { Id = Guid.NewGuid() };
+        await IssueAsync(db, delayed);
+        Check(await service.SubmitAsync(session, delayed, original) == Queued, "before processing deadline");
+        var selection = await ProofAsync(service, session, delayed, clock.Now.AddMinutes(10));
+        converter.Convert = _ =>
+        {
+            clock.Now = selection.Expires;
+            return Task.FromResult(Unclear());
+        };
+        Check(await service.ResumeAsync(session, delayed, proof: selection) == Unavailable &&
+            await service.StatusAsync(session, delayed) == Retry, "resume proof expired during processing");
+        converter.Convert = _ =>
+        {
+            clock.Now += TimeSpan.FromMinutes(5);
+            return Task.FromResult(Unclear());
+        };
+        Check(await service.ResumeAsync(session, delayed) == Unavailable, "intake expired during processing");
+        Empty(delayed);
+
+        converter.Convert = _ => Task.FromResult(Complete());
         var accepted = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddMinutes(5) };
         await IssueAsync(db, accepted);
         Check(await service.SubmitAsync(session, accepted, original) == Queued, "limited retention");

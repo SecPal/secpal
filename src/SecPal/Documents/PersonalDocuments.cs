@@ -30,12 +30,13 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     private bool recoveryVerified;
 
     internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
-        CancellationToken token = default, Guid attempt = default) => AuthorizedAsync(session, target, () =>
+        CancellationToken token = default, Guid attempt = default, DocumentProof? proof = null) => AuthorizedAsync(session, target, epoch =>
     {
         if (original.Length is 0 or > DocumentLimits.OriginalBytes)
             return Rejected;
         using var prior = store.Find(target.Id);
-        if (attempt != (prior?.Attempt ?? Guid.Empty) || prior is not null && prior.Case != target)
+        if (attempt != (prior?.Attempt ?? Guid.Empty) || prior is not null && prior.Case != target ||
+            proof is not null && !Valid(proof, epoch, attempt))
             return Unavailable;
         if (prior is not null)
         {
@@ -56,34 +57,36 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         }
         using var entry = new DocumentEntry(target, clock.GetUtcNow(), Queued, SHA256.HashData(original),
             RandomNumberGenerator.GetBytes(32), Attempt: attempt);
+        if (proof is not null && !Valid(proof, epoch, attempt)) return Unavailable;
         store.Enqueue(entry, original);
         return Queued;
     }, token);
 
     internal Task<DocumentStatus> StatusAsync(ManagedSession session, DocumentCase target,
-        CancellationToken token = default) => AuthorizedAsync(session, target, () =>
+        CancellationToken token = default, Guid? attempt = null) => AuthorizedAsync(session, target, _ =>
     {
         using var entry = store.Find(target.Id);
-        return entry?.Case == target ? Current(entry) : Unavailable;
+        return entry?.Case == target && (attempt is null || entry.Attempt == attempt) ? Current(entry) : Unavailable;
     }, token);
 
     // Reopen only under a current USER session. Never persist a bearer/session
     // or hold a database transaction while the isolated converter is running.
     internal async Task<DocumentStatus> ResumeAsync(ManagedSession session, DocumentCase target,
-        CancellationToken token = default)
+        CancellationToken token = default, DocumentProof? proof = null)
     {
+        var attempt = proof?.Attempt ?? Guid.Empty;
         if (!await worker.WaitAsync(0, token))
-            return await StatusAsync(session, target, token);
+            return await StatusAsync(session, target, token, attempt);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         byte[]? original = null;
         DocumentConversion? result = null;
         try
         {
-            var status = await AuthorizedAsync(session, target, () =>
+            var status = await AuthorizedAsync(session, target, epoch =>
             {
                 using var item = store.Find(target.Id);
-                if (item?.Case != target)
+                if (item?.Case != target || item.Attempt != attempt || proof is not null && !Valid(proof, epoch, attempt))
                     return Unavailable;
                 var state = Current(item);
                 if (state is Queued or Retry)
@@ -107,7 +110,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
             {
                 token.ThrowIfCancellationRequested();
-                return await StatusAsync(session, target, token);
+                return await StatusAsync(session, target, token, attempt);
             }
             finally
             {
@@ -115,12 +118,12 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             }
 
             if (result.Status == DocumentConversionStatus.Pending)
-                return await StatusAsync(session, target, token);
+                return await StatusAsync(session, target, token, attempt);
             var review = result.Status == DocumentConversionStatus.LegibilityUnclear ||
                 result.Status == DocumentConversionStatus.Success && result.RecognitionUncertain &&
                 target.Purpose == DocumentPurpose.Qualification;
             if (review && target.Purpose != DocumentPurpose.Qualification)
-                return await StatusAsync(session, target, token);
+                return await StatusAsync(session, target, token, attempt);
             if (!ConvertedPages.Complete(result))
             {
                 // A definitive rejection cannot be kept by logging out or
@@ -134,10 +137,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 finally { gate.Release(); }
             }
 
-            return await AuthorizedAsync(session, target, async stillAuthorized =>
+            return await AuthorizedAsync(session, target, async (epoch, stillAuthorized) =>
             {
                 using var item = store.Find(target.Id);
-                if (item?.Case != target || Current(item) != Retry)
+                if (item?.Case != target || item.Attempt != attempt || Current(item) != Retry ||
+                    proof is not null && !Valid(proof, epoch, attempt))
                     return Unavailable;
                 var converted = item with
                 {
@@ -151,7 +155,8 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 {
                     store.SaveView(converted, result.Pages);
                     // Session or deadline can expire while flushing the pages.
-                    if (await stillAuthorized() && Current(item) == Retry)
+                    if (await stillAuthorized() && Current(item) == Retry &&
+                        (proof is null || Valid(proof, epoch, attempt)))
                     {
                         store.Save(converted);
                         return converted.Status;
@@ -202,7 +207,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         {
             // Keep the storage gate through cleanup: no erasure acknowledgement
             // while a decrypted snapshot is still being assembled or checked.
-            var status = await AuthorizedAsync(session, target, async stillAuthorized =>
+            var status = await AuthorizedAsync(session, target, async (_, stillAuthorized) =>
             {
                 using var item = store.Find(target.Id);
                 if (item?.Case != target || Current(item) != Accepted || viewId == Guid.Empty ||
@@ -286,6 +291,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     using var item = store.Find(id);
                     if (item is null) continue;
                     var status = Current(item);
+                    if (item.Status == Replacing && !store.Closed(id))
+                    {
+                        store.FinishReplacement(item);
+                        continue;
+                    }
                     // Old unclear receipts predate stored review pages. Only
                     // explicit resume may reconstruct them, under live access.
                     if (status == LegibilityUnclear && item.ViewId == Guid.Empty && item.Pages is null)
@@ -334,7 +344,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         if (now < entry.Received)
             return Unavailable;
         if (now < entry.Expires)
-            return entry.Status;
+            return entry.Status == Replacing ? Unavailable : entry.Status;
         if (active?.Id == entry.Case.Id)
             _ = active.Stop.CancelAsync();
         store.Erase(entry.Case.Id);
@@ -342,11 +352,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     }
 
     private Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
-        Func<DocumentStatus> action, CancellationToken token) =>
-        AuthorizedAsync(session, target, _ => Task.FromResult(action()), token);
+        Func<Guid, DocumentStatus> action, CancellationToken token) =>
+        AuthorizedAsync(session, target, (epoch, _) => Task.FromResult(action(epoch)), token);
 
     private async Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
-        Func<Func<Task<bool>>, Task<DocumentStatus>> action, CancellationToken token)
+        Func<Guid, Func<Task<bool>>, Task<DocumentStatus>> action, CancellationToken token)
     {
         if (target.Account != session.AccountId || target.Id == Guid.Empty || !Enum.IsDefined(target.Purpose))
             return Unavailable;
@@ -359,15 +369,17 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             await TenantStore.LockAsync(db, "tenant", target.Tenant.ToByteArray(bigEndian: true), token);
             await using var access = target.Purpose == DocumentPurpose.Qualification
                 ? db.Command("""
-                    SELECT EXISTS (SELECT FROM secpal.personal_document_requests($1,$2,$3,$4,$5)
-                        WHERE (tenant_id,link_id,period_id,delete_at,employer) = ($6,$7,$8,$9,$10))
+                    SELECT review_epoch FROM secpal.personal_document_authority($1,$2,$3,$4,$5)
+                    WHERE (tenant_id,link_id,period_id,delete_at,employer) = ($6,$7,$8,$9,$10)
                     """, session.Hash, process.Id, origin, session.AccountId, target.Id, target.Tenant, target.Link,
                     target.Period, target.DeleteAt, target.Employer)
                 : db.Command("SELECT secpal.personal_document_access($1, $2, $3, $4, $5, $6, $7)",
                     session.Hash, process.Id, origin, session.AccountId, target.Tenant, target.Link, target.Period);
+            var grant = await access.ExecuteScalarAsync(token);
+            if (grant is not (true or Guid) || target.DeleteAt <= clock.GetUtcNow()) return Unavailable;
             async Task<bool> StillAuthorized() =>
-                await access.ExecuteScalarAsync(token) is true && target.DeleteAt > clock.GetUtcNow();
-            return await StillAuthorized() ? await action(StillAuthorized) : Unavailable;
+                grant.Equals(await access.ExecuteScalarAsync(token)) && target.DeleteAt > clock.GetUtcNow();
+            return await action(grant is Guid epoch ? epoch : Guid.Empty, StillAuthorized);
         }
         finally { gate.Release(); }
     }

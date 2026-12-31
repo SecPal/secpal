@@ -57,10 +57,10 @@ internal static partial class PersonalDocumentFixture
         {
             using var buffer = new MemoryStream();
             using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, true))
-                zlib.Write([(byte)page, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255]);
-            return new(page, 2, 4, 1, buffer.ToArray());
+                zlib.Write([(byte)page, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255, .. new byte[12]]);
+            return new(page, 2, 4, 2, buffer.ToArray());
         }
-        return new(DocumentConversionStatus.Success, "application/pdf", [Make(1), Make(2)]);
+        return new(DocumentConversionStatus.Success, "application/pdf", [Make(1), Make(2)], RecognitionUncertain: false);
     }
 
     private static async Task UseAsync(WebApplication app, NpgsqlConnection db, HttpClient client, ManagedSession session,
@@ -150,12 +150,12 @@ internal static partial class PersonalDocumentFixture
                 set -eu
                 set -- $(/usr/bin/od -An -v -tu1)
                 page=$5
-                test "$*" = "4 0 1 0 $page 0 0 255 255 255 0 0 0 255 255 255"
+                test "$*" = "4 0 2 0 $page 0 0 255 255 255 0 0 0 255 255 255 0 0 0 0 0 0 0 0 0 0 0 0"
                 if test -f "$0.wait"; then
                     touch "$0.busy"
                     while test -f "$0.wait"; do sleep .02; done
                 fi
-                printf '\004\000\001\000'
+                printf '\004\000\002\000'
                 if test "$page" = 1; then
                     printf '\005\000\000\000\000\000\002\000\001\000Gr\303\274n'
                     printf '\004\000\002\000\000\000\002\000\001\000Haus\000\000\002\000'
@@ -213,7 +213,7 @@ internal static partial class PersonalDocumentFixture
                 var frame = vault.ReadPage(entry, 2);
                 var saved = File.ReadAllBytes(last);
                 File.Delete(last);
-                vault.SaveView(entry, [new(2, 2, 4, 1, frame[..^1])]);
+                vault.SaveView(entry, [new(2, 2, 4, 2, frame[..^1])]);
                 Check((await Pdf(second)).StatusCode == HttpStatusCode.ServiceUnavailable, "incomplete sealed page");
                 Check((await client.GetAsync($"{Documents}/{second.Id}/pages/2")).StatusCode == HttpStatusCode.ServiceUnavailable,
                     "no incomplete raster response");

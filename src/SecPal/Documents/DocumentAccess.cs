@@ -8,7 +8,13 @@ using SecPal.Tenants;
 namespace SecPal.Documents;
 
 internal sealed record DocumentDescription(Guid Id, string Employer, string Purpose, DateTimeOffset DeleteAt,
-    string Status, int PageCount, string Confirmation, Guid? ReviewId, Guid Attempt);
+    DateTimeOffset RetentionUntil, string Status, int PageCount, string Confirmation, Guid? ReviewId, Guid Attempt)
+{
+    internal Guid Epoch { get; init; }
+}
+
+// Expiry is the earliest authenticated deadline of the selection and all required page receipts.
+internal sealed record DocumentProof(Guid Attempt, Guid Epoch, DateTimeOffset Expires);
 
 internal sealed partial class PersonalDocuments
 {
@@ -23,10 +29,10 @@ internal sealed partial class PersonalDocuments
     }
 
     internal async Task<DocumentDescription?> DescribeAsync(ManagedSession session, DocumentCase target,
-        Func<Guid, Guid?, string> confirmation, CancellationToken token)
+        Func<Guid, Guid?, Guid, string> confirmation, CancellationToken token)
     {
         DocumentDescription? result = null;
-        await AuthorizedAsync(session, target, () =>
+        await AuthorizedAsync(session, target, epoch =>
         {
             using var item = store.Find(target.Id);
             if (store.Closed(target.Id) || (item is not null && item.Case != target))
@@ -45,12 +51,16 @@ internal sealed partial class PersonalDocuments
             var attempt = item?.Attempt ?? Guid.Empty;
             if (state is not null)
                 result = new(target.Id, target.Employer, "qualification",
-                    item?.Status == DocumentStatus.LegibilityUnclear ? item.Expires : target.DeleteAt,
-                    state, item?.Pages?.Length ?? 0, confirmation(attempt, review), review, attempt);
+                    item?.Expires ?? target.DeleteAt, target.DeleteAt, state, item?.Pages?.Length ?? 0,
+                    confirmation(attempt, review, epoch), review, attempt)
+                { Epoch = epoch };
             return item?.Status ?? DocumentStatus.Unavailable;
         }, token);
         return result;
     }
+
+    private bool Valid(DocumentProof proof, Guid epoch, Guid attempt) =>
+        proof.Epoch == epoch && proof.Attempt == attempt && clock.GetUtcNow() < proof.Expires;
 
     private bool Reviewable(DocumentEntry? item, DocumentCase target, Guid view) =>
         target.Purpose == DocumentPurpose.Qualification && view != Guid.Empty &&
@@ -58,40 +68,40 @@ internal sealed partial class PersonalDocuments
         item.Pages is { Length: > 0 and <= DocumentLimits.Pages };
 
     internal Task<DocumentStatus> DecideAsync(ManagedSession session, DocumentCase target, Guid view,
-        bool readable, Func<int, bool> shown, CancellationToken token = default) =>
-        AuthorizedAsync(session, target, async stillAuthorized =>
+        bool readable, DocumentProof proof, int shown, CancellationToken token = default) =>
+        AuthorizedAsync(session, target, async (epoch, stillAuthorized) =>
         {
             using var item = store.Find(target.Id);
-            if (!Reviewable(item, target, view) || active?.Id == target.Id)
+            if (!Reviewable(item, target, view) || active?.Id == target.Id || !Valid(proof, epoch, item!.Attempt))
                 return DocumentStatus.Unavailable;
             if (readable)
             {
-                if (!shown(item!.Pages!.Length)) return DocumentStatus.Unavailable;
+                if (shown != item.Pages!.Length) return DocumentStatus.Unavailable;
                 // No acceptance of a stale or damaged restored snapshot.
                 store.VerifyContent(item, token);
             }
-            if (!await stillAuthorized() || !Reviewable(item, target, view))
+            if (!await stillAuthorized() || !Reviewable(item, target, view) || !Valid(proof, epoch, item.Attempt))
                 return DocumentStatus.Unavailable;
             if (!readable)
             {
-                store.Reopen(item!);
+                store.Reopen(item);
                 return DocumentStatus.AwaitingReplacement;
             }
-            store.Save(item! with { Status = DocumentStatus.Accepted });
+            store.Save(item with { Status = DocumentStatus.Accepted });
             return DocumentStatus.Accepted;
         }, token);
 
     // Keep the authorization and erasure barriers until the bounded response
     // has been written. Never expose an object path or a reusable download URL.
     internal async Task<bool> WritePageAsync(ManagedSession session, DocumentCase target, int number,
-        HttpContext context, Guid? review = null, Func<string>? receipt = null)
+        HttpContext context, Guid? review = null, DocumentProof? proof = null, Func<string>? receipt = null)
     {
-        var result = await AuthorizedAsync(session, target, async stillAuthorized =>
+        var result = await AuthorizedAsync(session, target, async (epoch, stillAuthorized) =>
         {
             using var item = store.Find(target.Id);
             var state = review is null ? DocumentStatus.Accepted : DocumentStatus.LegibilityUnclear;
             if (item?.Case != target || Current(item) != state ||
-                review is Guid view && !Reviewable(item, target, view) ||
+                review is Guid view && (!Reviewable(item, target, view) || proof is null || !Valid(proof, epoch, item.Attempt)) ||
                 item.Pages is not { Length: > 0 and <= DocumentLimits.Pages } pages || number < 1 || number > pages.Length)
                 return DocumentStatus.Unavailable;
             if (review is not null) store.VerifyContent(item, context.RequestAborted);
@@ -101,7 +111,8 @@ internal sealed partial class PersonalDocuments
             {
                 var page = new DocumentPage(number, pages.Length, size.Width, size.Height, bytes);
                 ConvertedPages.Validate(page);
-                if (!await stillAuthorized() || Current(item) != state)
+                if (!await stillAuthorized() || Current(item) != state ||
+                    proof is not null && !Valid(proof, epoch, item.Attempt))
                     return DocumentStatus.Unavailable;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));

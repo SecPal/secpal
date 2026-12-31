@@ -547,7 +547,24 @@ function DocumentCard({
         <Text>
           {t("personalDocumentsRequest")} {item.id}
         </Text>
-        <Text size="sm">{t("personalDocumentsDelete", { date: expires })}</Text>
+        {item.status === "open" || item.status === "accepted" ? (
+          <Text size="sm">
+            {t("personalDocumentsDelete", { date: expires })}
+          </Text>
+        ) : (
+          <>
+            <Text size="sm">
+              {t("personalDocumentsIntake", { date: expires })}
+            </Text>
+            <Text size="sm">
+              {t("personalDocumentsRetention", {
+                date: new Date(item.retentionUntil).toLocaleString(
+                  i18n.language,
+                ),
+              })}
+            </Text>
+          </>
+        )}
         <Text role="status">{t(`personalDocuments_${item.status}`)}</Text>
         {camera !== undefined && draft && (
           <Text role="status">
