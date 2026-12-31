@@ -8,10 +8,88 @@ import { deflateSync } from "node:zlib";
 import {
   boundedBase64,
   decodeDocumentPage,
+  findDocumentMatch,
   readPageResponse,
+  validateDocumentPage,
 } from "../src/document-page.ts";
 
 const signal = new AbortController().signal;
+const word = {
+  text: "Tür",
+  order: 0,
+  left: 1,
+  top: 2,
+  width: 10,
+  height: 6,
+};
+const textPage = {
+  page: 1,
+  pageCount: 2,
+  width: 40,
+  height: 10,
+  rgb: new Uint8Array(1200),
+  text: {
+    status: "uncertain",
+    words: [word, { ...word, text: "Ost", order: 1, left: 12 }],
+  },
+};
+
+test("raster access never implicitly grants text, even with unexpected wire data", async () => {
+  const page = await decodeDocumentPage(
+    { ...sample, text: textPage.text },
+    1,
+    1,
+    signal,
+  );
+  assert.equal(page.text, undefined);
+  assert.equal(validateDocumentPage(textPage, 1, 2, false).text, undefined);
+});
+
+test("only bounded visible words on the requested RGB page can reach the viewer", () => {
+  const check = (page) => validateDocumentPage(page, 1, 2, true);
+  for (const change of [
+    { page: 2 },
+    { pageCount: 3 },
+    { width: 1601 },
+    { rgb: new Uint8Array(1199) },
+    { rgb: new Uint16Array(1200) },
+    { text: { ...textPage.text, status: "missing" } },
+    { text: { ...textPage.text, status: "unknown" } },
+    { text: { status: "recognized", words: [] } },
+    { text: { status: "recognized", words: [word, word] } },
+    { text: { status: "recognized", words: Array(4097).fill(word) } },
+  ])
+    assert.throws(() => check({ ...textPage, ...change }));
+  for (const change of [
+    { left: -1 },
+    { top: 5 },
+    { width: 40 },
+    { height: 0 },
+    { width: 2.5 },
+    { order: -1 },
+    { text: "" },
+    { text: "\u202eabc" },
+    { text: "x".repeat(257) },
+  ])
+    assert.throws(() =>
+      check({
+        ...textPage,
+        text: {
+          status: "recognized",
+          words: [{ ...word, ...change }],
+        },
+      }),
+    );
+  const page = check(textPage);
+  assert.equal(page.text.status, "uncertain");
+  assert.deepEqual(findDocumentMatch(page.text, " TÜr   os ", 0), {
+    first: 0,
+    last: 1,
+  });
+  assert.equal(findDocumentMatch(page.text, "tür", 1), undefined);
+  assert.equal(findDocumentMatch(page.text, ".*", 0), undefined);
+  assert.equal(findDocumentMatch(undefined, "tür", 0), undefined);
+});
 const encode = (rgb) => deflateSync(rgb).toString("base64");
 const sample = {
   page: 1,
