@@ -111,25 +111,46 @@ internal sealed class DocumentStorage : IDisposable
         }
     }
 
-    internal void Save(DocumentEntry entry)
-    {
-        if (!File.Exists(Slot(entry.Case.Id)) || Closed(entry.Case.Id))
-            throw new InvalidOperationException("Closed document.");
-        WriteSlot(entry);
-    }
+    internal void Save(DocumentEntry entry) => WriteSlot(entry);
 
     private void WriteSlot(DocumentEntry entry, bool create = false)
     {
+        using var staged = PrepareSlot(entry, create);
+        staged.Publish();
+    }
+
+    private sealed class StagedSlot(string slot, bool create) : IDisposable
+    {
+        internal string Temporary { get; } = slot + ".tmp";
+        private bool published;
+
+        internal void Publish()
+        {
+            File.Move(Temporary, slot, overwrite: !create);
+            published = true;
+        }
+
+        public void Dispose()
+        {
+            if (!published) File.Delete(Temporary);
+        }
+    }
+
+    private StagedSlot PrepareSlot(DocumentEntry entry, bool create = false)
+    {
         var slot = Slot(entry.Case.Id);
+        if (!create && (!File.Exists(slot) || Closed(entry.Case.Id)))
+            throw new InvalidOperationException("Closed document.");
+        var staged = new StagedSlot(slot, create);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(entry);
         try
         {
-            Seal(slot + ".tmp", wrappingKey, $"slot:{entry.Case.Id:N}", bytes);
-            File.Move(slot + ".tmp", slot, overwrite: !create);
+            Seal(staged.Temporary, wrappingKey, $"slot:{entry.Case.Id:N}", bytes);
+            return staged;
         }
         catch
         {
-            File.Delete(slot + ".tmp");
+            staged.Dispose();
             throw;
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
@@ -232,14 +253,21 @@ internal sealed class DocumentStorage : IDisposable
         return offset;
     }
 
-    internal void Reopen(DocumentEntry item)
+    internal async Task<DocumentStatus> DecideAsync(DocumentEntry item, bool readable,
+        Func<Task<bool>> stillAuthorized, Func<bool> withinDeadlines)
     {
-        // One atomic slot replacement commits the decision and drops the key.
-        // Never infer replacement from an empty slot or a missing folder.
-        var intent = new DocumentEntry(item.Case, item.Received, DocumentStatus.Replacing,
-            [], [], Attempt: Guid.NewGuid());
-        Save(intent);
-        FinishReplacement(intent);
+        var next = readable ? item with { Status = DocumentStatus.Accepted }
+            : new DocumentEntry(item.Case, item.Received, DocumentStatus.Replacing, [], [], Attempt: Guid.NewGuid());
+        using var staged = PrepareSlot(next);
+        var authorized = await stillAuthorized();
+        // Evaluate even on loss of authority: expired intake must be erased.
+        if (!withinDeadlines() || !authorized) return DocumentStatus.Unavailable;
+        staged.Publish();
+        if (readable) return DocumentStatus.Accepted;
+
+        // The keyless intent is committed. Cleanup no longer needs the review proof.
+        FinishReplacement(next);
+        return DocumentStatus.AwaitingReplacement;
     }
 
     internal void FinishReplacement(DocumentEntry intent)

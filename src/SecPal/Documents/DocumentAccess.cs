@@ -80,15 +80,13 @@ internal sealed partial class PersonalDocuments
                 // No acceptance of a stale or damaged restored snapshot.
                 store.VerifyContent(item, token);
             }
-            if (!await stillAuthorized() || !Reviewable(item, target, view) || !Valid(proof, epoch, item.Attempt))
-                return DocumentStatus.Unavailable;
-            if (!readable)
+            return await store.DecideAsync(item, readable, stillAuthorized, () =>
             {
-                store.Reopen(item);
-                return DocumentStatus.AwaitingReplacement;
-            }
-            store.Save(item with { Status = DocumentStatus.Accepted });
-            return DocumentStatus.Accepted;
+                // Seal and flush can block. Check both deadlines on the pending entry,
+                // not the successor with its longer retention period.
+                var now = clock.GetUtcNow();
+                return Current(item, now) == DocumentStatus.LegibilityUnclear && now < proof.Expires;
+            });
         }, token);
 
     // Keep the authorization and erasure barriers until the bounded response

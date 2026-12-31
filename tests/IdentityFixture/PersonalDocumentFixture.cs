@@ -82,8 +82,9 @@ internal static partial class PersonalDocumentFixture
                 tenant, link, period, samples, rejections: true);
             await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
         }
-        await HttpAsync(Path.Combine(directory, "regrant"), runtime, db, process, session, secret,
-            tenant, link, period, regrant: true);
+        foreach (var probe in Enum.GetValues<ReviewProbe>())
+            await HttpAsync(Path.Combine(directory, probe.ToString()), runtime, db, process, session, secret,
+                tenant, link, period, probe: probe);
         await HttpAsync(directory, runtime, db, process, session, secret, tenant, link, period);
     }
 

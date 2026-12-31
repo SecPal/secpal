@@ -20,7 +20,7 @@ internal static class DocumentWeb
     private sealed record SearchRequest(string Query, SearchDocument[] Documents);
 
     internal static void AddPersonalDocuments(this IServiceCollection services, IConfiguration config,
-        IDocumentConverter converter)
+        IDocumentConverter converter, TimeProvider? clock = null)
     {
         if (config["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] is not { Length: > 0 } directory ||
             config["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] is not { Length: > 0 } keyPath)
@@ -39,7 +39,7 @@ internal static class DocumentWeb
         });
         services.AddSingleton(provider => new PersonalDocuments(provider.GetRequiredService<NpgsqlDataSource>(),
             provider.GetRequiredService<IdentityProcess>(), provider.GetRequiredService<IdentitySettings>().Origin,
-            provider.GetRequiredService<DocumentStorage>(), converter, TimeProvider.System,
+            provider.GetRequiredService<DocumentStorage>(), converter, clock ?? TimeProvider.System,
             provider.GetRequiredService<ILogger<PersonalDocuments>>()));
         services.AddHostedService(provider => provider.GetRequiredService<PersonalDocuments>());
     }

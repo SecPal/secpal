@@ -338,9 +338,10 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private DocumentStatus Current(DocumentEntry entry)
+    private DocumentStatus Current(DocumentEntry entry) => Current(entry, clock.GetUtcNow());
+
+    private DocumentStatus Current(DocumentEntry entry, DateTimeOffset now)
     {
-        var now = clock.GetUtcNow();
         if (now < entry.Received)
             return Unavailable;
         if (now < entry.Expires)

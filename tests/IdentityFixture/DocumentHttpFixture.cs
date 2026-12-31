@@ -22,9 +22,11 @@ internal static partial class PersonalDocumentFixture
 {
     private const string Documents = "/api/identity/documents";
 
+    private enum ReviewProbe { PersonalAccess, Membership, EarliestReceipt }
+
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null,
-        bool rejections = false, bool regrant = false)
+        bool rejections = false, ReviewProbe? probe = null)
     {
         // Isolate from the earlier storage-only cases in this disposable database.
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
@@ -66,7 +68,8 @@ internal static partial class PersonalDocumentFixture
         File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
         builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] = root;
         builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] = keyFile;
-        builder.Services.AddPersonalDocuments(builder.Configuration, samples is null ? converter : new DocumentConverter());
+        var clock = probe == ReviewProbe.EarliestReceipt ? new Clock() : null;
+        builder.Services.AddPersonalDocuments(builder.Configuration, samples is null ? converter : new DocumentConverter(), clock);
         await using var app = builder.Build();
         app.Use(async (http, next) =>
         {
@@ -131,14 +134,31 @@ internal static partial class PersonalDocumentFixture
             == HttpStatusCode.UnsupportedMediaType, "no multipart spooling");
         Check((await Post(path + "/submit", source, confirmation, media: "text/plain")).StatusCode
             == HttpStatusCode.UnsupportedMediaType, "no arbitrary content type");
-        if (regrant)
+        if (probe is not null)
         {
             converter.Convert = _ => Task.FromResult(Unclear());
             await Read(await Post(path + "/submit", source, confirmation));
             Check((await Post(path + "/resume")).StatusCode == HttpStatusCode.Conflict &&
                 Status(await Read(await client.GetAsync(path))) == "queued", "no implicit resume");
             var pending = await Read(await Post(path + "/resume", proof: confirmation));
-            await ReviewAsync(client, Post, path, pending, false, access: db);
+            if (probe == ReviewProbe.EarliestReceipt)
+                await EarliestReceiptAsync(app, client, Post, path, pending, clock!);
+            else
+            {
+                await using var change = db.Command(probe == ReviewProbe.Membership ? """
+                    UPDATE secpal.tenant_membership m SET state = CASE WHEN $1 THEN 'active' ELSE 'suspended' END
+                    FROM secpal.personal_document_request r
+                    WHERE (m.tenant_id, m.id) = (r.tenant_id, r.membership_id) AND r.id = $2
+                    """ : """
+                    UPDATE secpal.employment_period p SET personal_access = $1,
+                        personal_access_months = CASE WHEN $1 THEN 0 END,
+                        personal_access_epoch = CASE WHEN $1 THEN t.authority_epoch END
+                    FROM secpal.tenant t, secpal.personal_document_request r
+                    WHERE t.id = p.tenant_id AND r.period_id = p.id AND r.id = $2
+                    """, false, target.Id);
+                await ReviewAsync(client, Post, path, pending, false, change: change);
+            }
+            Console.WriteLine($"Kestrel review: {probe} passed.");
             await app.StopAsync();
             return;
         }

@@ -14,8 +14,25 @@ internal static partial class PersonalDocumentFixture
     {
         internal DateTimeOffset Now = DateTimeOffset.UtcNow;
         internal TimeSpan Step;
+        private string? staged;
+        private DateTimeOffset deadline;
+
+        internal void AdvanceWhenStaged(string control, Guid id, DateTimeOffset expires)
+        {
+            staged = Path.Combine(control, $"{id:N}.slot.tmp");
+            deadline = expires;
+        }
+
         public override DateTimeOffset GetUtcNow()
         {
+            // Observe the actual closed, sealed file, not a particular count of clock reads.
+            if (staged is not null && File.Exists(staged))
+            {
+                using var file = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.None);
+                Check(file.Length > 28, "sealed decision prepared before publication");
+                staged = null;
+                Now = deadline;
+            }
             var current = Now;
             Now += Step;
             return current;
@@ -407,6 +424,29 @@ internal static partial class PersonalDocumentFixture
         await service.SweepAsync();
         foreach (var expired in queue[..32])
             Empty(expired);
+        foreach (var readable in new[] { true, false })
+        {
+            var candidate = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddHours(1) };
+            await IssueAsync(db, candidate);
+            Check(await service.SubmitAsync(session, candidate, original) == Queued &&
+                await service.ResumeAsync(session, candidate) == LegibilityUnclear, "review before slow write");
+            using var pending = vault.Find(candidate.Id)!;
+            var slot = Path.Combine(control, $"{candidate.Id:N}.slot");
+            var before = File.ReadAllBytes(slot);
+            var shortProof = await ProofAsync(service, session, candidate, clock.Now.AddMinutes(10));
+            clock.AdvanceWhenStaged(control, candidate.Id, shortProof.Expires);
+            Check(await service.DecideAsync(session, candidate, pending.ViewId, readable, shortProof, 2) == Unavailable &&
+                clock.Now == shortProof.Expires && !File.Exists(slot + ".tmp") && File.ReadAllBytes(slot).SequenceEqual(before) &&
+                await service.StatusAsync(session, candidate) == LegibilityUnclear, $"proof expired during slot write: readable={readable}");
+
+            var renewed = await ProofAsync(service, session, candidate, clock.Now.AddMinutes(10));
+            Check(pending.Expires < renewed.Expires && renewed.Expires < candidate.DeleteAt, "intake expires first");
+            clock.AdvanceWhenStaged(control, candidate.Id, pending.Expires);
+            Check(await service.DecideAsync(session, candidate, pending.ViewId, readable, renewed, 2) == Unavailable &&
+                clock.Now == pending.Expires && !File.Exists(slot + ".tmp"), $"intake expired during slot write: readable={readable}");
+            Empty(candidate);
+        }
+        Console.WriteLine("Both decisions blocked after staging at proof and intake expiry; expired intake erased.");
         Console.WriteLine("Receipt binding, content restore, late worker, failed unlink, tampering and queue bounds passed.");
         Console.WriteLine("Protected intake, restart, permission changes, fidelity, rejection, expiry and erasure passed.");
 

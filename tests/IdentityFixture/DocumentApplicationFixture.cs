@@ -6,6 +6,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SecPal.Documents;
@@ -15,7 +16,7 @@ internal static partial class PersonalDocumentFixture
 {
     private static async Task<JsonElement> ReviewAsync(HttpClient client, Send post, string path,
         JsonElement pending, bool readable, string? alternate = null, string? foreign = null,
-        NpgsqlConnection? access = null)
+        NpgsqlCommand? change = null)
     {
         Check(Status(pending) == "legibilityUnclear" && pending.GetProperty("pageCount").GetInt32() == 2,
             "complete personal review before acceptance");
@@ -59,18 +60,11 @@ internal static partial class PersonalDocumentFixture
             (await Decide(receipts[0], receipts[0])).StatusCode == HttpStatusCode.Conflict,
             "partial or duplicated pages cannot confirm a document");
         // A complete revoke/regrant between two requests must not revive either proof.
-        if (access is not null)
+        if (change is not null)
         {
-            await using var change = access.Command("""
-                UPDATE secpal.employment_period p SET personal_access = $1,
-                    personal_access_months = CASE WHEN $1 THEN 0 END,
-                    personal_access_epoch = CASE WHEN $1 THEN t.authority_epoch END
-                FROM secpal.tenant t, secpal.personal_document_request r
-                WHERE t.id = p.tenant_id AND r.period_id = p.id AND r.id = $2
-                """, false, pending.GetProperty("id").GetGuid());
-            Check(await change.ExecuteNonQueryAsync() == 1, "personal access off");
+            Check(await change.ExecuteNonQueryAsync() == 1, "revoke review access");
             change.Parameters[0].Value = true;
-            Check(await change.ExecuteNonQueryAsync() == 1, "personal access on");
+            Check(await change.ExecuteNonQueryAsync() == 1, "restore review access");
             Check((await PageAsync(1)).StatusCode == HttpStatusCode.NotFound &&
                 (await Decide(receipts)).StatusCode == HttpStatusCode.Conflict &&
                 (await post(url + "/discard", proof: proof)).StatusCode == HttpStatusCode.Conflict,
@@ -91,6 +85,45 @@ internal static partial class PersonalDocumentFixture
             (await PageAsync(1)).StatusCode == HttpStatusCode.NotFound &&
             Status(await Read(await client.GetAsync(path))) == Status(result), "only one decision and no lingering review");
         return result;
+    }
+
+    private static async Task EarliestReceiptAsync(WebApplication app, HttpClient client, Send post, string path,
+        JsonElement pending, Clock clock)
+    {
+        var view = pending.GetProperty("reviewId").GetGuid();
+        var url = $"{path}/review/{view}";
+        var protection = app.Services.GetRequiredService<IDataProtectionProvider>();
+        var pages = protection.CreateProtector("SecPal.Documents.ReviewPage.v2").ToTimeLimitedDataProtector();
+        var confirmations = protection.CreateProtector("SecPal.Documents.Confirm.v2").ToTimeLimitedDataProtector();
+        async Task<string> ReceiptAsync(int page)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{url}/pages/{page}");
+            request.Headers.Add("X-Document-Confirmation", pending.GetProperty("confirmation").GetString());
+            using var response = await client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return response.Headers.GetValues("X-Document-Review").Single();
+        }
+
+        var first = await ReceiptAsync(1);
+        var second = await ReceiptAsync(2);
+        var fresh = await Read(await client.GetAsync(path));
+        var confirmation = fresh.GetProperty("confirmation").GetString()!;
+        pages.Unprotect(first, out var earliest);
+        pages.Unprotect(second, out var later);
+        confirmations.Unprotect(confirmation, out var until);
+        var intake = pending.GetProperty("deleteAt").GetDateTimeOffset();
+        Check(clock.Now < earliest && earliest < later && earliest < until && earliest < intake,
+            "only the first page will expire");
+        var control = Path.Combine(app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!, "control");
+        clock.AdvanceWhenStaged(control, pending.GetProperty("id").GetGuid(), earliest);
+        using var decision = await post(url + "/readable", JsonSerializer.SerializeToUtf8Bytes(new[] { first, second }),
+            confirmation, media: "application/json");
+        Check(decision.StatusCode == HttpStatusCode.Conflict && clock.Now == earliest,
+            "earliest authenticated page expired after evaluation");
+        var current = await Read(await client.GetAsync(path));
+        Check(Status(current) == "legibilityUnclear" && current.GetProperty("reviewId").GetGuid() == view &&
+            current.GetProperty("deleteAt").GetDateTimeOffset() == intake, "same review and intake after page expiry");
+        await ReviewAsync(client, post, path, current, true);
     }
 
     // Run before installing the protocol peer, only in the private copy made by tests/guard-page.
