@@ -5,8 +5,14 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
-synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
+document_image=
+if [[ ${1:-} == --document-browser ]]; then
+  [[ $# == 2 && $2 =~ ^sha256:[0-9a-f]{64}$ ]]
+  document_image=$2
+else
+  app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
+  synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
+fi
 engine=${CONTAINER_ENGINE:-podman}
 source scripts/test-containers
 umask 077
@@ -55,7 +61,7 @@ wait_for() {
 }
 
 ports=(-p 127.0.0.1::5432)
-if [[ ${3:-} ]]; then ports+=(-p 127.0.0.1::8080); fi
+if [[ ${3:-} || -n $document_image ]]; then ports+=(-p 127.0.0.1::8080); fi
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
@@ -139,6 +145,109 @@ stop_app() {
   app_pid=
 }
 http_status() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$@"; }
+
+# Run the saved workers with their own loader, models, web assets and runtime.
+# Replace only the route-gated DLL. Never mount the migration role or test fixture.
+start_document_image() {
+  sed "s/;Port=$db_port;/;Port=5432;/" "$scratch/runtime" > "$scratch/container-runtime"
+  trap 'if [[ -n $reference_label ]]; then remove_test_container "$reference_label" "$reference" || exit 1; fi' EXIT
+  start_test_container reference --network "container:$db" --read-only --cap-drop=ALL \
+    --security-opt=no-new-privileges --pids-limit=256 --memory=1g --cpus=2 \
+    --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m --user "$(id -u):$(id -g)" \
+    -v "$app_dir/SecPal.dll:/app/SecPal.dll:ro" \
+    -v "$scratch/container-runtime:/test/runtime:ro" -e SECPAL_RUNTIME_CONNECTION_FILE=/test/runtime \
+    -v "$ASPNETCORE_Kestrel__Certificates__Default__Path:/test/tls.pfx:ro" \
+    -e ASPNETCORE_Kestrel__Certificates__Default__Path=/test/tls.pfx \
+    -v "$SECPAL_IDENTITY_KEY_CERTIFICATE_FILE:/test/protection.pfx:ro" \
+    -e SECPAL_IDENTITY_KEY_CERTIFICATE_FILE=/test/protection.pfx \
+    -v "$scratch/wrapping-key:/test/wrapping-key:ro" -e SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE=/test/wrapping-key \
+    -v "$scratch/key-ring:/test/key-ring:rw" -e SECPAL_IDENTITY_KEY_DIRECTORY=/test/key-ring \
+    -v "$scratch/guard:/test/guard:rw" -e SECPAL_GUARD_ATTACHMENT_DIRECTORY=/test/guard \
+    -v "$scratch/docs:/test/docs:rw" -e SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY=/test/docs \
+    -e SECPAL_IDENTITY_ORIGIN -e SECPAL_IDENTITY_RP_ID "$document_image" --urls https://+:8080
+  wait_for curl --fail --silent "$base/health/live"
+}
+
+export SECPAL_TEST_DB="$db"
+export SECPAL_TEST_ENGINE="$engine"
+browser_test() {
+  local reporter=()
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
+  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
+}
+
+# Each test seeds its own fresh USER. Never reuse the browser installation or
+# restore test state into a database with live sessions.
+document_test() {
+  pg -c 'CREATE DATABASE secpal_documents TEMPLATE template0'
+  pg -c 'REVOKE ALL ON DATABASE secpal_documents FROM PUBLIC'
+  pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
+  pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
+  (
+    export SECPAL_TEST_FIXTURE="$scratch/documents-$1"
+    mkdir -m 700 "$SECPAL_TEST_FIXTURE"
+    for role in migration runtime; do
+      sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
+      grep -q ';Database=secpal_documents;' "$SECPAL_TEST_FIXTURE/$role"
+    done
+    export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
+    export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
+    dotnet "$app_dir/SecPal.dll" --migrate
+    dotnet "$app_dir/SecPal.dll" --migrate
+    if [[ $1 == browser ]]; then
+      # Separate qualification publish, origin, key ring and document vault.
+      scratch=$SECPAL_TEST_FIXTURE
+      base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
+      if [[ -n $document_image ]]; then
+        port=$("$engine" port "$db" 8080/tcp)
+        base="https://localhost:${port##*:}"
+      fi
+      export SECPAL_IDENTITY_ORIGIN="$base"
+      export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
+      export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
+      export SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY="$scratch/docs"
+      export SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE="$scratch/wrapping-key"
+      export SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/qualification.pdf"
+      export SECPAL_TEST_DATABASE=secpal_documents
+      mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
+      touch "$scratch/docs/control/.lock"
+      openssl rand -out "$SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE" 32
+      python3 -B tests/guard-page --browser-sample > "$SECPAL_TEST_DOCUMENT_SAMPLE"
+      if [[ -n $document_image ]]; then
+        start_document_image
+      else
+        app_dir=$(realpath "$SECPAL_TEST_DOCUMENT_APP")
+        test -x "$app_dir/guard-page" && test -x "$app_dir/document-ocr" || exit 1
+        app_pid=
+        trap 'if [[ -n $app_pid ]]; then stop_app; fi' EXIT
+        start_app
+      fi
+      browser_test identity.spec.ts --project desktop --grep "USER documents through the published application"
+      # A skipped Playwright test also returns success. Require its closed case.
+      slots=("$scratch"/docs/control/*.slot)
+      [[ ${#slots[@]} == 1 && -f ${slots[0]} && ! -s ${slots[0]} ]]
+    else
+      ocr=()
+      if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
+        ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
+      elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
+        ocr=(--ocr "$app_dir")
+      fi
+      python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
+    fi
+  )
+  pg -c 'DROP DATABASE secpal_documents'
+}
+
+if [[ -n $document_image ]]; then
+  app_dir="$scratch/publish"
+  dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false \
+    -p:SecPalSyntheticDocuments=Qualification -o "$app_dir"
+  export SECPAL_TEST_FIXTURE_DLL="$PWD/tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll"
+  document_test browser
+  exit 0
+fi
+
 start_app
 [[ $(http_status "$base/health/ready") == 503 ]]
 [[ $(http_status "$base/api/installation") == 503 ]]
@@ -255,65 +364,6 @@ for helper in guard-validator guard-page; do
   install -m 0700 "$synthetic_dir/$helper" "$fixture_helper"
   cmp "$synthetic_dir/$helper" "$fixture_helper"
 done
-export SECPAL_TEST_DB="$db"
-export SECPAL_TEST_ENGINE="$engine"
-browser_test() {
-  local reporter=()
-  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
-  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
-}
-
-# Each test seeds its own fresh USER. Never reuse the browser installation or
-# restore test state into a database with live sessions.
-document_test() {
-  pg -c 'CREATE DATABASE secpal_documents TEMPLATE template0'
-  pg -c 'REVOKE ALL ON DATABASE secpal_documents FROM PUBLIC'
-  pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
-  pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
-  (
-    export SECPAL_TEST_FIXTURE="$scratch/documents-$1"
-    mkdir -m 700 "$SECPAL_TEST_FIXTURE"
-    for role in migration runtime; do
-      sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
-      grep -q ';Database=secpal_documents;' "$SECPAL_TEST_FIXTURE/$role"
-    done
-    export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
-    export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
-    dotnet "$app_dir/SecPal.dll" --migrate
-    dotnet "$app_dir/SecPal.dll" --migrate
-    if [[ $1 == browser ]]; then
-      # Separate qualification publish, origin, key ring and document vault.
-      app_dir=$(realpath "$SECPAL_TEST_DOCUMENT_APP")
-      test -x "$app_dir/guard-page" && test -x "$app_dir/document-ocr" || exit 1
-      scratch=$SECPAL_TEST_FIXTURE
-      base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
-      export SECPAL_IDENTITY_ORIGIN="$base"
-      export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
-      export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
-      export SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY="$scratch/docs"
-      export SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE="$scratch/wrapping-key"
-      export SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/qualification.pdf"
-      export SECPAL_TEST_DATABASE=secpal_documents
-      mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
-      touch "$scratch/docs/control/.lock"
-      openssl rand -out "$SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE" 32
-      python3 -B tests/guard-page --browser-sample > "$SECPAL_TEST_DOCUMENT_SAMPLE"
-      app_pid=
-      trap 'if [[ -n $app_pid ]]; then stop_app; fi' EXIT
-      start_app
-      browser_test identity.spec.ts --project desktop --grep "USER documents through the published application"
-    else
-      ocr=()
-      if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
-        ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
-      elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
-        ocr=(--ocr "$app_dir")
-      fi
-      python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
-    fi
-  )
-  pg -c 'DROP DATABASE secpal_documents'
-}
 document_test processing
 if [[ -n ${SECPAL_TEST_DOCUMENT_APP:-} ]]; then document_test browser; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]

@@ -40,6 +40,19 @@ class ContainerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     BUILD["recipe"](self.dockerfile.replace(old, new), self.bake, self.sdk)
 
+    def test_saved_ocr_qualification_requires_user_browser_after_both_probes(self):
+        workflow = (ROOT / ".github/workflows/product.yml").read_text()
+        self.assertIn("          bash tests/DocumentOutput/qualify-image\n", workflow)
+        commands = (ROOT / "tests/DocumentOutput/qualify-image").read_text().splitlines()
+        browser = commands.index('scripts/integration-test --document-browser "$id"')
+        for command in (
+            'docker load -i "$out/image.tar"',
+            'jq -e --arg id "$id" \'.runtime.image.id == $id\' "$out/effective-build.json"',
+            '/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$(jq -er .runtime.image.id "$reference")" --without-ocr',
+            '/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$id"',
+        ):
+            self.assertLess(commands.index(command), browser)
+
     def test_ocr_inventory_rejects_partial_and_foreign_payloads(self):
         import tarfile
         import tempfile

@@ -137,6 +137,13 @@ exported file hashes, owners and modes. The same fixture runs against the
 unchanged product, the variant with a masked German model and the intact
 variant. Only the disposable test container sees the fixture and synthetic I/O.
 
+The same job then requires the [published USER browser check](../../docs/personal-documents.md#published-user-browser-check)
+with the reloaded variant by ID. Keep the product job's restored projects, Web
+dependencies, Playwright Chromium and Docker available (`CONTAINER_ENGINE=docker`).
+Only the qualification server DLL replaces an image file at run time, via a
+read-only mount. No second Bake, full integration suite or change to the shipped
+routes is needed.
+
 Keep the qualification JSON separate from `checked-reference`. It includes the
 effective inputs, both static archives' digests, installed files, SPDX static
 links and model dependencies, scanner reports and native coverage. The image

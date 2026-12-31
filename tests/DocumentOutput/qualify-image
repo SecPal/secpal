@@ -37,3 +37,6 @@ jq -r 'to_entries[] | select(.value.in_scanner_inventory == false) |
 # Same published assembly and test fixture; only the additional OCR layer differs.
 /usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$(jq -er .runtime.image.id "$reference")" --without-ocr
 /usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$id"
+
+# Run only the real USER flow here, not a second full integration suite.
+scripts/integration-test --document-browser "$id"
