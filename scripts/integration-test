@@ -255,6 +255,7 @@ for helper in guard-validator guard-page; do
   install -m 0700 "$synthetic_dir/$helper" "$fixture_helper"
   cmp "$synthetic_dir/$helper" "$fixture_helper"
 done
+python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL"
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata

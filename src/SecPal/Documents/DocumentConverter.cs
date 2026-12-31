@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Buffers;
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace SecPal.Documents;
+
+internal enum DocumentConversionStatus { Pending, Rejected, Success }
+internal sealed record DocumentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
+internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages);
+
+internal interface IDocumentConverter
+{
+    // The caller owns the unchanged input and, on success, the returned zlib RGB8 buffers.
+    Task<DocumentConversion> ConvertAsync(byte[] original, CancellationToken token);
+}
+
+internal sealed class DocumentConverter : IDocumentConverter
+{
+    private enum Frames { Malformed, Incomplete, Complete }
+    private const int MaxEdge = 1600;
+    private const int MaxBytes = 128 * 1024 * 1024;
+    private static readonly SemaphoreSlim Slot = new(1, 1);
+    private static readonly DocumentConversion Pending = new(DocumentConversionStatus.Pending, null, []);
+    private static readonly DocumentConversion Rejected = new(DocumentConversionStatus.Rejected, null, []);
+
+    public async Task<DocumentConversion> ConvertAsync(byte[] original, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (original.Length is 0 or > 32 * 1024 * 1024) return Rejected;
+        var format = original.AsSpan().StartsWith("%PDF-"u8) ? "pdf"
+            : original is [0xff, 0xd8, 0xff, ..] ? "jpeg"
+            : original is [137, 80, 78, 71, 13, 10, 26, 10, ..] ? "png" : null;
+        if (format is null) return Rejected;
+        if (!OperatingSystem.IsLinux() || !await Slot.WaitAsync(0, token)) return Pending;
+
+        List<DocumentPage> pages = [];
+        var accepted = false;
+        try
+        {
+            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "guard-page"))
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                ArgumentList = { "convert", format }
+            };
+            start.Environment.Clear();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var process = Process.Start(start) ?? throw new IOException();
+            // Confinement forbids children. Interrupt blocked pipes as well as rendering;
+            // always join the process and all pipe users before returning the slot.
+            using var stop = timeout.Token.Register(() =>
+            {
+                try { process.Kill(); }
+                catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
+            });
+            var send = SendAsync(process.StandardInput.BaseStream, original, timeout.Token);
+            var read = ReadAsync(process.StandardOutput.BaseStream, format == "pdf", pages, timeout.Token);
+            var diagnostics = process.StandardError.BaseStream.ReadAsync(new byte[1], timeout.Token).AsTask();
+            await Task.WhenAll(send, read, diagnostics, process.WaitForExitAsync(CancellationToken.None));
+            timeout.Token.ThrowIfCancellationRequested();
+            // A legacy viewer also exits 2 for unknown commands. It cannot reject a document.
+            var frames = await read;
+            if (await diagnostics != 0 || !await send || frames == Frames.Malformed) return Pending;
+            if (process.ExitCode == 2) return Rejected;
+            if (process.ExitCode != 0 || frames != Frames.Complete) return Pending;
+            accepted = true;
+            return new(DocumentConversionStatus.Success, format == "pdf" ? "application/pdf" : $"image/{format}", pages);
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or OperationCanceledException)
+        {
+            token.ThrowIfCancellationRequested();
+            return Pending;
+        }
+        finally
+        {
+            if (!accepted)
+                foreach (var page in pages) CryptographicOperations.ZeroMemory(page.Bytes);
+            Slot.Release();
+        }
+    }
+
+    private static async Task<bool> SendAsync(Stream input, byte[] original, CancellationToken token)
+    {
+        await using (input)
+        {
+            try
+            {
+                await input.WriteAsync(original, token);
+                return true;
+            }
+            catch (IOException) { return false; }
+        }
+    }
+
+    private static async Task<Frames> ReadAsync(Stream output, bool pdf, List<DocumentPage> pages, CancellationToken token)
+    {
+        // Never inflate or parse an image supplied by the worker. Validate exact RGB8
+        // frames first; only the trusted side encodes the passive page representation.
+        var version = new byte[4];
+        if (await output.ReadAtLeastAsync(version, version.Length, false, token) != version.Length
+            || !version.AsSpan().SequenceEqual("SPC1"u8)) return Frames.Malformed;
+        var header = new byte[8];
+        var rgb = ArrayPool<byte>.Shared.Rent(MaxEdge * MaxEdge * 3);
+        try
+        {
+            int count = 1, remaining = MaxBytes;
+            for (var number = 1; number <= count; number++)
+            {
+                var length = await output.ReadAtLeastAsync(header, header.Length, false, token);
+                // Only EOF between frames can accompany an explicit late rejection.
+                if (length == 0) return Frames.Incomplete;
+                if (length != header.Length) return Frames.Malformed;
+                if (number == 1 && pdf) count = header[2];
+                if (count is < 1 or > 100 || header[0] != 1 || header[1] != number || header[2] != count || header[3] != 3)
+                    return Frames.Malformed;
+                var width = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(4));
+                var height = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6));
+                if (width is 0 or > MaxEdge || height is 0 or > MaxEdge) return Frames.Malformed;
+                var size = width * height * 3;
+                if (size > remaining || await output.ReadAtLeastAsync(rgb.AsMemory(0, size), size, false, token) != size)
+                    return Frames.Malformed;
+                remaining -= size;
+                var bound = size + (size >> 12) + (size >> 14) + 13;
+                using var buffer = new MemoryStream(bound);
+                try
+                {
+                    using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
+                        zlib.Write(rgb, 0, size);
+                    if (buffer.Length > bound) return Frames.Malformed;
+                    pages.Add(new(number, count, width, height, buffer.ToArray()));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(buffer.GetBuffer());
+                }
+            }
+            return await output.ReadAsync(header, token) == 0 ? Frames.Complete : Frames.Malformed;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rgb, clearArray: true);
+        }
+    }
+}
