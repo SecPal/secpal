@@ -149,29 +149,32 @@ class OfflineGuardFilesTest {
             assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.prepare(input, png) }
             assertEquals("application/pdf", OfflineGuardFiles.sealedOriginals(input, png).getJSONObject(0).getString("type"))
         }
-        val fresh = JSONObject().put("photoAttachments", true).put("pngAttachments", true)
-        assertEquals(true, OfflineGuardFiles.pngGranted(fresh))
-        assertFalse(OfflineGuardFiles.photosGranted(fresh.put("attachments", true)))
-        assertFalse(OfflineGuardFiles.photosGranted(JSONObject().put("photoAttachments", "true")))
+    }
+
+    @Test
+    fun onlyCurrentOfflineFormatsAuthorizeCapture() {
+        for (key in listOf("attachments", "photoAttachments", "pngAttachments")) {
+            val obsolete = JSONObject().put(key, true)
+            assertEquals(null, OfflineGuardFiles.formats(obsolete))
+            assertEquals(null, OfflineGuardFiles.formats(obsolete.put("attachmentFormats", JSONArray().put("image/jpeg"))))
+        }
+        for (invalid in listOf(null, "image/jpeg", true, JSONArray().put("image/png"), JSONArray().put("application/pdf"),
+                JSONArray().put("image/jpeg").put("image/jpeg"), JSONArray().put("image/jpeg").put("image/png").put("application/pdf"))) {
+            assertEquals(null, OfflineGuardFiles.formats(JSONObject().put("attachmentFormats", invalid)))
+        }
+        val types = JSONArray()
+        for (type in listOf(null, "image/jpeg", "image/png")) {
+            if (type != null) types.put(type)
+            assertEquals(types, OfflineGuardFiles.formats(JSONObject().put("attachmentFormats", types)))
+        }
     }
 
     @Test
     fun onlyExplicitlyGrantedStaticPngImportsBecomeOriginals() {
         val png = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        val grant = JSONObject().put("attachments", true)
         val input = JSONArray().put(imported(png).put("type", "image/jpeg"))
-        for (flag in listOf(null, false, "true", 1)) {
-            grant.put("pngAttachments", flag)
-            assertFalse(OfflineGuardFiles.pngGranted(grant))
-            assertThrows(IllegalArgumentException::class.java) {
-                OfflineGuardFiles.prepare(input, OfflineGuardFiles.pngGranted(grant))
-            }
-        }
-        grant.put("pngAttachments", true).put("attachments", false)
-        assertFalse(OfflineGuardFiles.pngGranted(grant))
-        grant.put("attachments", true)
-        val result = OfflineGuardFiles.prepare(input, OfflineGuardFiles.pngGranted(grant))
+        val result = OfflineGuardFiles.prepare(input, allowPng = true)
         assertEquals("image/png", result.originals.getJSONObject(0).getString("type"))
         assertArrayEquals(png, Base64.getDecoder().decode(result.uploads.getJSONObject(0).getString("bytes")))
         assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.prepare(input) }

@@ -279,6 +279,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         return {
           permissions: guardPermissions,
           companyPermissions: 0,
+          attachmentFormats: ["image/jpeg", "image/png"],
           dutyPermissions: 7,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],

@@ -159,7 +159,7 @@ class OfflineMattersTest {
     fun confidentialLinksRequireMoreThanReadAndManageOrAnOldApproval() {
         val response = JSONObject("""
             {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":20000,
-             "attachments":true,"credentials":[{"membership":"named","privateMatters":{
+             "attachmentFormats":["image/jpeg"],"credentials":[{"membership":"named","privateMatters":{
              "permissions":7550009344,"authority":"current","expiresAt":16000}}]}
         """)
         val pending = JSONObject("""
@@ -218,7 +218,7 @@ class OfflineMattersTest {
     @Test
     fun addressedAmendmentTransferChecksTheChildBaseAndMatterWithoutManagement() {
         val response = JSONObject("""
-            {"id":"$root","issuedAt":10000,"expiresAt":20000,"attachments":true,"privateEntries":[],
+            {"id":"$root","issuedAt":10000,"expiresAt":20000,"attachmentFormats":["image/jpeg"],"privateEntries":[],
              "credentials":[{"membership":"named","privateMatters":{"permissions":4295229440,"expiresAt":16000},
                 "privateChanges":{"permissions":4362338304,"ownerToken":"self","authority":"edit","expiresAt":16000}}],
              "privateMatters":{"named":{"entries":[{"id":"$link","root":"$root","version":"base",

@@ -42,7 +42,7 @@ class OfflineStartupTest {
 
     @Test
     fun snapshotConflictIsSpecificToTheGrantRequest() {
-        val path = "${WorkTransport.API}/offline/grant?timeChallenge=example&equipment=true"
+        val path = "${WorkTransport.API}/offline/prepare?timeChallenge=example"
         val body = """{"reason":"offline_snapshot_limit"}""".toByteArray()
         assertEquals("offline_snapshot_limit", WorkTransport.conflictReason("GET", path, body))
         assertTrue(WorkTransport.conflictReason("GET", path, body.copyOf(257)) == null)
@@ -67,7 +67,7 @@ class OfflineStartupTest {
                 if (method == "GET") {
                     if (remoteLimit) throw WorkRequestException(409, "offline_snapshot_limit")
                     val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
-                    val grant = JSONObject().put("timeChallenge", challenge)
+                    val grant = JSONObject().put("attachmentFormats", JSONArray()).put("timeChallenge", challenge)
                         .put("id", UUID.randomUUID().toString()).put("endpoint", endpoint.toString())
                         .put("issuedAt", 10000L).put("expiresAt", 70000L)
                         .put("rpId", WorkTransport.HOST).put("credentials", JSONArray().put(JSONObject()))
@@ -176,8 +176,8 @@ class OfflineStartupTest {
             fun start() = OfflineWork(context, endpoint, key, noDefaultNetwork = { false }) { path, method, data ->
                 if (method == "GET") {
                     val uri = android.net.Uri.parse(path)
-                    assertEquals("true", uri.getQueryParameter("seals"))
-                    JSONObject().put("timeChallenge", uri.getQueryParameter("timeChallenge"))
+                    assertEquals(setOf("timeChallenge"), uri.queryParameterNames)
+                    JSONObject().put("attachmentFormats", JSONArray()).put("timeChallenge", uri.getQueryParameter("timeChallenge"))
                         .put("id", UUID.randomUUID().toString()).put("endpoint", endpoint.toString())
                         .put("issuedAt", 10000L).put("expiresAt", 70000L)
                         .put("rpId", WorkTransport.HOST).put("credentials", JSONArray())
@@ -494,7 +494,7 @@ class OfflineStartupTest {
             val response = JSONObject().put("equipment", catalog).put("credentials", users).put("logbook", JSONObject())
                 .put("installation", "test").put("site", "site").put("timeZone", "UTC").put("siteName", "Test")
                 .put("tenant", "org").put("endpoint", endpoint.toString()).put("policy", "outer")
-                .put("timeChallenge", "synthetic").put("id", grant).put("rpId", WorkTransport.HOST)
+                .put("attachmentFormats", JSONArray()).put("timeChallenge", "synthetic").put("id", grant).put("rpId", WorkTransport.HOST)
                 .put("issuedAt", 10000L).put("expiresAt", 70000L)
             val site = UUID.randomUUID()
             val author = UUID.randomUUID()
@@ -507,7 +507,7 @@ class OfflineStartupTest {
             if (duty || dutyMovement) {
                 users.getJSONObject(0).put("membership", author.toString()).put("dutyUntil", 70000L).put("canRead", true)
                 users.getJSONObject(1).put("canRead", true)
-                response.put("site", site.toString()).put("attachments", true).put("logbook", JSONObject().put("entries", JSONArray()))
+                response.put("site", site.toString()).put("attachmentFormats", JSONArray().put("image/jpeg")).put("logbook", JSONObject().put("entries", JSONArray()))
                     .put("duty", JSONArray().put(JSONObject().put("revision", "prepared")
                         .put("brief", JSONObject().put("site", "Test").put("zone", "Europe/Berlin").put("notices", JSONArray()))))
             }
@@ -724,7 +724,7 @@ class OfflineStartupTest {
                     fun reconnect() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
                         if (method == "GET") {
                             val uri = android.net.Uri.parse(path)
-                            assertEquals("true", uri.getQueryParameter("stock"))
+                            assertEquals(setOf("timeChallenge"), uri.queryParameterNames)
                             JSONObject(response.toString()).put("timeChallenge", uri.getQueryParameter("timeChallenge"))
                                 .put("credentials", JSONArray())
                         } else {
@@ -958,8 +958,10 @@ class OfflineStartupTest {
                     JSONObject(scope.toString()).put("timeChallenge", if (fresh) challenge else "stale")
                         .put("id", UUID.randomUUID().toString()).put("rpId", WorkTransport.HOST)
                         .put("issuedAt", 10000L).put("expiresAt", 70000L)
-                        .put("photoAttachments", available).put("credentials", JSONArray())
-                        .apply { if (pngAvailable) put("pngAttachments", true) }
+                        .put("credentials", JSONArray()).put("attachmentFormats", JSONArray().apply {
+                            if (available) put("image/jpeg")
+                            if (pngAvailable) put("image/png")
+                        })
                 } else {
                     val body = checkNotNull(data)
                     if (path.endsWith("/submit")) {
@@ -1065,7 +1067,8 @@ class OfflineStartupTest {
             attempts.add(method)
             if (method == "GET") {
                 val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
-                JSONObject().put("timeChallenge", challenge).put("id", UUID.randomUUID().toString())
+                JSONObject().put("attachmentFormats", JSONArray())
+                    .put("timeChallenge", challenge).put("id", UUID.randomUUID().toString())
                     .put("endpoint", endpoint.toString()).put("rpId", WorkTransport.HOST)
                     .put("issuedAt", 10000L).put("expiresAt", 70000L).put("credentials", JSONArray())
             } else {
@@ -1109,7 +1112,8 @@ class OfflineStartupTest {
         OfflineWork(context, endpoint, key, { false }) { path, method, _ ->
             assertEquals("GET", method)
             val challenge = android.net.Uri.parse(path).getQueryParameter("timeChallenge")
-            grant.put("timeChallenge", challenge).put("id", UUID.randomUUID().toString())
+            grant.put("attachmentFormats", JSONArray())
+                .put("timeChallenge", challenge).put("id", UUID.randomUUID().toString())
                 .put("rpId", WorkTransport.HOST).put("issuedAt", 10000L)
                 .put("expiresAt", 70000L).put("credentials", JSONArray())
         }.prepare { }
@@ -1668,7 +1672,7 @@ class OfflineStartupTest {
                 free -= filler.size + 28
             }
             assertThrows(IllegalStateException::class.java) {
-                capturePhoto(app, active.id, active.entry(), current, false, member)
+                capturePhoto(app, active.id, active.entry(), current, member)
             }
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -1694,7 +1698,7 @@ class OfflineStartupTest {
             }
         }
         if (phase == "seed") {
-            val (photo, _) = capturePhoto(app, active.id, active.entry(), current, false, member)
+            val (photo, _) = capturePhoto(app, active.id, active.entry(), current, member)
             file(active, photo).copyTo(backup(active.id, photo))
             check(state.edit().putString("photo", photo.toString()).commit())
         } else {
@@ -1747,7 +1751,7 @@ class OfflineStartupTest {
                         .put("templates", JSONArray()).put("confidentialTemplates", JSONArray())
                     val response = JSONObject().put("id", grant).put("credentials", users).put("logbook", book)
                         .put("privateMatters", inboxes).put("endpoint", active.toString()).put("rpId", WorkTransport.HOST)
-                        .put("timeChallenge", "synthetic").put("issuedAt", 10000L).put("expiresAt", 130000L)
+                        .put("attachmentFormats", JSONArray()).put("timeChallenge", "synthetic").put("issuedAt", 10000L).put("expiresAt", 130000L)
                         .put("installation", "app").put("tenant", "org").put("site", "site")
                         .put("policy", "new").put("siteName", "Test").put("timeZone", "UTC")
                     if (mismatch != null) response.put(mismatch, "other")
@@ -1910,7 +1914,7 @@ class OfflineStartupTest {
         }
 
     private fun capturePhoto(context: Context, endpoint: UUID, key: KeyStore.PrivateKeyEntry,
-        store: OfflineWorkStore, legacy: Boolean, member: String): Pair<UUID, JSONObject> {
+        store: OfflineWorkStore, member: String): Pair<UUID, JSONObject> {
         val signer = KeyPairGenerator.getInstance("EC").apply {
             initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
         }.generateKeyPair()
@@ -1939,18 +1943,25 @@ class OfflineStartupTest {
             .put("capturedAt", "2026-12-01T04:05:06Z").put("bytes", photo))
         val draft = JSONObject().put("bookId", book).put("templateVersion", template.getString("version"))
             .put("title", "Independent photo").put("attachments", attachments)
-        fun record(write: Boolean, photos: Boolean): UUID {
+        fun record(write: Boolean, photos: Boolean, obsolete: String? = null): UUID {
             user.put("canWrite", write)
-            response.put(if (legacy) "attachments" else "photoAttachments", photos)
+            val snapshot = JSONObject(response.toString())
+            if (obsolete != null) snapshot.put(obsolete, true).put("pngAttachments", true)
+            else snapshot.put("attachmentFormats", if (photos) JSONArray().put("image/jpeg") else JSONArray())
             val clock = checkNotNull(WorkBootTime.read(context))
             val past = clock.elapsedMillis - 5000
             store.replaceAuthority(JSONObject().put("boot", clock.bootCount).put("started", past)
-                .put("received", past).put("grant", response).toString().toByteArray())
+                .put("received", past).put("grant", snapshot).toString().toByteArray())
             val work = OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }
+            if (obsolete != null) assertFalse(work.status().getBoolean("ready"))
             val session = authenticate(work, 0, listOf(signer))
             return UUID.fromString(work.record(session, draft) { it() }.getString("requestId"))
         }
         val before = store.pendingRequests().toSet()
+        for (obsolete in listOf("attachments", "photoAttachments")) {
+            assertThrows(IllegalStateException::class.java) { record(true, true, obsolete) }
+            assertEquals(before, store.pendingRequests().toSet())
+        }
         for ((write, photos) in listOf(false to true, true to false)) {
             assertThrows(IllegalStateException::class.java) { record(write, photos) }
             assertEquals(before, store.pendingRequests().toSet())
@@ -2011,7 +2022,7 @@ class OfflineStartupTest {
                 val envelope = sealed(key, capture, files)
                 val sealed = item.put("submission", envelope).toString().toByteArray()
                 store.append(request, sealed, shared = !personal)
-                val (photo, expected) = capturePhoto(context, endpoint, key, store, supplement, recipient)
+                val (photo, expected) = capturePhoto(context, endpoint, key, store, recipient)
                 var probes = 0
                 var photos = 0
                 var verdict = "unconfirmed"
@@ -2138,11 +2149,11 @@ class OfflineStartupTest {
             fun reconnect(withdrawn: Boolean) = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
                 if (method == "GET") {
                     if (withdrawn) throw WorkRequestException(403)
-                    assertTrue(path.contains("&photoAttachments=true&") && !path.contains("&attachments=true"))
+                    assertTrue(path.startsWith("${WorkTransport.API}/offline/prepare?timeChallenge=") && !path.contains("&"))
                     JSONObject(scope.toString()).put("id", UUID.randomUUID().toString())
                         .put("timeChallenge", android.net.Uri.parse(path).getQueryParameter("timeChallenge"))
                         .put("rpId", WorkTransport.HOST).put("issuedAt", 10000L).put("expiresAt", 70000L)
-                        .put("attachments", true).put("credentials", JSONArray())
+                        .put("attachmentFormats", JSONArray().put("image/jpeg")).put("credentials", JSONArray())
                 } else respond(path, data, 403, false)
             }.prepare { assertFalse(it.getBoolean("ready")) }
             fun recover(failure: Int? = null) = OfflineWork.recover(context, binding, { false }) { presented, path, data ->
@@ -2150,7 +2161,7 @@ class OfflineStartupTest {
                 respond(path, data, failure, true)
             }
 
-            reconnect(false) // Old peer: no PNG capability. Probe only.
+            reconnect(false) // PNG decoder unavailable. Probe only.
             assertEquals(if (supplement) 1 else 0, probes)
             assertEquals(0, uploads)
             reconnect(true) // Withdrawn, no receiving window yet.

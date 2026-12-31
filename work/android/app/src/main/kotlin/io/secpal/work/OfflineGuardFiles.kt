@@ -17,12 +17,15 @@ internal object OfflineGuardFiles {
     const val TOTAL_BYTES = 8 * 1024 * 1024
     private const val COUNT = 3
 
-    // A cached legacy grant still permits photos. No grant enables new PDFs.
-    fun photosGranted(response: JSONObject): Boolean =
-        (response.opt("photoAttachments") == true) xor (response.opt("attachments") == true)
-
-    fun pngGranted(response: JSONObject): Boolean =
-        photosGranted(response) && response.opt("pngAttachments") == true
+    // Only the current snapshot can authorize new captures. Historical
+    // tickets belong to their sealed outbox items, never to a new session.
+    fun formats(response: JSONObject): JSONArray? {
+        if (response.has("attachments") || response.has("photoAttachments") || response.has("pngAttachments")) return null
+        val types = response.optJSONArray("attachmentFormats") ?: return null
+        if (types.length() > 2 || types.length() > 0 && types.opt(0) != "image/jpeg" ||
+            types.length() == 2 && types.opt(1) != "image/png") return null
+        return types
+    }
 
     // Keep the original framing checks for already sealed evidence. A newer
     // admission profile must not prevent a digest-only receipt for old bytes.

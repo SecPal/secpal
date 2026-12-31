@@ -119,7 +119,7 @@ class EndpointEnrollmentTest {
         val api = WorkTransport.API
         assertEquals("$api/offline/receipt", recoveryPath("$api/offline/receipt"))
         assertEquals("$api/offline/submit?custody=true", recoveryPath("$api/offline/submit"))
-        for (path in listOf("offline/grant", "offline/grant?attachments=true", "status", "enrollment")) {
+        for (path in listOf("offline/prepare", "offline/prepare?timeChallenge=test", "offline/grant", "status", "enrollment")) {
             assertThrows(IllegalStateException::class.java) { recoveryPath("$api/$path") }
         }
     }

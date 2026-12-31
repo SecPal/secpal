@@ -125,8 +125,9 @@ internal class OfflineWork(
         val id: UUID = UUID.fromString(response.getString("id"))
         val window = deadline(response.getLong("expiresAt"))
         val credentials: JSONArray = response.getJSONArray("credentials")
-        val photos get() = OfflineGuardFiles.photosGranted(response)
-        val pngAttachments get() = OfflineGuardFiles.pngGranted(response)
+        val formats get() = checkNotNull(OfflineGuardFiles.formats(response))
+        val photos get() = formats.length() > 0
+        val pngAttachments get() = formats.length() == 2
 
         fun privateTargets(credential: JSONObject, now: WorkBootTime): List<JSONObject> {
             val authority = credential.optJSONObject("privateChanges") ?: return emptyList()
@@ -254,10 +255,10 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&photoAttachments=true&pngAttachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/prepare?timeChallenge=$challenge", "GET", null)
             val received = now()
             checkResponse(response)
-            if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
+            if (OfflineGuardFiles.formats(response) == null || response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
                 received.elapsedMillis - started.elapsedMillis !in 0L..30_000L) throw WorkRequestException(412)
             val grant = Grant(response, started, received)
             clear()
@@ -550,8 +551,7 @@ internal class OfflineWork(
                 }
             })
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
-            .put("attachments", (write || supplement) && grant.photos)
-            .put("pngAttachments", (write || supplement) && grant.pngAttachments)
+            .put("attachmentFormats", if (write || supplement) grant.formats else JSONArray())
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries.markOwnChanges(bases, false))
@@ -566,8 +566,7 @@ internal class OfflineWork(
                     val remaining = current.attempt.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
                     if (remaining > 0) result.put("privateChanges", JSONObject()
                         .put("entries", privateEntries.markOwnChanges(bases, true)).put("pending", privatePending).put("validForMillis", remaining)
-                        .put("attachments", grant.photos)
-                        .put("pngAttachments", grant.pngAttachments))
+                        .put("attachmentFormats", grant.formats))
                 }
                 if (privateScope != null && addressed != null) {
                     val remaining = grant.deadline(privateScope.getLong("expiresAt")).remainingMillis(now())
@@ -1323,8 +1322,7 @@ internal class OfflineWork(
             } catch (failure: WorkRequestException) {
                 blocked.add(request)
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
-                // Without a positive PNG negotiation, an older peer's 422
-                // cannot establish that the sealed original is invalid.
+                // Without confirmed decoder availability a 422 is not final.
                 if (failure.status == 422 && item.optBoolean("requiresPng") && refreshed?.pngAttachments != true) continue
                 if (item.optBoolean("confidential") && failure.status in setOf(403, 409)) {
                     saveDisposition(request, item, "held")
@@ -1482,8 +1480,8 @@ internal class OfflineWork(
             val persisted = JSONObject(encoded.toString(Charsets.UTF_8))
             val boot = persisted.getInt("boot")
             val response = persisted.getJSONObject("grant")
-            // Upgrade retires only the prior clock contract, never its outbox.
-            if (!response.has("timeChallenge")) return null
+            // Retire stale authority without touching its outbox or keys.
+            if (!response.has("timeChallenge") || OfflineGuardFiles.formats(response) == null) return null
             checkResponse(response)
             return Grant(response, WorkBootTime(boot, persisted.getLong("started")), WorkBootTime(boot, persisted.getLong("received")))
         } finally {

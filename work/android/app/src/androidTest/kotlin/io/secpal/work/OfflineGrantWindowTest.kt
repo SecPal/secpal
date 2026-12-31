@@ -3,6 +3,7 @@
 
 package io.secpal.work
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +16,7 @@ class OfflineGrantWindowTest {
     fun namedEditorNeedsMatchingVersionAuthorityAndDirectReadForPrivateTransfer() {
         val response = JSONObject("""
             {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":20000,
-             "attachments":true,"credentials":[{"membership":"named","privateChanges":{
+             "attachmentFormats":["image/jpeg"],"credentials":[{"membership":"named","privateChanges":{
              "ownerToken":"editor","permissions":4429447168,"authority":"current","expiresAt":16000}}],
              "privateEntries":[{"id":"private","version":"base","recipient":"named","ownerToken":"creator"},
                 {"id":"hidden","version":"base","recipient":"other","ownerToken":"creator"}]}
@@ -64,7 +65,7 @@ class OfflineGrantWindowTest {
     fun privateTransferRequiresFreshMatchingAuthorityRouteAndOriginalDeadline() {
         val response = JSONObject("""
             {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":20000,
-             "attachments":true,"credentials":[{"membership":"author","confidential":{
+             "attachmentFormats":["image/jpeg"],"credentials":[{"membership":"author","confidential":{
              "authority":"current","expiresAt":16000,
              "routes":[{"route":"primary","membershipId":"recipient"}]}}]}
         """)
@@ -82,7 +83,7 @@ class OfflineGrantWindowTest {
         }
         assertFalse(fresh.permitsPrivateTransfer(item.put("expiresAt", 10000), now))
         assertFalse(fresh.permitsPrivateTransfer(item.put("expiresAt", 18000), WorkBootTime(71, 6000)))
-        response.put("attachments", false)
+        response.put("attachmentFormats", JSONArray())
         assertFalse(fresh.permitsPrivateTransfer(item, now))
     }
 
@@ -91,7 +92,7 @@ class OfflineGrantWindowTest {
         val response = JSONObject("""
             {"id":"eed23f07-9168-4725-8bac-6ec92edaf830","issuedAt":10000,"expiresAt":16007,
              "installation":"app","endpoint":"device","tenant":"org","site":"site","policy":"current",
-             "attachments":true,"credentials":[]}
+             "attachmentFormats":["image/jpeg"],"credentials":[]}
         """)
         val item = JSONObject("""
             {"installation":"app","endpoint":"device","tenant":"org","site":"site","policy":"current",
@@ -109,18 +110,14 @@ class OfflineGrantWindowTest {
             assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put(field, "different"), now))
         }
         assertFalse(fresh.permitsLateTransfer(JSONObject(item.toString()).put("state", "held"), now))
-        response.put("attachments", false)
+        response.put("attachmentFormats", JSONArray())
         assertFalse(fresh.permitsLateTransfer(item, now))
         assertFalse(fresh.transportAvailable(item, now))
-        response.put("photoAttachments", true).put("pngAttachments", true)
+        response.put("attachmentFormats", JSONArray().put("image/jpeg").put("image/png"))
         assertTrue(fresh.transportAvailable(item.put("requiresPng", true), now))
-        response.put("pngAttachments", false)
+        response.put("attachmentFormats", JSONArray().put("image/jpeg"))
         assertFalse(fresh.transportAvailable(item, now))
         item.remove("requiresPng")
-        assertTrue(fresh.transportAvailable(item, now))
-        response.put("photoAttachments", false)
-        assertFalse(fresh.transportAvailable(item, now))
-        response.put("attachments", true)
         assertTrue(fresh.transportAvailable(item, now))
         assertTrue(fresh.permitsLateTransfer(item, now))
     }

@@ -1675,7 +1675,7 @@ function DutyForm({
                 <DutyPhotoPicker
                   key={pickerEpoch}
                   photoMode={mobile ? "android" : "browser"}
-                  onlineFormats={onlineFormats}
+                  attachmentFormats={onlineFormats}
                   files={files}
                   onChange={(next) => {
                     setChecks(remapPhotos(checks, files, next));

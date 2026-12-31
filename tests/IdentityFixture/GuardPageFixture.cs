@@ -96,9 +96,9 @@ internal static class GuardPageFixture
         Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, false) is null);
         Check(GuardAttachmentValidation.MediaType("%PDF-1.7"u8, true) is null);
         Check(await GuardAttachmentValidation.CheckAsync(pdf, "%PDF-1.7"u8.ToArray(), CancellationToken.None) == GuardVerdict.Invalid);
-        Check(new GuardAttachmentValidation.Formats(true, true).Online.SequenceEqual([jpeg, png]));
-        Check(new GuardAttachmentValidation.Formats(true, false).Online.SequenceEqual([jpeg]));
-        Check(new GuardAttachmentValidation.Formats(false, true).Online.SequenceEqual([png]));
+        Check(new GuardAttachmentValidation.Formats(true, true).Types.SequenceEqual([jpeg, png]));
+        Check(new GuardAttachmentValidation.Formats(true, false).Types.SequenceEqual([jpeg]));
+        Check(new GuardAttachmentValidation.Formats(false, true).Types.SequenceEqual([png]));
         Check(!new GuardAttachmentValidation.Formats(true, true).Supports(pdf));
 
         // These launchers are protocol peers in the private fixture copy.
@@ -183,24 +183,32 @@ internal static class GuardPageFixture
             default, default, default, default, "fixture", 0, 100, 1, "revision");
         var keysForTicket = new EphemeralDataProtectionProvider().CreateProtector("ticket-fixture");
         foreach (var legacy in new[] { true, false })
-        foreach (var photos in new[] { true, false })
-        foreach (var allowPng in new[] { true, false })
-        {
-            var encoded = JsonSerializer.Serialize(basis with
-            {
-                Attachments = legacy, PhotoAttachments = photos, PngAttachments = allowPng
-            }, GuardInput.Json);
-            Check(JsonDocument.Parse(encoded).RootElement.TryGetProperty("attachments", out _) == legacy);
-            var ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(keysForTicket.Unprotect(keysForTicket.Protect(encoded)), GuardInput.Json)!;
-            Check(ticket.AllowsOriginal(jpeg) == (photos ^ legacy));
-            Check(!ticket.AllowsOriginal(pdf));
-            Check(ticket.AllowsOriginal(claim) == (allowPng && (photos ^ legacy)));
-            Check(!ticket.AllowsOriginal(claim with { Source = "captured" }));
-            Check(!ticket.AllowsOriginal(pdf with { Source = "captured" }));
-        }
+            foreach (var photos in new[] { true, false })
+                foreach (var allowPng in new[] { true, false })
+                {
+                    var encoded = JsonSerializer.Serialize(basis with
+                    {
+                        HistoricalAttachments = legacy,
+                        PhotoAttachments = photos,
+                        PngAttachments = allowPng
+                    }, GuardInput.Json);
+                    using var parsed = JsonDocument.Parse(encoded);
+                    Check(parsed.RootElement.TryGetProperty("attachments", out _) == legacy);
+                    Check(parsed.RootElement.TryGetProperty("photoAttachments", out _) == photos);
+                    Check(parsed.RootElement.TryGetProperty("pngAttachments", out _) == allowPng);
+                    var ticket = JsonSerializer.Deserialize<OfflineGrantTicket>(keysForTicket.Unprotect(keysForTicket.Protect(encoded)), GuardInput.Json)!;
+                    Check(ticket.AllowsOriginal(jpeg) == (photos ^ legacy));
+                    Check(!ticket.AllowsOriginal(pdf));
+                    Check(ticket.AllowsOriginal(claim) == (allowPng && (photos ^ legacy)));
+                    Check(!ticket.AllowsOriginal(claim with { Source = "captured" }));
+                    Check(!ticket.AllowsOriginal(pdf with { Source = "captured" }));
+                }
         var forged = JsonSerializer.Deserialize<GuardAttachmentInput>(JsonSerializer.Serialize(new
         {
-            source = "imported", bytes = png, validatedPngDigest = digest, checkedUploads = true
+            source = "imported",
+            bytes = png,
+            validatedPngDigest = digest,
+            checkedUploads = true
         }), GuardInput.Json);
         Check(forged != null && !JsonSerializer.Serialize(forged, GuardInput.Json).Contains("validated", StringComparison.OrdinalIgnoreCase));
 

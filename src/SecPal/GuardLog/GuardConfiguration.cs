@@ -65,7 +65,7 @@ internal sealed partial class TenantWork
         var templates = await GuardTemplatesAsync(site);
         return Results.Ok(new GuardSetup(BaseRights(access), BaseRights(Permissions), DutyRights(access, authority.Actions), membershipId, MayReadConfidential(site), GuardCriticalHardwareVerified, books,
             Allows(access, TenantPermission.ManageGuardTemplates) ? templates : templates.Where(template => template.Enabled).ToArray(),
-            storage.Available ? GuardAttachmentValidation.Available.Online : []));
+            storage.Available ? GuardAttachmentValidation.Available.Types : []));
     }
 
     internal async Task<IResult> SaveGuardBookAsync(Guid site, Guid? book, GuardBookInput input)

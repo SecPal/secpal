@@ -71,7 +71,7 @@ test("offline guard submits a required original and isolates a late import at ha
         return {
           siteName: "Synthetic approved site",
           timeZone: "Europe/Berlin",
-          attachments: true,
+          attachmentFormats: ["image/jpeg"],
           books: [{ id: "general", name: "General" }],
           templates: [
             {
@@ -179,7 +179,7 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   };
   let sessionId: string | undefined;
-  let pngAttachments: boolean | undefined;
+  let allowPng = false;
   let unsupported = true;
   let saved: unknown;
   await page.exposeFunction(
@@ -192,12 +192,12 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
           offline: sessionId ? { sessionId } : { ready: true },
         };
       if (method === "signInOffline") {
-        sessionId = pngAttachments ? "current" : "legacy";
+        sessionId = allowPng ? "with-png" : "jpeg-only";
         return { sessionId };
       }
       if (method === "signOutOffline") sessionId = undefined;
       if (method === "importOfflineGuardOriginal")
-        return pngAttachments && unsupported
+        return allowPng && unsupported
           ? { error: { code: "offline_png_profile" } }
           : png;
       if (method === "recordOfflineGuardEntry") saved = input.record;
@@ -205,8 +205,9 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
         return {
           siteName: "Approved site",
           timeZone: "Europe/Berlin",
-          attachments: true,
-          pngAttachments,
+          attachmentFormats: allowPng
+            ? ["image/jpeg", "image/png"]
+            : ["image/jpeg"],
           books: [{ id: "general", name: "General" }],
           templates: [
             {
@@ -233,7 +234,7 @@ test("offline PNG requires an explicit grant and is never displayed as a draft i
   await expect(button("Save on this device")).toBeDisabled();
   await expect(page.getByText(/static PNG/)).toHaveCount(0);
   await button("Sign out").click();
-  pngAttachments = true;
+  allowPng = true;
   await button("Sign in offline").click();
   await expect(page.getByText(/static PNG/)).toBeVisible();
   await page.getByRole("textbox", { name: "Event", exact: true }).fill("PNG");
@@ -711,7 +712,7 @@ test("confidential capture binds the selected person and keeps private state out
         return {
           siteName: "Synthetic site",
           timeZone: "Europe/Berlin",
-          attachments: true,
+          attachmentFormats: ["image/jpeg"],
           books: [{ id: "general", name: "General" }],
           templates: [
             {
@@ -1033,7 +1034,7 @@ test("amend an older confirmed version offline without rewriting the shared text
           timeZone: "Europe/Berlin",
           books: [],
           templates: [],
-          attachments: true,
+          attachmentFormats: ["image/jpeg"],
           entries: [
             {
               id: "old",
@@ -1153,7 +1154,7 @@ test("only the recipient can open private versions, amend and see their pending 
               ? undefined
               : {
                   validForMillis: 60000,
-                  attachments: true,
+                  attachmentFormats: ["image/jpeg"],
                   entries: [
                     {
                       id: "private",
@@ -1544,7 +1545,7 @@ test("amend the selected confirmed matter stream independently of management", a
             validForMillis: 60000,
             entries: [],
             pending: [],
-            attachments: true,
+            attachmentFormats: ["image/jpeg"],
           },
           privateMatters: {
             validForMillis: 90000,

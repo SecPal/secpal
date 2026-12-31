@@ -79,8 +79,7 @@ export type OfflineSnapshot = PdfStatus & {
   mattersTruncated?: boolean;
   siteName: string;
   timeZone: string;
-  attachments?: boolean;
-  pngAttachments?: boolean;
+  attachmentFormats: string[];
   books: ApiModels.GuardBook[];
   templates: ApiModels.GuardTemplate[];
   entries: (Pick<
@@ -110,8 +109,7 @@ export type OfflineSnapshot = PdfStatus & {
   }[];
   privateChanges?: PdfStatus & {
     validForMillis: number;
-    attachments: boolean;
-    pngAttachments?: boolean;
+    attachmentFormats: string[];
     entries: OfflineSnapshot["entries"];
     pending: {
       kind: ChangeKind;
@@ -540,6 +538,8 @@ export function OfflineLogbook({
     return () => window.clearTimeout(timer);
   }, [client, addressed, sessionId]);
   const inbox = snapshot.data?.privateChanges;
+  const editFormats =
+    (personal ? inbox : snapshot.data)?.attachmentFormats ?? [];
   useEffect(() => {
     if (!inbox) return;
     const delay = Math.max(0, inbox.until - performance.now());
@@ -965,15 +965,9 @@ export function OfflineLogbook({
                         await snapshot.refetch();
                         setEdit(undefined);
                       }}
+                      attachmentFormats={editFormats}
                       offline={{
-                        pngAttachments: personal
-                          ? inbox?.pngAttachments
-                          : snapshot.data.pngAttachments,
-                        importOriginal: (
-                          personal
-                            ? inbox?.attachments
-                            : snapshot.data.attachments
-                        )
+                        importOriginal: editFormats.length
                           ? importOriginal
                           : undefined,
                         save: async (change, files, authority) => {
@@ -1470,7 +1464,7 @@ function OfflineDraft({
           value={eventTime}
           onChange={(event) => setEventTime(event.currentTarget.value)}
         />
-        {snapshot.attachments && (
+        {!!snapshot.attachmentFormats?.length && (
           <GuardFilePicker
             files={files}
             onChange={(next) => {
@@ -1479,7 +1473,7 @@ function OfflineDraft({
             }}
             required={required}
             offlineImport={importOriginal}
-            offlinePng={snapshot.pngAttachments}
+            attachmentFormats={snapshot.attachmentFormats}
             disabled={save.isPending}
           />
         )}
