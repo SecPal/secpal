@@ -9,9 +9,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Read stdout through a bounded pipe. Require EOF, exit 0, and exactly `[1, page, count, 3, width:u16be, height:u16be]` followed by `width * height * 3` row-major RGB8 bytes on white. Verify the requested page, page count (1–100), both dimensions (1–1600), and the exact length before use. Exit 2 means invalid or unsupported input, 125 means unavailable. Discard all output on any failure, including a signal, timeout, malformed response or partial write. Never fall back to displaying original bytes. The caller owns authorization, aggregate limits, cancellation, concurrency and the distinction between an unavailable view and the original document.
 
-## PDF admission
+## Legacy offline PDF admission
 
-Only the separate `guard-validator` checks decide PDF validity after the application's input checks: require `pdf-encryption` exit 2, then `pdf-check` exit 0. MuPDF's detection of linearization does not validate the hint tables as QPDF does. A cumulative decoded-stream limit can also reject ordinary multi-page scans within the upload limit. Neither rendering success nor the view's resource limits are admission criteria. The regression tests include linearized documents and three different A4 JPEG pages at 300 dpi.
+New logbook entries and supplements accept photos only. Historical PDF display and original recovery do not run QPDF. Outstanding PDF submissions under the old protected offline authority still require its full decision, including for late custody transfers. Only the separate `guard-validator` checks decide PDF validity after the application's input checks: require `pdf-encryption` exit 2, then `pdf-check` exit 0. MuPDF's detection of linearization does not validate the hint tables as QPDF does. A cumulative decoded-stream limit can also reject ordinary multi-page scans within the upload limit. Neither rendering success nor the view's resource limits are admission criteria. The regression tests include linearized documents and three different A4 JPEG pages at 300 dpi.
 
 ## Processing boundary
 

@@ -182,6 +182,17 @@ class Pages(unittest.TestCase):
         # Break each external codec at its real path. The validator must fail
         # closed; neither failure may disable PNG admission or page rendering.
         with tempfile.TemporaryDirectory() as folder:
+            # No legacy validator tree: strict JPEG and static PNG admission
+            # still work, while a pending legacy PDF gets no false verdict.
+            mask = ['--mount', f'type=bind,src={folder},dst=/opt/secpal/qpdf,readonly']
+            for mode, data, status in (('jpeg', jpeg(), 0), ('pdf-encryption', pdf(), 125)):
+                command = [*VALIDATOR[:-3], *mask, *VALIDATOR[-3:], mode]
+                result = subprocess.run(command, input=data, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, status)
+            no_qpdf = [*PROGRAM[:-3], *mask, *PROGRAM[-3:]]
+            self.assertEqual(self.page('png', png(), program=no_qpdf), RED)
+            self.page('jpeg', jpeg(), size=(16, 8), program=no_qpdf)
+            self.page('pdf', pdf(images=(jpeg(),)), size=(1600, 800), program=no_qpdf)
             empty = Path(folder) / 'empty'
             empty.touch(mode=0o444)
             for library, mode, original in (('libjpeg.so.8', 'jpeg', jpeg()), ('libz.so.1', 'pdf-check', pdf())):
