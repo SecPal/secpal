@@ -8,7 +8,23 @@ export type DocumentPage = {
   width: number;
   height: number;
   rgb: Uint8Array;
+  // Only from the same authorized, visible rendition. Never from the original.
+  text?: DocumentText;
 };
+
+export type DocumentText = {
+  status: "recognized" | "uncertain" | "missing";
+  words: {
+    order: number;
+    text: string;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }[];
+};
+
+export type DocumentMatch = { first: number; last: number };
 
 function requireValid(condition: boolean) {
   if (!condition) throw new Error("Invalid document page");
@@ -71,14 +87,13 @@ export async function readPageResponse(
   }
 }
 
-export async function decodeDocumentPage(
-  response: Omit<DocumentPage, "rgb"> & { bytes: string },
+type PageSize = Omit<DocumentPage, "rgb" | "text">;
+
+function validateSize(
+  { page, pageCount, width, height }: PageSize,
   requested: number,
   expectedCount: number | undefined,
-  signal: AbortSignal,
-): Promise<DocumentPage> {
-  signal.throwIfAborted();
-  const { page, pageCount, width, height, bytes } = response;
+) {
   requireValid(
     Number.isInteger(page) &&
       page === requested &&
@@ -89,6 +104,86 @@ export async function decodeDocumentPage(
       (expectedCount === undefined || pageCount === expectedCount) &&
       [width, height].every((n) => Number.isInteger(n) && n >= 1 && n <= 1600),
   );
+}
+
+// Validate even when a caller supplies already decoded pixels. A raster-only
+// caller cannot activate the text layer via extra fields on a response.
+export function validateDocumentPage(
+  input: DocumentPage,
+  requested: number,
+  expectedCount: number | undefined,
+  readText: boolean,
+): DocumentPage {
+  validateSize(input, requested, expectedCount);
+  const { page, pageCount, width, height, rgb } = input;
+  requireValid(rgb instanceof Uint8Array && rgb.length === width * height * 3);
+  const result: DocumentPage = { page, pageCount, width, height, rgb };
+  if (!readText || input.text === undefined) return result;
+  const { status, words } = input.text;
+  requireValid(
+    ["missing", "recognized", "uncertain"].includes(status) &&
+      Array.isArray(words) &&
+      words.length <= 4096 &&
+      (status === "missing") === (words.length === 0),
+  );
+  let previous = -1;
+  let length = 0;
+  for (const word of words) {
+    length += word.text.length;
+    requireValid(
+      typeof word.text === "string" &&
+        word.text.length > 0 &&
+        word.text.length <= 256 &&
+        length <= 65536 &&
+        !/[\s\p{Cc}\p{Bidi_Control}]/u.test(word.text) &&
+        Number.isSafeInteger(word.order) &&
+        word.order > previous &&
+        [word.left, word.top, word.width, word.height].every(
+          Number.isInteger,
+        ) &&
+        word.left >= 0 &&
+        word.top >= 0 &&
+        word.width > 0 &&
+        word.height > 0 &&
+        word.left + word.width <= width &&
+        word.top + word.height <= height,
+    );
+    previous = word.order;
+  }
+  result.text = { status, words };
+  return result;
+}
+
+export function findDocumentMatch(
+  text: DocumentText | undefined,
+  query: string,
+  start: number,
+): DocumentMatch | undefined {
+  if (!text || query.length > 128) return;
+  const fold = (value: string) => value.normalize("NFC").toLowerCase();
+  const needle = fold(query.trim().replace(/\s+/gu, " "));
+  if (!needle) return;
+  const words = text.words.slice(start).map((word) => fold(word.text));
+  let offset = words.join(" ").indexOf(needle);
+  if (offset < 0) return;
+  let first = 0;
+  while (offset >= words[first]!.length) offset -= words[first++]!.length + 1;
+  let last = first;
+  let remaining = offset + needle.length;
+  while (remaining > words[last]!.length)
+    remaining -= words[last++]!.length + 1;
+  return { first: first + start, last: last + start };
+}
+
+export async function decodeDocumentPage(
+  response: PageSize & { bytes: string },
+  requested: number,
+  expectedCount: number | undefined,
+  signal: AbortSignal,
+): Promise<DocumentPage> {
+  signal.throwIfAborted();
+  validateSize(response, requested, expectedCount);
+  const { page, pageCount, width, height, bytes } = response;
   const size = width * height * 3;
   // zlib compressBound for the default window and memory settings.
   const input = boundedBase64(bytes, size + (size >> 12) + (size >> 14) + 13);
@@ -110,7 +205,10 @@ export async function decodeDocumentPage(
       size,
       signal,
     );
-    requireValid(rgb.length === size);
+    if (rgb.length !== size) {
+      rgb.fill(0);
+      throw new Error("Incomplete document page");
+    }
     return { page, pageCount, width, height, rgb };
   } finally {
     input.fill(0);
@@ -119,8 +217,9 @@ export async function decodeDocumentPage(
 
 export function drawDocumentPage(
   canvas: HTMLCanvasElement,
-  { width, height, rgb }: DocumentPage,
+  { width, height, rgb, text }: DocumentPage,
   turns: number,
+  match?: DocumentMatch,
 ) {
   const rotated = turns % 2 !== 0;
   canvas.width = rotated ? height : width;
@@ -140,6 +239,20 @@ export function drawDocumentPage(
       data[dest] = 255;
     }
   }
-  context.putImageData(image, 0, 0);
-  data.fill(0);
+  try {
+    context.putImageData(image, 0, 0);
+  } finally {
+    data.fill(0);
+  }
+  if (!match || !text) return;
+  // Apply the same quarter turns to pixel-edge coordinates, not CSS units.
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate((turns * Math.PI) / 2);
+  context.translate(-width / 2, -height / 2);
+  context.fillStyle = "rgba(255, 195, 0, 0.45)";
+  context.strokeStyle = "#b54700";
+  for (const word of text.words.slice(match.first, match.last + 1)) {
+    context.fillRect(word.left, word.top, word.width, word.height);
+    context.strokeRect(word.left, word.top, word.width, word.height);
+  }
 }
