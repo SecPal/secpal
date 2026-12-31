@@ -1535,6 +1535,7 @@ class OfflineStartupTest {
                         .put("payload", encode(capture.toString().toByteArray())).put("attachments", files))
                     .toString().toByteArray()
                 old.append(request, original)
+                old.hidePending(request) // A transfer could already have committed.
                 val file = File(context.noBackupFilesDir, "work-offline-$endpoint/pending-$request")
                 val backup = file.readBytes()
 
@@ -1659,47 +1660,168 @@ class OfflineStartupTest {
     }
 
     @Test
+    fun unsentPdfIsCancelledOfflineEvenAfterCiphertextRestore() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        for (personal in listOf(false, true)) for (sent in listOf(false, true)) fixture { context, endpoint, key, request ->
+            val store = OfflineWorkStore(context, endpoint)
+            val member = UUID.randomUUID().toString()
+            val record = JSONObject().put("requestId", request.toString()).put("confidential", personal)
+            val files = JSONArray().put(JSONObject().put("source", "imported")
+                .put("bytes", Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())))
+            val item = JSONObject().put("installation", "app").put("tenant", "org").put("site", "site")
+                .put("endpoint", endpoint.toString()).put("membership", member).put("visibleRecord", record)
+            val capture = JSONObject(item.toString()).apply { remove("visibleRecord") }
+                .put("record", record).put("originals", OfflineGuardFiles.sealedOriginals(files, false))
+            if (personal) {
+                val recipient = UUID.randomUUID().toString()
+                val change = JSONObject().put("kind", "opened").put("entryId", request.toString())
+                    .put("expectedVersion", request.toString())
+                record.put("expectedRecipient", recipient).put("route", "primary")
+                item.put("confidential", true).put("recipient", recipient).put("amendment", change)
+                    .put("matterGrant", UUID.randomUUID().toString())
+                capture.put("amendment", change)
+            }
+            item.put("submission", JSONObject().put("ticket", "old").put("signature", "proof")
+                .put("payload", Base64.getEncoder().encodeToString(capture.toString().toByteArray())).put("attachments", files))
+            store.append(request, item.toString().toByteArray())
+            val file = File(context.noBackupFilesDir, "work-offline-$endpoint/pending-$request")
+            val backup = file.readBytes()
+            assertTrue(store.canShowPending(request))
+            val mismatch = JSONObject(item.toString())
+            mismatch.getJSONObject("visibleRecord").put("requestId", UUID.randomUUID().toString())
+            assertFalse(matchesUnsentPdf(request, mismatch))
+            if (sent) {
+                // A restored pending file cannot undo destruction of the visibility key.
+                store.hidePending(request)
+                file.writeBytes(backup)
+                OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }.prepare {}
+                assertEquals("pdf-check", store.pendingItem(request).getString("state"))
+                assertArrayEquals(backup, file.readBytes())
+                return@fixture
+            }
+            fun restart(disconnected: Boolean) {
+                OfflineWork(context, endpoint, key, { disconnected }) { _, method, _ ->
+                    if (method == "GET") throw WorkRequestException(403)
+                    error("No transfer or probe for a provably unsent request")
+                }.prepare {}
+                val notice = JSONObject(store.readPending(request).toString(Charsets.UTF_8))
+                assertEquals("pdf-aborted", notice.getString("state"))
+                assertFalse(store.canShowPending(request))
+                assertFalse(notice.has("submission") || notice.has("visibleRecord") || notice.has("recipient"))
+                assertEquals(if (personal) "confidential" else null,
+                    checkNotNull(PdfNotice.from(notice, endpoint, item, member)).scope)
+            }
+            restart(true)
+            val cancelled = store.readPending(request)
+            restart(false)
+            file.writeBytes(backup)
+            restart(false)
+            assertArrayEquals(cancelled, store.readPending(request))
+        }
+    }
+
+    private fun capturePhoto(context: Context, endpoint: UUID, key: KeyStore.PrivateKeyEntry,
+        store: OfflineWorkStore, legacy: Boolean, member: String): Pair<UUID, JSONObject> {
+        val signer = KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val handle = Base64.getEncoder().encodeToString(byteArrayOf(0))
+        val book = UUID.randomUUID().toString()
+        val template = JSONObject().put("version", UUID.randomUUID().toString()).put("categoryId", UUID.randomUUID().toString())
+            .put("form", JSONObject().put("fields", JSONArray()).put("attachmentsRequired", true))
+        val logbook = JSONObject().put("books", JSONArray().put(JSONObject().put("id", book)))
+            .put("templates", JSONArray().put(template)).put("entries", JSONArray())
+        val grant = UUID.randomUUID().toString()
+        val user = JSONObject().put("id", grant).put("membership", member).put("credential", handle)
+            .put("userHandle", handle).put("publicKey", Base64.getEncoder().encodeToString(signer.public.encoded))
+            .put("ticket", "photo").put("canRead", true).put("expiresAt", 130000L)
+        val response = JSONObject().put("id", grant).put("credentials", JSONArray().put(user)).put("logbook", logbook)
+            .put("endpoint", endpoint.toString()).put("rpId", WorkTransport.HOST).put("timeChallenge", "synthetic")
+            .put("issuedAt", 10000L).put("expiresAt", 130000L).put("installation", "app").put("tenant", "org")
+            .put("site", "site").put("policy", "new")
+        val photo = java.io.ByteArrayOutputStream().use { output ->
+            val image = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output))
+                Base64.getEncoder().encodeToString(output.toByteArray())
+            } finally { image.recycle() }
+        }
+        val attachments = JSONArray().put(JSONObject().put("source", "captured")
+            .put("capturedAt", "2026-12-01T04:05:06Z").put("bytes", photo))
+        val draft = JSONObject().put("bookId", book).put("templateVersion", template.getString("version"))
+            .put("title", "Independent photo").put("attachments", attachments)
+        fun record(write: Boolean, photos: Boolean): UUID {
+            user.put("canWrite", write)
+            response.put(if (legacy) "attachments" else "photoAttachments", photos)
+            val clock = checkNotNull(WorkBootTime.read(context))
+            val past = clock.elapsedMillis - 5000
+            store.replaceAuthority(JSONObject().put("boot", clock.bootCount).put("started", past)
+                .put("received", past).put("grant", response).toString().toByteArray())
+            val work = OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }
+            val session = authenticate(work, 0, listOf(signer))
+            return UUID.fromString(work.record(session, draft) { it() }.getString("requestId"))
+        }
+        val before = store.pendingRequests().toSet()
+        for ((write, photos) in listOf(false to true, true to false)) {
+            assertThrows(IllegalStateException::class.java) { record(write, photos) }
+            assertEquals(before, store.pendingRequests().toSet())
+        }
+        val id = record(true, true)
+        assertEquals(before + id, store.pendingRequests().toSet())
+        val submission = store.pendingItem(id).getJSONObject("submission")
+        assertEquals(setOf("ticket", "signature", "payload", "attachments"), submission.keys().asSequence().toSet())
+        assertEquals("photo", submission.getString("ticket"))
+        assertEquals(attachments.toString(), submission.getJSONArray("attachments").toString())
+        val payload = Base64.getDecoder().decode(submission.getString("payload"))
+        val capture = JSONObject(payload.toString(Charsets.UTF_8))
+        assertEquals(id.toString(), capture.getJSONObject("record").getString("requestId"))
+        assertEquals("Independent photo", capture.getJSONObject("record").getJSONObject("content").getString("title"))
+        assertEquals(OfflineGuardFiles.sealedOriginals(attachments, false).toString(), capture.getJSONArray("originals").toString())
+        assertTrue(java.security.Signature.getInstance("SHA256withECDSA").run {
+            initVerify(key.certificate)
+            update(payload)
+            verify(Base64.getDecoder().decode(submission.getString("signature")))
+        })
+        return id to submission
+    }
+
+    @Test
     fun sealedPdfNeverLeavesDeviceAcrossRecoveryRestartAndMixedPhotoSync() {
         assumeTrue(android.os.Build.MODEL == "SM-G556B")
         for (supplement in listOf(false, true)) for (personal in listOf(false, true))
             fixture { context, endpoint, key, request ->
                 val store = OfflineWorkStore(context, endpoint)
                 val binding = EndpointBinding(endpoint, endpoint, endpointFingerprint(key))
-                val photo = UUID.randomUUID()
                 val recipient = UUID.randomUUID().toString()
                 val jpeg = Base64.getEncoder().encodeToString(byteArrayOf(-1, -40, 0, 1, 2, 3, -1, -39))
                 val pdf = Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
-                fun pending(id: UUID, mixed: Boolean): ByteArray {
-                    val files = JSONArray((if (mixed) listOf(jpeg, pdf) else listOf(jpeg)).map {
-                        JSONObject().put("source", "imported").put("bytes", it)
-                    })
-                    val record = JSONObject().put("requestId", id.toString()).put("confidential", mixed && personal)
-                    val capture = JSONObject().put("record", record).put("originals", OfflineGuardFiles.sealedOriginals(files, false))
-                    val item = JSONObject().put("membership", recipient).put("endpoint", endpoint.toString())
-                        .put("installation", "app").put("tenant", "org").put("site", "site")
-                    if (mixed && personal) {
-                        record.put("expectedRecipient", recipient)
-                        item.put("confidential", true).put("recipient", recipient)
-                        capture.put("membership", recipient)
-                    }
-                    if (mixed && supplement) {
-                        val change = JSONObject().put("entryId", UUID.randomUUID().toString()).put("kind", "supplemented")
-                            .put("expectedVersion", UUID.randomUUID().toString())
-                        item.put("amendment", change)
-                        capture.put("amendment", change)
-                        if (personal) {
-                            record.put("route", "entry")
-                            capture.put("target", "bound").put("routeRevision", change.getString("expectedVersion"))
-                        }
-                    }
-                    if (mixed) item.put("state", if (personal) "held" else "rejected")
-                    val payload = Base64.getEncoder().encodeToString(capture.toString().toByteArray())
-                    return item.put("submission", JSONObject().put("ticket", if (mixed) "old" else "photo")
-                        .put("signature", "proof").put("payload", payload).put("attachments", files)).toString().toByteArray()
+                val files = JSONArray(listOf(jpeg, pdf).map { JSONObject().put("source", "imported").put("bytes", it) })
+                val record = JSONObject().put("requestId", request.toString()).put("confidential", personal)
+                val capture = JSONObject().put("record", record).put("originals", OfflineGuardFiles.sealedOriginals(files, false))
+                val item = JSONObject().put("membership", recipient).put("endpoint", endpoint.toString())
+                    .put("installation", "app").put("tenant", "org").put("site", "site")
+                if (personal) {
+                    record.put("expectedRecipient", recipient)
+                    item.put("confidential", true).put("recipient", recipient)
+                    capture.put("membership", recipient)
                 }
-                val sealed = pending(request, true)
+                if (supplement) {
+                    val change = JSONObject().put("entryId", UUID.randomUUID().toString()).put("kind", "supplemented")
+                        .put("expectedVersion", UUID.randomUUID().toString())
+                    item.put("amendment", change)
+                    capture.put("amendment", change)
+                    if (personal) {
+                        record.put("route", "entry")
+                        capture.put("target", "bound").put("routeRevision", change.getString("expectedVersion"))
+                    }
+                }
+                item.put("state", if (personal) "held" else "rejected")
+                val payload = capture.toString().toByteArray()
+                val digest = Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(payload))
+                val sealed = item.put("submission", JSONObject().put("ticket", "old").put("signature", "proof")
+                    .put("payload", Base64.getEncoder().encodeToString(payload)).put("attachments", files)).toString().toByteArray()
                 store.append(request, sealed, shared = !personal)
-                store.append(photo, pending(photo, false), shared = false)
+                val (photo, expected) = capturePhoto(context, endpoint, key, store, supplement, recipient)
                 var probes = 0
                 var photos = 0
                 var verdict = "unconfirmed"
@@ -1708,25 +1830,37 @@ class OfflineStartupTest {
                     if (path.endsWith("/receipt")) {
                         probes++
                         assertTrue(body.getBoolean("retirePdf"))
-                        assertFalse(body.getBoolean("register") || body.has("attachments") || body.has("payload"))
+                        val fields = setOf("retirePdf", "register", "ticket", "signature", "digest", "request", "recipient")
+                        if (personal && supplement) assertEquals("bound", body.getString("target"))
+                        assertEquals(if (personal && supplement) fields + "target" else fields, body.keys().asSequence().toSet())
+                        assertFalse(body.getBoolean("register"))
+                        assertEquals(digest, body.getString("digest"))
+                        assertEquals("proof", body.getString("signature"))
+                        assertEquals(if (personal) recipient else UUID(0, 0).toString(), body.getString("recipient"))
                         assertEquals("old", body.getString("ticket"))
                         assertEquals(request.toString(), body.getString("request"))
                         return JSONObject().put("state", verdict).put("request", request.toString())
                             .put("digest", if (probes == 2) "wrong" else body.getString("digest"))
                     }
-                    assertEquals("photo", body.getString("ticket"))
-                    assertEquals(jpeg, body.getJSONArray("attachments").getJSONObject(0).getString("bytes"))
+                    assertEquals("${WorkTransport.API}/offline/submit", path)
+                    assertEquals(setOf("ticket", "signature", "payload", "attachments", "reviewReceipt"),
+                        body.keys().asSequence().toSet())
+                    for (field in listOf("ticket", "signature", "payload")) assertEquals(expected.get(field), body.get(field))
+                    assertEquals(true, body.get("reviewReceipt"))
+                    assertEquals(expected.getJSONArray("attachments").toString(), body.getJSONArray("attachments").toString())
                     photos++
                     return JSONObject().put("entryId", photo.toString()).put("version", photo.toString())
                 }
                 fun restart() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
                     if (method == "GET") throw WorkRequestException(403)
+                    assertEquals("POST", method)
                     reply(path, data)
                 }.prepare {}
                 fun recover() = OfflineWork.recover(context, binding, { false }) { _, path, data -> reply(path, data) }
 
                 restart() // Old peer: no final receipt.
                 assertEquals(1, photos)
+                assertEquals(listOf(request), store.pendingRequests())
                 assertFalse(store.canShowPending(request))
                 assertArrayEquals(sealed, store.readPending(request))
                 verdict = "pdf-aborted"
@@ -1960,7 +2094,10 @@ class OfflineStartupTest {
             keys.deleteEntry(alias)
             keys.deleteEntry("secpal.offline.$endpoint.authority")
             keys.deleteEntry("secpal.offline.$endpoint.pending")
-            keys.deleteEntry("secpal.offline.$endpoint.visible.$request")
+            for (id in OfflineWorkStore(context, endpoint).pendingRequests() + request) {
+                keys.deleteEntry("secpal.offline.$endpoint.visible.$id")
+                keys.deleteEntry("secpal.offline.$endpoint.cancelled.$id")
+            }
             File(context.noBackupFilesDir, "work-offline-$endpoint").deleteRecursively()
         }
     }

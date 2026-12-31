@@ -205,7 +205,7 @@ export const offlineMessages = {
     offlineClarification: "Your entries requiring clarification",
     offlinePdfSender: "Your confidential submission",
     offlinePdfCheck:
-      "PDF transfer stopped. The outcome is still unknown. Only the status will be checked; no content will be sent.",
+      "PDF transfer permanently cancelled. It is not yet clear whether this submission was already recorded. Only the status will be checked. No content will be sent.",
     offlinePdfAborted:
       "PDF submission cancelled. No part of this submission will be posted.",
     offlineAttachmentRejected:
@@ -279,7 +279,7 @@ export const offlineMessages = {
     offlineClarification: "Zu deinen Einträgen ist eine Klärung erforderlich",
     offlinePdfSender: "Deine vertrauliche Meldung",
     offlinePdfCheck:
-      "PDF-Übertragung gestoppt. Der Ausgang ist noch unklar. SecPal prüft nur den Status und sendet keine Inhalte.",
+      "PDF-Versand endgültig abgebrochen. Ob der Vorgang bereits gebucht wurde, ist noch unklar. SecPal prüft nur den Status und sendet keine Inhalte.",
     offlinePdfAborted:
       "PDF-Vorgang abgebrochen. Kein Teil dieses Vorgangs wird gebucht.",
     offlineAttachmentRejected:

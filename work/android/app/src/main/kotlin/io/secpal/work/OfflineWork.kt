@@ -1199,7 +1199,6 @@ internal class OfflineWork(
 
     private fun reconcile(refreshed: Grant?, withdrawn: Boolean, acknowledged: MutableMap<UUID, List<String>>? = null,
         selected: Map<UUID, List<UUID>>? = null, stopped: () -> Boolean = { false }, historical: Boolean = false): Boolean {
-        if (noDefaultNetwork()) return false
         var changed = false
         val requests = (selected?.keys ?: store.pendingRequests()).sorted()
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
@@ -1209,7 +1208,8 @@ internal class OfflineWork(
         val owners = mutableMapOf<UUID, UUID>()
         val dependencies = mutableMapOf<UUID, List<UUID>>()
         if (selected == null) for (id in requests) {
-            val item = runCatching { readPending(id) }.getOrNull() ?: continue
+            // Local cancellation does not require connectivity or a new grant.
+            val item = runCatching { store.pendingItem(id, settleUnsent = true) }.getOrNull() ?: continue
             if (item.has("dutyReceipt") || item.optString("state") == "pdf-aborted") {
                 received.add(id)
                 continue
@@ -1222,6 +1222,7 @@ internal class OfflineWork(
             val links = item.ids("movementAfter") ?: listOfNotNull(item.field("matterAfter"), item.field("sealAfter"))
             if (links.isNotEmpty()) dependencies[id] = links.map(UUID::fromString)
         }
+        if (noDefaultNetwork()) return false
         // A later return or inspection references its own line ID, but the
         // earlier group can only be transferred under its first request ID.
         val predecessors = selected ?: dependencies.mapValues { (_, ids) -> ids.map { owners[it] ?: it }.distinct() }
@@ -1341,18 +1342,7 @@ internal class OfflineWork(
         val reply = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
         when (privateReceiptState(probe, reply)) {
             "pdf-closed" -> store.removeAccepted(request)
-            "pdf-aborted" -> {
-                // Atomically replace the entire envelope, including any photos
-                // in the same submission, with an encrypted personal notice.
-                val notice = JSONObject()
-                for (field in listOf("installation", "endpoint", "tenant", "site", "membership", "confidential"))
-                    notice.put(field, item.opt(field))
-                if (item.optBoolean("confidential") && item.has("amendment")) {
-                    notice.put("amendment", JSONObject().put("kind", item.getJSONObject("amendment").getString("kind")))
-                    if (item.has("matterGrant")) notice.put("matterGrant", true)
-                }
-                saveDisposition(request, notice, "pdf-aborted")
-            }
+            "pdf-aborted" -> saveDisposition(request, pdfCancellation(item), "pdf-aborted")
         }
     }
 
@@ -1551,6 +1541,28 @@ internal fun privateMatterPermission(authority: JSONObject, link: Boolean): Bool
 }
 
 private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"
+
+internal fun pdfCancellation(item: JSONObject): JSONObject = JSONObject().apply {
+    for (field in listOf("installation", "endpoint", "tenant", "site", "membership", "confidential"))
+        put(field, item.opt(field))
+    if (item.optBoolean("confidential") && item.has("amendment")) {
+        put("amendment", JSONObject().put("kind", item.getJSONObject("amendment").getString("kind")))
+        if (item.has("matterGrant")) put("matterGrant", true)
+    }
+}
+
+internal fun matchesUnsentPdf(request: UUID, item: JSONObject): Boolean = runCatching {
+    // The local key is scoped to the endpoint and request. Also require the
+    // authenticated envelope, visible record and every original to agree.
+    privateProbe(request, item, register = false, retirePdf = true)
+    val payload = Base64.getDecoder().decode(item.getJSONObject("submission").getString("payload"))
+    try {
+        val capture = JSONObject(payload.toString(Charsets.UTF_8))
+        listOf("installation", "endpoint", "tenant", "site", "membership").all {
+            capture.getString(it) == item.getString(it)
+        } && capture.getJSONObject("record").toString() == item.getJSONObject("visibleRecord").toString()
+    } finally { payload.fill(0) }
+}.getOrDefault(false)
 
 internal fun hasGuardPdf(item: JSONObject): Boolean {
     if (item.has("duty") || item.has("movement")) return false

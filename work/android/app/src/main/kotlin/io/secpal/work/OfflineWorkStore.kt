@@ -134,14 +134,30 @@ internal class OfflineWorkStore private constructor(private val directory: File,
 
     fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)), MAX_PENDING)
 
-    fun pendingItem(request: UUID): JSONObject {
+    fun pendingItem(request: UUID, settleUnsent: Boolean = false): JSONObject {
         val encoded = readPending(request)
         return try {
-            JSONObject(encoded.toString(Charsets.UTF_8)).also { item ->
-                // Re-evaluate authenticated old files on every read (including
-                // restore), before projection, registration or any transfer.
-                if (hasGuardPdf(item)) item.put("state", "pdf-check")
+            // Re-evaluate authenticated old files on every read, including
+            // restore. Never infer non-delivery from file state alone.
+            val item = JSONObject(encoded.toString(Charsets.UTF_8))
+            if (!hasGuardPdf(item)) return item
+            val cancelled = "secpal.offline.$endpoint.cancelled.$request"
+            // Only ordinary shared records and matter records had a visibility
+            // key that every legacy writer destroyed BEFORE its first transfer.
+            // Private reports and ordinary amendments had no such witness.
+            val witnessed = !item.has("state") && !item.has("held") && item.has("visibleRecord") &&
+                (item.has("matterGrant") || !item.has("amendment") && !item.optBoolean("confidential")) &&
+                item.field("endpoint") == endpoint.toString() && (canShowPending(request) || key(cancelled) != null)
+            if (!witnessed || !matchesUnsentPdf(request, item)) return item.put("state", "pdf-check")
+            val notice = pdfCancellation(item).put("state", "pdf-aborted")
+            if (settleUnsent) {
+                // Transport executor only. Preserve the witness outside file
+                // rollback before retiring visibility and replacing the original.
+                if (key(cancelled) == null) createKey(cancelled)
+                val bytes = notice.toString().toByteArray(Charsets.UTF_8)
+                try { markHeld(request, bytes) } finally { bytes.fill(0) }
             }
+            notice
         } finally {
             encoded.fill(0)
         }

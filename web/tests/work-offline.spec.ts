@@ -136,7 +136,11 @@ test("offline guard submits a required original and isolates a late import at ha
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
-  await expect(page.getByText(/PDF transfer stopped/)).toBeVisible();
+  await expect(
+    page.getByText(
+      /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
+    ),
+  ).toBeVisible();
   await expect(page.getByText(/PDF submission cancelled/)).toBeVisible();
   await event.fill("Private unsubmitted draft");
   await expect(
@@ -148,7 +152,9 @@ test("offline guard submits a required original and isolates a late import at ha
   await signIn.click();
   await expect(event).toHaveValue("");
   releaseImport();
-  await expect(page.getByText(/PDF transfer stopped/)).toHaveCount(0);
+  await expect(
+    page.getByText(/PDF transfer permanently cancelled/),
+  ).toHaveCount(0);
   await expect(page.getByText(/PDF submission cancelled/)).toHaveCount(0);
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
   await expect(draftOriginal).toHaveCount(0);
@@ -390,7 +396,9 @@ for (const language of ["en", "de"]) {
     await page.clock.install();
     await openWorkPage(page);
     const check = page.getByText(
-      de ? /PDF-Übertragung gestoppt/ : /PDF transfer stopped/,
+      de
+        ? /PDF-Versand endgültig abgebrochen.*bereits gebucht.*keine Inhalte/
+        : /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
     );
     const aborted = page.getByText(
       de ? /PDF-Vorgang abgebrochen/ : /PDF submission cancelled/,
