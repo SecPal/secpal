@@ -88,12 +88,18 @@ internal static partial class PersonalDocumentFixture
                 await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), token);
                 return new NetworkStream(socket, ownsSocket: true);
             }
-        }) { BaseAddress = new Uri("http://" + settings.RpId) };
+        })
+        { BaseAddress = new Uri("http://" + settings.RpId) };
         Check((await client.GetAsync(Documents)).StatusCode == HttpStatusCode.Unauthorized, "HTTP: anonymous access denied");
         var login = await SessionCookieAsync(app, session.AccountId, secret);
         client.DefaultRequestHeaders.Add("Cookie", login);
         var list = await client.GetAsync(Documents);
         Check(list.StatusCode == HttpStatusCode.OK && (await Read(list)).GetArrayLength() == 0, "HTTP: no self-grant");
+        await using (var rights = db.Command("""
+            SELECT has_table_privilege('secpal_runtime', 'secpal.personal_document_request',
+                'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+            """))
+            Check(await rights.ExecuteScalarAsync() is false, "no direct request privileges");
         await IssueAsync(db, target);
         var path = $"{Documents}/{target.Id}";
         var open = (await Read(await client.GetAsync(Documents)))[0];
@@ -107,6 +113,7 @@ internal static partial class PersonalDocumentFixture
         var source = RandomNumberGenerator.GetBytes(100_000);
         source[0] = 1;
         Check((await Post(path + "/submit", source)).StatusCode == HttpStatusCode.Conflict, "missing confirmation");
+        Check((await Post(path + "/submit", source, "!")).StatusCode == HttpStatusCode.Conflict, "bad confirmation");
         Check((await Post(path + "/submit", source, confirmation, origin: "https://other.invalid")).StatusCode
             == HttpStatusCode.Forbidden, "cross-origin submit");
         Check((await Post(path + "/submit", source, confirmation, media: "multipart/form-data")).StatusCode
@@ -132,6 +139,39 @@ internal static partial class PersonalDocumentFixture
             page.GetProperty("bytes").GetBytesFromBase64().SequenceEqual(Page(2).Bytes), "HTTP: RGB page contract");
         Check((await client.GetAsync(path + "/pages/3")).StatusCode == HttpStatusCode.NotFound, "HTTP: unknown page");
         Check((await client.GetAsync(path + "/original")).StatusCode == HttpStatusCode.NotFound, "no original route");
+        // A distinct, authenticated USER with membership of the same employer
+        // does not acquire the target's employment link or assigned request.
+        var other = Guid.NewGuid();
+        var otherSecret = IdentitySecrets.Create();
+        await using (var create = db.Command("""
+            WITH account AS (
+                INSERT INTO secpal.identity_account (id, kind, activated_at)
+                VALUES ($1, 'user', now()) RETURNING id
+            ), person AS (
+                INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+                SELECT a.id, t.installation_id, 'Other', 'active'
+                FROM account a, secpal.tenant t WHERE t.id = $2 RETURNING *
+            ), member AS (
+                INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+                SELECT t.installation_id, t.id, p.account_id, t.authority_epoch FROM person p, secpal.tenant t WHERE t.id = $2
+            ), credential AS (
+                INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
+                SELECT $3, account_id, $3, 0, 'user' FROM person RETURNING id
+            )
+            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
+            SELECT $4, account_id, $5, now() + interval '1 hour', credential.id, generation FROM person, credential
+            """, other, tenant, RandomNumberGenerator.GetBytes(32), IdentitySecrets.Hash(otherSecret)!, process.Id))
+            await create.ExecuteNonQueryAsync();
+        var foreign = await SessionCookieAsync(app, other, otherSecret);
+        client.DefaultRequestHeaders.Remove("Cookie");
+        client.DefaultRequestHeaders.Add("Cookie", foreign);
+        Check((await Read(await client.GetAsync(Documents))).GetArrayLength() == 0, "HTTP: another member sees nothing");
+        Check((await client.GetAsync(path)).StatusCode == HttpStatusCode.NotFound, "HTTP: another member cannot read status");
+        Check((await client.GetAsync(path + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "HTTP: no cross-user page");
+        Check((await Post(path + "/submit", source, confirmation, cookie: foreign)).StatusCode
+            == HttpStatusCode.NotFound, "HTTP: no cross-user submission");
+        client.DefaultRequestHeaders.Remove("Cookie");
+        client.DefaultRequestHeaders.Add("Cookie", login);
         await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
         await access.ExecuteNonQueryAsync();
         Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: access revoked");

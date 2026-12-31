@@ -29,6 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <DefineConstants>$(DefineConstants);SECPAL_ANDROID_WORK_QUALIFICATION</DefineConstants>
     <NuGetLockFilePath>packages.work-qualification.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <ItemGroup Condition="Exists('Documents/DocumentConverter.cs')">
+    <Compile Remove="Documents/ConversionContract.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.25.0]" Condition="'$(SecPalAndroidWork)' != 'Qualification'" />

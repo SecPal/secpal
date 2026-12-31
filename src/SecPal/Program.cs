@@ -7,7 +7,9 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
+#if SECPAL_DOCUMENT_QUALIFICATION
 using SecPal.Documents;
+#endif
 using SecPal.GuardLog;
 using SecPal.Identity;
 using SecPal.Installation;
