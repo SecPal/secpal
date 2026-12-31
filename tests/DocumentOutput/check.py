@@ -4,6 +4,7 @@
 """Exercise actual PDF readers, not the writer's content stream representation."""
 from pathlib import Path
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw, ImageFont
@@ -21,7 +22,36 @@ Path("first.rgb").write_bytes(first.tobytes())
 Path("second.rgb").write_bytes(second.tobytes())
 ImageDraw.Draw(first).rectangle((20, 75, 209, 119), fill="black")
 ImageDraw.Draw(first).rectangle((369, 110, 378, 119), fill="black")
-subprocess.run(["dotnet", "tests/DocumentOutput/bin/Release/net11.0/DocumentOutput.dll"], check=True)
+binary = Path("tests/DocumentOutput/bin/Release/net11.0")
+fixture = ["dotnet", binary / "DocumentOutput.dll"]
+worker = binary / "document-ocr"
+subprocess.run(fixture, check=True, timeout=30)
+
+baseline = next(int(line.split(":")[1]) for line in Path("/proc/self/status").read_text().splitlines()
+                if line.startswith("Seccomp_filters:"))
+
+# Hold the real process just before the first byte. Check its effective policy,
+# then reject a truncated frame and a valid frame with trailing bytes.
+for payload in [b"\\x01", b"\\x01\\0\\x01\\0RGB!"]:
+    with subprocess.Popen([worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"OMP_THREAD_LIMIT": "1", "OMP_NUM_THREADS": "1"}) as proc:
+        try:
+            path = Path(f"/proc/{proc.pid}")
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                status = dict(line.split(":", 1) for line in (path / "status").read_text().splitlines())
+                if int(status["Seccomp_filters"]) > baseline and int(status["NoNewPrivs"]) == 1:
+                    break
+                time.sleep(.01)
+            else:
+                raise RuntimeError("Missing OCR confinement")
+            limits = (path / "limits").read_text()
+            assert "268435456" in limits
+            output, _ = proc.communicate(payload, timeout=4)
+            assert proc.returncode == 125 and not output
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def check(name, pages, expected):
@@ -32,6 +62,10 @@ def check(name, pages, expected):
     assert draw("txt").decode().split() == expected
     draw("ppm", "render%d.ppm")
     for number, page in enumerate(pages, start=1):
+        # A painted black overlay alone would pass a rendering comparison.
+        raw = subprocess.check_output(["mutool", "show", "-b", name,
+                                       f"pages/{number}/Resources/XObject/Im"])
+        assert raw == page.tobytes()
         with Image.open(f"render{number}.ppm") as image:
             assert image.size == page.size and image.tobytes() == page.tobytes()
     return ET.fromstring(draw("stext"))
@@ -43,4 +77,7 @@ assert list(map(float, chars[0].get("quad").split())) == [20, 20, 40, 20, 20, 52
 assert chars[0].get("c") == "T" and abs(float(chars[0].get("x")) - 20) < 1
 assert abs(float(next(c for c in chars if c.get("c") == "G").get("x")) - 120) < 1
 check("scan.pdf", [first], [])
-print("PDF: exact RGB, page count/order, word positions, Unicode, redactions and pending scan OK")
+check("recognized.pdf", [first], ["Tür", "Größe"])
+check("mixed.pdf", [first, second], ["Tür", "Größe", "Öl", "für", "Köln"])
+print("PDF: exact RGB, page order, word positions, Unicode and redactions OK")
+print("OCR: pending, isolated worker, busy/cancel/retry, blank and mixed pages OK")

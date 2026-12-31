@@ -29,14 +29,24 @@ internal sealed class DocumentPdf
                 throw new UnauthorizedAccessException();
         }
 
-        Demand();
         if (pages.Length is < 1 or > 100) throw new InvalidDataException();
+        var snapshot = pages.ToArray();
+        Demand();
         var writer = new DocumentPdf();
         try
         {
-            writer.Write(pages.ToArray(), token);
-            Demand();
-            return new(writer.output.ToArray(), writer.statuses.ToArray());
+            writer.Write(snapshot, allowed, token);
+            var result = new PdfExport(writer.output.ToArray(), writer.statuses.ToArray());
+            try
+            {
+                Demand();
+                return result;
+            }
+            catch
+            {
+                Array.Clear(result.Bytes);
+                throw;
+            }
         }
         finally
         {
@@ -45,17 +55,20 @@ internal sealed class DocumentPdf
         }
     }
 
-    private void Write(ReleasedPage[] pages, CancellationToken token)
+    private void Write(ReleasedPage[] pages, Func<DocumentUse, bool> allowed, CancellationToken token)
     {
+        var text = new VisibleWord[pages.Length][];
         int pixels = 0, characters = 0, words = 0;
         foreach (var page in pages)
         {
             token.ThrowIfCancellationRequested();
             if (page is null || page.Page != statuses.Count + 1 || page.PageCount != pages.Length ||
-                (pixels += page.Width * page.Height) > 32_000_000 || (words += page.Words.Length) > 100_000)
+                (pixels += page.Width * page.Height) > 32_000_000)
                 throw new InvalidDataException();
+            var visible = text[page.Page - 1] = page.CopyText(allowed);
+            if ((words += visible.Length) > 100_000) throw new InvalidDataException();
             statuses.Add(page.Status);
-            foreach (var word in page.Words)
+            foreach (var word in visible)
             {
                 if ((characters += word.Text.Length) > 1_000_000) throw new InvalidDataException();
                 foreach (var rune in word.Text.EnumerateRunes())
@@ -88,7 +101,7 @@ internal sealed class DocumentPdf
             Stream($"/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 " +
                 $"/Width {page.Width} /Height {page.Height} /Filter /FlateDecode",
                 compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
-            Stream("", Encoding.ASCII.GetBytes(Content(page)));
+            Stream("", Encoding.ASCII.GetBytes(Content(page, text[page.Page - 1])));
         }
         for (int i = 0; i < fonts.Length; i++) Font(i, fonts[i]);
 
@@ -98,10 +111,10 @@ internal sealed class DocumentPdf
         Ascii($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
     }
 
-    private string Content(ReleasedPage page)
+    private string Content(ReleasedPage page, VisibleWord[] words)
     {
         var content = new StringBuilder($"q {page.Width} 0 0 {page.Height} 0 0 cm /Im Do Q\nBT 3 Tr\n");
-        foreach (var word in page.Words)
+        foreach (var word in words)
         {
             var b = word.Box;
             double advance = (double)b.Width / word.Text.EnumerateRunes().Count();

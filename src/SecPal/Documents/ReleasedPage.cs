@@ -37,7 +37,6 @@ internal sealed class ReleasedPage
     private readonly PixelBox[] masks;
 
     internal ReadOnlySpan<byte> Pixels => pixels;
-    internal ReadOnlySpan<VisibleWord> Words => words;
 
     internal static ReleasedPage FromSubmission(int page, int count, int width, int height,
         ReadOnlySpan<byte> rgb, ReadOnlySpan<PixelBox> redactions) =>
@@ -67,6 +66,47 @@ internal sealed class ReleasedPage
         }
         words = Visible(painted);
         Status = words.Length == 0 ? Recognition.Pending : Recognition.Layout;
+    }
+
+    private ReleasedPage(ReleasedPage page, VisibleWord[] candidates, Recognition whenEmpty)
+    {
+        (Page, PageCount, Width, Height) = (page.Page, page.PageCount, page.Width, page.Height);
+        masks = page.masks;
+        pixels = page.pixels;
+        words = Visible(candidates);
+        Status = words.Length == 0 ? whenEmpty : Recognition.Uncertain;
+    }
+
+    internal VisibleWord[] CopyText(Func<DocumentUse, bool> allowed)
+    {
+        if (!allowed(DocumentUse.CopyText)) throw new UnauthorizedAccessException();
+        return words.ToArray();
+    }
+
+    internal async Task<ReleasedPage> RecognizeAsync(Func<DocumentUse, bool> allowed,
+        CancellationToken token = default)
+    {
+        void Demand()
+        {
+            token.ThrowIfCancellationRequested();
+            if (!allowed(DocumentUse.Recognize)) throw new UnauthorizedAccessException();
+        }
+
+        Demand();
+        if (Status is Recognition.Layout or Recognition.Uncertain) return this;
+        ReleasedPage result;
+        try
+        {
+            var candidates = await DocumentOcr.TryReadAsync(Width, Height, pixels, token);
+            result = candidates is null ? this : new(this, candidates, Recognition.NoText);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException
+            or System.ComponentModel.Win32Exception)
+        {
+            result = new(this, [], Recognition.Failed);
+        }
+        Demand();
+        return result;
     }
 
     private VisibleWord[] Visible(ReadOnlySpan<VisibleWord> candidates)

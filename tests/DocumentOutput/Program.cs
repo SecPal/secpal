@@ -54,3 +54,57 @@ File.WriteAllBytes("export.pdf", result.Bytes);
 var pending = DocumentPdf.Export([scan], _ => true);
 if (pending.Text.Single() != Recognition.Pending) throw new Exception();
 File.WriteAllBytes("scan.pdf", pending.Bytes);
+
+Reject<UnauthorizedAccessException>(() => scan.RecognizeAsync(_ => false).GetAwaiter().GetResult());
+Reject<OperationCanceledException>(() => scan.RecognizeAsync(_ => true, new(true)).GetAwaiter().GetResult());
+if (await first.RecognizeAsync(_ => true) != first) throw new Exception("Replaced trusted layout");
+if (args is ["unavailable"])
+{
+    var failed = await scan.RecognizeAsync(_ => true);
+    if (failed.Status != Recognition.Failed || failed.CopyText(_ => true).Length != 0)
+        throw new Exception("Unavailable worker supplied text");
+    return;
+}
+
+using (var cancel = new CancellationTokenSource())
+{
+    var active = scan.RecognizeAsync(_ => true, cancel.Token);
+    var busy = await scan.RecognizeAsync(_ => true);
+    if (busy.Status != Recognition.Pending) throw new Exception("Busy page was consumed");
+    cancel.Cancel();
+    Reject<OperationCanceledException>(() => active.GetAwaiter().GetResult());
+}
+var attempt = await scan.RecognizeAsync(_ => true);
+if (attempt.Status != Recognition.Uncertain) throw new Exception($"Scan: {attempt.Status}");
+if (scan.Status != Recognition.Pending) throw new Exception("Changed an existing revision");
+var recognized = attempt.CopyText(_ => true);
+if (recognized.Length != 2 || recognized[0].Text != "Tür" || recognized[1].Text != "Größe" ||
+    recognized[0].Box.Left is < 18 or > 23 || recognized[0].Box.Top is < 20 or > 30)
+    throw new Exception("Unexpected OCR text or geometry");
+Reject<UnauthorizedAccessException>(() => attempt.CopyText(_ => false));
+File.WriteAllBytes("recognized.pdf", DocumentPdf.Export([attempt], _ => true).Bytes);
+var mixed = ReleasedPage.FromSubmission(1, 2, 400, 160, File.ReadAllBytes("first.rgb"),
+    [new(20, 75, 190, 45), new(369, 110, 10, 10)]);
+var combined = DocumentPdf.Export([await mixed.RecognizeAsync(_ => true), second], _ => true);
+if (!combined.Text.SequenceEqual([Recognition.Uncertain, Recognition.Layout])) throw new Exception();
+File.WriteAllBytes("mixed.pdf", combined.Bytes);
+var empty = ReleasedPage.FromSubmission(1, 1, 400, 160, pixels, []);
+if ((await empty.RecognizeAsync(_ => true)).Status != Recognition.NoText) throw new Exception("Blank page");
+var calls = 0;
+Reject<UnauthorizedAccessException>(() => scan.RecognizeAsync(_ => ++calls == 1).GetAwaiter().GetResult());
+
+byte[] frame = [144, 1, 160, 0, 1, 0, 20, 0, 20, 0, 30, 0, 32, 0, 65, 0, 0, 1, 0];
+var parsed = DocumentOcr.Decode(frame, 400, 160);
+if (parsed.Single().Text != "A") throw new Exception();
+for (int cut = 0; cut < frame.Length; cut++)
+    Reject<InvalidDataException>(() => DocumentOcr.Decode(frame[..cut], 400, 160));
+Reject<InvalidDataException>(() => DocumentOcr.Decode([.. frame, 0], 400, 160));
+Reject<InvalidDataException>(() => DocumentOcr.Decode(frame, 399, 160));
+frame[17] = 2;
+Reject<InvalidDataException>(() => DocumentOcr.Decode(frame, 400, 160));
+frame[17] = 1;
+frame[14] = 255;
+Reject<InvalidDataException>(() => DocumentOcr.Decode(frame, 400, 160));
+frame[14] = 65;
+frame[7] = 2;
+Reject<InvalidDataException>(() => DocumentOcr.Decode(frame, 400, 160));
