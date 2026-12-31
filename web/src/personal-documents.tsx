@@ -541,6 +541,9 @@ function DocumentCard({
         <Title order={3} size="h4">
           {t("personalDocumentsPurpose")}
         </Title>
+        <Text fw={600}>
+          <bdi>{item.qualification}</bdi>
+        </Text>
         <Text>
           {t("personalDocumentsEmployer")} <bdi>{item.employer}</bdi>
         </Text>

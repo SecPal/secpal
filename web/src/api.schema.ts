@@ -1007,6 +1007,15 @@ export type QualificationInput = {
   validThrough: string | null;
 };
 
+export type QualificationIntake = {
+  periodId: string;
+  revision: string;
+  /** @nullable */
+  requestId: string | null;
+  /** @nullable */
+  deleteAt: string | null;
+};
+
 export type QualificationSummary = {
   id: string;
   qualification: QualificationInput;
@@ -1020,6 +1029,7 @@ export type QualificationSummary = {
   invalidatedAt: string | null;
   /** @nullable */
   invalidatedBy: string | null;
+  intake: null | QualificationIntake;
 };
 
 export type EstablishmentSummary = {
@@ -1919,8 +1929,17 @@ export type QualificationEvidence = {
   evidenceReference: string;
 };
 
+export type QualificationRequest = {
+  revision: string;
+  deleteAt: string;
+};
+
 export type QualificationVerification = {
   evidenceVersion: string;
+};
+
+export type QualificationWithdrawal = {
+  revision: string;
 };
 
 export type ReceiptInput = {

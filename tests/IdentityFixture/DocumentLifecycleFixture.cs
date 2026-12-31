@@ -85,14 +85,22 @@ internal static partial class PersonalDocumentFixture
     private static async Task IssueAsync(NpgsqlConnection db, DocumentCase target)
     {
         await using var issue = db.Command("""
+            WITH qualification AS (
+                INSERT INTO secpal.employee_qualification (tenant_id, employee_id, title)
+                SELECT tenant_id, employee_id, $7 FROM secpal.employee_membership WHERE tenant_id = $4 AND id = $5
+                RETURNING id, evidence_version
+            )
             INSERT INTO secpal.personal_document_request
-                (id, tenant_id, employee_id, membership_id, link_id, period_id, tenant_epoch, identity_epoch, delete_at)
-            SELECT $1, t.id, l.employee_id, m.id, l.id, $2, t.authority_epoch, u.authority_epoch, $3
+                (id, tenant_id, employee_id, membership_id, link_id, period_id, tenant_epoch, identity_epoch, delete_at,
+                 qualification_id, evidence_version, requested_by)
+            SELECT $1, t.id, l.employee_id, m.id, l.id, $2, t.authority_epoch, u.authority_epoch, $3,
+                q.id, q.evidence_version, l.linked_by
             FROM secpal.employee_membership l JOIN secpal.tenant t ON t.id = l.tenant_id
             JOIN secpal.tenant_membership m ON (m.tenant_id, m.id) = (t.id, l.membership_id)
             JOIN secpal.user_identity u ON u.account_id = m.account_id
+            CROSS JOIN qualification q
             WHERE t.id = $4 AND l.id = $5 AND m.account_id = $6
-            """, target.Id, target.Period, target.DeleteAt, target.Tenant, target.Link, target.Account);
+            """, target.Id, target.Period, target.DeleteAt, target.Tenant, target.Link, target.Account, target.Qualification);
         Check(await issue.ExecuteNonQueryAsync() == 1, "server issued request");
     }
 
@@ -103,7 +111,7 @@ internal static partial class PersonalDocumentFixture
         var key = RandomNumberGenerator.GetBytes(32);
         var original = RandomNumberGenerator.GetBytes(1024);
         var request = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
-            DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
+            DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic", "First aid");
         await IssueAsync(db, request);
         await ReplacementRecoveryAsync(Path.Combine(directory, "replacement"), runtime, db, process, session, request);
         await RestartErasureAsync(Path.Combine(directory, "early"), runtime, db, process, session,
