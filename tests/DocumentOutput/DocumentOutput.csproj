@@ -15,5 +15,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <Compile Include="../../src/SecPal/Documents/DocumentOcr.cs" />
     <Compile Include="../../src/SecPal/Documents/DocumentPdf.cs" />
     <Compile Include="../../src/SecPal/Documents/ReleasedPage.cs" />
+    <Compile Include="../IdentityFixture/DocumentOutputFixture.cs" />
   </ItemGroup>
 </Project>

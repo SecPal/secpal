@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Exercise actual PDF readers, not the writer's content stream representation."""
+import argparse
 from pathlib import Path
 import subprocess
 import time
@@ -22,36 +23,55 @@ Path("first.rgb").write_bytes(first.tobytes())
 Path("second.rgb").write_bytes(second.tobytes())
 ImageDraw.Draw(first).rectangle((20, 75, 209, 119), fill="black")
 ImageDraw.Draw(first).rectangle((369, 110, 378, 119), fill="black")
-binary = Path("tests/DocumentOutput/bin/Release/net11.0")
-fixture = ["dotnet", binary / "DocumentOutput.dll"]
+parser = argparse.ArgumentParser()
+parser.add_argument("--published", type=Path, help="published app directory containing the fixture as probe.dll")
+parser.add_argument("--without-ocr", action="store_true", help="require fail-closed behavior without the helper")
+args = parser.parse_args()
+published = args.published
+binary = published or Path("tests/DocumentOutput/bin/Release/net11.0")
+if published:
+    fixture = ["dotnet", "exec", "--depsfile", binary / "SecPal.deps.json",
+               "--runtimeconfig", binary / "SecPal.runtimeconfig.json",
+               binary / "probe.dll", "exercise-document-output"]
+else:
+    fixture = ["dotnet", binary / "DocumentOutput.dll"]
 worker = binary / "document-ocr"
+if args.without_ocr:
+    assert not worker.exists()
+    fixture.append("unavailable")
 subprocess.run(fixture, check=True, timeout=30)
 
-baseline = next(int(line.split(":")[1]) for line in Path("/proc/self/status").read_text().splitlines()
-                if line.startswith("Seccomp_filters:"))
+if not args.without_ocr:
+    baseline = next(int(line.split(":")[1]) for line in Path("/proc/self/status").read_text().splitlines()
+                    if line.startswith("Seccomp_filters:"))
 
-# Hold the real process just before the first byte. Check its effective policy,
-# then reject a truncated frame and a valid frame with trailing bytes.
-for payload in [b"\\x01", b"\\x01\\0\\x01\\0RGB!"]:
-    with subprocess.Popen([worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          env={"OMP_THREAD_LIMIT": "1", "OMP_NUM_THREADS": "1"}) as proc:
-        try:
-            path = Path(f"/proc/{proc.pid}")
-            deadline = time.monotonic() + 4
-            while time.monotonic() < deadline:
-                status = dict(line.split(":", 1) for line in (path / "status").read_text().splitlines())
-                if int(status["Seccomp_filters"]) > baseline and int(status["NoNewPrivs"]) == 1:
-                    break
-                time.sleep(.01)
-            else:
-                raise RuntimeError("Missing OCR confinement")
-            limits = (path / "limits").read_text()
-            assert "268435456" in limits
-            output, _ = proc.communicate(payload, timeout=4)
-            assert proc.returncode == 125 and not output
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    # Hold the real process just before the first byte. Check its effective policy,
+    # then reject a truncated frame and a valid frame with trailing bytes.
+    for payload in [b"\\x01", b"\\x01\\0\\x01\\0RGB!"]:
+        with subprocess.Popen([worker.resolve()], cwd=binary, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env={"OMP_THREAD_LIMIT": "1", "OMP_NUM_THREADS": "1"}) as proc:
+            try:
+                path = Path(f"/proc/{proc.pid}")
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    status = dict(line.split(":", 1) for line in (path / "status").read_text().splitlines())
+                    if int(status["Seccomp_filters"]) > baseline and int(status["NoNewPrivs"]) == 1:
+                        break
+                    time.sleep(.01)
+                else:
+                    raise RuntimeError("Missing OCR confinement")
+                limits = (path / "limits").read_text()
+                assert "268435456" in limits
+                # Check the live closure after initialization, not just DT_NEEDED.
+                libraries = {Path(line.split()[-1]).name.split(".so")[0]
+                             for line in (path / "maps").read_text().splitlines() if ".so" in line}
+                assert libraries == {"ld-linux-x86-64", "libc", "libm", "libgcc_s", "libstdc++"}, libraries
+                assert {fd.name for fd in (path / "fd").iterdir()} == {"0", "1"}
+                output, _ = proc.communicate(payload, timeout=4)
+                assert proc.returncode == 125 and not output
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def check(name, pages, expected):
@@ -77,7 +97,10 @@ assert list(map(float, chars[0].get("quad").split())) == [20, 20, 40, 20, 20, 52
 assert chars[0].get("c") == "T" and abs(float(chars[0].get("x")) - 20) < 1
 assert abs(float(next(c for c in chars if c.get("c") == "G").get("x")) - 120) < 1
 check("scan.pdf", [first], [])
-check("recognized.pdf", [first], ["Tür", "Größe"])
-check("mixed.pdf", [first, second], ["Tür", "Größe", "Öl", "für", "Köln"])
+if args.without_ocr:
+    print("OCR unavailable: no fallback OK")
+else:
+    check("recognized.pdf", [first], ["Tür", "Größe"])
+    check("mixed.pdf", [first, second], ["Tür", "Größe", "Öl", "für", "Köln"])
+    print("OCR: pending, isolated worker, busy/cancel/retry, blank and mixed pages OK")
 print("PDF: exact RGB, page order, word positions, Unicode and redactions OK")
-print("OCR: pending, isolated worker, busy/cancel/retry, blank and mixed pages OK")

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+export LC_ALL=C
+archives=$(realpath "${1:?Supply the locked model packages}")
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+build() { bash scripts/stage-ocr-models "$@"; }
+
+for run in first second; do
+  build "$archives" "$scratch/$run"
+  (
+    cd "$scratch/$run"
+    sha256sum --strict -c models.sha256
+    [[ $(find app -type f | wc -l) == 4 ]]
+    [[ -z $(find . ! -type f ! -type d) ]]
+    [[ -z $(find . ! -newermt @946684799 -o -newermt @946684800) ]]
+    [[ -z $(find . \( -type f ! -perm 0644 \) -o \( -type d ! -perm 0755 \)) ]]
+    tar --sort=name --numeric-owner -cf - . | sha256sum > "../$run.digest"
+  )
+done
+cmp "$scratch"/{first,second}.digest
+if build "$archives" "$scratch/first"; then exit 1; fi
+
+mkdir "$scratch/bad"
+cp "$archives"/tesseract-ocr-{deu,eng}_*.deb "$scratch/bad/"
+chmod u+w "$scratch"/bad/tesseract-ocr-eng_*.deb
+printf 'extra' >> "$scratch"/bad/tesseract-ocr-eng_*.deb
+if build "$scratch/bad" "$scratch/untrusted"; then exit 1; fi
+[[ ! -e $scratch/untrusted ]]
+echo 'Model reproducibility, permissions and tamper rejection OK'

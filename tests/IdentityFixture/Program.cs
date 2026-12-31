@@ -19,6 +19,12 @@ if (args is ["exercise-document-conversion", var samples])
     return 0;
 }
 
+if (args is ["exercise-document-output", .. var options])
+{
+    await DocumentOutputFixture.ExerciseAsync(options);
+    return 0;
+}
+
 if (args is ["exercise-image-crypto"])
 {
     var algorithm = NSec.Cryptography.SignatureAlgorithm.Ed25519;
