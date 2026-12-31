@@ -1538,6 +1538,10 @@ function OfflineReview({
           <Stack>
             <Title order={3}>{entry.content.title}</Title>
             <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            {(entry.state === "pdf-aborted" ||
+              entry.state === "pdf-declined") && (
+              <Alert color="orange">{t("guardReviewPdf")}</Alert>
+            )}
             {entry.amendment && (
               <Alert color="orange">
                 <strong>
@@ -1686,7 +1690,6 @@ function OfflineDecision({
         decide.mutate();
       }}
     >
-      {!photoOnly && <Alert color="orange">{t("guardReviewPdf")}</Alert>}
       <NativeSelect
         label={t("guardOfflineDecision")}
         required

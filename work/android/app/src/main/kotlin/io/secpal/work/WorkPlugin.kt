@@ -349,8 +349,8 @@ class WorkPlugin : Plugin() {
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!destroyed && !enrolling && !offlineSigningIn)
         resumeDutyJob()
-        // Historical work never runs on the interactive queue or returns a
-        // status, count or completion signal to the current session.
+        // Historical transfers never run on the interactive queue or signal
+        // completion. Only a personal snapshot may project local PDF notices.
         val history = enrollment.history()
         if (history.isNotEmpty() && !context.hasNoDefaultNetwork() && recovering.compareAndSet(false, true)) {
             val app = context.applicationContext
@@ -434,7 +434,7 @@ class WorkPlugin : Plugin() {
     fun offlineLogbook(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        val result = offline().snapshot(id)
+        val result = offline().snapshot(id, enrollment.history())
         check(id == offlineSession)
         result
     }

@@ -524,21 +524,7 @@ class OfflineStartupTest {
                 .put("grant", response).toString().toByteArray())
 
             fun disconnected() = OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }
-            fun authenticate(work: OfflineWork, n: Int): String {
-                val attempt = work.begin()
-                val proof = attempt.fido
-                val credential = byteArrayOf(n.toByte())
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                val auth = digest.digest(proof.rpId.toByteArray()) + byteArrayOf(5, 0, 0, 0, 1)
-                val signature = java.security.Signature.getInstance("SHA256withECDSA").run {
-                    initSign(keys[n].private)
-                    update(auth)
-                    update(digest.digest(proof.clientDataJson))
-                    sign()
-                }
-                return work.finish(attempt, OfflineFidoAssertion(credential, proof.clientDataJson, auth, signature, credential))
-                    .getString("sessionId")
-            }
+            fun authenticate(work: OfflineWork, n: Int) = authenticate(work, n, keys)
             fun issue(id: UUID, item: String) = JSONObject("""{"id":"$id","item":"$item","kind":"issue",
                 "person":"staff","personal":true,"confirmed":true,"policy":"policy","revision":"rev"}""")
             fun text(id: UUID, item: String) = "Ich bestätige den Empfang von $item ($item) als Sam. " +
@@ -1501,6 +1487,175 @@ class OfflineStartupTest {
         assertTrue(info.extras.isEmpty)
         assertTrue(info.transientExtras.isEmpty)
         assertTrue(info.requiredNetwork != null)
+    }
+
+    private fun authenticate(work: OfflineWork, n: Int, keys: List<java.security.KeyPair>): String {
+        val attempt = work.begin()
+        val proof = attempt.fido
+        val credential = byteArrayOf(n.toByte())
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val auth = digest.digest(proof.rpId.toByteArray()) + byteArrayOf(5, 0, 0, 0, 1)
+        val signature = java.security.Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys[n].private)
+            update(auth)
+            update(digest.digest(proof.clientDataJson))
+            sign()
+        }
+        return work.finish(attempt, OfflineFidoAssertion(credential, proof.clientDataJson, auth, signature, credential))
+            .getString("sessionId")
+    }
+
+    @Test
+    fun confidentialPdfOpeningFollowsOnlyTheAuthorizedSenderAcrossReplacement() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        fixture { context, endpoint, key, request ->
+            fixture { _, replacement, newKey, _ ->
+                val prior = EndpointBinding(endpoint, endpoint, endpointFingerprint(key))
+                val old = OfflineWorkStore(context, endpoint)
+                val fresh = OfflineWorkStore(context, replacement)
+                val members = List(3) { UUID.randomUUID().toString() }
+                val keys = List(3) {
+                    KeyPairGenerator.getInstance("EC").apply {
+                        initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+                    }.generateKeyPair()
+                }
+                fun encode(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)
+                val files = JSONArray().put(JSONObject().put("source", "imported")
+                    .put("bytes", encode("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())))
+                val change = JSONObject().put("kind", "opened").put("entryId", request.toString())
+                    .put("expectedVersion", request.toString())
+                val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
+                    .put("route", "primary").put("expectedRecipient", members[1]).put("title", "Private content")
+                val capture = JSONObject().put("membership", members[0]).put("record", record)
+                    .put("amendment", change).put("originals", OfflineGuardFiles.sealedOriginals(files, false))
+                val original = JSONObject().put("installation", "app").put("tenant", "org").put("site", "site")
+                    .put("membership", members[0]).put("endpoint", endpoint.toString()).put("confidential", true)
+                    .put("recipient", members[1]).put("visibleRecord", record).put("matterGrant", UUID.randomUUID().toString())
+                    .put("amendment", change).put("submission", JSONObject().put("ticket", "old").put("signature", "proof")
+                        .put("payload", encode(capture.toString().toByteArray())).put("attachments", files))
+                    .toString().toByteArray()
+                old.append(request, original)
+                val file = File(context.noBackupFilesDir, "work-offline-$endpoint/pending-$request")
+                val backup = file.readBytes()
+
+                fun approve(active: UUID, until: Long? = 130000L, mismatch: String? = null) {
+                    val grant = UUID.randomUUID().toString()
+                    val users = JSONArray()
+                    val inboxes = JSONObject()
+                    for ((n, signer) in keys.withIndex()) {
+                        val handle = encode(byteArrayOf(n.toByte()))
+                        val user = JSONObject().put("id", grant).put("membership", members[n]).put("credential", handle)
+                            .put("userHandle", handle).put("publicKey", encode(signer.public.encoded))
+                            .put("canRead", true).put("canWrite", true).put("expiresAt", 130000L)
+                        if (n != 0 || until != null) user.put("confidential", JSONObject()
+                            .put("expiresAt", if (n == 0) until else 130000L).put("routes", JSONArray()))
+                        if (n == 1 || n == 0 && until == null) {
+                            user.put("privateMatters", JSONObject().put("permissions", 0L).put("expiresAt", 130000L))
+                            inboxes.put(members[n], JSONObject().put("entries", JSONArray()).put("truncated", false))
+                        }
+                        users.put(user)
+                    }
+                    val book = JSONObject().put("entries", JSONArray()).put("books", JSONArray())
+                        .put("templates", JSONArray()).put("confidentialTemplates", JSONArray())
+                    val response = JSONObject().put("id", grant).put("credentials", users).put("logbook", book)
+                        .put("privateMatters", inboxes).put("endpoint", active.toString()).put("rpId", WorkTransport.HOST)
+                        .put("timeChallenge", "synthetic").put("issuedAt", 10000L).put("expiresAt", 130000L)
+                        .put("installation", "app").put("tenant", "org").put("site", "site")
+                        .put("policy", "new").put("siteName", "Test").put("timeZone", "UTC")
+                    if (mismatch != null) response.put(mismatch, "other")
+                    val clock = checkNotNull(WorkBootTime.read(context))
+                    val past = clock.elapsedMillis - 5000
+                    val store = if (active == endpoint) old else fresh
+                    store.replaceAuthority(JSONObject().put("boot", clock.bootCount).put("started", past)
+                        .put("received", past).put("grant", response).toString().toByteArray())
+                }
+
+                fun verify(active: UUID, expected: String?, history: List<EndpointBinding> = emptyList()) {
+                    val work = OfflineWork(context, active, if (active == endpoint) key else newKey, { true }) { _, _, _ ->
+                        error("No network in a personal read")
+                    }
+                    for (n in listOf(0, 1, 2, 0)) {
+                        val session = authenticate(work, n, keys)
+                        val view = work.snapshot(session, history)
+                        val status = view.optJSONObject("confidential")
+                        for (flag in listOf("pdfCheck", "pdfAborted")) {
+                            val visible = n == 0 && flag == expected
+                            assertEquals(visible, status?.optBoolean(flag) == true)
+                            assertEquals(visible, view.toString().contains(flag))
+                        }
+                        assertFalse(view.has("pdfCheck") || view.has("pdfAborted"))
+                        assertFalse(status?.optBoolean("pending") == true || status?.optBoolean("held") == true)
+                        assertEquals(0, view.getJSONArray("pending").length())
+                        assertEquals(0, view.getJSONArray("entries").length())
+                        assertEquals(0, view.optJSONObject("privateMatters")?.getJSONArray("pending")?.length() ?: 0)
+                        if (n == 0 && expected != null) assertFalse(view.has("privateMatters"))
+                        for (hidden in members + listOf(request.toString(), endpoint.toString(), "Private content", "pdf-",
+                            "matterGrant", "submission", "visibleRecord")) assertFalse(view.toString().contains(hidden))
+                        work.clear()
+                        assertThrows(IllegalStateException::class.java) { work.snapshot(session, history) }
+                    }
+                }
+
+                var probes = 0
+                fun probe(state: String) {
+                    OfflineWork.recover(context, prior, { false }) { presented, path, body ->
+                        probes++
+                        assertEquals(key.certificate, presented.certificate)
+                        assertEquals("${WorkTransport.API}/offline/receipt", path)
+                        val data = checkNotNull(body)
+                        assertTrue(data.getBoolean("retirePdf"))
+                        assertFalse(data.getBoolean("register") || data.has("payload") || data.has("attachments"))
+                        assertEquals(members[1], data.getString("recipient"))
+                        JSONObject().put("request", request.toString()).put("digest", data.getString("digest")).put("state", state)
+                    }
+                }
+
+                approve(endpoint)
+                verify(endpoint, "pdfCheck")
+                // Even a notice issued before re-registration follows A.
+                probe("pdf-aborted")
+                verify(endpoint, "pdfAborted")
+                old.invalidateAuthority()
+                approve(replacement)
+                verify(replacement, null)
+                verify(replacement, null, listOf(prior.copy(fingerprint = endpointFingerprint(newKey))))
+                val history = listOf(prior)
+                val temporary = File(file.parentFile, "write-recovery.tmp").apply { writeBytes(backup) }
+                verify(replacement, "pdfAborted", history)
+                assertArrayEquals(backup, temporary.readBytes())
+                file.writeBytes(backup)
+                verify(replacement, "pdfCheck", history)
+                probe("unconfirmed")
+                assertArrayEquals(original, old.readPending(request))
+                verify(replacement, "pdfCheck", history)
+                probe("pdf-aborted")
+                val notice = old.readPending(request)
+                verify(replacement, "pdfAborted", history)
+                probe("pdf-aborted")
+                assertEquals(3, probes)
+                for (field in listOf("installation", "tenant", "site")) {
+                    approve(replacement, mismatch = field)
+                    verify(replacement, null, history)
+                }
+                for (until in listOf(null, 11000L)) {
+                    approve(replacement, until)
+                    verify(replacement, null, history)
+                }
+                assertArrayEquals(notice, old.readPending(request))
+                assertTrue(fresh.pendingRequests().isEmpty())
+                approve(replacement)
+                file.writeBytes(backup)
+                verify(replacement, "pdfCheck", history)
+                probe("pdf-aborted")
+                assertArrayEquals(notice, old.readPending(request))
+                verify(replacement, "pdfAborted", history)
+                file.writeBytes(backup)
+                probe("pdf-closed")
+                assertEquals(5, probes)
+                assertTrue(old.pendingRequests().isEmpty())
+                verify(replacement, null, history)
+            }
+        }
     }
 
     @Test
