@@ -12,12 +12,13 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork
 {
     private const int GuardManifest = 24;
+    internal bool LegacyPdfTicket { get; init; }
     internal sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, GuardAttachmentInput Input)
     {
         internal byte[] Bytes => Input.Bytes;
     }
 
-    private GuardOriginalUpload[]? DescribeGuardUploads(GuardAttachmentInput[] uploads)
+    private GuardOriginalUpload[]? DescribeGuardUploads(GuardAttachmentInput[] uploads, bool legacyPdf = false)
     {
         if (uploads.Length is 0 or > GuardAttachmentLimits.Count || uploads.Any(file => file?.Bytes is null))
         {
@@ -37,7 +38,7 @@ internal sealed partial class TenantWork
             if (upload.Bytes.Length is <= 0 or > GuardAttachmentLimits.FileBytes
                 || upload.Source != "imported" && !(captured && WorkEndpoint.HasValue)
                 || (captured ? !hasCaptureTime : upload.CapturedAt is not null)
-                || GuardAttachmentValidation.MediaType(upload.Bytes, captured) is not { } type)
+                || GuardAttachmentValidation.MediaType(upload.Bytes, captured, legacyPdf) is not { } type)
             {
                 return null;
             }
@@ -83,7 +84,8 @@ internal sealed partial class TenantWork
     {
         if (files.Length == 0) return checkedUploads is null ? null : Changed();
         var formats = GuardAttachmentValidation.Available;
-        if (storage?.Available != true || files.Any(file => !formats.Supports(file.Original.Type)))
+        if (storage?.Available != true || files.Any(file => file.Original.Type == GuardAttachmentValidation.Pdf
+            ? !GuardAttachmentValidation.LegacyPdfAvailable : !formats.Supports(file.Original.Type)))
             return GuardCheckUnavailable();
 
         var scope = new GuardUploadScope(tenant, site, membershipId, actor, WorkEndpoint, request);

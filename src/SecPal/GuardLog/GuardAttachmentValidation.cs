@@ -13,7 +13,7 @@ internal enum GuardVerdict { Unavailable, Busy, Invalid, Accepted }
 internal static class GuardAttachmentValidation
 {
     internal const string Png = "image/png";
-    private const string Pdf = "application/pdf";
+    internal const string Pdf = "application/pdf";
     private const string Jpeg = "image/jpeg";
     private const string PdfTool = "/opt/secpal/qpdf/bin/qpdf";
     private const string JpegTool = "/usr/bin/djpeg";
@@ -25,17 +25,15 @@ internal static class GuardAttachmentValidation
     // One process budget across online, offline, duty photos and page requests.
     internal static readonly SemaphoreSlim WorkerSlots = new(2, 2);
 
-    internal readonly record struct Formats(bool JpegReady, bool PdfReady, bool PngReady)
+    internal readonly record struct Formats(bool JpegReady, bool PngReady)
     {
-        internal bool OfflineBundle => JpegReady && PdfReady;
         internal bool Supports(string type) => type switch
         {
             Jpeg => JpegReady,
-            Pdf => PdfReady,
             Png => PngReady,
             _ => false
         };
-        internal string[] Online => new[] { Jpeg, Pdf, Png }.Where(Supports).ToArray();
+        internal string[] Online => new[] { Jpeg, Png }.Where(Supports).ToArray();
     }
 
     // Advisory only. The actual confined process must still succeed.
@@ -44,10 +42,12 @@ internal static class GuardAttachmentValidation
         get
         {
             var validator = Executable(Launcher);
-            return new(validator && Executable(JpegTool), validator && Executable(PdfTool),
+            return new(validator && Executable(JpegTool),
                 Executable(GuardPageProcessor.Launcher));
         }
     }
+
+    internal static bool LegacyPdfAvailable => Executable(Launcher) && Executable(PdfTool);
 
     private static bool Executable(string path)
     {
@@ -62,9 +62,9 @@ internal static class GuardAttachmentValidation
         }
     }
 
-    internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured)
+    internal static string? MediaType(ReadOnlySpan<byte> bytes, bool captured, bool legacyPdf = false)
     {
-        if (bytes.StartsWith("%PDF-"u8) && !captured)
+        if (legacyPdf && !captured && bytes.StartsWith("%PDF-"u8))
         {
             return Pdf;
         }
@@ -74,9 +74,6 @@ internal static class GuardAttachmentValidation
         }
         return IsBoundedJpeg(bytes, captured) ? Jpeg : null;
     }
-
-    internal static bool AllowsOffline(OfflineGuardOriginal original, bool pngAttachments) =>
-        original.Type is Jpeg or Pdf || pngAttachments && original is { Type: Png, Source: "imported", CapturedAt: null };
 
     private static bool IsBoundedJpeg(ReadOnlySpan<byte> bytes, bool captured)
     {
