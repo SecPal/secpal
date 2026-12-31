@@ -135,7 +135,8 @@ done
 
 curl() { command curl --insecure "$@"; }
 start_app() {
-  (cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
+  (unset SECPAL_MIGRATION_CONNECTION_FILE SECPAL_FIDO_UPDATER_CONNECTION_FILE
+   cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
   app_pid=$!
   wait_for curl --fail --silent "$base/health/live"
 }
@@ -146,26 +147,41 @@ stop_app() {
 }
 http_status() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$@"; }
 
-# Run the saved workers with their own loader, models, web assets and runtime.
-# Replace only the route-gated DLL. Never mount the migration role or test fixture.
+# The saved image runs both commands unmodified. Keep setup credentials out of
+# the serving container and the browser fixture out of both containers.
+migrate_document_image() {
+  local migration=$SECPAL_TEST_FIXTURE/container-migration
+  sed "s/;Port=$db_port;/;Port=5432;/" "$SECPAL_MIGRATION_CONNECTION_FILE" > "$migration"
+  "$engine" run --rm --network "container:$db" --read-only --cap-drop=ALL \
+    --security-opt=no-new-privileges --pids-limit=256 --memory=1g --cpus=2 \
+    --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m --user "$(id -u):$(id -g)" \
+    -v "$migration:/test/migration:ro" -e SECPAL_MIGRATION_CONNECTION_FILE=/test/migration \
+    "$document_image" --migrate
+}
+
 start_document_image() {
   sed "s/;Port=$db_port;/;Port=5432;/" "$scratch/runtime" > "$scratch/container-runtime"
   trap 'if [[ -n $reference_label ]]; then remove_test_container "$reference_label" "$reference" || exit 1; fi' EXIT
   start_test_container reference --network "container:$db" --read-only --cap-drop=ALL \
     --security-opt=no-new-privileges --pids-limit=256 --memory=1g --cpus=2 \
     --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m --user "$(id -u):$(id -g)" \
-    -v "$app_dir/SecPal.dll:/app/SecPal.dll:ro" \
     -v "$scratch/container-runtime:/test/runtime:ro" -e SECPAL_RUNTIME_CONNECTION_FILE=/test/runtime \
     -v "$ASPNETCORE_Kestrel__Certificates__Default__Path:/test/tls.pfx:ro" \
     -e ASPNETCORE_Kestrel__Certificates__Default__Path=/test/tls.pfx \
     -v "$SECPAL_IDENTITY_KEY_CERTIFICATE_FILE:/test/protection.pfx:ro" \
     -e SECPAL_IDENTITY_KEY_CERTIFICATE_FILE=/test/protection.pfx \
-    -v "$scratch/wrapping-key:/test/wrapping-key:ro" -e SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE=/test/wrapping-key \
+    -v "$scratch/wrapping-key:/test/wrapping-key:ro" -e SECPAL_DOCUMENT_KEY_FILE=/test/wrapping-key \
     -v "$scratch/key-ring:/test/key-ring:rw" -e SECPAL_IDENTITY_KEY_DIRECTORY=/test/key-ring \
     -v "$scratch/guard:/test/guard:rw" -e SECPAL_GUARD_ATTACHMENT_DIRECTORY=/test/guard \
-    -v "$scratch/docs:/test/docs:rw" -e SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY=/test/docs \
+    -v "$scratch/docs:/test/docs:rw" -e SECPAL_DOCUMENT_DIRECTORY=/test/docs \
     -e SECPAL_IDENTITY_ORIGIN -e SECPAL_IDENTITY_RP_ID "$document_image" --urls https://+:8080
+  "$engine" inspect "$reference" | jq -e --arg image "$document_image" '
+    .[0] | .Image == $image and .Path == "dotnet" and .Args[0] == "SecPal.dll"
+      and .Config.WorkingDir == "/app" and .HostConfig.ReadonlyRootfs
+      and all(.Mounts[]; .Destination == "/tmp" or (.Destination | startswith("/test/")))
+  ' >/dev/null
   wait_for curl --fail --silent "$base/health/live"
+  [[ $(http_status "$base/api/identity/documents") == 401 ]]
 }
 
 export SECPAL_TEST_DB="$db"
@@ -192,10 +208,15 @@ document_test() {
     done
     export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
     export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
-    dotnet "$app_dir/SecPal.dll" --migrate
-    dotnet "$app_dir/SecPal.dll" --migrate
+    for pass in 1 2; do
+      if [[ -n $document_image ]]; then
+        migrate_document_image
+      else
+        dotnet "$app_dir/SecPal.dll" --migrate
+      fi
+    done
     if [[ $1 == browser ]]; then
-      # Separate qualification publish, origin, key ring and document vault.
+      # Separate origin, key ring and document vault per installation.
       scratch=$SECPAL_TEST_FIXTURE
       base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
       if [[ -n $document_image ]]; then
@@ -205,22 +226,22 @@ document_test() {
       export SECPAL_IDENTITY_ORIGIN="$base"
       export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
       export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
-      export SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY="$scratch/docs"
-      export SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE="$scratch/wrapping-key"
+      export SECPAL_DOCUMENT_DIRECTORY="$scratch/docs"
+      export SECPAL_DOCUMENT_KEY_FILE="$scratch/wrapping-key"
       export SECPAL_TEST_DOCUMENT_SOURCE="${2:?Missing browser source}"
       export SECPAL_TEST_DATABASE=secpal_documents
       mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
       touch "$scratch/docs/control/.lock"
-      openssl rand -out "$SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE" 32
+      openssl rand -out "$SECPAL_DOCUMENT_KEY_FILE" 32
       if [[ -n $document_image ]]; then
         start_document_image
       else
-        app_dir=$(realpath "$SECPAL_TEST_DOCUMENT_APP")
         test -x "$app_dir/guard-page" && test -x "$app_dir/document-ocr" || exit 1
         app_pid=
         trap 'if [[ -n $app_pid ]]; then stop_app; fi' EXIT
         start_app
       fi
+      unset SECPAL_DOCUMENT_KEY_FILE
       browser_test identity.spec.ts --project desktop --grep "USER documents through the published application"
       # A skipped Playwright test also returns success. Require its closed case.
       slots=("$scratch"/docs/control/*.slot)
@@ -250,14 +271,12 @@ document_browser_test() {
 }
 
 if [[ -n $document_image ]]; then
-  app_dir="$scratch/publish"
-  dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false \
-    -p:SecPalSyntheticDocuments=Qualification -o "$app_dir"
   export SECPAL_TEST_FIXTURE_DLL="$PWD/tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll"
   document_browser_test
   exit 0
 fi
 
+bash tests/document-host "$app_dir" "$base"
 start_app
 [[ $(http_status "$base/health/ready") == 503 ]]
 [[ $(http_status "$base/api/installation") == 503 ]]
@@ -375,7 +394,7 @@ for helper in guard-validator guard-page; do
   cmp "$synthetic_dir/$helper" "$fixture_helper"
 done
 document_test processing
-if [[ -n ${SECPAL_TEST_DOCUMENT_APP:-} ]]; then document_browser_test; fi
+if [[ ${SECPAL_TEST_DOCUMENT_BROWSER:-0} == 1 ]]; then document_browser_test; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata

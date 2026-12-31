@@ -114,7 +114,7 @@ internal static partial class PersonalDocumentFixture
         var intake = pending.GetProperty("deleteAt").GetDateTimeOffset();
         Check(clock.Now < earliest && earliest < later && earliest < until && earliest < intake,
             "only the first page will expire");
-        var control = Path.Combine(app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!, "control");
+        var control = Path.Combine(app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!, "control");
         clock.AdvanceWhenStaged(control, pending.GetProperty("id").GetGuid(), earliest);
         using var decision = await post(url + "/readable", JsonSerializer.SerializeToUtf8Bytes(new[] { first, second }),
             confirmation, media: "application/json");
@@ -133,7 +133,7 @@ internal static partial class PersonalDocumentFixture
         var service = app.Services.GetRequiredService<PersonalDocuments>();
         var vault = app.Services.GetRequiredService<DocumentStorage>();
         var path = $"{Documents}/{target.Id}";
-        var folder = Path.Combine(app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!, "content", target.Id.ToString("N"));
+        var folder = Path.Combine(app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!, "content", target.Id.ToString("N"));
         var source = File.ReadAllBytes(Path.Combine(samples, "qualification"));
         var receipt = await Read(await post(path + "/submit", source, confirmation));
         var sealedSource = File.ReadAllBytes(Path.Combine(folder, "source"));
@@ -315,7 +315,7 @@ internal static partial class PersonalDocumentFixture
         DocumentCase target, Send post, string samples)
     {
         var vault = app.Services.GetRequiredService<DocumentStorage>();
-        var content = Path.Combine(app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!, "content");
+        var content = Path.Combine(app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!, "content");
         foreach (var sample in new[] { "reject-speck-second", "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second",
             "reject-black-second", "reject-capture-broken", "reject-capture-blank" })
         {

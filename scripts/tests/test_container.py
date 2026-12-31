@@ -59,6 +59,12 @@ class ContainerTests(unittest.TestCase):
         integration = (ROOT / "scripts/integration-test").read_text()
         self.assertIn('for source in text image camera review; do', integration)
         self.assertIn('document_test browser "$source"', integration)
+        server = integration.split("start_document_image() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('"$document_image" --urls https://+:8080', server)
+        self.assertNotIn(":/app", server)
+        self.assertNotIn("--entrypoint", server)
+        self.assertNotRegex(integration, r"(?m)^\s*dotnet publish ")
+        self.assertNotIn("SecPalSyntheticDocuments", (ROOT / "src/SecPal/SecPal.csproj").read_text())
 
     def test_ocr_inventory_rejects_partial_and_foreign_payloads(self):
         import tarfile

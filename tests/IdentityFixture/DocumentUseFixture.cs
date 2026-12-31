@@ -67,7 +67,7 @@ internal static partial class PersonalDocumentFixture
         DocumentCase target, Converter converter, string foreign, string alternate, Send post)
     {
         var service = app.Services.GetRequiredService<PersonalDocuments>();
-        var root = app.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"]!;
+        var root = app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!;
         var convert = converter.Convert;
         converter.Convert = _ => Task.FromResult(UsePages());
         Task Allow(Selection selection, bool pdf = false) => AllowAsync(db, selection, pdf);

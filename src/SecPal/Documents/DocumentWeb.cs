@@ -19,24 +19,22 @@ internal static class DocumentWeb
     private sealed record SearchDocument(Guid Id, Guid ViewId, string Confirmation);
     private sealed record SearchRequest(string Query, SearchDocument[] Documents);
 
-    internal static void AddPersonalDocuments(this IServiceCollection services, IConfiguration config,
+    internal static void AddPersonalDocuments(this WebApplicationBuilder builder, IdentitySettings? identity,
         IDocumentConverter converter, TimeProvider? clock = null)
     {
-        if (config["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] is not { Length: > 0 } directory ||
-            config["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] is not { Length: > 0 } keyPath)
+        var config = builder.Configuration;
+        var directory = config["SECPAL_DOCUMENT_DIRECTORY"];
+        var keyPath = config["SECPAL_DOCUMENT_KEY_FILE"];
+        if (directory is null && keyPath is null)
             return;
-        if (!Path.IsPathFullyQualified(directory) || !Path.IsPathFullyQualified(keyPath))
-            throw new InvalidOperationException("Document qualification needs absolute storage paths.");
+        if (identity is null || string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(keyPath))
+            throw DocumentVault.InvalidConfiguration();
 
-        services.AddSingleton(_ =>
-        {
-            var key = File.ReadAllBytes(keyPath);
-            try
-            {
-                return new DocumentStorage(Path.Combine(directory, "control"), Path.Combine(directory, "content"), key);
-            }
-            finally { CryptographicOperations.ZeroMemory(key); }
-        });
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+        var services = builder.Services;
+        var webRoot = builder.Environment.WebRootPath;
+        var guard = config["SECPAL_GUARD_ATTACHMENT_DIRECTORY"];
+        services.AddSingleton(_ => DocumentVault.Open(directory, keyPath, webRoot, identity, guard));
         services.AddSingleton(provider => new PersonalDocuments(provider.GetRequiredService<NpgsqlDataSource>(),
             provider.GetRequiredService<IdentityProcess>(), provider.GetRequiredService<IdentitySettings>().Origin,
             provider.GetRequiredService<DocumentStorage>(), converter, clock ?? TimeProvider.System,

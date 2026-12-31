@@ -5,16 +5,42 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Personal documents: server integration boundary
 
-Synthetic qualification only. No routes in a normal build. No register connection, WORK review, original download, release of a qualification or permission to work. A technical `Accepted` is not a business decision. No original, text, search or export rights follow from it.
+The ordinary server includes personal document intake, disabled by default. Use only in protected installations with synthetic data until independently qualified. No register connection, WORK review, original download, release of a qualification or permission to work. A technical `Accepted` is not a business decision. No original, text, search or export rights follow from it.
 
-## Isolated host and USER API
+## Regular host and USER API
 
-Build with `-p:SecPalSyntheticDocuments=Qualification` in the isolated qualification environment. The build uses `Documents/DocumentConverter.cs`. Provide its matching isolated worker beside the app. For optional OCR also supply the [isolated OCR worker](../tests/DocumentOutput/README.md); absence or failure never changes technical acceptance. No synthetic converter, test sign-in, self-grant or request provisioning endpoint exists in the host. Configure the normal USER identity, runtime DB and protected HTTPS origin, plus:
+Use the regular product publish and its matching isolated `guard-page` converter. The
+[isolated OCR worker](../tests/DocumentOutput/README.md) is optional. Its absence
+or failure never changes technical acceptance. No test sign-in, synthetic converter,
+self-grant or request provisioning endpoint is added by the host.
 
-- `SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY`: absolute private directory with dedicated `control/.lock` and `content/` as described below.
-- `SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE`: separate protected absolute file with exactly 32 raw random bytes, outside those directories and the web root.
+On a **fresh, isolated Linux installation** configure regular USER identity,
+protected HTTPS and the runtime DB as in the [deployment runbook](../deploy/README.md).
+Migrate separately. Only the server process needs these two additional settings:
 
-Without the qualification build, identity or either storage setting, no document routes are mapped. On the employment screen an initial collection 404 leaves the document panel absent. A later 404 after a successful list clears the panel and warns of lost access; 403 and service errors are not an absent feature. A missing conversion worker leaves a protected submission retryable; it never produces an accepted view. Invalid configured storage blocks startup rather than using temporary storage. The host reconciles before serving and runs the same singleton as a hosted service. Don't expose the listener directly; disable proxy body spooling, caching and sensitive request logging.
+- `SECPAL_DOCUMENT_DIRECTORY`: canonical absolute path to a dedicated local directory
+  containing only `control/` and `content/`. All three directories must be private
+  (0700). At first setup provision an empty writable `control/.lock` (0600).
+- `SECPAL_DOCUMENT_KEY_FILE`: canonical absolute path to a separate file (0400 or
+  0600, mount read-only) containing **exactly 32 raw CSPRNG bytes**, no encoding or
+  newline. Do not reuse the identity, attachment, database or backup secrets.
+
+Provision as the unprivileged application UID with umask 077. Keep both paths
+outside the static tree, identity and guard storage and separate from one another.
+Use trusted parents, no links or alias mounts, no other writers or automatic
+backups. The server checks Linux ownership, modes, file types and links, not
+randomness, mount provenance or backup policy. Retain the same wrapping key,
+lease and directories across restarts; **never** initialize them from a startup
+script. See [storage and recovery](#storage-erasure-and-recovery) before any
+restore, interruption or decommissioning.
+
+Omit **both** settings to leave the service, sweep and routes absent. Supplying
+just one, blank values, missing USER identity, unsafe storage or a failed recovery
+blocks startup. No temporary store, generated key or fallback login. Removing
+settings is not erasure: while stopped or disabled no sweep runs. Keep cleanup
+operational until outstanding retention and erasure obligations are resolved.
+
+On the employment screen an initial collection 404 leaves the document panel absent. A later 404 after a successful list clears the panel and warns of lost access; 403 and service errors are not an absent feature. A missing conversion worker leaves a protected submission retryable; it never produces an accepted view. The host reconciles before serving and runs the same singleton as a hosted service. Don't expose the listener directly; disable proxy body spooling, caching and sensitive request logging.
 
 Apply the guard cutover through 073 as documented in [the logbook runbook](guard-logbook.md). The personal document migrations follow as 074–077 (access, request, release and review). Recreate disposable databases of earlier drafts that used overlapping numbers; never rename applied migrations or rewrite `secpal.schema_migrations`.
 
@@ -165,7 +191,7 @@ Only two already accepted synthetic qualifications are copied, before purpose en
 
 Use an empty disposable PostgreSQL database with `deploy/roles.sql` and the normal `SecPal --migrate` entry point. Set `SECPAL_MIGRATION_CONNECTION_FILE` and `SECPAL_RUNTIME_CONNECTION_FILE` to separate test role files and `SECPAL_TEST_FIXTURE` to a new private temporary directory. In an isolated Linux test tree build `tests/IdentityFixture` (`-c Release`), then run `dotnet tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll exercise-personal-documents`. The fixture seeds a fresh installation, runs the server path against PostgreSQL as runtime, and uses synthetic converter and receipt outcomes. It exercises Kestrel over a private Unix socket with the application cookie handler, CSRF, live database sessions, another member, session and authority revocation, confirmations and page output. The disposable fixture issues cookies in-process for seeded sessions, not via a login route. Its Linux lifecycle check invokes `document-recovery interrupt` and `restart` in separate processes with a read-only slot and writable lease. These internal phases test failed early erasure and denial before the first sweep, separately from the four restore phases above. It does not test passkey sign-in. Use a disposable fixture output directory without a real OCR worker. The fixture temporarily installs an OCR protocol peer there, checks the RGB input, exercises failure, delay, revoked output, page substitution, search, PDF and concurrent erasure, then removes the peer. Discard this database and directory. This is not a converter, OCR quality, browser or register qualification.
 
-Product CI (`scripts/integration-test`) uses a separate fresh database, migrates it twice, and runs the conversion and processing checks with the installed `guard-page` worker. This includes a real two-page qualification submission over Kestrel. The test restores the initially missing worker, resumes without resubmitting, checks the protected original, and verifies that acceptance gives no text or export rights. It also checks refusal of restricted or incomplete inputs, ordered RGB/PDF round trips, restart, tampering and joint erasure. Only the setup role supplies whole-view releases.
+Product CI (`scripts/integration-test`) first exercises the regular publish with `tests/document-host`: disabled routes, anonymous denial, configuration failures and interrupted erasure on restart. The processing check uses a separate fresh database, migrates it twice, and runs the conversion and processing checks with the installed `guard-page` worker. This includes a real two-page qualification submission over Kestrel. The test restores the initially missing worker, resumes without resubmitting, checks the protected original, and verifies that acceptance gives no text or export rights. It also checks refusal of restricted or incomplete inputs, ordered RGB/PDF round trips, restart, tampering and joint erasure. Only the setup role supplies whole-view releases.
 
 To require **real OCR**, set `SECPAL_TEST_DOCUMENT_OCR` to the absolute path of the [offline OCR stage's app/ directory](../tests/DocumentOutput/README.md#offline-qualification) when running `scripts/integration-test`. If not set, the script picks up an OCR worker or models in the product publish directory. For the individual check use the same fresh role files, database and fixture directory as above, plus the test tools and matching converter installed as in Product CI:
 
@@ -177,21 +203,28 @@ With a stage, missing inputs or failed recognition fail the test. A disposable f
 
 ### Published USER browser check
 
-Product verification requires this check. After the saved-image inventory and output probes, `tests/DocumentOutput/qualify-image` passes the verified, reloaded OCR image ID to `scripts/integration-test --document-browser`. This focused run uses the image's Web client, runtime, converter, OCR worker and models. Only the server assembly is overlaid read-only from a disposable `SecPalSyntheticDocuments=Qualification` publish. The image itself does not enable these routes. The application receives only the runtime connection, never the migration credential. The listener uses an ephemeral loopback port; a skipped browser test cannot supply the required closed slot.
+Product verification requires this check. After inventory and output probes,
+`tests/DocumentOutput/qualify-image` passes the verified, reloaded OCR image ID
+to `scripts/integration-test --document-browser`. The unmodified image first
+runs `--migrate` twice on each new database. A separate read-only container runs
+the same image's normal entrypoint, Web client, server, converter, OCR worker and
+models. The test checks the running image, command, mounts and anonymous denial.
+No replacement DLL, extra publish, migration credential or fixture in the serving
+container. Test data and content releases are provisioned separately. HTTPS uses
+an ephemeral loopback port; a skipped test cannot supply the required closed slot.
 
-To run locally without the saved image, use a separate, disposable qualification publish **including the built Web client**, not the normal or WORK publish. In the integration environment above, after building the Web client, synthetic helpers and OCR stage:
+For a local run without the image, use the normal disposable product publish
+**including the built Web client**, not the WORK publish. In the integration
+environment above, after building the Web client, synthetic helpers and OCR stage:
 
 ```sh
-dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false \
-  -p:SecPalSyntheticDocuments=Qualification -o artifacts/document-app
-cp artifacts/synthetic/guard-page artifacts/document-app/
-cp -R "$STAGE/app/." artifacts/document-app/
-SECPAL_TEST_DOCUMENT_APP="$PWD/artifacts/document-app" SECPAL_TEST_DOCUMENT_OCR="$STAGE/app" \
-  scripts/integration-test artifacts/app artifacts/synthetic
+cp artifacts/synthetic/guard-page artifacts/app/
+cp -R "$STAGE/app/." artifacts/app/
+SECPAL_TEST_DOCUMENT_BROWSER=1 scripts/integration-test artifacts/app artifacts/synthetic
 ```
 
 The local opt-in uses port 18081 by default (`SECPAL_TEST_DOCUMENT_PORT` to override). Both paths need the existing test readers (`mutool`, `cjpeg` and Python with Pillow). They use the same two synthetic sheets three ways: a text PDF with additional invisible text, an image-only PDF rasterized from that fixture, and a synthetic camera stream made from the same raster pages. A fourth run (`review`) uses a single plus on page two that lacks the stroke signal. It checks the plus and background on the displayed canvas, revokes and restores access between checks, verifies dismissal, changes session after fresh display, checks refusal, discards and verifies removal from the vault, submits the text PDF under the same request, compares both accepted canvases with the reviewed pixels and checks expiry, empty slot and drained erasure log without OCR. It has its own disposable installation like the other runs, preserving the normal rate limit. The camera supplies page two first and page one sideways. Chromium captures the photos, reorders them and corrects the rotation. Each change requires fresh confirmation.
 
 Each run recreates the disposable database, starts a separate HTTPS listener on localhost and provisions an employment, assignment and virtual passkey, not a session. Chromium signs in through the application. A second login after selection must invalidate the old confirmation **before** any upload. The browser then submits once, resumes conversion, checks both pages, confirms readability, checks the unreleased preview, runs both OCR pages after the test owner releases the exact view, searches from the list, opens the highlighted page, checks both a hit and a miss inside the viewer via `/search` and downloads a searchable copy.
 
-MuPDF reads the actual download back: exactly “First page” on page one and “Training record” on page two. The check compares both rendered sheets with the synthetic originals and checks for visible ink at the extracted words. The test removes the release, observes withdrawal, then checks the real expiry sweep, empty control slot, settled `.lock`, missing content and denied access. Allow at least a minute per input for the assigned deadline. Discard the qualification publish afterwards. Neither run qualifies a physical camera, authenticator, proxy, restore or production deployment.
+MuPDF reads the actual download back: exactly “First page” on page one and “Training record” on page two. The check compares both rendered sheets with the synthetic originals and checks for visible ink at the extracted words. The test removes the release, observes withdrawal, then checks the real expiry sweep, empty control slot, settled `.lock`, missing content and denied access. Allow at least a minute per input for the assigned deadline. Discard the local test publish afterwards. Neither run qualifies a physical camera, authenticator, proxy, restore or production deployment.

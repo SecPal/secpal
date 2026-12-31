@@ -33,15 +33,16 @@ internal static partial class PersonalDocumentFixture
             await reset.ExecuteNonQueryAsync();
         var target = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
             DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddHours(1), "Synthetic");
-        var root = Directory.CreateDirectory(Path.Combine(directory, "http")).FullName;
-        var ring = Directory.CreateDirectory(Path.Combine(root, "ring")).FullName;
-        var certificate = Path.Combine(root, "test.pfx");
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var root = Directory.CreateDirectory(Path.Combine(directory, "http"), DocumentVault.PrivateDirectory).FullName;
+        var ring = Directory.CreateDirectory(Path.Combine(directory, "ring")).FullName;
+        var certificate = Path.Combine(directory, "test.pfx");
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=Synthetic", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
         File.WriteAllBytes(certificate, cert.Export(X509ContentType.Pfx));
         var settings = new IdentitySettings(Origin, new Uri(Origin).Host, ring, certificate, null, true, null);
-        var socketPath = Path.Combine(root, "app.sock");
+        var socketPath = Path.Combine(directory, "app.sock");
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.ListenUnixSocket(socketPath));
@@ -58,18 +59,18 @@ internal static partial class PersonalDocumentFixture
                     : converted == 1 ? new DocumentConversion(DocumentConversionStatus.Pending, null, []) : Complete());
             }
         };
-        var disabled = new ServiceCollection();
-        disabled.AddPersonalDocuments(builder.Configuration, converter);
-        Check(disabled.Count == 0, "missing qualification storage disables endpoints");
-        Directory.CreateDirectory(Path.Combine(root, "content"));
-        Directory.CreateDirectory(Path.Combine(root, "control"));
-        File.WriteAllBytes(Path.Combine(root, "control", ".lock"), []);
+        Directory.CreateDirectory(Path.Combine(root, "content"), DocumentVault.PrivateDirectory);
+        Directory.CreateDirectory(Path.Combine(root, "control"), DocumentVault.PrivateDirectory);
+        var lease = Path.Combine(root, "control", ".lock");
+        File.WriteAllBytes(lease, []);
+        File.SetUnixFileMode(lease, DocumentVault.PrivateFile);
         var keyFile = Path.Combine(directory, "document-test-key");
         File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
-        builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] = root;
-        builder.Configuration["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] = keyFile;
+        File.SetUnixFileMode(keyFile, DocumentVault.PrivateFile);
+        builder.Configuration["SECPAL_DOCUMENT_DIRECTORY"] = root;
+        builder.Configuration["SECPAL_DOCUMENT_KEY_FILE"] = keyFile;
         var clock = probe == ReviewProbe.EarliestReceipt ? new Clock() : null;
-        builder.Services.AddPersonalDocuments(builder.Configuration, samples is null ? converter : new DocumentConverter(), clock);
+        builder.AddPersonalDocuments(settings, samples is null ? converter : new DocumentConverter(), clock);
         await using var app = builder.Build();
         app.Use(async (http, next) =>
         {

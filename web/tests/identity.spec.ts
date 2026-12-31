@@ -1977,7 +1977,7 @@ test("USER documents through the published application", async ({
   if (source === "review") {
     const old = reviewed;
     const directory = join(
-      process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!,
+      process.env.SECPAL_DOCUMENT_DIRECTORY!,
       "content",
       id.replaceAll("-", ""),
     );
@@ -2056,7 +2056,7 @@ test("USER documents through the published application", async ({
     await page.reload();
     await expect(button("Open preview")).toBeVisible();
     await expect(button("Check pages")).toHaveCount(0);
-    const root = process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!;
+    const root = process.env.SECPAL_DOCUMENT_DIRECTORY!;
     const slot = id.replaceAll("-", "");
     const content = join(root, "content", slot);
     expect(existsSync(join(content, "view", "2"))).toBe(true);
@@ -2150,7 +2150,7 @@ test("USER documents through the published application", async ({
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 22_000 });
   await expect(page.getByRole("button", { name: /Match.*2/ })).toHaveCount(0);
   // Wait for the real hosted sweep, without polling an endpoint that could erase on access.
-  const root = process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!;
+  const root = process.env.SECPAL_DOCUMENT_DIRECTORY!;
   const slot = id.replaceAll("-", "");
   const content = join(root, "content", slot);
   expect(existsSync(join(content, "view", "ocr-2"))).toBe(true);
