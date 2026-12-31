@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.IO.Compression;
+using System.Security.Cryptography;
+using SecPal.Documents;
+
+internal static class DocumentConversionFixture
+{
+    private static readonly IDocumentConverter Converter = new DocumentConverter();
+
+    private static void Check(bool success, string sample)
+    {
+        if (!success) throw new InvalidOperationException($"Document conversion failed: {sample}");
+    }
+
+    internal static async Task ExerciseAsync(string samples)
+    {
+        if (samples == "protocol")
+        {
+            await ProtocolAsync();
+            return;
+        }
+
+        foreach (var path in Directory.GetFiles(samples, "reject-*"))
+        {
+            var rejected = await Converter.ConvertAsync(File.ReadAllBytes(path), default);
+            Check(rejected is { Status: DocumentConversionStatus.Rejected, ContentType: null, Pages.Count: 0 }, Path.GetFileName(path));
+        }
+        foreach (var (sample, type, count) in new[]
+        {
+            ("still", "image/png", 1), ("photo", "image/jpeg", 1), ("scan", "application/pdf", 3),
+            ("two", "application/pdf", 2), ("allowed", "application/pdf", 2),
+            ("linear", "application/pdf", 2), ("text", "application/pdf", 2), ("large", "application/pdf", 2)
+        })
+        {
+            var original = File.ReadAllBytes(Path.Combine(samples, sample));
+            var hash = SHA256.HashData(original);
+            var result = await Converter.ConvertAsync(original, default);
+            Check(hash.SequenceEqual(SHA256.HashData(original)), sample);
+            Check(result.Status == DocumentConversionStatus.Success && result.ContentType == type && result.Pages.Count == count, sample);
+            for (var i = 0; i < count; ++i)
+            {
+                var page = result.Pages[i];
+                Check(page.Page == i + 1 && page.PageCount == count, sample);
+                var size = page.Width * page.Height * 3;
+                Check(page.Bytes.Length <= size + (size >> 12) + (size >> 14) + 13, sample);
+                using var stream = new ZLibStream(new MemoryStream(page.Bytes), CompressionMode.Decompress);
+                var rgb = new byte[size];
+                stream.ReadExactly(rgb);
+                Check(stream.ReadByte() == -1, sample);
+                if (sample == "scan")
+                {
+                    Check(page is { Width: 1131, Height: 1600 }, sample);
+                    Check(i switch
+                    {
+                        0 => rgb is [> 240, < 16, < 16, ..],
+                        1 => rgb is [< 16, < 16, > 240, ..],
+                        _ => rgb is [> 240, > 240, > 240, ..]
+                    }, sample);
+                    Check(rgb.Min() < 64, sample); // rules below the heading on all three sheets
+                }
+                else if (sample == "text" && i == 0) Check(rgb.Min() < 64 && rgb.Max() == 255, sample);
+                else Check(i == 0 ? rgb is [> 240, < 16, < 16, ..] : rgb is [< 16, < 16, > 240, ..], sample);
+            }
+        }
+    }
+
+    private static async Task ProtocolAsync()
+    {
+        byte[] first = [1, 1, 2, 3, 0, 1, 0, 1, 1, 2, 3];
+        byte[] last = [1, 2, 2, 3, 0, 1, 0, 1, 4, 5, 6];
+        Task<DocumentConversion> Echo(byte[] bytes) => Converter.ConvertAsync([.. "%PDF-echo\n"u8, .. bytes], default);
+        foreach (var data in new byte[][]
+        {
+            [], first, last, [.. first, .. first], [.. first, .. last[..^1]], [.. first, .. last, 0],
+            [.. first, 1, 2, 3, .. last[3..]], [.. first, 1, 2, 2, 4, .. last[4..]],
+            [1, 1, 1, 3, 0, 0, 0, 1], [1, 1, 1, 3, 6, 65, 0, 1, .. new byte[4803]],
+            [2, .. first[1..], .. last], [1, 1, 101, .. first[3..]]
+        })
+            Check(await Echo(data) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0, ContentType: null }, "bad frames");
+        Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. first, .. last], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "failed exit");
+        Check(await Converter.ConvertAsync([.. "%PDF-reject\n"u8, .. first, .. last[..^1]], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "malformed rejection");
+        Check(await Converter.ConvertAsync("%PDF-old\n"u8.ToArray(), default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "old worker");
+        var oversized = new byte[32 * 1024 * 1024 + 1];
+        "%PDF-echo\n"u8.CopyTo(oversized);
+        Check(await Converter.ConvertAsync(oversized, default)
+            is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "oversized input");
+        using var stop = new CancellationTokenSource();
+        var blocked = Converter.ConvertAsync([.. "%PDF-block\n"u8, .. new byte[5 * 1024 * 1024]], stop.Token);
+        Check(await Echo([.. first, .. last]) is { Status: DocumentConversionStatus.Pending }, "busy");
+        stop.Cancel();
+        try
+        {
+            await blocked;
+            throw new InvalidOperationException("Blocked worker ignored cancellation");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Check(await Echo([.. first, .. last]) is { Status: DocumentConversionStatus.Success, Pages.Count: 2 }, "slot recovery");
+    }
+}

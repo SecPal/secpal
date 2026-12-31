@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using Microsoft.Extensions.Configuration;
 using System.Buffers.Text;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
@@ -10,8 +9,15 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fido2NetLib;
 using Fido2NetLib.Cbor;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using SecPal.Identity;
+
+if (args is ["exercise-document-conversion", var samples])
+{
+    await DocumentConversionFixture.ExerciseAsync(samples);
+    return 0;
+}
 
 if (args is ["exercise-image-crypto"])
 {

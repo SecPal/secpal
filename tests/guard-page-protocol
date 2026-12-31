@@ -6,6 +6,17 @@
 set -eu
 [ "$#" = 2 ] && [ -z "${SECPAL_TEST_FIXTURE-}" ] || exit 125
 case "$1:$2" in
+    convert:pdf)
+        read -r mode
+        [ "$mode" != %PDF-old ] || exit 2
+        printf SPC1
+        case "$mode" in
+            %PDF-block) exec sleep 30 ;;
+            %PDF-echo) exec cat ;;
+            %PDF-fail) cat; exit 125 ;;
+            %PDF-reject) cat; exit 2 ;;
+            *) exit 2 ;;
+        esac ;;
     pdf:14) exec sleep 30 ;;
 esac
 cat >/dev/null

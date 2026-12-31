@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import resource
+import shutil
 import signal
 import struct
 import subprocess
@@ -377,4 +378,45 @@ class Pages(unittest.TestCase):
             self.assertFalse(child.stdout.read())
 
 
-unittest.main()
+def conversion(fixture):
+    # Exercise the application assembly and the installed isolated worker together.
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        source = root / 'two'
+        source.write_bytes(pdf())
+        (root / 'text').write_bytes(pdf(paint=b'BT /F1 14 Tf 4 20 Td (SecPal) Tj ET', flate=True))
+        (root / 'linear').write_bytes(rewrite_pdf(source, '--linearize'))
+        (root / 'large').write_bytes(pdf(paint=b'%' + b'x' * (5 * 1024 * 1024) + b'\n1 0 0 rg 0 0 100 50 re f'))
+        (root / 'still').write_bytes(png(before=chunk(b'tEXt', b'Comment\0' + MARKER)))
+        photo = jpeg()
+        (root / 'photo').write_bytes(photo)
+        (root / 'scan').write_bytes(pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508)))
+        (root / 'allowed').write_bytes(rewrite_pdf(source, '--encrypt', '', 'owner', '256', '--'))
+        for label, password, flags in [('password', 'required', []), ('copy', '', ['--extract=n']),
+                                       ('print', '', ['--print=none']), ('modify', '', ['--modify=none'])]:
+            (root / ('reject-' + label)).write_bytes(
+                rewrite_pdf(source, '--encrypt', password, 'owner', '256', *flags, '--'))
+        broken = pdf(flate=True)
+        last = broken.rindex(b'\nstream\n') + len(b'\nstream\n')
+        broken[last:last+2] = b'!!'
+        missing = pdf().replace(b'0 0 1 rg 0 0 100 50 re f', b'/Missing Do'.ljust(24))
+        for label, data in [
+            ('bad-second', broken), ('missing-second', missing), ('missing-first', pdf(paint=b'/Missing Do')),
+            ('missing-font', pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET')),
+            ('short-scan', pdf(images=(photo, photo[:-12] + photo[-2:]))),
+            ('missing-contents', pdf().replace(b'/Contents 6 0 R', b'/Contents 9 0 R')),
+            ('bad-count', pdf().replace(b'/Count 2', b'/Count 1')), ('empty', pdf(0)), ('too-many', pdf(101)),
+            ('too-large', pdf(36)), ('apng', png(before=chunk(b'acTL', struct.pack('>II', 1, 0)))),
+            ('short-jpeg', photo[:-12] + photo[-2:]), ('two-jpegs', photo * 2), ('short-png', png()[:-1]),
+            ('other', b'<svg/>')]:
+            (root / ('reject-' + label)).write_bytes(data)
+        subprocess.run(['dotnet', fixture, 'exercise-document-conversion', root], check=True, timeout=90)
+        peer = shutil.copytree(fixture.parent, root / 'peer') / fixture.name
+        shutil.copyfile(Path(__file__).with_name('guard-page-protocol'), peer.with_name('guard-page'))
+        subprocess.run(['dotnet', peer, 'exercise-document-conversion', 'protocol'], check=True, timeout=30)
+
+
+if PROGRAM == ['--conversion']:
+    conversion(Path(sys.argv[1]).resolve())
+else:
+    unittest.main()
