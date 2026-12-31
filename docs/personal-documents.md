@@ -28,7 +28,15 @@ Under `/api/identity/documents`:
 
 Use the same confirmation, submit and resume calls for one ordered set of
 photos. Review all pages, replacements, removals, order and turns before
-sending. The body for one unturned photo remains the original JPEG. For
+sending. Web checks the whole proposed set on every change and again at
+submission: up to 16 million pixels per camera frame, 200 million in total
+**before** scaling, plus the independent rendered RGB and framed byte limits.
+An addition or replacement over budget leaves the previous pages for
+review, not a silently truncated submission. These local previews use only
+the camera's own JPEGs. Imported files are identified by name, type and
+size; they are neither rendered directly nor uploaded for preview.
+
+The body for one unturned photo remains the original JPEG. For
 multiple photos or a single turned photo, submit exactly:
 
 | Field | Encoding |
@@ -160,4 +168,8 @@ SECPAL_TEST_DOCUMENT_APP="$PWD/artifacts/document-app" SECPAL_TEST_DOCUMENT_OCR=
   scripts/integration-test artifacts/app artifacts/synthetic
 ```
 
-The local opt-in uses port 18081 by default (`SECPAL_TEST_DOCUMENT_PORT` to override). Both paths recreate the disposable database, start a separate HTTPS listener on localhost and use the same synthetic two-page PDF. The fixture provisions an employment, assignment and virtual passkey, not a session. Chromium signs in through the application. A second login after selection must invalidate the old confirmation **before** any upload. The browser then submits once, resumes conversion, checks the unreleased preview, runs both OCR pages after the test owner releases the exact view, searches from the list, opens the highlighted page, checks both a hit and a miss inside the viewer via `/search` and downloads a searchable copy. The test removes the release, observes withdrawal, then checks the real expiry sweep, empty control slot, settled `.lock`, missing content and denied access. Allow at least a minute for the assigned deadline. Discard the qualification publish afterwards. Neither run qualifies a physical authenticator, proxy, restore or production deployment.
+The local opt-in uses port 18081 by default (`SECPAL_TEST_DOCUMENT_PORT` to override). Both paths need the existing test readers (`mutool`, `cjpeg` and Python with Pillow). They use the same two synthetic sheets three ways: a text PDF with additional invisible text, an image-only PDF rasterized from that fixture, and a synthetic camera stream made from the same raster pages. The camera supplies page two first and page one sideways. Chromium captures the photos, reorders them and corrects the rotation. Each change requires fresh confirmation.
+
+Each run recreates the disposable database, starts a separate HTTPS listener on localhost and provisions an employment, assignment and virtual passkey, not a session. Chromium signs in through the application. A second login after selection must invalidate the old confirmation **before** any upload. The browser then submits once, resumes conversion, checks the unreleased preview, runs both OCR pages after the test owner releases the exact view, searches from the list, opens the highlighted page, checks both a hit and a miss inside the viewer via `/search` and downloads a searchable copy.
+
+MuPDF reads the actual download back: exactly “First page” on page one and “Training record” on page two. The check compares both rendered sheets with the synthetic originals and checks for visible ink at the extracted words. The test removes the release, observes withdrawal, then checks the real expiry sweep, empty control slot, settled `.lock`, missing content and denied access. Allow at least a minute per input for the assigned deadline. Discard the qualification publish afterwards. Neither run qualifies a physical camera, authenticator, proxy, restore or production deployment.

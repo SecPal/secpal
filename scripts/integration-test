@@ -184,7 +184,7 @@ document_test() {
   pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
   pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
   (
-    export SECPAL_TEST_FIXTURE="$scratch/documents-$1"
+    export SECPAL_TEST_FIXTURE="$scratch/documents-$1${2:+-$2}"
     mkdir -m 700 "$SECPAL_TEST_FIXTURE"
     for role in migration runtime; do
       sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
@@ -207,12 +207,11 @@ document_test() {
       export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
       export SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY="$scratch/docs"
       export SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE="$scratch/wrapping-key"
-      export SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/qualification.pdf"
+      export SECPAL_TEST_DOCUMENT_SOURCE="${2:?Missing browser source}"
       export SECPAL_TEST_DATABASE=secpal_documents
       mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
       touch "$scratch/docs/control/.lock"
       openssl rand -out "$SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE" 32
-      python3 -B tests/guard-page --browser-sample > "$SECPAL_TEST_DOCUMENT_SAMPLE"
       if [[ -n $document_image ]]; then
         start_document_image
       else
@@ -239,12 +238,23 @@ document_test() {
   pg -c 'DROP DATABASE secpal_documents'
 }
 
+document_browser_test() {
+  local source
+  local -x SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/samples"
+  python3 -B tests/guard-page --browser-samples "$SECPAL_TEST_DOCUMENT_SAMPLE"
+  # Each form gets an independent installation, rate budget and real expiry.
+  for source in text image camera; do
+    echo "USER qualification: $source"
+    document_test browser "$source"
+  done
+}
+
 if [[ -n $document_image ]]; then
   app_dir="$scratch/publish"
   dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false \
     -p:SecPalSyntheticDocuments=Qualification -o "$app_dir"
   export SECPAL_TEST_FIXTURE_DLL="$PWD/tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll"
-  document_test browser
+  document_browser_test
   exit 0
 fi
 
@@ -365,7 +375,7 @@ for helper in guard-validator guard-page; do
   cmp "$synthetic_dir/$helper" "$fixture_helper"
 done
 document_test processing
-if [[ -n ${SECPAL_TEST_DOCUMENT_APP:-} ]]; then document_test browser; fi
+if [[ -n ${SECPAL_TEST_DOCUMENT_APP:-} ]]; then document_browser_test; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata

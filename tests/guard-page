@@ -404,9 +404,61 @@ class Pages(unittest.TestCase):
             self.assertFalse(child.stdout.read())
 
 
-def qualification_pdf():
-    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
+def qualification_pdf(*, hidden=b''):
+    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET' + hidden,
                following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True)
+
+
+def browser_samples(root):
+    root.mkdir()
+    original = root / 'text.pdf'
+    original.write_bytes(qualification_pdf(hidden=b' BT /F1 6 Tf 3 Tr 10 10 Td (Concealed) Tj ET'))
+    # Rasterize only this synthetic fixture. The image PDF has no text layer;
+    # the camera receives the same sheets in reverse order, one sideways.
+    photos = []
+    for number in (1, 2):
+        pixels = subprocess.check_output(['mutool', 'draw', '-q', '-w', '1600', '-h', '800',
+                                          '-F', 'ppm', '-o', '-', original, str(number)])
+        photo = subprocess.run(['cjpeg', '-quality', '95'], input=pixels, capture_output=True, check=True).stdout
+        (root / f'page{number}.jpg').write_bytes(photo)
+        photos.append(photo)
+    (root / 'image.pdf').write_bytes(pdf(images=photos, size=(1600, 800)))
+
+
+def check_browser_pdf(copy, root):
+    # Read the downloaded PDF as a document. A ToUnicode map alone neither
+    # proves which words survived nor that they belong to the visible sheet.
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from PIL import Image, ImageChops, ImageStat
+
+    def draw(fmt, *pages):
+        return subprocess.check_output(['mutool', 'draw', '-q', '-F', fmt, '-o', '-', copy, *pages])
+
+    sheets = ElementTree.fromstring(draw('stext')).findall('page')
+    assert len(sheets) == 2
+    for number, expected in enumerate((['First', 'page'], ['Training', 'record']), 1):
+        words = draw('txt', str(number)).decode().split()
+        assert words == expected, (number, words)
+        image = Image.open(BytesIO(draw('ppm', str(number)))).convert('L')
+        with Image.open(root / f'page{number}.jpg') as photo:
+            reference = photo.convert('L')
+        assert image.size == reference.size == (1600, 800)
+        # Allow video colour conversion and JPEG noise, not a moved, missing
+        # or swapped line. Compare against ink, not the mostly white paper.
+        difference = ImageStat.Stat(ImageChops.difference(reference, image)).sum[0]
+        ink = ImageStat.Stat(ImageChops.invert(reference)).sum[0]
+        assert difference < ink * 0.25, (number, difference, ink)
+
+        chars = [c for c in sheets[number - 1].iter('char') if not c.get('c').isspace()]
+        for word in expected:
+            assert ''.join(c.get('c') for c in chars[:len(word)]) == word
+            points = [float(p) for c in chars[:len(word)] for p in c.get('quad').split()]
+            xs, ys = points[::2], points[1::2]
+            box = (min(xs), min(ys), max(xs), max(ys))
+            assert image.crop(box).getextrema()[0] < 64, (number, word, box)
+            chars = chars[len(word):]
+        assert not chars
 
 
 def qualification_images():
@@ -527,6 +579,10 @@ def conversion(fixture, processing, ocr):
 
 if PROGRAM == ['--browser-sample']:
     sys.stdout.buffer.write(qualification_pdf())
+elif PROGRAM == ['--browser-samples']:
+    browser_samples(Path(sys.argv[1]))
+elif PROGRAM == ['--check-browser-pdf']:
+    check_browser_pdf(Path(sys.argv[1]), Path(sys.argv[2]))
 elif PROGRAM == ['--conversion']:
     args = sys.argv[2:]
     if args not in ([], ['--processing']) and not (len(args) == 3 and args[:2] == ['--processing', '--ocr']):

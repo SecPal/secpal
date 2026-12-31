@@ -1766,15 +1766,48 @@ async function fixtureTenantKey(
       ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata), repeat('a',64), ARRAY[repeat('a',64)]` : "NULL, NULL, NULL, NULL"}) RETURNING reference) SELECT reference FROM added;`);
 }
 
+async function syntheticSheets(page: Page, sample: string) {
+  // Supply only synthetic light to the video stream. Capture, JPEG encoding,
+  // review, submission and every request still go through the application.
+  await page.evaluate(
+    (frames) => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const frame = frames.shift()!;
+        const jpeg = Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0));
+        const image = await createImageBitmap(
+          new Blob([jpeg], { type: "image/jpeg" }),
+        );
+        const canvas = document.createElement("canvas");
+        canvas.width = frame.sideways ? image.height : image.width;
+        canvas.height = frame.sideways ? image.width : image.height;
+        const ctx = canvas.getContext("2d")!;
+        if (frame.sideways) {
+          ctx.translate(0, image.width);
+          ctx.rotate(-Math.PI / 2);
+        }
+        ctx.drawImage(image, 0, 0);
+        image.close();
+        return canvas.captureStream(10);
+      };
+    },
+    [2, 1].map((n) => ({
+      data: readFileSync(join(sample, `page${n}.jpg`), "base64"),
+      sideways: n === 1,
+    })),
+  );
+}
+
 test("USER documents through the published application", async ({
   page,
 }, info) => {
   const sample = process.env.SECPAL_TEST_DOCUMENT_SAMPLE;
+  const source = process.env.SECPAL_TEST_DOCUMENT_SOURCE;
   test.skip(
     info.project.name !== "desktop" || !sample,
     "Requires a fresh document qualification database and both workers",
   );
   test.setTimeout(120_000);
+  expect(["text", "image", "camera"]).toContain(source);
   const seed = run("dotnet", [fixture, "seed-document-browser"]);
   expect(seed.status, seed.stderr).toBe(0);
   const { account, id }: { account: string; id: string } = JSON.parse(
@@ -1805,11 +1838,49 @@ test("USER documents through the published application", async ({
       );
     }
   });
+  // Camera: check before and after each stream opens, then on return.
+  // Import: check on return. Both check once more just before submission.
+  const checks = Array<string>(source === "camera" ? 6 : 1).fill(`GET ${path}`);
   async function select() {
-    const picker = page.waitForEvent("filechooser");
-    await button("Choose file").click();
-    await (await picker).setFiles(sample!);
-    await page.getByRole("checkbox").check();
+    const confirm = page.getByRole("checkbox");
+    if (source === "camera") {
+      await syntheticSheets(page, sample!);
+      for (const action of ["Open camera", "Add page"]) {
+        await button(action).click();
+        await button("Take photo").click();
+        await expect(
+          page.getByRole("img", { name: "New photo" }),
+        ).toBeVisible();
+      }
+      await expect(page.getByText("Page 2 of 2 · 0°")).toBeVisible();
+      await confirm.check();
+      await button("Move earlier").click();
+      await expect(confirm).not.toBeChecked();
+      await confirm.check();
+      await button("Rotate 90°").click();
+      await expect(confirm).not.toBeChecked();
+      await expect(page.getByText("Page 1 of 2 · 90°")).toBeVisible();
+      await button("Next page").click();
+      await expect(page.getByText("Page 2 of 2 · 0°")).toBeVisible();
+    } else {
+      const picker = page.waitForEvent("filechooser");
+      await button("Choose file").click();
+      await (await picker).setFiles(join(sample!, `${source}.pdf`));
+      await expect(
+        page.getByText(`${source}.pdf`, { exact: false }),
+      ).toBeVisible();
+      await expect(
+        page.locator("iframe, object, embed, [src^='blob:'], canvas"),
+      ).toHaveCount(0);
+    }
+    await expect(
+      page.getByRole("heading", { name: "Qualification evidence" }),
+    ).toBeVisible();
+    await expect(page.getByText("Employer:")).toContainText("Synthetic");
+    await expect(page.getByText(`Request: ${id}`)).toBeVisible();
+    await expect(button("Submit document")).toBeDisabled();
+    await confirm.check();
+    expect(requests).toEqual(checks);
   }
   await select();
   // Same USER and request, but a new login between file selection and submission.
@@ -1824,18 +1895,14 @@ test("USER documents through the published application", async ({
   await button("Submit document").click();
   expect((await stale).status()).toBe(409);
   await expect(page.getByRole("alert")).toContainText(/changed/i);
-  expect(requests).toEqual([`GET ${path}`, `GET ${path}`]);
+  expect(requests).toEqual([...checks, `GET ${path}`]);
 
   requests.length = 0;
   await page.reload();
   await select();
   await button("Submit document").click();
   await expect(button("Resume processing")).toBeVisible();
-  expect(requests).toEqual([
-    `GET ${path}`,
-    `GET ${path}`,
-    `POST ${path}/submit`,
-  ]);
+  expect(requests).toEqual([...checks, `GET ${path}`, `POST ${path}/submit`]);
   await button("Resume processing").click();
   const raster = page.waitForResponse(`**${path}/pages/1`);
   await button("Open preview").click();
@@ -1899,8 +1966,22 @@ test("USER documents through the published application", async ({
   const exported = page.waitForResponse(`**${path}/use/${view}/pdf`);
   await button("Download PDF copy").click();
   expect((await exported).headers()["x-document-text"]).toBe("uncertain");
-  const pdf = readFileSync(await (await download).path());
+  const copy = await (await download).path();
+  const pdf = readFileSync(copy);
   expect(pdf.includes("/ToUnicode")).toBe(true);
+  const readback = run(
+    process.env.GITHUB_ACTIONS === "true" ? "/usr/bin/python3" : "python3",
+    [
+      "-B",
+      "-s",
+      "-P",
+      "../tests/guard-page",
+      "--check-browser-pdf",
+      copy,
+      sample!,
+    ],
+  );
+  expect(readback.status, readback.stderr).toBe(0);
   expect(pdf.includes("SecPal-synthetic-location")).toBe(false);
 
   expect(
