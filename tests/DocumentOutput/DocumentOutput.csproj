@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/SecPal/Documents/*.cs" />
+    <Compile Include="../../src/SecPal/Documents/DocumentLimits.cs" />
+    <Compile Include="../../src/SecPal/Documents/DocumentOcr.cs" />
+    <Compile Include="../../src/SecPal/Documents/DocumentPdf.cs" />
+    <Compile Include="../../src/SecPal/Documents/ReleasedPage.cs" />
   </ItemGroup>
 </Project>

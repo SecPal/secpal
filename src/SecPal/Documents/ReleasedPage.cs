@@ -38,6 +38,9 @@ internal sealed class ReleasedPage
 
     internal ReadOnlySpan<byte> Pixels => pixels;
 
+    // Only the owner of the last snapshot (including any OCR aliases) may clear it.
+    internal void ClearPixels() => Array.Clear(pixels);
+
     internal static ReleasedPage FromSubmission(int page, int count, int width, int height,
         ReadOnlySpan<byte> rgb, ReadOnlySpan<PixelBox> redactions) =>
         new(page, count, width, height, rgb, [], redactions);
@@ -49,8 +52,8 @@ internal sealed class ReleasedPage
     private ReleasedPage(int page, int count, int width, int height, ReadOnlySpan<byte> rgb,
         ReadOnlySpan<VisibleWord> painted, ReadOnlySpan<PixelBox> redactions)
     {
-        if (count is < 1 or > 100 || page < 1 || page > count || width is < 1 or > 1600 ||
-            height is < 1 or > 1600 || rgb.Length != width * height * 3 || redactions.Length > 256)
+        if (count is < 1 or > DocumentLimits.Pages || page < 1 || page > count ||
+            width is < 1 or > DocumentLimits.Edge || height is < 1 or > DocumentLimits.Edge || rgb.Length != width * height * 3 || redactions.Length > 256)
             throw new InvalidDataException();
         (Page, PageCount, Width, Height) = (page, count, width, height);
         masks = redactions.ToArray();

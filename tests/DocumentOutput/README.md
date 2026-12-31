@@ -22,7 +22,7 @@ do not log or cache them. No original access, signature or proof is implied.
   semantic visibility or compensate for wrong boxes or incomplete redactions.
 * Pages are 1-based with total count, each edge 1–1600 px, packed row-major RGB.
   Boxes are half-open from the top left. The export accepts at most 100 pages,
-  32 MP total, 100,000 words, 1,000,000 UTF-16 units and 8,192 distinct scalars.
+  128 MiB of RGB8 samples total, 100,000 words, 1,000,000 UTF-16 units and 8,192 distinct scalars.
   Per page: 256 masks, 4,096 words, 65,536 units, 256 units/word, cumulative box
   and mask areas each at most four page areas. Apply tighter workflow limits
   before allocating. Overflow or incompleteness fails the whole operation.

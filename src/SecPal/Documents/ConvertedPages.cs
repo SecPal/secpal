@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Buffers;
 using System.IO.Compression;
-using System.Security.Cryptography;
 
 namespace SecPal.Documents;
 
@@ -12,39 +12,49 @@ internal static class ConvertedPages
     {
         if (conversion.Status != DocumentConversionStatus.Success ||
             conversion.ContentType is not ("application/pdf" or "image/jpeg" or "image/png") ||
-            conversion.Pages.Count is < 1 or > 100)
+            conversion.Pages.Count is < 1 or > DocumentLimits.Pages ||
+            conversion.ContentType != "application/pdf" && conversion.Pages.Count != 1)
             return false;
 
-        var remaining = 128 << 20;
-        var buffer = new byte[65536];
+        var remaining = DocumentLimits.RgbBytes;
         try
         {
             for (var index = 0; index < conversion.Pages.Count; index++)
             {
                 var page = conversion.Pages[index];
-                if (page.Page != index + 1 || page.PageCount != conversion.Pages.Count ||
-                    page.Width is < 1 or > 1600 || page.Height is < 1 or > 1600)
+                if (page.Page != index + 1 || page.PageCount != conversion.Pages.Count)
                     return false;
-                var size = page.Width * page.Height * 3;
-                remaining -= size;
-                if (remaining < 0 || page.Bytes.Length > size + (size >> 12) + (size >> 14) + (size >> 25) + 13)
-                    return false;
-                using var input = new CompleteStream(page.Bytes);
-                using var rgb = new ZLibStream(input, CompressionMode.Decompress);
-                while (size > 0)
-                {
-                    var count = rgb.Read(buffer, 0, Math.Min(size, buffer.Length));
-                    if (count == 0)
-                        return false;
-                    size -= count;
-                }
-                if (rgb.ReadByte() != -1 || input.Position != input.Length)
-                    return false;
+                Decode(page, ref remaining, release: false);
             }
             return true;
         }
-        catch (InvalidDataException) { return false; }
-        finally { CryptographicOperations.ZeroMemory(buffer); }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException) { return false; }
+    }
+
+    // Only for the explicitly authorized, complete unredacted view. No source
+    // parsing, embedded strings, OCR or substitute pages on the output path.
+    internal static ReleasedPage Release(DocumentPage page, ref int remaining) =>
+        Decode(page, ref remaining, release: true)!;
+
+    private static ReleasedPage? Decode(DocumentPage page, ref int remaining, bool release)
+    {
+        if (page.Width is < 1 or > DocumentLimits.Edge || page.Height is < 1 or > DocumentLimits.Edge)
+            throw new InvalidDataException();
+        var size = page.Width * page.Height * 3;
+        if ((remaining -= size) < 0 || page.Bytes.Length > DocumentLimits.PackedBound(size))
+            throw new InvalidDataException();
+        var buffer = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            using var input = new CompleteStream(page.Bytes);
+            using var rgb = new ZLibStream(input, CompressionMode.Decompress);
+            rgb.ReadExactly(buffer, 0, size);
+            if (rgb.ReadByte() != -1 || input.Position != input.Length)
+                throw new InvalidDataException();
+            return release ? ReleasedPage.FromSubmission(page.Page, page.PageCount, page.Width, page.Height,
+                buffer.AsSpan(0, size), []) : null;
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
     // Require an explicit zlib end marker and checksum, not just EOF after

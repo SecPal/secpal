@@ -29,7 +29,7 @@ internal sealed class DocumentPdf
                 throw new UnauthorizedAccessException();
         }
 
-        if (pages.Length is < 1 or > 100) throw new InvalidDataException();
+        if (pages.Length is < 1 or > DocumentLimits.Pages) throw new InvalidDataException();
         var snapshot = pages.ToArray();
         Demand();
         var writer = new DocumentPdf();
@@ -58,12 +58,12 @@ internal sealed class DocumentPdf
     private void Write(ReleasedPage[] pages, Func<DocumentUse, bool> allowed, CancellationToken token)
     {
         var text = new VisibleWord[pages.Length][];
-        int pixels = 0, characters = 0, words = 0;
+        int bytes = 0, characters = 0, words = 0;
         foreach (var page in pages)
         {
             token.ThrowIfCancellationRequested();
             if (page is null || page.Page != statuses.Count + 1 || page.PageCount != pages.Length ||
-                (pixels += page.Width * page.Height) > 32_000_000)
+                (bytes += page.Pixels.Length) > DocumentLimits.RgbBytes)
                 throw new InvalidDataException();
             var visible = text[page.Page - 1] = page.CopyText(allowed);
             if ((words += visible.Length) > 100_000) throw new InvalidDataException();
@@ -95,12 +95,16 @@ internal sealed class DocumentPdf
             int image = offsets.Count + 2;
             Object($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.Width} {page.Height}] " +
                 $"/Resources << /XObject << /Im {image} 0 R >> /Font 4 0 R >> /Contents {image + 1} 0 R >>");
-            using var compressed = new MemoryStream();
-            using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
-                zlib.Write(page.Pixels);
-            Stream($"/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 " +
-                $"/Width {page.Width} /Height {page.Height} /Filter /FlateDecode",
-                compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
+            using var compressed = new MemoryStream(DocumentLimits.PackedBound(page.Pixels.Length));
+            try
+            {
+                using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+                    zlib.Write(page.Pixels);
+                Stream($"/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 " +
+                    $"/Width {page.Width} /Height {page.Height} /Filter /FlateDecode",
+                    compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
+            }
+            finally { Array.Clear(compressed.GetBuffer()); }
             Stream("", Encoding.ASCII.GetBytes(Content(page, text[page.Page - 1])));
         }
         for (int i = 0; i < fonts.Length; i++) Font(i, fonts[i]);

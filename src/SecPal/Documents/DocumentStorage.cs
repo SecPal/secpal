@@ -111,7 +111,7 @@ internal sealed class DocumentStorage : IDisposable
 
     internal byte[] ReadOriginal(DocumentEntry entry)
     {
-        var bytes = Open(Source(entry.Case.Id), entry.Key, $"original:{entry.Case.Id:N}", 32 << 20);
+        var bytes = Open(Source(entry.Case.Id), entry.Key, $"original:{entry.Case.Id:N}", DocumentLimits.OriginalBytes);
         if (CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), entry.Digest))
             return bytes;
         CryptographicOperations.ZeroMemory(bytes);

@@ -23,8 +23,6 @@ internal interface IDocumentConverter
 internal sealed class DocumentConverter : IDocumentConverter
 {
     private enum Frames { Malformed, Incomplete, Complete }
-    private const int MaxEdge = 1600;
-    private const int MaxBytes = 128 * 1024 * 1024;
     private static readonly SemaphoreSlim Slot = new(1, 1);
     private static readonly DocumentConversion Pending = new(DocumentConversionStatus.Pending, null, []);
     private static readonly DocumentConversion Rejected = new(DocumentConversionStatus.Rejected, null, []);
@@ -32,7 +30,7 @@ internal sealed class DocumentConverter : IDocumentConverter
     public async Task<DocumentConversion> ConvertAsync(byte[] original, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (original.Length is 0 or > 32 * 1024 * 1024) return Rejected;
+        if (original.Length is 0 or > DocumentLimits.OriginalBytes) return Rejected;
         var format = original.AsSpan().StartsWith("%PDF-"u8) ? "pdf"
             : original is [0xff, 0xd8, 0xff, ..] ? "jpeg"
             : original is [137, 80, 78, 71, 13, 10, 26, 10, ..] ? "png" : null;
@@ -109,10 +107,10 @@ internal sealed class DocumentConverter : IDocumentConverter
         if (await output.ReadAtLeastAsync(version, version.Length, false, token) != version.Length
             || !version.AsSpan().SequenceEqual("SPC1"u8)) return Frames.Malformed;
         var header = new byte[8];
-        var rgb = ArrayPool<byte>.Shared.Rent(MaxEdge * MaxEdge * 3);
+        var rgb = ArrayPool<byte>.Shared.Rent(DocumentLimits.Edge * DocumentLimits.Edge * 3);
         try
         {
-            int count = 1, remaining = MaxBytes;
+            int count = 1, remaining = DocumentLimits.RgbBytes;
             for (var number = 1; number <= count; number++)
             {
                 var length = await output.ReadAtLeastAsync(header, header.Length, false, token);
@@ -120,16 +118,16 @@ internal sealed class DocumentConverter : IDocumentConverter
                 if (length == 0) return Frames.Incomplete;
                 if (length != header.Length) return Frames.Malformed;
                 if (number == 1 && pdf) count = header[2];
-                if (count is < 1 or > 100 || header[0] != 1 || header[1] != number || header[2] != count || header[3] != 3)
+                if (count is < 1 or > DocumentLimits.Pages || header[0] != 1 || header[1] != number || header[2] != count || header[3] != 3)
                     return Frames.Malformed;
                 var width = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(4));
                 var height = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6));
-                if (width is 0 or > MaxEdge || height is 0 or > MaxEdge) return Frames.Malformed;
+                if (width is 0 or > DocumentLimits.Edge || height is 0 or > DocumentLimits.Edge) return Frames.Malformed;
                 var size = width * height * 3;
                 if (size > remaining || await output.ReadAtLeastAsync(rgb.AsMemory(0, size), size, false, token) != size)
                     return Frames.Malformed;
                 remaining -= size;
-                var bound = size + (size >> 12) + (size >> 14) + 13;
+                var bound = DocumentLimits.PackedBound(size);
                 using var buffer = new MemoryStream(bound);
                 try
                 {

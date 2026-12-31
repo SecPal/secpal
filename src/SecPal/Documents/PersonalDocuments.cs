@@ -31,7 +31,7 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
     internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
         CancellationToken token = default) => AuthorizedAsync(session, target, () =>
     {
-        if (original.Length is 0 or > 32 << 20)
+        if (original.Length is 0 or > DocumentLimits.OriginalBytes)
             return Rejected;
         using var prior = store.Find(target.Id);
         if (prior is not null)
@@ -174,6 +174,62 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
                 gate.Release();
                 worker.Release();
             }
+        }
+    }
+
+    // Internal only. The owning workflow must independently authorize the whole
+    // unredacted revision for both source and business uses. Not a USER grant.
+    internal async Task<PdfExport?> ExportAsync(ManagedSession session, DocumentCase target, Guid viewId,
+        Func<ManagedSession, DocumentCase, Guid, DocumentUse, bool> allowed, CancellationToken token = default)
+    {
+        PdfExport? output = null;
+        try
+        {
+            // Keep the storage gate through cleanup: no erasure acknowledgement
+            // while a decrypted snapshot is still being assembled or checked.
+            var status = await AuthorizedAsync(session, target, async stillAuthorized =>
+            {
+                using var item = store.Find(target.Id);
+                if (item?.Case != target || Current(item) != Accepted || viewId == Guid.Empty ||
+                    item.ViewId != viewId || item.Pages is not { Length: > 0 and <= DocumentLimits.Pages } sizes)
+                    return Unavailable;
+
+                bool Permitted(DocumentUse use) => allowed(session, target, viewId, use);
+                bool Released() => Permitted(DocumentUse.Export) && Permitted(DocumentUse.CopyText);
+                if (!Released()) return Unavailable;
+                var pages = new ReleasedPage[sizes.Length];
+                try
+                {
+                    var remaining = DocumentLimits.RgbBytes;
+                    for (int i = 0; i < sizes.Length; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var bytes = store.ReadPage(item, i + 1);
+                        try
+                        {
+                            pages[i] = ConvertedPages.Release(new(i + 1, sizes.Length, sizes[i].Width, sizes[i].Height, bytes),
+                                ref remaining);
+                        }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
+                    }
+                    try { output = DocumentPdf.Export(pages, Permitted, token); }
+                    catch (UnauthorizedAccessException) { return Unavailable; }
+                }
+                finally
+                {
+                    foreach (var page in pages) page?.ClearPixels();
+                }
+                return await stillAuthorized() && Current(item) == Accepted && Released() ? Accepted : Unavailable;
+            }, token);
+            token.ThrowIfCancellationRequested();
+            if (status != Accepted) return null;
+            var result = output;
+            output = null; // Delivery and clearing are now the caller's responsibility.
+            return result;
+        }
+        finally
+        {
+            if (output is not null) CryptographicOperations.ZeroMemory(output.Bytes);
         }
     }
 

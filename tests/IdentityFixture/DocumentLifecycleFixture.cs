@@ -125,6 +125,8 @@ internal static partial class PersonalDocumentFixture
             Complete() with { Pages = [Page(1), Page(2) with { Bytes = [0] }] },
             Complete() with { Pages = [Page(1), Page(2) with { Bytes = Page(2).Bytes[..^1] }] },
             Complete() with { Pages = [Page(1), Page(2) with { Bytes = [.. Page(2).Bytes, 1] }] },
+            Complete() with { ContentType = "image/png" },
+            Complete() with { ContentType = "image/jpeg" },
             Complete() with { ContentType = "text/html" }
         })
         {
