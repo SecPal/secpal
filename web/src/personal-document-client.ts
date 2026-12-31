@@ -3,6 +3,11 @@
 
 import { decodeDocumentPage, readPageResponse } from "./document-page";
 import { IdentityError, request } from "./identity-client";
+import {
+  captureBody,
+  maxOriginalBytes,
+  type CapturePage,
+} from "./personal-capture";
 
 // USER requests are assigned by the server, not inferred from names, WORK
 // memberships or employment history. Keep confirmations out of query caches.
@@ -87,7 +92,7 @@ export async function checkDocument(
 export function checkOriginal(file: Blob) {
   if (
     file.size < 1 ||
-    file.size > 32 * 1024 ** 2 ||
+    file.size > maxOriginalBytes ||
     !["application/pdf", "image/jpeg", "image/png"].includes(file.type)
   ) {
     throw new IdentityError(415);
@@ -103,10 +108,10 @@ export async function documentToken(signal: AbortSignal): Promise<string> {
 export async function processDocument(
   item: PersonalDocument,
   signal: AbortSignal,
-  original?: Blob,
+  original?: File | CapturePage[],
 ) {
   if (original) {
-    checkOriginal(original);
+    if (!Array.isArray(original)) checkOriginal(original);
     if (item.status !== "open") throw new IdentityError(409);
   } else if (item.status !== "queued" && item.status !== "retry")
     throw new IdentityError(409);
@@ -128,7 +133,7 @@ export async function processDocument(
             }
           : {}),
       },
-      body: original,
+      body: Array.isArray(original) ? captureBody(original) : original,
     },
   );
   const result = parse(await response.json());

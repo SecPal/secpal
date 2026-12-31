@@ -5,6 +5,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
+import { captureBody } from "../src/personal-capture";
 
 const id = "418f4143-7d16-4443-883f-491d6bc85c00";
 const base = "/api/identity/documents";
@@ -244,18 +245,343 @@ test("a new session with the identical request fails preflight before any file P
   expect(state.writes).toHaveLength(0);
 });
 
+// Distinct video frames, real browser JPEG encoder. Observe the first output
+// bytes independently of the preview and of the submit body.
+async function syntheticCamera(page: Page, edge = 320) {
+  await page.addInitScript((width) => {
+    let count = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = width === 320 ? 200 : width;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = `hsl(${++count * 67} 80% 50%)`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.captureStream(10);
+    };
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    const originals: Blob[] = [];
+    Object.assign(window, { originals });
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      encode.call(
+        this,
+        (blob) => {
+          if (blob && type === "image/jpeg") originals.push(blob);
+          callback(blob);
+        },
+        type,
+        quality,
+      );
+    };
+  }, edge);
+  return open(page);
+}
+
+function cameraTrack(page: Page) {
+  return page
+    .locator("video")
+    .evaluateHandle(
+      (video: HTMLVideoElement) =>
+        (video.srcObject as MediaStream).getVideoTracks()[0]!,
+    );
+}
+
+async function take(page: Page, action = "Open camera") {
+  await button(page, action).press("Enter");
+  await expect(button(page, "Take photo")).toBeEnabled();
+  await button(page, "Take photo").press("Enter");
+  await expect(page.getByRole("checkbox")).toBeVisible();
+}
+
+async function originals(page: Page) {
+  const values = await page.evaluate(() =>
+    Promise.all(
+      (
+        window as Window & typeof globalThis & { originals: Blob[] }
+      ).originals.map(async (blob) =>
+        Array.from(new Uint8Array(await blob.arrayBuffer())),
+      ),
+    ),
+  );
+  return values.map((bytes) => Buffer.from(bytes));
+}
+
+function checkPhotos(request: Request, pages: [Buffer, number][]) {
+  expect(request.method()).toBe("POST");
+  expect(request.url()).toBe(`https://personal.test${base}/${id}/submit`);
+  expect(request.headers()).toMatchObject({
+    "x-document-confirmation": "session-one-1",
+    "x-csrf-token": "fresh-1",
+    "content-type": "application/octet-stream",
+  });
+  const body = request.postDataBuffer()!;
+  expect(body.toString("latin1", 0, 8)).toBe("SPCAP001");
+  expect(body[8]).toBe(pages.length);
+  let offset = 9;
+  for (const [jpeg, turns] of pages) {
+    expect(body[offset]).toBe(turns);
+    expect(body.readUInt32BE(offset + 1)).toBe(jpeg.length);
+    offset += 5;
+    expect(body.subarray(offset, offset + jpeg.length)).toEqual(jpeg);
+    offset += jpeg.length;
+  }
+  expect(body.length).toBe(offset);
+}
+
+test("camera pages: framing counts against the byte limit and never truncates at 100 pages", () => {
+  const max = 32 * 1024 ** 2;
+  const jpeg = new Blob([new Uint8Array(max)], { type: "image/jpeg" });
+  const page = { jpeg, width: 320, height: 200, turns: 0 };
+  const small = { ...page, jpeg: jpeg.slice(0, 100, jpeg.type) };
+  expect(captureBody([page])).toBe(jpeg);
+  expect(() => captureBody([{ ...page, turns: 1 }])).toThrow();
+  const exact = { ...page, jpeg: jpeg.slice(0, max - 19 - 100, jpeg.type) };
+  expect(captureBody([exact, small]).size).toBe(max);
+  expect(() =>
+    captureBody([exact, { ...small, jpeg: jpeg.slice(0, 101, jpeg.type) }]),
+  ).toThrow();
+  expect(captureBody(Array(100).fill(small)).size).toBe(10509);
+  expect(() => captureBody(Array(101).fill(small))).toThrow();
+  expect(() => captureBody([])).toThrow();
+  expect(() => captureBody([{ ...small, turns: 4 }])).toThrow();
+  // The worker scales the longer edge to 1600 before charging RGB bytes.
+  const large = { ...small, width: 3200, height: 3200 };
+  expect(captureBody(Array(17).fill(large)).size).toBe(1794);
+  expect(() => captureBody(Array(18).fill(large))).toThrow();
+});
+
+test("camera pages: a late second frame cannot restore the draft after leaving", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  await take(page);
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      encode.call(
+        this,
+        (blob) => {
+          window.addEventListener("release-frame", () => callback(blob), {
+            once: true,
+          });
+          document.title = "encoded";
+        },
+        type,
+        quality,
+      );
+    };
+  });
+  await button(page, "Add page").click();
+  await button(page, "Take photo").click();
+  await expect(page).toHaveTitle("encoded");
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await expect(button(page, "Open camera")).toBeVisible();
+  const requests = state.reads.length;
+  await page.evaluate(() => window.dispatchEvent(new Event("release-frame")));
+  await expect(button(page, "Open camera")).toBeVisible();
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  expect(state.reads).toHaveLength(requests);
+  expect(state.writes).toHaveLength(0);
+});
+
+test("camera pages: keyboard review, reorder, retake, remove and submit unchanged JPEGs once", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  await take(page);
+  const check = page.getByRole("checkbox");
+  const send = button(page, "Submit document");
+  await check.check();
+  await take(page, "Add page");
+  await expect(check).not.toBeChecked();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(button(page, "Choose file")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "New photo" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Previous page")).toBeFocused();
+  await check.check();
+  await button(page, "Move earlier").press("Enter");
+  await expect(check).not.toBeChecked();
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  await button(page, "Next page").press("Enter");
+  await check.check();
+  await take(page, "Retake page");
+  await expect(check).not.toBeChecked();
+  await take(page, "Add page");
+  await check.check();
+  await button(page, "Remove page").press("Enter");
+  await expect(check).not.toBeChecked();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await button(page, "Previous page").press("Enter");
+  await check.check();
+  await button(page, "Rotate 90°").press("Enter");
+  await expect(send).toBeDisabled();
+  const preview = page.getByRole("img", { name: "New photo" });
+  await expect(preview).toHaveCSS("transform", "matrix(0, 1, -1, 0, 0, 0)");
+  // Page 2's synthetic frame is green; it is now the visible first page.
+  const pixel = await preview.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+  });
+  expect(pixel[0]).toBeLessThan(50);
+  expect(pixel[1]).toBeGreaterThan(200);
+  await expect(page.locator("video")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  const scan = await new AxeBuilder({ page })
+    .include("section[aria-label]")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(scan.violations).toEqual([]);
+  const frames = await originals(page);
+  expect(frames).toHaveLength(4);
+  expect(frames[1]).not.toEqual(frames[2]);
+  expect(state.writes).toHaveLength(0);
+  await check.check();
+  await send.press("Enter");
+  await expect(page.getByText(/Received.*waiting/)).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  checkPhotos(state.writes[0]!, [
+    [frames[1]!, 1],
+    [frames[2]!, 0],
+  ]);
+  await expect(preview).toHaveCount(0);
+});
+
+for (const turns of [0, 3])
+  test(`camera pages: one photo with ${turns} turns`, async ({ page }) => {
+    const state = await syntheticCamera(page);
+    await take(page);
+    for (let n = 0; n < turns; n++) await button(page, "Rotate 90°").click();
+    const [jpeg] = await originals(page);
+    expect(jpeg!.readUInt16BE()).toBe(0xffd8);
+    await page.getByRole("checkbox").check();
+    await button(page, "Submit document").click();
+    await expect(page.getByText(/Received.*waiting/)).toBeVisible();
+    expect(state.writes).toHaveLength(1);
+    if (turns) checkPhotos(state.writes[0]!, [[jpeg!, turns]]);
+    else expect(state.writes[0]!.postDataBuffer()).toEqual(jpeg);
+  });
+
+test("camera pages: cancel a retake, discard, then import JPEG without preview or framing", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  await take(page);
+  await take(page, "Add page");
+  await page.getByRole("checkbox").check();
+  await button(page, "Retake page").click();
+  await expect(button(page, "Take photo")).toBeEnabled();
+  const track = await cameraTrack(page);
+  await button(page, "Cancel").click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  expect(await track.evaluate((t) => t.readyState)).toBe("ended");
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await button(page, "Discard selection").click();
+  const [buffer] = await originals(page);
+  await choose(page, {
+    name: "selected.jpeg",
+    mimeType: "image/jpeg",
+    buffer: buffer!,
+  });
+  await expect(page.getByText(/selected.jpeg/)).toBeVisible();
+  await expect(page.locator("video, canvas, [src^='blob:']")).toHaveCount(0);
+  await expect(button(page, "Add page")).toHaveCount(0);
+  await page.getByRole("checkbox").check();
+  await button(page, "Submit document").click();
+  await expect(page.getByText(/Received.*waiting/)).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  expect(state.writes[0]!.postDataBuffer()).toEqual(buffer);
+});
+
+test("camera pages: re-login during a retake stops the camera even for the same request", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await syntheticCamera(page);
+  await take(page);
+  await take(page, "Add page");
+  await button(page, "Retake page").click();
+  await expect(button(page, "Take photo")).toBeEnabled();
+  const track = await cameraTrack(page);
+  state.item.confirmation = "session-two";
+  await page.clock.fastForward(16000);
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  expect(await track.evaluate((t) => t.readyState)).toBe("ended");
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+});
+
+test("camera pages: revocation on return and re-login before POST clear the whole draft", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  await take(page);
+  await button(page, "Add page").click();
+  await expect(button(page, "Take photo")).toBeEnabled();
+  state.detailError = 403;
+  await button(page, "Take photo").click();
+  await expect(page.getByRole("alert")).toContainText(/no longer available/);
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  state.detailError = 0;
+  await button(page, "Refresh status").click();
+  await take(page);
+  await take(page, "Add page");
+  state.beforePost = () => {
+    state.item.confirmation = "session-two";
+  };
+  await page.getByRole("checkbox").check();
+  await button(page, "Submit document").click();
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  await button(page, "Refresh status").click();
+  await take(page);
+  await expect(page.getByText("Page 1 of 1")).toBeVisible();
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  expect(state.writes).toHaveLength(0);
+});
+
+test("camera pages: reject the page exceeding the rendered RGB budget without silently submitting fewer", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const state = await syntheticCamera(page, 1600);
+  await take(page);
+  for (let n = 2; n <= 17; n++) await take(page, "Add page");
+  await expect(page.getByText("Page 17 of 17")).toBeVisible();
+  await page.getByRole("checkbox").check();
+  await take(page, "Add page");
+  await expect(page.getByRole("alert")).toContainText(/not added/);
+  await expect(page.getByText("Page 17 of 17")).toBeVisible();
+  await expect(button(page, "Submit document")).toBeDisabled();
+  await button(page, "Remove page").click();
+  await expect(page.getByText("Page 16 of 16")).toBeVisible();
+  await button(page, "Discard selection").click();
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+});
+
 test("German camera preview, discard, validation, rejection and empty list", async ({
   page,
 }) => {
   const state = await open(page, "de");
   await button(page, "Kamera öffnen").click();
   await expect(button(page, "Foto aufnehmen")).toBeEnabled();
-  const track = await page
-    .locator("video")
-    .evaluateHandle(
-      (el: HTMLVideoElement) =>
-        (el.srcObject as MediaStream).getVideoTracks()[0]!,
-    );
+  const track = await cameraTrack(page);
   await button(page, "Foto aufnehmen").click();
   await expect(page.getByRole("checkbox")).toBeVisible();
   expect(await track.evaluate((t) => t.readyState)).toBe("ended");
@@ -263,6 +589,19 @@ test("German camera preview, discard, validation, rejection and empty list", asy
   await expect
     .poll(() => photo.evaluate((image: HTMLImageElement) => image.naturalWidth))
     .toBeGreaterThan(0);
+  await button(page, "Seite hinzufügen").press("Enter");
+  await button(page, "Foto aufnehmen").click();
+  await expect(page.getByText("Seite 2 von 2", { exact: false })).toBeVisible();
+  await button(page, "Um 90° drehen").press("Enter");
+  await button(page, "Nach vorne").press("Enter");
+  await expect(page.getByText("Seite 1 von 2 · 90°")).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await button(page, "Seite entfernen").click();
+  await expect(page.getByText("Seite 1 von 1 · 0°")).toBeVisible();
   await button(page, "Auswahl verwerfen").click();
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   await choose(page, { ...pdf, buffer: Buffer.alloc(0) }, "Datei auswählen");
