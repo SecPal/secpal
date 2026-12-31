@@ -19,6 +19,8 @@ export type PersonalDocument = {
   status: "open" | "queued" | "retry" | "legibilityUnclear" | "accepted";
   pageCount: number;
   confirmation: string;
+  reviewId?: string | null;
+  attempt?: string;
   // Conservative local upper bound, never a substitute for server validation.
   validUntil: number;
 };
@@ -42,7 +44,11 @@ function parse(input: unknown, requestedAt = Date.now()): PersonalDocument {
       item.status,
     ) ||
     !Number.isInteger(item.pageCount) ||
-    (item.status === "accepted"
+    (item.attempt !== undefined && !documentId.test(item.attempt)) ||
+    (item.status === "legibilityUnclear"
+      ? !item.reviewId || !documentId.test(item.reviewId)
+      : item.reviewId != null) ||
+    (item.status === "accepted" || item.status === "legibilityUnclear"
       ? item.pageCount < 1 || item.pageCount > 100
       : item.pageCount !== 0)
   ) {
@@ -63,6 +69,8 @@ export function sameRequest(
     expected.purpose === actual.purpose &&
     expected.deleteAt === actual.deleteAt &&
     expected.status === actual.status &&
+    expected.reviewId === actual.reviewId &&
+    expected.attempt === actual.attempt &&
     expected.pageCount === actual.pageCount
   );
 }
@@ -152,6 +160,74 @@ export async function processDocument(
   )
     throw new IdentityError(409);
   // The caller refreshes from the server; a successful upload is not acceptance.
+}
+
+export async function decideDocument(
+  item: PersonalDocument,
+  signal: AbortSignal,
+  pages?: string[],
+) {
+  if (
+    !item.reviewId ||
+    item.status !== "legibilityUnclear" ||
+    (pages && pages.length !== item.pageCount)
+  )
+    throw new IdentityError(409);
+  const token = await documentToken(signal);
+  await checkDocument(item, signal);
+  signal.throwIfAborted();
+  const response = await request(
+    `documents/${item.id}/review/${item.reviewId}/${pages ? "readable" : "discard"}`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        "X-CSRF-Token": token,
+        "X-Document-Confirmation": item.confirmation,
+        ...(pages ? { "Content-Type": "application/json" } : {}),
+      },
+      body: pages ? JSON.stringify(pages) : undefined,
+    },
+  );
+  const result = parse(await response.json());
+  if (
+    result.id !== item.id ||
+    result.employer !== item.employer ||
+    result.status !== (pages ? "accepted" : "open")
+  )
+    throw new IdentityError(409);
+}
+
+export async function loadReviewPage(
+  item: PersonalDocument,
+  page: number,
+  signal: AbortSignal,
+) {
+  if (
+    item.status !== "legibilityUnclear" ||
+    !item.reviewId ||
+    page < 1 ||
+    page > item.pageCount ||
+    Date.now() >= item.validUntil
+  )
+    throw new IdentityError(409);
+  const response = await request(
+    `documents/${item.id}/review/${item.reviewId}/pages/${page}`,
+    {
+      signal,
+      headers: { "X-Document-Confirmation": item.confirmation },
+    },
+  );
+  const receipt = response.headers.get("X-Document-Review");
+  if (response.headers.get("X-Document-View") !== item.reviewId || !receipt)
+    throw new IdentityError(409);
+  const raster = await decodeDocumentPage(
+    await readPageResponse(response, signal),
+    page,
+    item.pageCount,
+    signal,
+  );
+  return { raster, receipt };
 }
 
 export async function loadPersonalPage(

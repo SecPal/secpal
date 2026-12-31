@@ -126,8 +126,9 @@ internal static class DocumentConversionFixture
         var faint = await Convert("faint");
         Check(faint.Pages is [{ Width: 16, Height: 8 }] &&
             Pixels(faint.Pages[0]).Where((_, i) => i % 3 == 1).Count(value => value == 240) == 28, "faint strokes");
-        foreach (var name in new[] { "split", "blurred-pair", "blurred-rule" })
-            Check(await Convert(name) is { Status: DocumentConversionStatus.LegibilityUnclear, ContentType: null, Pages.Count: 0 }, name);
+        foreach (var name in new[] { "split", "blurred-pair", "blurred-rule", "review" })
+            Check(await Convert(name) is { Status: DocumentConversionStatus.LegibilityUnclear } uncertain &&
+                uncertain.Pages.Count == (name == "split" ? 1 : 2) && ConvertedPages.Complete(uncertain), name);
         var many = await Convert("hundred");
         Check(many.Pages.Count == 100 && many.Pages.Select((p, i) => p.Page == i + 1 &&
             p.PageCount == 100 && p.Width == 16 && p.Height == 8).All(ok => ok), "100 captures");
@@ -160,8 +161,8 @@ internal static class DocumentConversionFixture
             [2, .. first[1..], .. last], [1, 1, 101, .. first[3..]]
         })
             Check(await Echo(data) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0, ContentType: null }, "bad frames");
-        Check(await Echo([.. spots, .. last]) is { Status: DocumentConversionStatus.LegibilityUnclear, Pages.Count: 0 }, "two specks");
-        Check(await Echo([.. divided, .. last]) is { Status: DocumentConversionStatus.LegibilityUnclear, Pages.Count: 0 }, "one split");
+        Check(await Echo([.. spots, .. last]) is { Status: DocumentConversionStatus.LegibilityUnclear, Pages.Count: 2 }, "two specks");
+        Check(await Echo([.. divided, .. last]) is { Status: DocumentConversionStatus.LegibilityUnclear, Pages.Count: 2 }, "one split");
         Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. divided, .. last], default)
             is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "failed worker cannot establish unclear detail");
         Check(await Echo([.. divided, .. flat]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "definite blank after split");

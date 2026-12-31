@@ -48,7 +48,10 @@ internal static partial class PersonalDocumentFixture
                 Check(await intake.SubmitAsync(session, target, source) == Queued, name);
                 Check(File.ReadAllBytes(Path.Combine(folder, "source")).AsSpan().IndexOf(source) < 0, "protected original");
                 Array.Clear(source);
-                Check(await intake.ResumeAsync(session, target) == Accepted, name);
+                Check(await intake.ResumeAsync(session, target) == LegibilityUnclear, name);
+                using var review = storage.Find(target.Id)!;
+                Check(await intake.DecideAsync(session, target, review.ViewId, true, n => n == count) == Accepted,
+                    "recognition is not reliable even for sharp pages");
             }
 
             // Reopen with no converter output in memory. Compare the authenticated
@@ -166,10 +169,13 @@ internal static partial class PersonalDocumentFixture
             clock.Now = received.AddMinutes(minute);
             Check(await processing.ResumeAsync(session, uncertain) == LegibilityUnclear, "blurred second capture: no acceptance or technical retry");
             using var item = store.Find(uncertain.Id)!;
-            Check(item.ViewId == Guid.Empty && item.Pages is null && item.Expires == received.AddMinutes(15) &&
+            Check(item.ViewId != Guid.Empty && item.Pages is { Length: 2 } && item.Expires == received.AddMinutes(15) &&
                 store.ReadOriginal(item).SequenceEqual(blurred), "unchanged receipt and expiry, no partial view");
         }
+        using var late = store.Find(uncertain.Id)!;
         clock.Now = received.AddMinutes(15);
+        Check(await processing.DecideAsync(session, uncertain, late.ViewId, true, _ => true) == Unavailable,
+            "no late acceptance");
         await processing.SweepAsync();
         Check(store.Closed(uncertain.Id) && !Directory.EnumerateFileSystemEntries(content).Any(), "ordinary receipt expiry");
         Console.WriteLine("Isolated conversion, protected originals, ordered RGB/PDF, rejection and joint erasure passed.");

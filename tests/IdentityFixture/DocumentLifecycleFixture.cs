@@ -38,6 +38,18 @@ internal static partial class PersonalDocumentFixture
         return new(index, 2, 1, 1, buffer.ToArray());
     }
 
+    private static DocumentConversion Unclear()
+    {
+        static DocumentPage Sheet(int index)
+        {
+            using var buffer = new MemoryStream();
+            using (var zlib = new ZLibStream(buffer, CompressionLevel.Fastest, true))
+                zlib.Write(Enumerable.Range(0, 18).Select(i => (byte)(i + index)).ToArray());
+            return new(index, 2, 3, 2, buffer.ToArray());
+        }
+        return new(DocumentConversionStatus.LegibilityUnclear, "application/pdf", [Sheet(1), Sheet(2)]);
+    }
+
     private static DocumentConversion Complete() =>
         new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)]);
 
@@ -93,7 +105,7 @@ internal static partial class PersonalDocumentFixture
             Check(await first.SubmitAsync(session, request, original) == Queued, "duplicate");
             Check(await first.SubmitAsync(session, request, [1]) == Unavailable, "different source");
             Check(await first.ResumeAsync(session, request) == Retry, "technical interruption is not rejection");
-            converter.Convert = _ => Task.FromResult(new DocumentConversion(DocumentConversionStatus.LegibilityUnclear, null, []));
+            converter.Convert = _ => Task.FromResult(Unclear());
             Check(await first.SubmitAsync(session, unclear, original) == Queued &&
                 await first.ResumeAsync(session, unclear) == LegibilityUnclear, "uncertain receipt");
             foreach (var file in Directory.GetFiles(control, "*.slot").Concat(Directory.GetFiles(content, "*", SearchOption.AllDirectories)))
@@ -108,12 +120,43 @@ internal static partial class PersonalDocumentFixture
         Check(await service.ResumeAsync(session, unclear) == LegibilityUnclear &&
             await service.SubmitAsync(session, unclear, original) == LegibilityUnclear &&
             await service.SubmitAsync(session, unclear, [1]) == Unavailable, "no replay or replacement after restart");
+        Guid review;
         using (var item = vault.Find(unclear.Id)!)
-            Check(item.Expires == unclear.DeleteAt && item.ViewId == Guid.Empty && item.Pages is null, "earlier case deadline");
+        {
+            review = item.ViewId;
+            Check(item.Expires == unclear.DeleteAt && review != Guid.Empty && item.Pages is { Length: 2 },
+                "restart must retain the complete review, not extend its deadline");
+        }
+        Task<DocumentStatus> Decide(DocumentCase candidate, bool readable) =>
+            service.DecideAsync(session, candidate, review, readable, count => count == 2);
+        foreach (var changed in new[]
+        {
+            unclear with { Tenant = Guid.NewGuid() }, unclear with { Employer = "Changed" },
+            unclear with { Purpose = DocumentPurpose.RegisterCopy }, unclear with { DeleteAt = request.DeleteAt },
+            unclear with { Link = Guid.NewGuid() }, unclear with { Account = Guid.NewGuid() }
+        })
+            Check(await Decide(changed, true) == Unavailable && await Decide(changed, false) == Unavailable,
+                "no review after a change of binding");
         await SetAccess(false);
         Check(await service.StatusAsync(session, unclear) == Unavailable &&
-            await service.ResumeAsync(session, unclear) == Unavailable, "revocation also hides unclear status");
+            await service.ResumeAsync(session, unclear) == Unavailable &&
+            await Decide(unclear, true) == Unavailable && await Decide(unclear, false) == Unavailable,
+            "revocation also blocks review");
         await SetAccess(true);
+        var secondPage = Path.Combine(content, unclear.Id.ToString("N"), "view", "2");
+        var savedPage = File.ReadAllBytes(secondPage);
+        File.Delete(secondPage);
+        try
+        {
+            await Decide(unclear, true);
+            throw new InvalidOperationException("Accepted despite missing second page.");
+        }
+        catch (FileNotFoundException) { }
+        Check(await service.StatusAsync(session, unclear) == LegibilityUnclear, "no incomplete acceptance");
+        File.WriteAllBytes(secondPage, savedPage);
+        var outcomes = await Task.WhenAll(Decide(unclear, true), Decide(unclear, false));
+        Check(outcomes.Count(status => status is Accepted or AwaitingReplacement) == 1 &&
+            outcomes.Count(status => status == Unavailable) == 1, "exactly one concurrent decision");
         Check(await service.EraseAsync(unclear), "unclear receipt erased");
         Check(await service.StatusAsync(session, request with { Purpose = DocumentPurpose.RegisterCopy }) == Unavailable, "purpose");
         Check(await service.StatusAsync(session with { Hash = new byte[32] }, request) == Unavailable, "bad session");
@@ -153,6 +196,9 @@ internal static partial class PersonalDocumentFixture
         foreach (var failure in new DocumentConversion[]
         {
             new(DocumentConversionStatus.Rejected, null, []),
+            new(DocumentConversionStatus.LegibilityUnclear, null, []),
+            Complete() with { Status = DocumentConversionStatus.LegibilityUnclear },
+            Unclear() with { Pages = [Unclear().Pages[0]] },
             Complete() with { Pages = [Page(1)] },
             Complete() with { Pages = [Page(2), Page(1)] },
             Complete() with { Pages = [Page(1), Page(2) with { Width = 1601 }] },
@@ -267,7 +313,7 @@ internal static partial class PersonalDocumentFixture
             await IssueAsync(db, item);
         foreach (var waiting in queue[..32])
             Check(await service.SubmitAsync(session, waiting, original) == Queued, "queue");
-        converter.Convert = _ => Task.FromResult(new DocumentConversion(DocumentConversionStatus.LegibilityUnclear, null, []));
+        converter.Convert = _ => Task.FromResult(Unclear());
         Check(await service.ResumeAsync(session, queue[1]) == LegibilityUnclear, "unclear still occupies a slot");
         Check(await service.SubmitAsync(session, queue[^1], original) == Busy, "capacity is not rejection");
         Check(!vault.Closed(queue[^1].Id) && vault.Find(queue[^1].Id) is null, "overflow not persisted");

@@ -231,7 +231,7 @@ internal static partial class PersonalDocumentFixture
             """, fresh.Hash, process.Id, fresh.AccountId);
         Check(await login.ExecuteNonQueryAsync() == 1, "new synthetic session on current database");
         Check((await service.RequestsAsync(fresh, erased.Id, default)).Single() == erased, "assignment still authorized");
-        Check(await service.DescribeAsync(fresh, erased, "", default) is null &&
+        Check(await service.DescribeAsync(fresh, erased, (_, _) => "", default) is null &&
             await service.StatusAsync(fresh, erased) == Unavailable &&
             !await service.WritePageAsync(fresh, erased, 2, new DefaultHttpContext()) &&
             await service.ResumeAsync(fresh, erased) == Unavailable &&

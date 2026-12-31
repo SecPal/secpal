@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace SecPal.Documents;
 
 internal enum DocumentPurpose { Qualification, RegisterCopy }
-internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear }
+internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear, AwaitingReplacement }
 
 // Resolved by the owning server workflow, never bound from a client DTO.
 internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
@@ -16,9 +16,9 @@ internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period
 
 internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
-    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null) : IDisposable
+    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default) : IDisposable
 {
-    internal DateTimeOffset Expires => Status != DocumentStatus.Accepted && Received.AddMinutes(15) < Case.DeleteAt
+    internal DateTimeOffset Expires => Status is not (DocumentStatus.Accepted or DocumentStatus.AwaitingReplacement) && Received.AddMinutes(15) < Case.DeleteAt
         ? Received.AddMinutes(15) : Case.DeleteAt;
 
     public void Dispose()
@@ -101,7 +101,8 @@ internal sealed class DocumentStorage : IDisposable
         try
         {
             Seal(Source(id), entry.Key, $"original:{id:N}", original);
-            Save(entry, create: true);
+            if (entry.Attempt == Guid.Empty) WriteSlot(entry, create: true);
+            else Save(entry);
         }
         catch
         {
@@ -110,11 +111,16 @@ internal sealed class DocumentStorage : IDisposable
         }
     }
 
-    internal void Save(DocumentEntry entry, bool create = false)
+    internal void Save(DocumentEntry entry)
+    {
+        if (!File.Exists(Slot(entry.Case.Id)) || Closed(entry.Case.Id))
+            throw new InvalidOperationException("Closed document.");
+        WriteSlot(entry);
+    }
+
+    private void WriteSlot(DocumentEntry entry, bool create = false)
     {
         var slot = Slot(entry.Case.Id);
-        if (!create && (!File.Exists(slot) || Closed(entry.Case.Id)))
-            throw new InvalidOperationException("Closed document.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(entry);
         try
         {
@@ -156,8 +162,14 @@ internal sealed class DocumentStorage : IDisposable
     // strings, rendered pages or replacement keys are needed during recovery.
     internal void VerifyContent(DocumentEntry item, CancellationToken token)
     {
+        if (item.Status == DocumentStatus.AwaitingReplacement)
+        {
+            // A crash during a replacement upload, or an older content restore.
+            RemoveContent(item.Case.Id);
+            return;
+        }
         CryptographicOperations.ZeroMemory(ReadOriginal(item));
-        if (item.Status != DocumentStatus.Accepted) return;
+        if (item.Status is not (DocumentStatus.Accepted or DocumentStatus.LegibilityUnclear)) return;
         if (item.Pages is not { Length: > 0 and <= DocumentLimits.Pages }) throw new InvalidDataException();
         for (var page = 1; page <= item.Pages.Length; page++)
         {
@@ -218,6 +230,16 @@ internal sealed class DocumentStorage : IDisposable
         lease.Flush(flushToDisk: true);
         pendingErasure[id] = true;
         return offset;
+    }
+
+    internal void Reopen(DocumentEntry item)
+    {
+        // Do not issue another upload until erasure (including old derivatives)
+        // has succeeded. A crash between steps leaves a closed, not a live, slot.
+        Erase(item.Case.Id);
+        var open = new DocumentEntry(item.Case, item.Received, DocumentStatus.AwaitingReplacement,
+            [], [], Attempt: Guid.NewGuid());
+        WriteSlot(open);
     }
 
     internal void Erase(Guid id)

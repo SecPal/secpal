@@ -15,7 +15,7 @@ Read stdout through a bounded pipe. Require EOF, exit 0, and exactly `[1, page, 
 `guard-page convert pdf|jpeg|png|capture` with an empty environment. It selects a decoder
 from the actual input prefix; no filename, password or client MIME assertion.
 This mode is for the common document intake, **not** a new guard upload path.
-It never calls QPDF, djpeg, OCR or a network service. The single-page modes
+It never calls an external PDF tool, djpeg, OCR or a network service. The single-page modes
 and their original size and encryption rules remain separate.
 
 One confined process reads one original (1 byte–32 MiB), then replies with
@@ -50,7 +50,11 @@ original and successful page buffers and must clear them after use.
   single colour boundary or the severely defocused A1 even with one sharp
   rule. After successful exit and complete framing, insufficient evidence
   means **unclear legibility**, not a technical retry or a rejection. A later
-  definitively blank page still rejects the entire submission.
+  definitively blank page still rejects the entire submission. Keep all
+  complete frames for [personal review](personal-documents.md#personal-legibility-check),
+  not just the prefix preceding the first unclear page. The conversion
+  fixture uses fixed synthetic MuPDF AES-256 vectors for unrestricted,
+  password-required and restricted inputs (`tests/document-encryption.samples`).
   Counterexamples: a crisp black plus on white can lack the required edge
   changes; adding a second sharp horizontal rule to the blurred A1 can
   satisfy the check while the letters remain blurred. This is a detail

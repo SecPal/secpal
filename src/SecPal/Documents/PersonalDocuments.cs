@@ -30,15 +30,19 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     private bool recoveryVerified;
 
     internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
-        CancellationToken token = default) => AuthorizedAsync(session, target, () =>
+        CancellationToken token = default, Guid attempt = default) => AuthorizedAsync(session, target, () =>
     {
         if (original.Length is 0 or > DocumentLimits.OriginalBytes)
             return Rejected;
         using var prior = store.Find(target.Id);
+        if (attempt != (prior?.Attempt ?? Guid.Empty) || prior is not null && prior.Case != target)
+            return Unavailable;
         if (prior is not null)
         {
-            return prior.Case == target && CryptographicOperations.FixedTimeEquals(prior.Digest, SHA256.HashData(original))
-                ? Current(prior) : Unavailable;
+            var state = Current(prior);
+            if (state != AwaitingReplacement)
+                return CryptographicOperations.FixedTimeEquals(prior.Digest, SHA256.HashData(original))
+                    ? state : Unavailable;
         }
         if (store.Closed(target.Id))
             return Unavailable;
@@ -51,7 +55,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 return Busy;
         }
         using var entry = new DocumentEntry(target, clock.GetUtcNow(), Queued, SHA256.HashData(original),
-            RandomNumberGenerator.GetBytes(32));
+            RandomNumberGenerator.GetBytes(32), Attempt: attempt);
         store.Enqueue(entry, original);
         return Queued;
     }, token);
@@ -112,21 +116,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
 
             if (result.Status == DocumentConversionStatus.Pending)
                 return await StatusAsync(session, target, token);
-            // The complete raster was inconclusive. Keep the receipt and its
-            // deadline, but do not schedule the same pixels as a worker retry.
-            if (result.Status == DocumentConversionStatus.LegibilityUnclear)
-            {
-                if (target.Purpose != DocumentPurpose.Qualification)
-                    return await StatusAsync(session, target, token);
-                return await AuthorizedAsync(session, target, () =>
-                {
-                    using var item = store.Find(target.Id);
-                    if (item?.Case != target || Current(item) != Retry)
-                        return Unavailable;
-                    store.Save(item with { Status = LegibilityUnclear });
-                    return LegibilityUnclear;
-                }, token);
-            }
+            var review = result.Status == DocumentConversionStatus.LegibilityUnclear ||
+                result.Status == DocumentConversionStatus.Success && result.RecognitionUncertain &&
+                target.Purpose == DocumentPurpose.Qualification;
+            if (review && target.Purpose != DocumentPurpose.Qualification)
+                return await StatusAsync(session, target, token);
             if (!ConvertedPages.Complete(result))
             {
                 // A definitive rejection cannot be kept by logging out or
@@ -145,9 +139,9 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 using var item = store.Find(target.Id);
                 if (item?.Case != target || Current(item) != Retry)
                     return Unavailable;
-                var accepted = item with
+                var converted = item with
                 {
-                    Status = Accepted,
+                    Status = review ? LegibilityUnclear : Accepted,
                     ViewId = Guid.NewGuid(),
                     ContentType = result.ContentType,
                     Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
@@ -155,12 +149,12 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 store.RemoveView(target.Id);
                 try
                 {
-                    store.SaveView(accepted, result.Pages);
+                    store.SaveView(converted, result.Pages);
                     // Session or deadline can expire while flushing the pages.
                     if (await stillAuthorized() && Current(item) == Retry)
                     {
-                        store.Save(accepted);
-                        return Accepted;
+                        store.Save(converted);
+                        return converted.Status;
                     }
                     store.RemoveView(target.Id);
                     return Unavailable;
@@ -292,7 +286,16 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     using var item = store.Find(id);
                     if (item is null) continue;
                     var status = Current(item);
-                    if (status is Queued or Retry or LegibilityUnclear) store.RemoveView(id);
+                    // Old unclear receipts predate stored review pages. Only
+                    // explicit resume may reconstruct them, under live access.
+                    if (status == LegibilityUnclear && item.ViewId == Guid.Empty && item.Pages is null)
+                    {
+                        store.Save(item with { Status = Retry });
+                        store.RemoveView(id);
+                        CryptographicOperations.ZeroMemory(store.ReadOriginal(item));
+                        continue;
+                    }
+                    if (status is Queued or Retry) store.RemoveView(id);
                     // The initial sweep gates startup. Do not reread the entire
                     // store every 15 seconds, or skip verification after a failure.
                     if (!recoveryVerified && !store.Closed(id)) store.VerifyContent(item, token);

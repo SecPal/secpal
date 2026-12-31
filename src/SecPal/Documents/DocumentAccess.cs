@@ -8,7 +8,7 @@ using SecPal.Tenants;
 namespace SecPal.Documents;
 
 internal sealed record DocumentDescription(Guid Id, string Employer, string Purpose, DateTimeOffset DeleteAt,
-    string Status, int PageCount, string Confirmation);
+    string Status, int PageCount, string Confirmation, Guid? ReviewId, Guid Attempt);
 
 internal sealed partial class PersonalDocuments
 {
@@ -23,7 +23,7 @@ internal sealed partial class PersonalDocuments
     }
 
     internal async Task<DocumentDescription?> DescribeAsync(ManagedSession session, DocumentCase target,
-        string confirmation, CancellationToken token)
+        Func<Guid, Guid?, string> confirmation, CancellationToken token)
     {
         DocumentDescription? result = null;
         await AuthorizedAsync(session, target, () =>
@@ -34,44 +34,80 @@ internal sealed partial class PersonalDocuments
 
             var state = item is null ? "open" : Current(item) switch
             {
+                DocumentStatus.AwaitingReplacement => "open",
                 DocumentStatus.Queued => "queued",
                 DocumentStatus.Retry => "retry",
                 DocumentStatus.LegibilityUnclear => "legibilityUnclear",
                 DocumentStatus.Accepted => "accepted",
                 _ => null
             };
+            var review = item?.Status == DocumentStatus.LegibilityUnclear ? item.ViewId : (Guid?)null;
+            var attempt = item?.Attempt ?? Guid.Empty;
             if (state is not null)
                 result = new(target.Id, target.Employer, "qualification",
                     item?.Status == DocumentStatus.LegibilityUnclear ? item.Expires : target.DeleteAt,
-                    state, item?.Pages?.Length ?? 0, confirmation);
+                    state, item?.Pages?.Length ?? 0, confirmation(attempt, review), review, attempt);
             return item?.Status ?? DocumentStatus.Unavailable;
         }, token);
         return result;
     }
 
+    private bool Reviewable(DocumentEntry? item, DocumentCase target, Guid view) =>
+        target.Purpose == DocumentPurpose.Qualification && view != Guid.Empty &&
+        item?.Case == target && item.ViewId == view && Current(item) == DocumentStatus.LegibilityUnclear &&
+        item.Pages is { Length: > 0 and <= DocumentLimits.Pages };
+
+    internal Task<DocumentStatus> DecideAsync(ManagedSession session, DocumentCase target, Guid view,
+        bool readable, Func<int, bool> shown, CancellationToken token = default) =>
+        AuthorizedAsync(session, target, async stillAuthorized =>
+        {
+            using var item = store.Find(target.Id);
+            if (!Reviewable(item, target, view) || active?.Id == target.Id)
+                return DocumentStatus.Unavailable;
+            if (readable)
+            {
+                if (!shown(item!.Pages!.Length)) return DocumentStatus.Unavailable;
+                // No acceptance of a stale or damaged restored snapshot.
+                store.VerifyContent(item, token);
+            }
+            if (!await stillAuthorized() || !Reviewable(item, target, view))
+                return DocumentStatus.Unavailable;
+            if (!readable)
+            {
+                store.Reopen(item!);
+                return DocumentStatus.AwaitingReplacement;
+            }
+            store.Save(item! with { Status = DocumentStatus.Accepted });
+            return DocumentStatus.Accepted;
+        }, token);
+
     // Keep the authorization and erasure barriers until the bounded response
     // has been written. Never expose an object path or a reusable download URL.
     internal async Task<bool> WritePageAsync(ManagedSession session, DocumentCase target, int number,
-        HttpContext context)
+        HttpContext context, Guid? review = null, Func<string>? receipt = null)
     {
         var result = await AuthorizedAsync(session, target, async stillAuthorized =>
         {
             using var item = store.Find(target.Id);
-            if (item?.Case != target || Current(item) != DocumentStatus.Accepted ||
+            var state = review is null ? DocumentStatus.Accepted : DocumentStatus.LegibilityUnclear;
+            if (item?.Case != target || Current(item) != state ||
+                review is Guid view && !Reviewable(item, target, view) ||
                 item.Pages is not { Length: > 0 and <= DocumentLimits.Pages } pages || number < 1 || number > pages.Length)
                 return DocumentStatus.Unavailable;
+            if (review is not null) store.VerifyContent(item, context.RequestAborted);
             var size = pages[number - 1];
             var bytes = store.ReadPage(item, number);
             try
             {
                 var page = new DocumentPage(number, pages.Length, size.Width, size.Height, bytes);
                 ConvertedPages.Validate(page);
-                if (!await stillAuthorized() || Current(item) != DocumentStatus.Accepted)
+                if (!await stillAuthorized() || Current(item) != state)
                     return DocumentStatus.Unavailable;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));
                 // Identifies only this already-visible raster. Never an authorization token.
                 context.Response.Headers["X-Document-View"] = item.ViewId.ToString("D");
+                if (receipt is not null) context.Response.Headers["X-Document-Review"] = receipt();
                 await context.Response.WriteAsJsonAsync(page, deadline.Token);
                 return DocumentStatus.Accepted;
             }

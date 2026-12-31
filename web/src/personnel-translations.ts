@@ -115,7 +115,14 @@ export const personnelTranslations = {
     personalDocuments_retry:
       "Processing stopped due to a technical issue. Resume later without uploading again.",
     personalDocuments_legibilityUnclear:
-      "Legibility is unclear on at least one page. The document has been neither accepted nor rejected. Processing the same file again would not help.",
+      "Recognition or legibility is unclear. The document has been neither accepted nor rejected. Check all pages before the deletion deadline.",
+    personalDocumentsReview: "Check pages",
+    personalDocumentsCheck:
+      "{{shown}} of {{count}} pages viewed. Can you read all the information? You are confirming legibility only. Text recognition may still be inaccurate.",
+    personalDocumentsReadable: "All pages are readable",
+    personalDocumentsReplace: "Delete this version and submit another",
+    personalDocumentsRemoved:
+      "This version was deleted. Choose or capture a new one.",
     personalDocuments_accepted:
       "Processing complete. This is not a qualification approval.",
     personalDocumentsHint:
@@ -331,7 +338,14 @@ export const personnelTranslations = {
     personalDocuments_retry:
       "Verarbeitung technisch unterbrochen. Später ohne erneuten Upload fortsetzen.",
     personalDocuments_legibilityUnclear:
-      "Bei mindestens einer Seite ist die Lesbarkeit unklar. Die Unterlage wurde weder angenommen noch abgelehnt. Eine erneute Verarbeitung derselben Datei hilft nicht.",
+      "Erkennung oder Lesbarkeit unklar. Die Unterlage wurde weder angenommen noch abgelehnt. Prüfen Sie vor der Löschfrist alle Seiten.",
+    personalDocumentsReview: "Seiten prüfen",
+    personalDocumentsCheck:
+      "{{shown}} von {{count}} Seiten angesehen. Können Sie alle Angaben lesen? Sie bestätigen nur die Lesbarkeit. Die Texterkennung kann weiterhin fehlerhaft sein.",
+    personalDocumentsReadable: "Alle Seiten sind lesbar",
+    personalDocumentsReplace: "Diese Fassung löschen und andere einreichen",
+    personalDocumentsRemoved:
+      "Diese Fassung wurde gelöscht. Wählen Sie eine neue aus oder nehmen Sie sie auf.",
     personalDocuments_accepted:
       "Technisch angenommen. Das ist keine fachliche Freigabe der Qualifikation.",
     personalDocumentsHint:

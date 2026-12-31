@@ -43,7 +43,7 @@ type Props = {
   close: () => void;
   textAccess?: TextAccess;
   initial?: Pick<ViewRequest, "page" | "search">;
-  actions?: (signal: AbortSignal) => ReactNode;
+  actions?: (signal: AbortSignal, page: number) => ReactNode;
 };
 
 type ActiveView = {
@@ -247,7 +247,7 @@ function ViewerSession({
                 select={select}
                 access={readText ? textAccess : undefined}
               />
-              {actions?.(active.signal)}
+              {actions?.(active.signal, view.page.page)}
             </>
           )
         )}

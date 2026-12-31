@@ -12,12 +12,14 @@ import {
 } from "@mantine/core";
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DocumentReview } from "./document-review";
 import { DocumentSearch, PersonalPreview } from "./personal-document-tools";
 import type { Location } from "./personal-document-use";
 import { IdentityError } from "./identity-client";
 import {
   checkDocument,
   checkOriginal,
+  decideDocument,
   listDocuments,
   processDocument,
   sameRequest,
@@ -33,7 +35,10 @@ import styles from "./tenants.module.css";
 
 type Selection = { item: PersonalDocument } & ({ file: File } | CaptureDraft);
 type Camera = { item: PersonalDocument; index: number };
-type Notice = ReturnType<typeof failureMessage> | "personalDocumentsCancelled";
+type Notice =
+  | ReturnType<typeof failureMessage>
+  | "personalDocumentsCancelled"
+  | "personalDocumentsRemoved";
 function failureMessage(error: unknown, writing = false) {
   const status = error instanceof IdentityError ? error.status : 0;
   if (status === 401) return "userSignInRequired";
@@ -178,6 +183,19 @@ export function PersonalDocuments({ limited }: { limited: boolean }) {
     }
   }
 
+  async function decide(item: PersonalDocument, pages?: string[]) {
+    if (panel.kind !== "ready" || panel.signal.aborted || document.hidden)
+      return;
+    const { signal } = begin(true);
+    try {
+      await decideDocument(item, signal, pages);
+      if (!signal.aborted)
+        void refresh(undefined, pages ? undefined : "personalDocumentsRemoved");
+    } catch (error) {
+      if (!signal.aborted) fail(error);
+    }
+  }
+
   const invalidate = useEffectEvent((error: unknown) =>
     fail(error, panel.kind === "ready" ? panel.selection : undefined),
   );
@@ -242,6 +260,7 @@ export function PersonalDocuments({ limited }: { limited: boolean }) {
     if (
       panel.kind === "ready" &&
       !panel.selection &&
+      panel.preview?.item.status !== "legibilityUnclear" &&
       !camera &&
       !picking.current
     )
@@ -253,7 +272,11 @@ export function PersonalDocuments({ limited }: { limited: boolean }) {
   const signal = panel.kind === "ready" ? panel.signal : undefined;
   const focused =
     panel.kind === "ready"
-      ? (panel.selection?.item ?? camera?.item)
+      ? (panel.selection?.item ??
+        camera?.item ??
+        (panel.preview?.item.status === "legibilityUnclear"
+          ? panel.preview.item
+          : undefined))
       : undefined;
   const proof = focused ?? items?.[0];
   const selection = "selection" in panel ? panel.selection : undefined;
@@ -359,16 +382,29 @@ export function PersonalDocuments({ limited }: { limited: boolean }) {
         {!limited && panel.kind === "ready" && (
           <>
             {!panel.items.length && <Text>{t("personalDocumentsEmpty")}</Text>}
-            {panel.preview && (
-              <PersonalPreview
-                {...panel.preview}
+            {panel.preview?.item.status === "legibilityUnclear" ? (
+              <DocumentReview
+                item={panel.preview.item}
                 authority={panel.signal}
                 fail={fail}
                 close={() => {
-                  if (!panel.signal.aborted)
-                    setPanel({ ...panel, preview: undefined });
+                  // Other employers were hidden, not revalidated, during review.
+                  if (!panel.signal.aborted) void refresh();
                 }}
+                decide={decide}
               />
+            ) : (
+              panel.preview && (
+                <PersonalPreview
+                  {...panel.preview}
+                  authority={panel.signal}
+                  fail={fail}
+                  close={() => {
+                    if (!panel.signal.aborted)
+                      setPanel({ ...panel, preview: undefined });
+                  }}
+                />
+              )
             )}
             {!panel.preview &&
               !camera &&
@@ -597,6 +633,9 @@ function DocumentCard({
               {t("personalDocumentsResume")}
             </Button>
           )}
+        {!selection && item.status === "legibilityUnclear" && (
+          <Button onClick={open}>{t("personalDocumentsReview")}</Button>
+        )}
         {!selection && item.status === "accepted" && (
           <Button variant="default" onClick={open}>
             {t("guardAttachmentPreview")}

@@ -12,7 +12,8 @@ namespace SecPal.Documents;
 
 internal enum DocumentConversionStatus { Pending, Rejected, Success, LegibilityUnclear }
 internal sealed record DocumentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
-internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages);
+internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages,
+    bool RecognitionUncertain = false);
 
 internal interface IDocumentConverter
 {
@@ -75,9 +76,7 @@ internal sealed class DocumentConverter : IDocumentConverter
             var frames = await read;
             if (await diagnostics != 0 || !await send || frames == Frames.Malformed) return Pending;
             if (process.ExitCode == 2 || (process.ExitCode == 0 && frames == Frames.Unusable)) return Rejected;
-            if (process.ExitCode == 0 && frames == Frames.Uncertain)
-                return new(DocumentConversionStatus.LegibilityUnclear, null, []);
-            if (process.ExitCode != 0 || frames != Frames.Complete) return Pending;
+            if (process.ExitCode != 0 || frames is not (Frames.Complete or Frames.Uncertain)) return Pending;
             accepted = true;
             var type = format switch
             {
@@ -85,7 +84,11 @@ internal sealed class DocumentConverter : IDocumentConverter
                 "capture" => CaptureType,
                 _ => $"image/{format}"
             };
-            return new(DocumentConversionStatus.Success, type, pages);
+            // The raster worker cannot attest to text. Even sharp edges may
+            // belong to a ruling rather than the writing. Do not start OCR
+            // or assume its eventual, always uncertain, result is reliable.
+            return new(frames == Frames.Uncertain ? DocumentConversionStatus.LegibilityUnclear
+                : DocumentConversionStatus.Success, type, pages, RecognitionUncertain: true);
         }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or OperationCanceledException)
         {
@@ -168,7 +171,7 @@ internal sealed class DocumentConverter : IDocumentConverter
                     frames = Frames.Unusable;
                 else if (frames == Frames.Complete && !ConvertedPages.HasResolvedStrokes(width, height, pixels))
                     frames = Frames.Uncertain;
-                if (frames != Frames.Complete) continue;
+                if (frames == Frames.Unusable) continue;
                 var bound = DocumentLimits.PackedBound(size);
                 using var buffer = new MemoryStream(bound);
                 try

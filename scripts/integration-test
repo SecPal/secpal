@@ -243,7 +243,7 @@ document_browser_test() {
   local -x SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/samples"
   python3 -B tests/guard-page --browser-samples "$SECPAL_TEST_DOCUMENT_SAMPLE"
   # Each form gets an independent installation, rate budget and real expiry.
-  for source in text image camera; do
+  for source in text image camera review; do
     echo "USER qualification: $source"
     document_test browser "$source"
   done

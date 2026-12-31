@@ -23,7 +23,7 @@ internal static partial class PersonalDocumentFixture
     private const string Documents = "/api/identity/documents";
 
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
-        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null)
+        IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null, bool rejections = false)
     {
         // Isolate from the earlier storage-only cases in this disposable database.
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
@@ -112,7 +112,10 @@ internal static partial class PersonalDocumentFixture
         Check((await client.PostAsync(path + "/resume", null)).StatusCode == HttpStatusCode.Forbidden, "no CSRF");
         if (samples is not null)
         {
-            await ApplicationAsync(app, db, client, session, target, confirmation, Post, samples);
+            if (rejections)
+                await RejectionsAsync(app, db, client, target, Post, samples);
+            else
+                await ApplicationAsync(app, db, client, session, target, confirmation, Post, samples);
             await app.StopAsync();
             return;
         }
@@ -192,6 +195,17 @@ internal static partial class PersonalDocumentFixture
             == HttpStatusCode.NotFound, "HTTP: no cross-user submission");
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", login);
+        var reviewCase = target with { Id = Guid.NewGuid() };
+        await IssueAsync(db, reviewCase);
+        var reviewPath = $"{Documents}/{reviewCase.Id}";
+        var reviewOpen = await Read(await client.GetAsync(reviewPath));
+        var convert = converter.Convert;
+        converter.Convert = _ => Task.FromResult(Unclear());
+        await Read(await Post(reviewPath + "/submit", source, reviewOpen.GetProperty("confirmation").GetString()));
+        await ReviewAsync(client, Post, reviewPath, await Read(await Post(reviewPath + "/resume")), true, alternate, foreign);
+        converter.Convert = convert;
+        var owner = app.Services.GetRequiredService<PersonalDocuments>();
+        Check(await owner.EraseAsync((await owner.RequestsAsync(session, reviewCase.Id, default)).Single()), "review cleanup");
         await UseAsync(app, db, client, session, target, converter, foreign, alternate, Post);
         await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
         await access.ExecuteNonQueryAsync();

@@ -1807,7 +1807,7 @@ test("USER documents through the published application", async ({
     "Requires a fresh document qualification database and both workers",
   );
   test.setTimeout(120_000);
-  expect(["text", "image", "camera"]).toContain(source);
+  expect(["text", "image", "camera", "review"]).toContain(source);
   const seed = run("dotnet", [fixture, "seed-document-browser"]);
   expect(seed.status, seed.stderr).toBe(0);
   const { account, id }: { account: string; id: string } = JSON.parse(
@@ -1841,7 +1841,7 @@ test("USER documents through the published application", async ({
   // Camera: check before and after each stream opens, then on return.
   // Import: check on return. Both check once more just before submission.
   const checks = Array<string>(source === "camera" ? 6 : 1).fill(`GET ${path}`);
-  async function select() {
+  async function select(file = source) {
     const confirm = page.getByRole("checkbox");
     if (source === "camera") {
       await syntheticSheets(page, sample!);
@@ -1865,9 +1865,9 @@ test("USER documents through the published application", async ({
     } else {
       const picker = page.waitForEvent("filechooser");
       await button("Choose file").click();
-      await (await picker).setFiles(join(sample!, `${source}.pdf`));
+      await (await picker).setFiles(join(sample!, `${file}.pdf`));
       await expect(
-        page.getByText(`${source}.pdf`, { exact: false }),
+        page.getByText(`${file}.pdf`, { exact: false }),
       ).toBeVisible();
       await expect(
         page.locator("iframe, object, embed, [src^='blob:'], canvas"),
@@ -1904,14 +1904,88 @@ test("USER documents through the published application", async ({
   await expect(button("Resume processing")).toBeVisible();
   expect(requests).toEqual([...checks, `GET ${path}`, `POST ${path}/submit`]);
   await button("Resume processing").click();
+
+  async function inspectPages() {
+    const first = page.waitForResponse(`**${path}/review/*/pages/1`);
+    await button("Check pages").click();
+    const version = (await first).headers()["x-document-view"];
+    expect(version).toMatch(/^[a-f0-9-]{36}$/);
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await expect(button("All pages are readable")).toBeDisabled();
+    await expect(button("Run text recognition")).toHaveCount(0);
+    await expect(button("Download PDF copy")).toHaveCount(0);
+    const second = page.waitForResponse(`**${path}/review/${version}/pages/2`);
+    await button("Next page").click();
+    expect((await second).headers()["x-document-view"]).toBe(version);
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+    await expect(button("All pages are readable")).toBeEnabled();
+    return version;
+  }
+  let reviewed = await inspectPages();
+  if (source === "review") {
+    const old = reviewed;
+    const directory = join(
+      process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!,
+      "content",
+      id.replaceAll("-", ""),
+    );
+    expect(existsSync(join(directory, "view", "2"))).toBe(true);
+    const canvas = await page.locator("canvas").elementHandle();
+    const challenge = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, challenge),
+        )
+      ).status(),
+    ).toBe(204);
+    const expired = page.waitForResponse(`**${path}`);
+    await button("All pages are readable").click();
+    expect((await expired).status()).toBe(409);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await canvas!.evaluate((el: HTMLCanvasElement) => el.width)).toBe(0);
+    await page.reload();
+    expect(await inspectPages()).toBe(old);
+    await button("Delete this version and submit another").click();
+    await expect(button("Choose file")).toBeVisible();
+    expect(existsSync(directory)).toBe(false);
+    requests.length = 0;
+    await select("text");
+    await button("Submit document").click();
+    await button("Resume processing").click();
+    reviewed = await inspectPages();
+    expect(reviewed).not.toBe(old);
+  }
+  await button("All pages are readable").click();
+  await expect(button("Open preview")).toBeVisible();
+  await expect(button("Check pages")).toHaveCount(0);
   const raster = page.waitForResponse(`**${path}/pages/1`);
   await button("Open preview").click();
   const view = (await raster).headers()["x-document-view"];
-  expect(view).toMatch(/^[a-f0-9-]{36}$/);
+  expect(view).toBe(reviewed);
   await expect(page.getByText("Page 1 of 2")).toBeVisible();
   await expect(button("Run text recognition")).toHaveCount(0);
   await expect(button("Download PDF copy")).toHaveCount(0);
   await page.keyboard.press("Escape");
+
+  if (source === "review") {
+    // No release or OCR. Reload must never reopen the decision.
+    await page.reload();
+    await expect(button("Open preview")).toBeVisible();
+    await expect(button("Check pages")).toHaveCount(0);
+    const root = process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!;
+    const slot = id.replaceAll("-", "");
+    const content = join(root, "content", slot);
+    expect(existsSync(join(content, "view", "2"))).toBe(true);
+    await expect
+      .poll(() => existsSync(content), { timeout: 85000 })
+      .toBe(false);
+    expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+    expect((await page.request.get(path)).status()).toBe(404);
+    return;
+  }
 
   // Only the isolated fixture owner can release this exact synthetic rendition.
   expect(

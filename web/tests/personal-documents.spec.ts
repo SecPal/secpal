@@ -39,6 +39,7 @@ async function open(
       deleteAt: "2099-12-31T12:00:00Z",
       status: initial,
       pageCount: initial === "accepted" ? 2 : 0,
+      reviewId: null as string | null,
       confirmation: "session-one",
     },
     unavailable,
@@ -151,11 +152,28 @@ async function open(
         : state.item.status === "queued"
           ? "retry"
           : "accepted";
+      state.item.reviewId = state.unclear ? second : null;
+      state.item.pageCount =
+        state.item.status === "accepted" || state.unclear ? 2 : 0;
+      return route.fulfill({ json: state.item });
+    }
+    const review = `${base}/${id}/review/${second}`;
+    if (path === `${review}/readable` || path === `${review}/discard`) {
+      state.writes.push(request);
+      state.item.reviewId = null;
+      state.item.status = path.endsWith("readable") ? "accepted" : "open";
       state.item.pageCount = state.item.status === "accepted" ? 2 : 0;
       return route.fulfill({ json: state.item });
     }
-    if (path.startsWith(`${base}/${id}/pages/`))
+    if (
+      path.startsWith(`${base}/${id}/pages/`) ||
+      path.startsWith(`${review}/pages/`)
+    )
       return route.fulfill({
+        headers: {
+          "X-Document-View": second,
+          "X-Document-Review": "receipt-" + path.at(-1),
+        },
         json: {
           page: Number(path.at(-1)),
           pageCount: 2,
@@ -189,15 +207,15 @@ for (const [language, resume, message] of [
   [
     "en",
     "Resume processing",
-    /legibility is unclear.*neither accepted nor rejected.*would not help/i,
+    /legibility is unclear.*neither accepted nor rejected.*deadline/i,
   ],
   [
     "de",
     "Verarbeitung fortsetzen",
-    /Lesbarkeit unklar.*weder angenommen noch abgelehnt.*hilft nicht/i,
+    /Lesbarkeit unklar.*weder angenommen noch abgelehnt.*Löschfrist/i,
   ],
 ] as const) {
-  test(`${language}: unclear legibility stops processing without replay or preview`, async ({
+  test(`${language}: unclear legibility stops processing until personal review`, async ({
     page,
   }) => {
     const state = await open(page, language, "retry");
@@ -205,6 +223,9 @@ for (const [language, resume, message] of [
     await button(page, resume).click();
     for (const reload of [false, true]) {
       if (reload) await page.reload();
+      await expect(
+        button(page, language === "en" ? "Check pages" : "Seiten prüfen"),
+      ).toBeVisible();
       await expect(page.getByText(message)).toBeVisible();
       await expect(button(page, resume)).toHaveCount(0);
       await expect(
@@ -220,6 +241,61 @@ for (const [language, resume, message] of [
       `https://personal.test${base}/${id}/resume`,
     ]);
     expect(state.writes[0]!.postDataBuffer()).toBeNull();
+  });
+}
+
+for (const outcome of ["readable", "discard", "switch", "expiry"] as const) {
+  test(`review: ${outcome} after showing both pages`, async ({ page }) => {
+    const state = await open(page, "en", "retry");
+    state.unclear = true;
+    if (outcome === "expiry") {
+      await page.clock.install();
+      state.item.deleteAt = new Date(Date.now() + 10000).toISOString();
+      await page.reload();
+    }
+    await button(page, "Resume processing").click();
+    await button(page, "Check pages").click();
+    const accept = button(page, "All pages are readable");
+    await expect(accept).toBeDisabled();
+    if (outcome === "readable") {
+      await page.keyboard.press("Escape");
+      await button(page, "Check pages").click();
+      await expect(accept).toBeDisabled();
+    }
+    await button(page, "Next page").click();
+    await expect(accept).toBeEnabled();
+    const canvas = await page.locator("canvas").elementHandle();
+    expect(state.reads.filter((p) => p.includes("/use"))).toEqual([]);
+    if (outcome === "expiry") await page.clock.fastForward(11000);
+    else {
+      if (outcome === "switch")
+        state.beforePost = () => {
+          state.item.confirmation = "switched";
+        };
+      await (
+        outcome === "discard"
+          ? button(page, "Delete this version and submit another")
+          : accept
+      ).click();
+    }
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await canvas!.evaluate((el: HTMLCanvasElement) => el.width)).toBe(0);
+    if (outcome === "switch" || outcome === "expiry") {
+      await expect(page.getByRole("alert")).toBeVisible();
+      expect(state.writes).toHaveLength(1);
+    } else {
+      await expect(
+        button(page, outcome === "discard" ? "Choose file" : "Open preview"),
+      ).toBeVisible();
+      expect(state.writes).toHaveLength(2);
+      const decision = state.writes[1]!;
+      expect(decision.url()).toContain(`/review/${second}/${outcome}`);
+      expect(decision.postData()).toBe(
+        outcome === "discard"
+          ? null
+          : JSON.stringify(["receipt-1", "receipt-2"]),
+      );
+    }
   });
 }
 

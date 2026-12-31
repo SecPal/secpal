@@ -409,8 +409,15 @@ def qualification_pdf(*, hidden=b''):
                following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True)
 
 
+def review_pdf():
+    # A single clear plus has no repeated strokes along either axis.
+    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
+               following=b'0 g 45 10 10 30 re f 35 20 30 10 re f')
+
+
 def browser_samples(root):
     root.mkdir()
+    (root / 'review.pdf').write_bytes(review_pdf())
     original = root / 'text.pdf'
     original.write_bytes(qualification_pdf(hidden=b' BT /F1 6 Tf 3 Tr 10 10 Td (Concealed) Tj ET'))
     # Rasterize only this synthetic fixture. The image PDF has no text layer;
@@ -560,6 +567,52 @@ def detail_samples(root, first):
             pair('blurred-rule', ruled + center + margin)
 
 
+def front_xref(first, second):
+    # Two equal-length page sections, no shared resources. Exercise the
+    # forward /Prev reference and both xref sections of a fast-web-view PDF.
+    width = max(len(first), len(second))
+
+    def obj(number, body):
+        return f'{number} 0 obj\n'.encode() + body + b'\nendobj\n'
+
+    def sheet(number, paint):
+        page = obj(number, b'<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 50] '
+                   b'/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> '
+                   + f'/Contents {number+1} 0 R >>'.encode())
+        stream = obj(number+1, f'<< /Length {width} >>\nstream\n'.encode() + paint.ljust(width) + b'\nendstream')
+        return page, stream
+
+    def xref(offsets):
+        return b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets)
+
+    one, a = sheet(7, first)
+    two, b = sheet(1, second)
+    tree = obj(3, b'<< /Type /Pages /Count 2 /Kids [7 0 R 1 0 R] >>')
+    catalog = obj(5, b'<< /Type /Catalog /Pages 3 0 R >>')
+    header = b'%PDF-1.7\n'
+    length = hint_offset = hint_length = end = main = 0
+    for _ in range(2):  # Fixed-width fields: size first, then fill in all offsets.
+        params = obj(4, (f'<< /Linearized 1 /L {length:10} /H [{hint_offset:10} {hint_length:10}] '
+                         f'/O 7 /E {end:10} /N 2 /T {main+8:10} >>').encode())
+        start = len(header + params)
+        front = (b'xref\n4 5\n' + xref([len(header), hint_offset-len(catalog), hint_offset,
+                                       hint_offset+hint_length, hint_offset+hint_length+len(one)])
+                 + f'trailer\n<< /Size 9 /Root 5 0 R /Prev {main:10} >>\nstartxref\n0\n%%EOF\n'.encode())
+        hint_offset = start + len(front + catalog)
+        hints = struct.pack('>IIHIHIHIHHHHH', 2, hint_offset, 0, len(one+a), 0, len(one), 0, len(a), 0, 0, 0, 0, 1)
+        hints += struct.pack('>IIIIHIH', 0, 0, 2, 2, 0, min(len(one), len(a)), 16)
+        hints += struct.pack('>HHB', max(0, len(one)-len(a)), max(0, len(a)-len(one)), 0)
+        hint = obj(6, f'<< /Length {len(hints)} /S 36 >>\nstream\n'.encode() + hints + b'\nendstream')
+        hint_length = len(hint)
+        end = hint_offset + hint_length + len(one+a)
+        main = end + len(two+b+tree)
+        tail = (b'xref\n0 4\n0000000000 65535 f \n' + xref([end, end+len(two), end+len(two+b)])
+                + f'trailer\n<< /Size 4 >>\nstartxref\n{start}\n%%EOF\n'.encode())
+        result = header + params + front + catalog + hint + one + a + two + b + tree + tail
+        length = len(result)
+    return result
+
+
 def conversion(fixture, processing, ocr):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
@@ -570,7 +623,8 @@ def conversion(fixture, processing, ocr):
         source.write_bytes(pdf(paint=first, following=second))
         (root / 'text').write_bytes(pdf(paint=b'BT /F1 14 Tf 4 20 Td (SecPal) Tj ET', following=second, flate=True))
         (root / 'separator').write_bytes(pdf(paint=first, following=b'BT /F1 4 Tf 30 24 Td (Intentionally blank) Tj ET'))
-        (root / 'linear').write_bytes(rewrite_pdf(source, '--linearize'))
+        (root / 'linear').write_bytes(front_xref(first, second))
+        (root / 'review').write_bytes(review_pdf())
         (root / 'large').write_bytes(pdf(paint=b'%' + b'x' * (5 * 1024 * 1024) + b'\n' + first, following=second))
         still, photo = qualification_images()
         (root / 'still').write_bytes(still)
@@ -580,11 +634,12 @@ def conversion(fixture, processing, ocr):
                                input=b'P6\n1600 800\n255\n' + bytes(1600 * 800 * 3)).stdout
         capture_samples(root, photo, black, still)
         (root / 'scan').write_bytes(pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508)))
-        (root / 'allowed').write_bytes(rewrite_pdf(source, '--encrypt', '', 'owner', '256', '--'))
-        for label, password, flags in [('password', 'required', []), ('copy', '', ['--extract=n']),
-                                       ('print', '', ['--print=none']), ('modify', '', ['--modify=none'])]:
-            (root / ('reject-' + label)).write_bytes(
-                rewrite_pdf(source, '--encrypt', password, 'owner', '256', *flags, '--'))
+        from base64 import b64decode
+        samples = Path(__file__).with_name('document-encryption.samples').read_text().splitlines()
+        vectors = [line.split() for line in samples if not line.startswith('#')]
+        assert [row[0] for row in vectors] == ['allowed', 'reject-password', 'reject-print', 'reject-modify', 'reject-copy']
+        for label, encoded in vectors:
+            (root / label).write_bytes(b64decode(encoded, validate=True))
         broken = pdf(paint=first, following=second, flate=True)
         last = broken.rindex(b'\nstream\n') + len(b'\nstream\n')
         broken[last:last+2] = b'!!'

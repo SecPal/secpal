@@ -76,6 +76,10 @@ internal static partial class PersonalDocumentFixture
         {
             await HttpAsync(Path.Combine(directory, "application"), runtime, db, process, session, secret,
                 tenant, link, period, samples);
+            // Independent rejection matrix, fresh Kestrel instance and vault;
+            // both scenarios exercise the normal identity-management limit.
+            await HttpAsync(Path.Combine(directory, "rejections"), runtime, db, process, session, secret,
+                tenant, link, period, samples, rejections: true);
             await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
         }
         await HttpAsync(directory, runtime, db, process, session, secret, tenant, link, period);

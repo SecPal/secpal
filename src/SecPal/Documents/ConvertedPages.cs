@@ -83,7 +83,7 @@ internal static class ConvertedPages
 
     internal static bool Complete(DocumentConversion conversion)
     {
-        if (conversion.Status != DocumentConversionStatus.Success ||
+        if (conversion.Status is not (DocumentConversionStatus.Success or DocumentConversionStatus.LegibilityUnclear) ||
             conversion.ContentType is not ("application/pdf" or "image/jpeg" or "image/png" or DocumentConverter.CaptureType) ||
             conversion.Pages.Count is < 1 or > DocumentLimits.Pages ||
             conversion.ContentType is ("image/jpeg" or "image/png") && conversion.Pages.Count != 1)
@@ -97,7 +97,8 @@ internal static class ConvertedPages
                 var page = conversion.Pages[index];
                 if (page.Page != index + 1 || page.PageCount != conversion.Pages.Count)
                     return false;
-                Decode(page, ref remaining, release: false);
+                Decode(page, ref remaining, release: false, requireDetail:
+                    conversion.RecognitionUncertain || conversion.Status == DocumentConversionStatus.LegibilityUnclear);
             }
             return true;
         }
@@ -115,7 +116,7 @@ internal static class ConvertedPages
     internal static ReleasedPage Release(DocumentPage page, ref int remaining) =>
         Decode(page, ref remaining, release: true)!;
 
-    private static ReleasedPage? Decode(DocumentPage page, ref int remaining, bool release)
+    private static ReleasedPage? Decode(DocumentPage page, ref int remaining, bool release, bool requireDetail = false)
     {
         if (page.Width is < 1 or > DocumentLimits.Edge || page.Height is < 1 or > DocumentLimits.Edge)
             throw new InvalidDataException();
@@ -128,7 +129,8 @@ internal static class ConvertedPages
             using var input = new CompleteStream(page.Bytes);
             using var rgb = new ZLibStream(input, CompressionMode.Decompress);
             rgb.ReadExactly(buffer, 0, size);
-            if (rgb.ReadByte() != -1 || input.Position != input.Length)
+            if (rgb.ReadByte() != -1 || input.Position != input.Length ||
+                requireDetail && !HasVisibleDetail(page.Width, page.Height, buffer.AsSpan(0, size)))
                 throw new InvalidDataException();
             return release ? ReleasedPage.FromSubmission(page.Page, page.PageCount, page.Width, page.Height,
                 buffer.AsSpan(0, size), []) : null;
