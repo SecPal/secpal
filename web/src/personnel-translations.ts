@@ -149,6 +149,8 @@ export const personnelTranslations = {
       "Document rejected and deleted. The request list has been refreshed.",
     personalDocumentsUnavailable:
       "The request is no longer available or access is restricted.",
+    personalDocumentsPaused:
+      "Too many requests. Your photos are hidden and held only on this page until the request or session check expires. Stay here and refresh the status in a minute. Nothing will be sent automatically.",
     personalDocumentsTemporary:
       "Cannot check requests right now. Refresh the status later.",
     personalDocumentsChanged:
@@ -361,6 +363,8 @@ export const personnelTranslations = {
       "Unterlage abgelehnt und gelöscht. Die Anforderungen wurden aktualisiert.",
     personalDocumentsUnavailable:
       "Der Vorgang ist nicht mehr verfügbar oder der Zugriff ist eingeschränkt.",
+    personalDocumentsPaused:
+      "Zu viele Anfragen. Die Fotos bleiben nur auf dieser Seite verborgen, höchstens bis zum Ablauf des Vorgangs oder der Sitzungsbestätigung. Bitte hier bleiben und den Status in einer Minute aktualisieren. Es wird nichts automatisch gesendet.",
     personalDocumentsTemporary:
       "Anforderungen derzeit nicht abrufbar. Status später aktualisieren.",
     personalDocumentsChanged:

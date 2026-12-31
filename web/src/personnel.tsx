@@ -26,6 +26,7 @@ import {
   useTenantWrite,
 } from "./tenant-client";
 import { PersonalEquipment } from "./equipment-personal";
+import { IdentityError } from "./identity-client";
 import { PersonalDocuments } from "./personal-documents";
 import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
@@ -1094,6 +1095,12 @@ export function PersonalEmployment() {
     true,
     15000,
   );
+  // This poll shares the document rate limit. Keep the draft owner mounted
+  // on a transient 429 only, never the stale employment information.
+  const limited =
+    own.data !== undefined &&
+    own.error instanceof IdentityError &&
+    own.error.status === 429;
   return (
     <Stack className={styles.actions}>
       <Anchor component={Link} to="/account">
@@ -1102,7 +1109,7 @@ export function PersonalEmployment() {
       <Title order={1}>{t("personnelMyEmployment")}</Title>
       <Text>{t("personnelMyEmploymentHelp")}</Text>
       <TenantFeedback error={own.error} />
-      {own.isSuccess && <PersonalDocuments />}
+      {(own.isSuccess || limited) && <PersonalDocuments limited={limited} />}
       {own.isPending && <Text role="status">{t("loading")}</Text>}
       {own.isSuccess && !own.data.length && (
         <Text>{t("personnelNoPersonalEmployment")}</Text>

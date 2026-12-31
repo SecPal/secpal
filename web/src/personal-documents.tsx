@@ -32,7 +32,7 @@ import { captureSize, type CapturePage } from "./personal-capture";
 import styles from "./tenants.module.css";
 
 type Selection = { item: PersonalDocument } & ({ file: File } | CaptureDraft);
-type Camera = { id: string; index: number };
+type Camera = { item: PersonalDocument; index: number };
 type Notice = ReturnType<typeof failureMessage> | "personalDocumentsCancelled";
 function failureMessage(error: unknown, writing = false) {
   const status = error instanceof IdentityError ? error.status : 0;
@@ -47,6 +47,7 @@ function failureMessage(error: unknown, writing = false) {
 type Panel =
   | { kind: "loading" | "writing" | "disabled" }
   | { kind: "failed"; message: Notice }
+  | { kind: "paused"; selection: CaptureDraft & { item: PersonalDocument } }
   | {
       kind: "ready";
       items: PersonalDocument[];
@@ -56,7 +57,7 @@ type Panel =
       message?: Notice;
     };
 
-export function PersonalDocuments() {
+export function PersonalDocuments({ limited }: { limited: boolean }) {
   const { t } = useTranslation();
   const [panel, setPanel] = useState<Panel>({ kind: "loading" });
   const [available, setAvailable] = useState(false);
@@ -73,12 +74,26 @@ export function PersonalDocuments() {
     current.current?.abort();
     current.current = undefined;
   }
-  function fail(error: unknown) {
+  function fail(error: unknown, selection?: Selection) {
     clear();
+    setCamera(undefined);
     picking.current = undefined;
     const writing = interrupted.current;
     const message = failureMessage(error, writing);
     interrupted.current = false;
+    // Only an explicit refusal can pause a camera draft. A timeout or
+    // interrupted POST still has unknown outcome and must never be replayed.
+    if (
+      error instanceof IdentityError &&
+      error.status === 429 &&
+      selection &&
+      "pages" in selection &&
+      !document.hidden &&
+      selection.item.validUntil > Date.now()
+    ) {
+      setPanel({ kind: "paused", selection });
+      return;
+    }
     if (writing && message === "personalDocumentsRejected")
       void refresh(undefined, message);
     else setPanel({ kind: "failed", message });
@@ -89,7 +104,7 @@ export function PersonalDocuments() {
     picking.current = undefined;
     setPanel({ kind: "failed", message: "personalDocumentsCancelled" });
   }
-  function begin(writing: boolean) {
+  function begin(writing: boolean, selection?: Selection) {
     clear();
     const controller = new AbortController();
     current.current = controller;
@@ -98,7 +113,10 @@ export function PersonalDocuments() {
     setPanel({ kind: writing ? "writing" : "loading" });
     const deadline = window.setTimeout(
       () => fail(null),
-      writing ? 90000 : 15000,
+      Math.min(
+        writing ? 90000 : 15000,
+        (selection?.item.validUntil ?? Infinity) - Date.now(),
+      ),
     );
     controller.signal.addEventListener("abort", () => clearTimeout(deadline), {
       once: true,
@@ -106,22 +124,29 @@ export function PersonalDocuments() {
     return { signal: controller.signal, deadline };
   }
   async function refresh(selection?: Selection, message?: Notice) {
-    const { signal, deadline } = begin(false);
+    const { signal, deadline } = begin(false, selection);
     try {
       if (document.hidden) throw new Error();
       if (selection && "file" in selection) checkOriginal(selection.file);
       const items = await listDocuments(signal);
-      // A list can look identical after login. Validate the original proof
-      // last, before restoring any private preview or confirmation controls.
-      if (selection) await checkDocument(selection.item, signal);
       if (signal.aborted) return;
       if (
         selection &&
         !items.some((candidate) => sameRequest(selection.item, candidate))
       )
         throw new IdentityError(409);
+      // A list can look identical after login. Validate the original proof
+      // last, before restoring any private preview or confirmation controls.
+      if (selection) await checkDocument(selection.item, signal);
+      if (signal.aborted || document.hidden) return;
       setAvailable(true);
-      setPanel({ kind: "ready", items, signal, selection, message });
+      setPanel({
+        kind: "ready",
+        items: selection ? [selection.item] : items,
+        signal,
+        selection,
+        message,
+      });
     } catch (error) {
       if (signal.aborted) return;
       // Only discovery of the optional collection can mean an ordinary
@@ -134,7 +159,7 @@ export function PersonalDocuments() {
       ) {
         clear();
         setPanel({ kind: "disabled" });
-      } else fail(error);
+      } else fail(error, selection);
     } finally {
       clearTimeout(deadline);
     }
@@ -144,22 +169,28 @@ export function PersonalDocuments() {
     original?: File | CapturePage[],
   ) {
     if (panel.kind !== "ready" || panel.signal.aborted) return;
-    const { signal } = begin(true);
+    const { signal } = begin(true, panel.selection);
     try {
       await processDocument(item, signal, original);
       if (!signal.aborted) void refresh();
     } catch (error) {
-      if (!signal.aborted) fail(error);
+      if (!signal.aborted) fail(error, panel.selection);
     }
   }
 
-  const invalidate = useEffectEvent(fail);
+  const invalidate = useEffectEvent((error: unknown) =>
+    fail(error, panel.kind === "ready" ? panel.selection : undefined),
+  );
+  useLayoutEffect(() => {
+    if (limited && panel.kind === "ready") invalidate(new IdentityError(429));
+  }, [limited, panel.kind]);
   const leave = useEffectEvent((discardPicker: boolean) => {
     if (discardPicker) {
       picking.current = undefined;
       if (input.current) input.current.value = "";
     }
     clear();
+    setCamera(undefined);
     setPanel({ kind: "loading" });
   });
   const enter = useEffectEvent(() => {
@@ -220,40 +251,58 @@ export function PersonalDocuments() {
   // leave a second polling loop behind if a list read is still in flight.
   const items = panel.kind === "ready" ? panel.items : undefined;
   const signal = panel.kind === "ready" ? panel.signal : undefined;
-  const proof =
+  const focused =
     panel.kind === "ready"
-      ? (panel.selection?.item ?? panel.items[0])
+      ? (panel.selection?.item ?? camera?.item)
       : undefined;
+  const proof = focused ?? items?.[0];
+  const selection = "selection" in panel ? panel.selection : undefined;
+  const paused = panel.kind === "paused" ? panel.selection : undefined;
+  useLayoutEffect(() => {
+    if (!paused) return;
+    const expiry = window.setTimeout(
+      () => invalidate(new IdentityError(409)),
+      paused.item.validUntil - Date.now(),
+    );
+    return () => clearTimeout(expiry);
+  }, [paused]);
   useLayoutEffect(() => {
     if (!items || !signal) return;
+    const checks = new AbortController();
+    const active = AbortSignal.any([signal, checks.signal]);
     let timer: number;
     const verify = async () => {
-      if (signal.aborted) return;
+      if (active.aborted) return;
       timer = window.setTimeout(() => invalidate(null), 10000);
       try {
-        const latest = await listDocuments(signal);
-        // A re-login can return identical UUIDs and metadata. Before rotating
-        // proofs, require continuity with the session behind the old list.
-        if (proof) await checkDocument(proof, signal);
-        if (signal.aborted) return;
-        clearTimeout(timer);
+        // A camera or selection shows one request only. Changes at another
+        // employer cannot revoke it or select a different recipient.
+        const latest = await listDocuments(active);
         const byId = new Map(latest.map((item) => [item.id, item]));
         if (
-          items.length !== latest.length ||
-          items.some((item) => !sameRequest(item, byId.get(item.id)))
+          focused
+            ? !sameRequest(focused, byId.get(focused.id))
+            : items.length !== latest.length ||
+              items.some((item) => !sameRequest(item, byId.get(item.id)))
         )
           throw new IdentityError(409);
+        // A re-login can return identical UUIDs and metadata.
+        if (proof) await checkDocument(proof, active);
+        if (active.aborted) return;
+        clearTimeout(timer);
         timer = window.setTimeout(verify, 15000);
         updateIdle(latest);
       } catch (error) {
-        if (!signal.aborted) invalidate(error);
+        if (!active.aborted) invalidate(error);
       }
     };
     timer = window.setTimeout(verify, 15000);
-    const expiry = items.reduce(
-      (end, item) => Math.min(end, Date.parse(item.deleteAt)),
-      Infinity,
-    );
+    const expiry =
+      focused?.validUntil ??
+      items.reduce(
+        (end, item) => Math.min(end, Date.parse(item.deleteAt)),
+        Infinity,
+      );
     const delay = expiry - Date.now();
     const expires =
       delay <= 2147483647
@@ -268,10 +317,11 @@ export function PersonalDocuments() {
     };
     signal.addEventListener("abort", stop, { once: true });
     return () => {
+      checks.abort();
       stop();
       signal.removeEventListener("abort", stop);
     };
-  }, [items, signal, proof]);
+  }, [items, signal, proof, focused]);
 
   if (disabled) return null;
   return (
@@ -301,11 +351,12 @@ export function PersonalDocuments() {
         {"message" in panel && panel.message && (
           <Text role="alert">{t(panel.message)}</Text>
         )}
+        {paused && <Text role="alert">{t("personalDocumentsPaused")}</Text>}
         {panel.kind === "loading" && <Text role="status">{t("loading")}</Text>}
         {panel.kind === "writing" && (
           <Text role="status">{t("personalDocumentsSending")}</Text>
         )}
-        {panel.kind === "ready" && (
+        {!limited && panel.kind === "ready" && (
           <>
             {!panel.items.length && <Text>{t("personalDocumentsEmpty")}</Text>}
             {panel.preview && (
@@ -340,9 +391,7 @@ export function PersonalDocuments() {
             {panel.items
               .filter(
                 (item) =>
-                  !panel.preview &&
-                  (!camera || item.id === camera.id) &&
-                  (!panel.selection || panel.selection.item.id === item.id),
+                  !panel.preview && (!focused || item.id === focused.id),
               )
               .map((item) => (
                 <DocumentCard
@@ -350,13 +399,13 @@ export function PersonalDocuments() {
                   item={item}
                   authority={panel.signal}
                   camera={camera?.index}
-                  startCamera={(index) => setCamera({ id: item.id, index })}
+                  startCamera={(index) => setCamera({ item, index })}
                   selection={panel.selection}
                   edit={(selection) => {
                     if (!panel.signal.aborted)
                       setPanel({ ...panel, selection });
                   }}
-                  fail={fail}
+                  fail={(error) => fail(error, panel.selection)}
                   open={() => setPanel({ ...panel, preview: { item } })}
                   submit={submit}
                   review={refresh}
@@ -374,9 +423,20 @@ export function PersonalDocuments() {
               {t("userCancel")}
             </Button>
           ) : (
-            <Button variant="default" onClick={() => void refresh()}>
-              {t("personalDocumentsRefresh")}
-            </Button>
+            <>
+              <Button
+                variant="default"
+                disabled={limited}
+                onClick={() => void refresh(selection)}
+              >
+                {t("personalDocumentsRefresh")}
+              </Button>
+              {paused && (
+                <Button variant="default" onClick={() => void refresh()}>
+                  {t("personalDocumentsDiscard")}
+                </Button>
+              )}
+            </>
           )}
         </Group>
       </Stack>
