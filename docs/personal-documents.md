@@ -24,6 +24,36 @@ Under `/api/identity/documents`:
 - POST `/{id}/submit` with that value in `X-Document-Confirmation`, a known-length raw `application/octet-stream` body, no content encoding. POST `/{id}/resume` without a body to process a queued or retryable submission. Both require the ordinary same-origin session and fresh `X-CSRF-Token` from `/api/identity/csrf`. Success returns the current request. States: open → queued → retry or accepted. Busy: 429. Refresh after 409; definitive rejection: 422, no rejection archive. No status or page disclosure for closed or unauthorized ids.
 - GET `/{id}/pages/{page}` for one 1-based accepted page: JSON `page, pageCount, width, height, bytes` (Base64 zlib RGB8). Authorization is rechecked after authenticated decryption, immediately before the bounded response. No reusable blob URLs. All responses are no-store.
 
+### Several photos, one submission
+
+Use the same confirmation, submit and resume calls for one ordered set of
+photos. Review all pages, replacements, removals, order and turns before
+sending. The body for one unturned photo remains the original JPEG. For
+multiple photos or a single turned photo, submit exactly:
+
+| Field | Encoding |
+| --- | --- |
+| Version | Eight ASCII bytes `SPCAP001` |
+| Page count | One byte, 1–100 |
+| For each page in confirmed order | One byte of clockwise quarter-turns (0–3, after EXIF orientation), four bytes of unsigned big-endian length, then exactly that many original JPEG bytes |
+
+No other fields, padding, archives, nested submissions or trailing data.
+The 32 MiB limit includes all headers. This framing is **not** evidence of
+camera provenance. It does not confer any rights. The protected original is
+the exact whole sequence, including metadata, order and turns. Reopening it
+internally authenticates the whole object before reading the JPEG slices.
+Do not rotate or re-encode originals. The views, OCR and PDF use the separate
+oriented pages, not original file metadata. Resubmitting different order or
+turns is a different submission, not a retry.
+
+One queue slot, deadline, conversion budget and deletion apply to the entire
+case. The [confined conversion](guard-page.md#complete-document-conversion-separate-from-guard-admission)
+limits input to 25 million pixels per photo and 200 million across the set;
+rendered RGB is limited to 128 MiB total. A bad or unusable page or a
+definitive limit rejection erases the entire submission. A worker outage,
+interruption or incomplete protocol keeps the original retryable within
+its retention period. No partial view or fallback to raw photos.
+
 ## Explicit use of an accepted view
 
 The raster response also identifies the visible revision in `X-Document-View` (UUID). This is not a capability. A different view requires a new release. No partial-page grants: authorize the exact **entire** visible page set or do not grant. There is no operation granting access to native source text, metadata or the original.

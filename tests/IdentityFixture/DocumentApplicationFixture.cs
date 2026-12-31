@@ -119,7 +119,44 @@ internal static partial class PersonalDocumentFixture
             (await Recognize(2)).StatusCode == HttpStatusCode.NotFound && (await Search()).StatusCode == HttpStatusCode.NotFound &&
             (await Export()).StatusCode == HttpStatusCode.NotFound &&
             (await post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.NotFound, "no revival under stale release");
-        foreach (var sample in new[] { "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second", "reject-black-second" })
+        var photos = target with { Id = Guid.NewGuid() };
+        await IssueAsync(db, photos);
+        var capturePath = $"{Documents}/{photos.Id}";
+        var captureProof = (await Read(await client.GetAsync(capturePath))).GetProperty("confirmation").GetString();
+        var pair = File.ReadAllBytes(Path.Combine(samples, "captures"));
+        Check(Status(await Read(await post(capturePath + "/submit", pair, captureProof))) == "queued", "one capture submission");
+        File.Move(converter, converter + ".ready");
+        try
+        {
+            Check(Status(await Read(await post(capturePath + "/resume"))) == "retry" &&
+                (await client.GetAsync(capturePath + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "capture outage");
+        }
+        finally { File.Move(converter + ".ready", converter); }
+        var resumed = await Read(await post(capturePath + "/resume"));
+        Check(Status(resumed) == "accepted" && resumed.GetProperty("pageCount").GetInt32() == 2, "resume entire capture");
+        var captured = (await service.RequestsAsync(session, photos.Id, default)).Single();
+        using (var entry = vault.Find(photos.Id)!)
+        {
+            Check(entry.Case == captured && vault.ReadOriginal(entry).SequenceEqual(pair), "protected sequence");
+            var release = new Selection(photos.Id, entry.ViewId, captureProof!);
+            Check((await post(release.Pdf, proof: captureProof)).StatusCode == HttpStatusCode.NotFound, "capture grants nothing");
+            await AllowAsync(db, release, pdf: true);
+            using var download = await post(release.Pdf, proof: captureProof);
+            var exported = await new DocumentConverter().ConvertAsync(await download.Content.ReadAsByteArrayAsync(), default);
+            Check(download.IsSuccessStatusCode && exported.Pages is
+                [{ Width: 800, Height: 1600 }, { Width: 1600, Height: 800 }], "ordered capture PDF");
+            foreach (var page in exported.Pages)
+            {
+                var visible = await Read(await client.GetAsync($"{capturePath}/pages/{page.Page}"));
+                Check(visible.GetProperty("pageCount").GetInt32() == 2 &&
+                    PixelDigest(visible.GetProperty("bytes").GetBytesFromBase64()).SequenceEqual(PixelDigest(page.Bytes)),
+                    "capture PDF matches released raster");
+            }
+        }
+        Check(await service.EraseAsync(captured) && vault.Closed(photos.Id) &&
+            (await client.GetAsync(capturePath + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "erase capture");
+        foreach (var sample in new[] { "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second",
+            "reject-black-second", "reject-capture-broken", "reject-capture-blank" })
         {
             var refused = target with { Id = Guid.NewGuid() };
             await IssueAsync(db, refused);

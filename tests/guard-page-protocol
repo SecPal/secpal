@@ -6,6 +6,16 @@
 set -eu
 [ "$#" = 2 ] && [ -z "${SECPAL_TEST_FIXTURE-}" ] || exit 125
 case "$1:$2" in
+    convert:capture)
+        # One plausible JPEG frame cannot complete a two-photo request,
+        # even if a stale worker claims success.
+        if [ "$(wc -c)" -eq 19 ]; then
+            # A converter predating capture support.
+            printf SPC1
+            exit 2
+        fi
+        printf 'SPJ1\001\001\001\003\000\002\000\002redbluegreen'
+        exit 0 ;;
     convert:pdf)
         read -r mode
         [ "$mode" != %PDF-old ] || exit 2

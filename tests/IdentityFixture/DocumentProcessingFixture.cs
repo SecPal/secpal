@@ -34,7 +34,8 @@ internal static partial class PersonalDocumentFixture
         {
             ("scan", "application/pdf", 3), ("allowed", "application/pdf", 2), ("text", "application/pdf", 2),
             ("photo", "image/jpeg", 1), ("still", "image/png", 1), ("many", "application/pdf", 26),
-            ("separator", "application/pdf", 2), ("image-pdf", "application/pdf", 1)
+            ("separator", "application/pdf", 2), ("image-pdf", "application/pdf", 1),
+            ("captures", "application/vnd.secpal.capture", 2)
         })
         {
             var target = await RequestAsync();
@@ -61,7 +62,16 @@ internal static partial class PersonalDocumentFixture
             {
                 revision = item.ViewId;
                 Check(revision != Guid.Empty && item.ContentType == type && item.Pages?.Length == count, name);
-                Check(vault.ReadOriginal(item).SequenceEqual(File.ReadAllBytes(path)), "original fidelity");
+                var original = vault.ReadOriginal(item);
+                Check(original.SequenceEqual(File.ReadAllBytes(path)), "original fidelity");
+                if (name == "captures")
+                {
+                    var first = File.ReadAllBytes(Path.Combine(samples, "photo"));
+                    var second = File.ReadAllBytes(Path.Combine(samples, "second-photo"));
+                    Check(original[9] == 1 && original.AsSpan(14, first.Length).SequenceEqual(first) &&
+                        original[14 + first.Length] == 3 && original.AsSpan(19 + first.Length).SequenceEqual(second),
+                        "both unchanged capture originals in confirmed order");
+                }
                 for (int page = 1; page <= count; page++)
                 {
                     var packed = vault.ReadPage(item, page);
@@ -135,7 +145,7 @@ internal static partial class PersonalDocumentFixture
         using var processing = Service(store);
         foreach (var name in new[]
         {
-            "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg",
+            "capture-broken", "capture-blank", "capture-rgb", "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg",
             "pixel", "strip", "transparent", "black-photo", "blank", "blank-second", "hidden-second", "black-second"
         })
         {

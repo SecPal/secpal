@@ -22,6 +22,7 @@ internal static class DocumentConversionFixture
             return;
         }
 
+        await CapturesAsync(samples);
         foreach (var path in Directory.GetFiles(samples, "reject-*").Order(StringComparer.Ordinal))
         {
             var rejected = await Converter.ConvertAsync(File.ReadAllBytes(path), default);
@@ -76,8 +77,55 @@ internal static class DocumentConversionFixture
         }
     }
 
+    private static async Task CapturesAsync(string samples)
+    {
+        Task<DocumentConversion> Convert(string name) =>
+            Converter.ConvertAsync(File.ReadAllBytes(Path.Combine(samples, name)), default);
+
+        static byte[] Pixels(DocumentPage page)
+        {
+            using var stream = new ZLibStream(new MemoryStream(page.Bytes), CompressionMode.Decompress);
+            var rgb = new byte[page.Width * page.Height * 3];
+            stream.ReadExactly(rgb);
+            Check(stream.ReadByte() == -1, "exact photo raster");
+            return rgb;
+        }
+
+        var pair = await Convert("captures");
+        Check(pair is
+        {
+            Status: DocumentConversionStatus.Success,
+            ContentType: "application/vnd.secpal.capture",
+            Pages: [{ Page: 1, PageCount: 2, Width: 800, Height: 1600 }, { Page: 2, PageCount: 2, Width: 1600, Height: 800 }]
+        }, "two ordered captures");
+        var single = await Convert("turned");
+        Check(single.Pages is [{ Page: 1, PageCount: 1, Width: 1600, Height: 800 }], "single half turn");
+        var top = Pixels((await Convert("photo")).Pages.Single());
+        var next = Pixels((await Convert("second-photo")).Pages.Single());
+        var right = Pixels(pair.Pages[0]);
+        var left = Pixels(pair.Pages[1]);
+        var bottom = Pixels(single.Pages.Single());
+        for (var y = 0; y < 800; y++)
+            for (var x = 0; x < 1600; x++)
+            {
+                var i = (1600 * y + x) * 3;
+                var j = (800 * x + 799 - y) * 3;
+                Check(top.AsSpan(i, 3).SequenceEqual(right.AsSpan(j, 3)) &&
+                    top.AsSpan(i, 3).SequenceEqual(bottom.AsSpan(top.Length - i - 3, 3)) &&
+                    next.AsSpan(j, 3).SequenceEqual(left.AsSpan(i, 3)), "clockwise turns after EXIF");
+            }
+        var many = await Convert("hundred");
+        Check(many.Pages.Count == 100 && many.Pages.Select((p, i) => p.Page == i + 1 &&
+            p.PageCount == 100 && p.Width == 16 && p.Height == 8).All(ok => ok), "100 captures");
+    }
+
     private static async Task ProtocolAsync()
     {
+        byte[] photo = [0, 0, 0, 0, 5, 255, 216, 255, 255, 217];
+        Check(await Converter.ConvertAsync([.. "SPCAP001"u8, 2, .. photo, .. photo], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "capture count independent of worker");
+        Check(await Converter.ConvertAsync([.. "SPCAP001"u8, 1, 1, .. photo[1..]], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "old worker cannot reject captures");
         byte[] first = [1, 1, 2, 3, 0, 2, 0, 2, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0];
         byte[] last = [1, 2, .. first[2..]];
         byte[] flat = [.. last[..8], 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3];

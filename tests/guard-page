@@ -324,10 +324,10 @@ class Pages(unittest.TestCase):
 
     def test_conversion(self):
         # Check linkage and protocol in the actual image, not just the hosted build.
-        def convert(original, status):
-            result = subprocess.run([*PROGRAM, 'convert', 'pdf'], input=original, capture_output=True, timeout=15)
+        def convert(original, status, kind='pdf'):
+            result = subprocess.run([*PROGRAM, 'convert', kind], input=original, capture_output=True, timeout=15)
             self.assertEqual((result.returncode, result.stderr), (status, b''))
-            self.assertTrue(result.stdout.startswith(b'SPC1'))
+            self.assertTrue(result.stdout.startswith(b'SPJ1' if kind == 'capture' else b'SPC1'))
             return result.stdout[4:]
 
         frames = convert(pdf(), 0)
@@ -338,6 +338,20 @@ class Pages(unittest.TestCase):
         self.assertFalse(convert(pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET'), 2))
         photo = jpeg()
         self.assertEqual(len(convert(pdf(images=(photo, photo[:-12] + photo[-2:])), 2)), size)
+        pair = capture((0, photo), (1, photo))
+        frames = convert(pair, 0, 'capture')
+        length = 8 + 16 * 8 * 3
+        self.assertEqual(len(frames), length * 2)
+        self.assertEqual(frames[:8], struct.pack('>BBBBHH', 1, 1, 2, 3, 16, 8))
+        self.assertEqual(frames[length:length+8], struct.pack('>BBBBHH', 1, 2, 2, 3, 8, 16))
+        self.assertEqual(len(convert(pair[:-1], 2, 'capture')), length)
+        self.assertFalse(convert(pair[:9] + b'\x04' + pair[10:], 2, 'capture'))
+        convert(pair + b'x', 2, 'capture')
+        app1 = b'Exif\0\0' + exif(2)
+        mirrored = photo[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + photo[2:]
+        turned = convert(capture((1, mirrored)), 0, 'capture')
+        self.assertEqual(turned[8:11], frames[length-3:length])
+        self.assertEqual(turned[-3:], frames[8:11])
 
     def test_encrypted(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -409,6 +423,40 @@ def qualification_images():
     return still, photo
 
 
+def capture(*pages):
+    return b'SPCAP001' + bytes([len(pages)]) + b''.join(
+        struct.pack('>BI', turns, len(data)) + data for turns, data in pages)
+
+
+def capture_samples(root, photo, black, still):
+    # Second distinct original: a different heading and EXIF orientation 6.
+    # User rotation follows EXIF; neither operation may change these bytes.
+    second = next(scan_pages(1600, 800, 1))
+    app1 = b'Exif\0\0' + exif(6)
+    second = second[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + second[2:]
+    (root / 'second-photo').write_bytes(second)
+    pair = capture((1, photo), (3, second))
+    tiny = jpeg()
+    (root / 'captures').write_bytes(pair)
+    (root / 'turned').write_bytes(capture((2, photo)))
+    (root / 'hundred').write_bytes(capture(*[(0, tiny)] * 100))
+    # Nine individually legal 25 MP inputs, well under both byte limits.
+    large = subprocess.run(['cjpeg'], check=True, capture_output=True,
+                           input=b'P5\n5000 5000\n255\n' + bytes(12500000) + b'\xff' * 12500000).stdout
+    for label, data in [
+        ('empty', capture()), ('count', capture(*[(0, tiny)] * 101)),
+        ('version', b'SPCAP002' + pair[8:]), ('tail', pair + b'!'), ('short', pair[:-1]),
+        ('header', pair[:12]), ('length', pair[:10] + b'\xff' * 4 + pair[14:]),
+        ('zero', capture((1, b''))), ('turn', capture((4, photo))), ('plain', capture((0, photo))),
+        ('nested', capture((1, pair))), ('png', capture((1, still))),
+        ('pdf', capture((1, pdf()))), ('joined', capture((1, photo * 2))),
+        ('blank', capture((0, photo), (2, black))),
+        ('broken', capture((0, photo), (0, second[:-12] + second[-2:]))),
+        ('rgb', capture(*[(1, photo)] * 35)), ('source-pixels', capture(*[(1, large)] * 9)),
+    ]:
+        (root / ('reject-capture-' + label)).write_bytes(data)
+
+
 def conversion(fixture, processing, ocr):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
@@ -427,6 +475,7 @@ def conversion(fixture, processing, ocr):
         (root / 'image-pdf').write_bytes(pdf(images=(photo,), size=(1600, 800)))
         black = subprocess.run(['cjpeg'], check=True, capture_output=True,
                                input=b'P6\n1600 800\n255\n' + bytes(1600 * 800 * 3)).stdout
+        capture_samples(root, photo, black, still)
         (root / 'scan').write_bytes(pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508)))
         (root / 'allowed').write_bytes(rewrite_pdf(source, '--encrypt', '', 'owner', '256', '--'))
         for label, password, flags in [('password', 'required', []), ('copy', '', ['--extract=n']),
