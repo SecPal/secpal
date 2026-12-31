@@ -29,6 +29,7 @@ async function open(
   language = "en",
   initial = "open",
   unavailable = 0,
+  twoEmployers = false,
 ) {
   const state = {
     item: {
@@ -41,6 +42,8 @@ async function open(
       confirmation: "session-one",
     },
     unavailable,
+    twoEmployers,
+    employmentError: 0,
     detailError: 0,
     submitError: 0,
     rejected: false,
@@ -68,6 +71,8 @@ async function open(
       });
     if (/^\/(assets|brand)\/[\w.-]+$/.test(path))
       return route.fulfill({ path: resolve("dist", `.${path}`) });
+    if (path === "/api/identity/tenants/employment" && state.employmentError)
+      return route.fulfill({ status: state.employmentError });
     if (path === "/api/identity/tenants/employment")
       return route.fulfill({
         json: [
@@ -77,6 +82,16 @@ async function open(
             startsOn: "2020-01-01",
             terms: [],
           },
+          ...(state.twoEmployers
+            ? [
+                {
+                  legalName: "Other Ltd",
+                  personnelReference: "EMP-456",
+                  startsOn: "2020-01-01",
+                  terms: [],
+                },
+              ]
+            : []),
         ],
       });
     if (path === "/api/identity/csrf") {
@@ -92,7 +107,23 @@ async function open(
     if (path === base)
       return state.unavailable
         ? route.fulfill({ status: state.unavailable })
-        : route.fulfill({ json: state.rejected ? [] : [fresh()] });
+        : route.fulfill({
+            json: state.rejected
+              ? []
+              : [
+                  ...(state.twoEmployers
+                    ? [
+                        {
+                          ...state.item,
+                          id: second,
+                          employer: "Other Ltd",
+                          confirmation: "other",
+                        },
+                      ]
+                    : []),
+                  fresh(),
+                ],
+          });
     if (path === `${base}/${id}/use`) return route.fulfill({ status: 404 });
     if (path === `${base}/${id}`) {
       const proof = request.headers()["x-document-confirmation"];
@@ -247,7 +278,7 @@ test("a new session with the identical request fails preflight before any file P
 
 // Distinct video frames, real browser JPEG encoder. Observe the first output
 // bytes independently of the preview and of the submit body.
-async function syntheticCamera(page: Page, edge = 320) {
+async function syntheticCamera(page: Page, edge = 320, twoEmployers = false) {
   await page.addInitScript((width) => {
     let count = 0;
     navigator.mediaDevices.getUserMedia = async () => {
@@ -274,7 +305,7 @@ async function syntheticCamera(page: Page, edge = 320) {
       );
     };
   }, edge);
-  return open(page);
+  return open(page, "en", "open", 0, twoEmployers);
 }
 
 function cameraTrack(page: Page) {
@@ -515,6 +546,211 @@ test("camera pages: cancel a retake, discard, then import JPEG without preview o
   await expect(page.getByText(/Received.*waiting/)).toBeVisible();
   expect(state.writes).toHaveLength(1);
   expect(state.writes[0]!.postDataBuffer()).toEqual(buffer);
+});
+
+async function paused(page: Page) {
+  await expect(page.getByRole("alert")).toContainText(/photos are hidden/i);
+  await expect(page.locator("video, [src^='blob:']")).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(button(page, "Submit document")).toHaveCount(0);
+  await expect(page.getByText(`Request: ${id}`)).toHaveCount(0);
+}
+
+test("camera pages: rapid series crosses a 90/minute window and submits every original once", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  // Count the initial collection too. Advance the fixed window, not the proof.
+  let start = Date.now();
+  let requests = state.reads.length;
+  await page.route(/\/api\/identity\/documents(\/.*)?$/, (route) => {
+    if (Date.now() - start >= 60_000) {
+      start = Date.now();
+      requests = 0;
+    }
+    return ++requests > 90 ? route.fulfill({ status: 429 }) : route.fallback();
+  });
+  await take(page);
+  for (let i = 2; i <= 22; i++) await take(page, "Add page");
+  await button(page, "Add page").press("Enter");
+  await paused(page);
+  expect(requests).toBe(91);
+  expect(state.writes).toHaveLength(0);
+  await button(page, "Refresh status").click();
+  await paused(page);
+  start -= 60_000;
+  await button(page, "Refresh status").click();
+  await expect(page.getByText("Page 22 of 22")).toBeVisible();
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await take(page, "Add page");
+  const frames = await originals(page);
+  expect(frames).toHaveLength(23);
+  await page.getByRole("checkbox").check();
+  await button(page, "Submit document").click();
+  await expect(page.getByText(/Received.*waiting/)).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  checkPhotos(
+    state.writes[0]!,
+    frames.map((frame) => [frame, 0]),
+  );
+});
+
+test("camera pages: keep the new frame on return, but never replay a throttled POST", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  await take(page);
+  await button(page, "Add page").click();
+  await expect(button(page, "Take photo")).toBeEnabled();
+  state.unavailable = 429;
+  await button(page, "Take photo").click();
+  await paused(page);
+  state.unavailable = 0;
+  await button(page, "Refresh status").click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  state.submitError = 429;
+  await page.getByRole("checkbox").check();
+  await button(page, "Submit document").click();
+  await paused(page);
+  await button(page, "Refresh status").click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(button(page, "Submit document")).toBeDisabled();
+  expect(state.writes).toHaveLength(1);
+  checkPhotos(
+    state.writes[0]!,
+    (await originals(page)).map((frame) => [frame, 0]),
+  );
+});
+
+for (const loss of ["session", "withdrawal", "expiry", "leave"] as const)
+  test(`camera pages: no recovery across ${loss} during throttling`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const state = await syntheticCamera(page);
+    await take(page);
+    state.detailError = 429;
+    await page.getByRole("checkbox").check();
+    await button(page, "Submit document").click();
+    await paused(page);
+    state.detailError = 0;
+    if (loss === "session") state.item.confirmation = "session-two";
+    if (loss === "withdrawal") state.detailError = 403;
+    if (loss === "expiry") await page.clock.fastForward(601_000);
+    if (loss === "leave") {
+      await page.evaluate(() => {
+        window.dispatchEvent(
+          new PageTransitionEvent("pagehide", { persisted: true }),
+        );
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: true }),
+        );
+      });
+    } else {
+      await button(page, "Refresh status").click();
+      if (loss !== "expiry") {
+        await expect(page.getByRole("alert")).toContainText(
+          /changed|no longer available/i,
+        );
+        state.detailError = 0;
+        await button(page, "Refresh status").click();
+      }
+    }
+    await expect(button(page, "Open camera")).toBeVisible();
+    await expect(page.locator("[src^='blob:']")).toHaveCount(0);
+    expect(state.writes).toHaveLength(0);
+  });
+
+test("camera pages: a throttled authority check hides the draft only until the original deletion deadline", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await syntheticCamera(page);
+  state.item.deleteAt = new Date(
+    (await page.evaluate(() => Date.now())) + 30_000,
+  ).toISOString();
+  await button(page, "Refresh status").click();
+  await take(page);
+  await page.getByRole("checkbox").check();
+  state.unavailable = 429;
+  await page.clock.fastForward(16000);
+  await paused(page);
+  await page.clock.fastForward(15000);
+  await expect(page.getByRole("alert")).toContainText(
+    /changed|no longer available/i,
+  );
+  await expect(button(page, "Discard selection")).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+});
+
+test("camera pages: the employment poll shares the window and cannot unmount the paused draft", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await syntheticCamera(page);
+  await take(page);
+  state.unavailable = 429;
+  await button(page, "Refresh status").click();
+  await paused(page);
+  state.employmentError = 429;
+  await page.clock.fastForward(16000);
+  await expect(page.getByText(/EMP-123/)).toHaveCount(0);
+  await expect(page.getByText(/photos are hidden/i)).toBeVisible();
+  state.employmentError = state.unavailable = 0;
+  await page.clock.fastForward(16000);
+  await expect(page.getByText(/EMP-123/)).toBeVisible();
+  await expect(page.locator("[src^='blob:']")).toHaveCount(0);
+  await button(page, "Refresh status").click();
+  await expect(page.getByText("Page 1 of 1")).toBeVisible();
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  expect(state.writes).toHaveLength(0);
+});
+
+test("a throttled import cannot be restored as a camera draft", async ({
+  page,
+}) => {
+  const state = await open(page);
+  state.detailError = 429;
+  await choose(page, {
+    name: "import.jpeg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from([255, 216, 255, 217]),
+  });
+  await expect(page.getByRole("alert")).toContainText(/Cannot check requests/);
+  state.detailError = 0;
+  await button(page, "Refresh status").click();
+  await expect(button(page, "Choose file")).toBeVisible();
+  await expect(page.getByText(/import.jpeg/)).toHaveCount(0);
+  await expect(page.locator("canvas, [src^='blob:']")).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+});
+
+test("camera pages: losing the first employer leaves only the rechecked second selection", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await syntheticCamera(page, 320, true);
+  await expect(button(page, "Open camera")).toHaveCount(2);
+  await button(page, "Open camera").last().click();
+  await button(page, "Take photo").click();
+  await expect(page.getByText(`Request: ${id}`)).toBeVisible();
+  await expect(page.getByRole("checkbox")).toBeVisible();
+  state.twoEmployers = false;
+  const before = state.reads.length;
+  await page.clock.fastForward(16000);
+  await expect.poll(() => state.reads.slice(before)).toContain(`${base}/${id}`);
+  await take(page, "Add page");
+  await expect(page.getByText("Employer:")).toContainText("Current Ltd");
+  await expect(page.getByText(`Request: ${second}`)).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+  await page.getByRole("checkbox").check();
+  await button(page, "Submit document").click();
+  await expect(page.getByText(/Received.*waiting/)).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  checkPhotos(
+    state.writes[0]!,
+    (await originals(page)).map((frame) => [frame, 0]),
+  );
 });
 
 test("camera pages: re-login during a retake stops the camera even for the same request", async ({
@@ -1009,8 +1245,10 @@ test("viewer continues within a hit page, wraps, and rejects changed word ranges
 test("viewer search drops the document on withdrawal after a no-hit response", async ({
   page,
 }) => {
-  const use = await released(page);
+  const use = await released(page, "en", 30);
   use.single = true;
+  use.recognized = true;
+  use.missing = [];
   use.hits = [];
   use.query = "Daisy";
   use.afterSearch = () => {

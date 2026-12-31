@@ -19,11 +19,13 @@ export type PersonalDocument = {
   status: "open" | "queued" | "retry" | "accepted";
   pageCount: number;
   confirmation: string;
+  // Conservative local upper bound, never a substitute for server validation.
+  validUntil: number;
 };
 
 export const documentId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-function parse(input: unknown): PersonalDocument {
+function parse(input: unknown, requestedAt = Date.now()): PersonalDocument {
   const item = input as PersonalDocument;
   if (
     !item ||
@@ -44,6 +46,8 @@ function parse(input: unknown): PersonalDocument {
   ) {
     throw new IdentityError(409);
   }
+  // The ten-minute proof starts on the server while serving the request.
+  item.validUntil = Math.min(Date.parse(item.deleteAt), requestedAt + 600_000);
   return item;
 }
 
@@ -62,9 +66,10 @@ export function sameRequest(
 }
 
 export async function listDocuments(signal: AbortSignal) {
+  const requestedAt = Date.now();
   const data: unknown = await (await request("documents", { signal })).json();
   if (!Array.isArray(data)) throw new IdentityError(409);
-  const items = data.map(parse);
+  const items = data.map((item) => parse(item, requestedAt));
   if (new Set(items.map((item) => item.id)).size !== items.length)
     throw new IdentityError(409);
   return items;
@@ -86,7 +91,8 @@ export async function checkDocument(
     ).json(),
   );
   signal.throwIfAborted();
-  if (!sameRequest(item, latest)) throw new IdentityError(409);
+  if (Date.now() >= item.validUntil || !sameRequest(item, latest))
+    throw new IdentityError(409);
 }
 
 export function checkOriginal(file: Blob) {
