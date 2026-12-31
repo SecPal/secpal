@@ -35,7 +35,7 @@ internal static partial class PersonalDocumentFixture
             ("scan", "application/pdf", 3), ("allowed", "application/pdf", 2), ("text", "application/pdf", 2),
             ("photo", "image/jpeg", 1), ("still", "image/png", 1), ("many", "application/pdf", 26),
             ("separator", "application/pdf", 2), ("image-pdf", "application/pdf", 1),
-            ("captures", "application/vnd.secpal.capture", 2)
+            ("captures", "application/vnd.secpal.capture", 2), ("sharp-pair", "application/vnd.secpal.capture", 2)
         })
         {
             var target = await RequestAsync();
@@ -146,7 +146,7 @@ internal static partial class PersonalDocumentFixture
         foreach (var name in new[]
         {
             "capture-broken", "capture-blank", "capture-rgb", "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg",
-            "pixel", "strip", "transparent", "black-photo", "blank", "blank-second", "hidden-second", "black-second"
+            "two-by-two", "speck-second", "pixel", "strip", "transparent", "black-photo", "blank", "blank-second", "hidden-second", "black-second"
         })
         {
             var target = await RequestAsync();
@@ -157,6 +157,21 @@ internal static partial class PersonalDocumentFixture
                 "no partial content");
             Check(await processing.ResumeAsync(session, target) == Unavailable, "no revival");
         }
+        var uncertain = await RequestAsync();
+        var blurred = File.ReadAllBytes(Path.Combine(samples, "blurred-pair"));
+        Check(await processing.SubmitAsync(session, uncertain, blurred) == Queued, "blurred receipt");
+        var received = clock.Now;
+        foreach (var minute in new[] { 0, 14 })
+        {
+            clock.Now = received.AddMinutes(minute);
+            Check(await processing.ResumeAsync(session, uncertain) == Retry, "blurred second capture: no acceptance");
+            using var item = store.Find(uncertain.Id)!;
+            Check(item.ViewId == Guid.Empty && item.Pages is null && item.Expires == received.AddMinutes(15) &&
+                store.ReadOriginal(item).SequenceEqual(blurred), "unchanged receipt and expiry, no partial view");
+        }
+        clock.Now = received.AddMinutes(15);
+        await processing.SweepAsync();
+        Check(store.Closed(uncertain.Id) && !Directory.EnumerateFileSystemEntries(content).Any(), "ordinary receipt expiry");
         Console.WriteLine("Isolated conversion, protected originals, ordered RGB/PDF, rejection and joint erasure passed.");
     }
 }

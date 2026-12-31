@@ -114,6 +114,20 @@ internal static class DocumentConversionFixture
                     top.AsSpan(i, 3).SequenceEqual(bottom.AsSpan(top.Length - i - 3, 3)) &&
                     next.AsSpan(j, 3).SequenceEqual(left.AsSpan(i, 3)), "clockwise turns after EXIF");
             }
+        foreach (var name in new[] { "sharp-pair", "soft-pair" })
+        {
+            var control = await Convert(name);
+            Check(control.Pages is [_, { Width: 800, Height: 1600 }] && control.Status == DocumentConversionStatus.Success, name);
+            // After the clockwise turn: stroke and open counter of A, then stem of 1.
+            var rgb = Pixels(control.Pages[1]);
+            int At(int x, int y) => rgb[(x * 800 + 799 - y) * 3];
+            Check(At(780, 400) < 64 && At(780, 392) > 192 && At(828, 400) < 64, name);
+        }
+        var faint = await Convert("faint");
+        Check(faint.Pages is [{ Width: 16, Height: 8 }] &&
+            Pixels(faint.Pages[0]).Where((_, i) => i % 3 == 1).Count(value => value == 240) == 28, "faint strokes");
+        foreach (var name in new[] { "split", "blurred-pair", "blurred-rule" })
+            Check(await Convert(name) is { Status: DocumentConversionStatus.Pending, ContentType: null, Pages.Count: 0 }, name);
         var many = await Convert("hundred");
         Check(many.Pages.Count == 100 && many.Pages.Select((p, i) => p.Page == i + 1 &&
             p.PageCount == 100 && p.Width == 16 && p.Height == 8).All(ok => ok), "100 captures");
@@ -126,20 +140,32 @@ internal static class DocumentConversionFixture
             is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "capture count independent of worker");
         Check(await Converter.ConvertAsync([.. "SPCAP001"u8, 1, 1, .. photo[1..]], default)
             is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "old worker cannot reject captures");
-        byte[] first = [1, 1, 2, 3, 0, 2, 0, 2, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0];
+        byte[] row = [0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255, 0, 0, 0];
+        byte[] first = [1, 1, 2, 3, 0, 5, 0, 2, .. row, .. row];
         byte[] last = [1, 2, .. first[2..]];
-        byte[] flat = [.. last[..8], 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3];
-        byte[] blankFirst = [.. first[..8], .. new byte[12]];
+        byte[] flat = [.. last[..8], .. Enumerable.Repeat((byte)42, 30)];
+        byte[] blankFirst = [.. first[..8], .. new byte[30]];
+        byte[] speck = [.. blankFirst[..8], 1, .. new byte[29]];
+        byte[] divided = [.. first[..8], .. new byte[15], .. Enumerable.Repeat((byte)255, 15)];
+        byte[] spots = [.. first[..8], .. new byte[3], 1, .. new byte[20], 1, .. new byte[5]];
         Task<DocumentConversion> Echo(byte[] bytes) => Converter.ConvertAsync([.. "%PDF-echo\n"u8, .. bytes], default);
         foreach (var data in new byte[][]
         {
             [], first, last, blankFirst, [.. blankFirst, .. last[..^1]],
+            [.. speck, .. last[..^1]], [.. speck, .. last, 0],
             [.. first, .. flat, 0], [.. first, .. first], [.. first, .. last[..^1]], [.. first, .. last, 0],
             [.. first, 1, 2, 3, .. last[3..]], [.. first, 1, 2, 2, 4, .. last[4..]],
             [1, 1, 1, 3, 0, 0, 0, 1], [1, 1, 1, 3, 6, 65, 0, 1, .. new byte[4803]],
             [2, .. first[1..], .. last], [1, 1, 101, .. first[3..]]
         })
             Check(await Echo(data) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0, ContentType: null }, "bad frames");
+        Check(await Echo([.. spots, .. last]) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "two specks");
+        Check(await Echo([.. divided, .. last]) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "one split");
+        Check(await Echo([.. divided, .. flat]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "definite blank after split");
+        Check(await Echo([.. speck, .. last]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "first pixel");
+        Check(await Echo([.. first, .. flat[..^1], 41]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "last pixel");
+        Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. speck, .. last], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "no erasure after failed exit");
         Check(await Echo([.. blankFirst, .. last]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "flat first page");
         Check(await Echo([.. first, .. flat]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "flat last page");
         Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. first, .. flat], default)

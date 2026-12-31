@@ -23,7 +23,7 @@ internal interface IDocumentConverter
 internal sealed class DocumentConverter : IDocumentConverter
 {
     internal const string CaptureType = "application/vnd.secpal.capture";
-    private enum Frames { Malformed, Incomplete, Unusable, Complete }
+    private enum Frames { Malformed, Incomplete, Unusable, Uncertain, Complete }
     private static readonly SemaphoreSlim Slot = new(1, 1);
     private static readonly DocumentConversion Pending = new(DocumentConversionStatus.Pending, null, []);
     private static readonly DocumentConversion Rejected = new(DocumentConversionStatus.Rejected, null, []);
@@ -141,7 +141,7 @@ internal sealed class DocumentConverter : IDocumentConverter
         try
         {
             int count = captures > 0 ? captures : 1, remaining = DocumentLimits.RgbBytes;
-            var usable = true;
+            var frames = Frames.Complete;
             for (var number = 1; number <= count; number++)
             {
                 var length = await output.ReadAtLeastAsync(header, header.Length, false, token);
@@ -160,8 +160,13 @@ internal sealed class DocumentConverter : IDocumentConverter
                 remaining -= size;
                 // Still drain and validate the entire response. A partial frame,
                 // trailing data or worker failure must not trigger erasure.
-                usable = usable && ConvertedPages.HasVisibleDetail(width, height, rgb.AsSpan(0, size));
-                if (!usable) continue;
+                if (frames == Frames.Unusable) continue;
+                var pixels = rgb.AsSpan(0, size);
+                if (!ConvertedPages.HasVisibleDetail(width, height, pixels))
+                    frames = Frames.Unusable;
+                else if (frames == Frames.Complete && !ConvertedPages.HasResolvedStrokes(width, height, pixels))
+                    frames = Frames.Uncertain;
+                if (frames != Frames.Complete) continue;
                 var bound = DocumentLimits.PackedBound(size);
                 using var buffer = new MemoryStream(bound);
                 try
@@ -177,7 +182,7 @@ internal sealed class DocumentConverter : IDocumentConverter
                 }
             }
             if (await output.ReadAsync(header, token) != 0) return Frames.Malformed;
-            return usable ? Frames.Complete : Frames.Unusable;
+            return frames;
         }
         finally
         {

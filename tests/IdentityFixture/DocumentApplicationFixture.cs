@@ -155,7 +155,22 @@ internal static partial class PersonalDocumentFixture
         }
         Check(await service.EraseAsync(captured) && vault.Closed(photos.Id) &&
             (await client.GetAsync(capturePath + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "erase capture");
-        foreach (var sample in new[] { "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second",
+        var blurred = target with { Id = Guid.NewGuid() };
+        await IssueAsync(db, blurred);
+        var blurredPath = $"{Documents}/{blurred.Id}";
+        var blurredProof = (await Read(await client.GetAsync(blurredPath))).GetProperty("confirmation").GetString();
+        var blurredPair = File.ReadAllBytes(Path.Combine(samples, "blurred-pair"));
+        Check(Status(await Read(await post(blurredPath + "/submit", blurredPair, blurredProof))) == "queued", "blurred receipt");
+        var retry = await Read(await post(blurredPath + "/resume"));
+        Check(Status(retry) == "retry" && retry.GetProperty("pageCount").GetInt32() == 0 &&
+            (await client.GetAsync(blurredPath + "/pages/1")).StatusCode == HttpStatusCode.NotFound, "no partial view on blur");
+        using (var entry = vault.Find(blurred.Id)!)
+        {
+            Check(vault.ReadOriginal(entry).SequenceEqual(blurredPair), "blur is not definitive rejection");
+            Check(await service.EraseAsync(entry.Case) && vault.Closed(blurred.Id), "explicit cleanup of blurred pair");
+        }
+
+        foreach (var sample in new[] { "reject-speck-second", "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second",
             "reject-black-second", "reject-capture-broken", "reject-capture-blank" })
         {
             var refused = target with { Id = Guid.NewGuid() };
