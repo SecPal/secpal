@@ -86,7 +86,7 @@ internal class WorkTransport(
                 throw WorkRequestException(status, reason)
             }
             if (status == 204) return JSONObject()
-            val grant = method == "GET" && path.substringBefore('?') == "$API/offline/grant"
+            val grant = method == "GET" && path.substringBefore('?') == "$API/offline/prepare"
             val limit = when {
                 grant -> MAX_AUTHORITY
                 path.endsWith("/guard-log/attachment-page") -> 10_245_000
@@ -114,7 +114,7 @@ internal class WorkTransport(
         internal fun conflictReason(method: String, path: String, data: ByteArray): String? {
             if (data.size > 256) return null
             val expected = when {
-                method == "GET" && path.substringBefore('?') == "$API/offline/grant" -> SNAPSHOT_LIMIT
+                method == "GET" && path.substringBefore('?') == "$API/offline/prepare" -> SNAPSHOT_LIMIT
                 method == "POST" && path == "$API/enrollment" -> "enrollment_restart"
                 method == "POST" && (path.endsWith("/guard-log/entries") ||
                     path.endsWith("/guard-log/entries-with-attachments")) -> "guard_retention"

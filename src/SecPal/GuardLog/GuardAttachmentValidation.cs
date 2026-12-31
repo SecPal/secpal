@@ -31,7 +31,7 @@ internal static class GuardAttachmentValidation
             Png => PngReady,
             _ => false
         };
-        internal string[] Online => new[] { Jpeg, Png }.Where(Supports).ToArray();
+        internal string[] Types => new[] { Jpeg, Png }.Where(Supports).ToArray();
     }
 
     // Advisory only. The actual confined process must still succeed.

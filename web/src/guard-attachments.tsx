@@ -216,8 +216,7 @@ export function GuardFilePicker({
   onChange,
   required,
   offlineImport,
-  offlinePng,
-  onlineFormats,
+  attachmentFormats,
   photoMode,
   disabled = false,
 }: {
@@ -225,8 +224,7 @@ export function GuardFilePicker({
   onChange: (files: GuardDraftFile[]) => void;
   required?: boolean;
   offlineImport?: () => Promise<Blob | undefined>;
-  offlinePng?: boolean;
-  onlineFormats?: string[];
+  attachmentFormats: string[];
   photoMode?: "offline" | "android" | "browser";
   disabled?: boolean;
 }) {
@@ -236,8 +234,7 @@ export function GuardFilePicker({
   // Online hints never change the signed offline grant or remove a draft.
   const allowed = photoTypes.filter(
     (type) =>
-      (!photoMode || type === "image/jpeg") &&
-      (offline || !onlineFormats || onlineFormats.includes(type)),
+      (!photoMode || type === "image/jpeg") && attachmentFormats.includes(type),
   );
   const limited =
     !offline && allowed.length < (photoMode ? 1 : photoTypes.length);
@@ -400,8 +397,8 @@ export function GuardFilePicker({
     setImporting(true);
     try {
       const file = await offlineImport();
-      if (file?.type === "image/png" && offlinePng !== true)
-        throw new Error("PNG import not granted");
+      if (file && !latestAllowed.current.includes(file.type))
+        throw new Error("Import not granted");
       if (!selectedIn.aborted && file) add([{ file, source: "imported" }]);
     } catch (failure) {
       if (!selectedIn.aborted)
@@ -434,7 +431,7 @@ export function GuardFilePicker({
           : t(
               photoMode
                 ? "dutyPhotoLimits"
-                : offline && offlinePng !== true
+                : offline && !allowed.includes("image/png")
                   ? "guardAttachmentLimits"
                   : "guardAttachmentPngLimits",
             )}

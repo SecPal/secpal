@@ -720,6 +720,7 @@ export function OfflineDuty({
                       <DutyPhotoPicker
                         key={pickerEpoch}
                         photoMode="offline"
+                        attachmentFormats={["image/jpeg"]}
                         files={files}
                         onChange={(next) => {
                           setChecks(remapPhotos(checks, files, next));

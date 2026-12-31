@@ -10,16 +10,16 @@ namespace SecPal.Work;
 internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
     long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Attachments = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PhotoAttachments = false,
     OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null,
     DateTime? Sample = null, ChangeAuthority? Equipment = null, Guid? SealPolicy = null, bool StockEnabled = false, OfflineDutyAuthority? Duty = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PngAttachments = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PhotoAttachments = false)
+    [property: JsonPropertyName("attachments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalAttachments = false)
 {
-    // Attachments is the original JPEG/PDF grant. Never mint it again or
-    // let an older server interpret a new photo ticket as that grant.
+    // Only already sealed submissions and receipt probes can carry the
+    // earlier "attachments" claim. It never authorizes delivery of a PDF.
     internal bool AllowsOriginal(OfflineGuardOriginal original) =>
-        (Attachments ^ PhotoAttachments) && (original.Type == "image/jpeg"
+        (HistoricalAttachments ^ PhotoAttachments) && (original.Type == "image/jpeg"
             || original is { Source: "imported", CapturedAt: null } &&
                 PngAttachments && original.Type == GuardAttachmentValidation.Png);
 }

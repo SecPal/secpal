@@ -178,6 +178,8 @@ To check a cold start without calling preparation, use only a fresh disposable t
 
 Run `OfflineStartupTest.contradictoryPdfBindingNeverSpendsTheWitnessOrDisclosesANotice` separately. The legacy fixtures reproduce the envelope layout at `fcde644a` with test signatures. Only the original registration and sealed capture can supply missing scope; a contradictory binding must neither consume a visibility key nor give anyone a notice.
 
+On the updated client, verify that neither cached grants with `attachments` nor those with `photoAttachments` can start another session, even with a valid time window. Prepare online once using only a fresh time challenge. Verify offline JPEG capture, JPEG and static PNG import, and the JPEG-only case when the PNG probe fails. No refresh may grant additional formats to a previously sealed request. Check the [WORK contract](../../docs/guard-logbook.md) before updating the device.
+
 Run `OfflineStartupTest.confidentialPdfOpeningFollowsOnlyTheAuthorizedSenderAcrossReplacement`, `unsentPdfIsCancelledOfflineEvenAfterCiphertextRestore` and `sealedPdfNeverLeavesDeviceAcrossRecoveryRestartAndMixedPhotoSync` on the isolated XCover7. They use synthetic sealed files, independent test keys and simulated replies. Do not start an old client or transmit a PDF. Verify the following also in the updated WORK UI with synthetic data:
 
 - A opens a confidential matter for B in the prepared fixture. With current confidential reporting authority but no addressed access, A sees the stopped transfer even without a usable form. Check English and German. B and an unrelated C see neither content nor status, including after switching back and forth. With only addressed access or expired reporting authority A sees no sender status either.

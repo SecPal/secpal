@@ -605,7 +605,7 @@ function RecordEntry({
               files={files}
               onChange={setFiles}
               required={template.form.attachmentsRequired}
-              onlineFormats={setup.attachmentFormats}
+              attachmentFormats={setup.attachmentFormats}
             />
           )}
           <Button
@@ -637,7 +637,7 @@ function RecordEntry({
 
 export function EditEntry({
   entry,
-  onlineFormats,
+  attachmentFormats,
   kind,
   request,
   offline,
@@ -647,7 +647,7 @@ export function EditEntry({
 }: {
   entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
-  onlineFormats?: string[];
+  attachmentFormats: string[];
   request?: GuardRequest;
   offline?: {
     save: (
@@ -656,7 +656,6 @@ export function EditEntry({
       authority: AbortSignal,
     ) => Promise<void>;
     importOriginal?: () => Promise<Blob | undefined>;
-    pngAttachments?: boolean;
   };
   onSaved: () => void;
   onSending: () => void;
@@ -831,8 +830,7 @@ export function EditEntry({
                 files={files}
                 onChange={setFiles}
                 offlineImport={offline?.importOriginal}
-                offlinePng={offline?.pngAttachments}
-                onlineFormats={onlineFormats}
+                attachmentFormats={attachmentFormats}
                 disabled={write.isPending}
               />
             )}
@@ -1249,7 +1247,7 @@ function Chronology({
                       onUploadVersion={setUploadVersion}
                       entry={entry}
                       kind={selected.kind}
-                      onlineFormats={setup.attachmentFormats}
+                      attachmentFormats={setup.attachmentFormats}
                       request={request}
                       onSending={onSending}
                       onSaved={() => {
