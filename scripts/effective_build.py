@@ -203,6 +203,8 @@ NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e
 
 # The first scratch runtime already stages its own OS but predates the renderer.
 BEFORE_PAGE = INHERITED_RUNTIME | {"98cc5800830e0812699905da81742a46c0b62c6d"}
+PRE_RENDERER_INHERITED_SHA256 = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+PRE_RENDERER_SCRATCH_SHA256 = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
                ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
@@ -320,9 +322,9 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
         if revision in NODE_26_15_0_REVISIONS:
             expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
         elif inherited:
-            expected = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+            expected = PRE_RENDERER_INHERITED_SHA256
         else:
-            expected = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
+            expected = PRE_RENDERER_SCRATCH_SHA256
         if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
             raise ValueError("Unexpected pre-renderer Dockerfile")
     # Every pre-renderer graph is already pinned in full above. Never

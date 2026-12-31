@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+import io
 import json
 import runpy
+import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +104,63 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](self.dockerfile.replace(marker, "RUN true\n" + marker), self.bake, self.sdk)
 
+    def test_archived_four_base_recipes(self):
+        # Stage metadata only. No historical commands, source retrieval or
+        # executable fixture. Check the real pins before substituting the
+        # checksum of each synthetic graph for its own profile only.
+        web = "docker.io/library/node:26.15.1-alpine3.25@sha256:" + "1" * 64
+        sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.25@sha256:" + "2" * 64
+        validator = "docker.io/library/ubuntu:26.04@sha256:" + "3" * 64
+        runtime = "mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:" + "4" * 64
+        common = [(web, "web"), (sdk, "backend")]
+        for revision, profile, expected, stages in (
+                ("269941eb4b4adb2e573a68d8e4f58ddf11e409a5", "INHERITED",
+                 "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374",
+                 [(validator, "guard-validator"), (runtime, "runtime")]),
+                ("98cc5800830e0812699905da81742a46c0b62c6d", "SCRATCH",
+                 "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5",
+                 [(runtime, "dotnet"), (validator, "guard-validator"), ("scratch", "runtime")])):
+            with self.subTest(revision=revision):
+                pin = f"PRE_RENDERER_{profile}_SHA256"
+                self.assertEqual(expected, BUILD[pin])
+                graph = "".join(f"FROM {base} AS {name}\n" for base, name in common + stages)
+                with self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
+                    BUILD["recipe"](graph, self.bake, self.sdk, revision=revision)
+                with patch.dict(BUILD["recipe"].__globals__, {pin: sha256(graph.encode()).hexdigest()}):
+                    self.check_archived_recipe(revision, graph)
+
+    def check_archived_recipe(self, revision, dockerfile):
+        # Exercise byte binding with inert data, not a copy of the retired builder.
+        extra = "scripts/build-guard-pdf-validator"
+        paths = BUILD["checked_inputs"](revision) | {extra: "recipe/build-guard-pdf-validator"}
+        contents = {"inputs/" + name: source.encode() for source, name in paths.items()}
+        sdk = {"sdk": {"version": "11.0.101", "rollForward": "disable", "allowPrerelease": False}}
+        contents.update({"inputs/Dockerfile": dockerfile.encode(), "inputs/docker-bake.hcl": self.bake.encode(),
+                         "inputs/recipe/global.json": json.dumps(sdk).encode(),
+                         "inputs/effective-build-pnpm.sha256": b"a" * 64})
+        inputs = {source: sha256(contents["inputs/" + name]).hexdigest() for source, name in paths.items()}
+        inputs[BUILD["PNPM_ARCHIVE"]] = "a" * 64
+        bases = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ") and "@" in line]
+
+        def verify():
+            BUILD["verify_recipe"](revision, {"inputs": inputs, "bases": bases}, contents.__getitem__)
+
+        verify()
+        with self.assertRaisesRegex(ValueError, "Unexpected stage or unpinned base"):
+            BUILD["recipe"](dockerfile, self.bake, json.dumps(sdk), revision="f" * 40)
+        with patch.dict(inputs), self.assertRaisesRegex(ValueError, "Unexpected archived recipe member"):
+            inputs["other/" + Path(extra).name] = inputs.pop(extra)
+            verify()
+        with patch.dict(contents), self.assertRaisesRegex(ValueError, "Effective-stage inputs differ"):
+            contents["inputs/" + paths[extra]] += b"!"
+            verify()
+        with patch.dict(inputs, {"scripts/guard-page.c": "b" * 64}), self.assertRaisesRegex(
+                ValueError, "Unexpected archived recipe member"):
+            verify()
+        with patch.dict(contents), patch.dict(inputs), self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
+            contents["inputs/Dockerfile"] += b"# changed\n"
+            inputs["Dockerfile"] = sha256(contents["inputs/Dockerfile"]).hexdigest()
+            verify()
 
     def test_renderer_pins(self):
         native = BUILD["NATIVE"]
@@ -376,8 +437,6 @@ class ContainerTests(unittest.TestCase):
                 BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
 
     def test_snapshot_binds_both_installed_packages_and_archives(self):
-        from hashlib import sha256
-
         installed = "base-files\t1\tamd64\nlibc6\t2\tamd64\n"
         archive = "/var/cache/apt/archives/libc6_2_amd64.deb"
         digest = "a" * 64
@@ -413,6 +472,36 @@ class ContainerTests(unittest.TestCase):
         for path in files:
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
                 native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
+
+    def test_reject_surplus_staging_and_export_files(self):
+        native = BUILD["NATIVE"]
+        retired = "opt/secpal/retired/bin/tool"
+        payload = {name: b"binary" for name in native["VALIDATOR_FILES"]}
+        payload[native["PAGE"]] = b"Copyright Artifex Software; Thomas G. Lane"
+        payload.update(dict.fromkeys(native["SECRETS"], b""))
+        shipped = {name: sha256(data).hexdigest() for name, data in payload.items()}
+        inspect = native["inspect_runtime"]
+        with self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
+            inspect(None, shipped | {"app/extra": "0" * 64}, None)
+
+        # Use synthetic sodium files too; only the extra export entry changes.
+        sodium = dict.fromkeys(native["SODIUM_FILES"], sha256(b"binary").hexdigest())
+        payload.update(dict.fromkeys(sodium, b"binary"))
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "runtime.tar"
+            with tarfile.open(archive, "w") as image:
+                for name, data in (payload | {"app/SecPal.deps.json": b"{}"}).items():
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    if name in (native["PAGE"], "app/guard-validator", "usr/bin/djpeg"):
+                        entry.mode = 0o755
+                    image.addfile(entry, io.BytesIO(data))
+            with patch.dict(inspect.__globals__, SODIUM_FILES=sodium):
+                inspect(archive, shipped, lambda *_: None)
+                with tarfile.open(archive, "a") as image:
+                    image.addfile(tarfile.TarInfo(retired))
+                with self.assertRaisesRegex(ValueError, "Unexpected runtime file " + retired):
+                    inspect(archive, shipped, lambda *_: None)
 
     def test_static_zlib_matches_the_snapshot_and_shared_library(self):
         native = BUILD["NATIVE"]
@@ -453,7 +542,6 @@ class ContainerTests(unittest.TestCase):
                     verify({path: digest}, headers | {"payload_sha256": other})
 
     def test_current_contract_never_uses_archived_stage_count(self):
-        from hashlib import sha256
         revision = "f" * 40
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         paths = BUILD["checked_inputs"](revision)
@@ -463,6 +551,9 @@ class ContainerTests(unittest.TestCase):
         contents["inputs/effective-build-pnpm.sha256"] = b"a" * 64
         evidence = {"bases": bases, "inputs": inputs}
         BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
+        with patch.dict(inputs, {"scripts/build-guard-pdf-validator": "b" * 64}), \
+                self.assertRaisesRegex(ValueError, "Unexpected effective build inputs"):
+            BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
         for key in inputs:
             reduced = {name: value for name, value in inputs.items() if name != key}
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -561,6 +652,10 @@ class ContainerTests(unittest.TestCase):
             doc = native["spdx_records"](build, {"packages": packages}, None)
             doc["packages"].extend(packages)
             native["verify"](build, doc, None)
+            extra = dict(name="retired", versionInfo="1", SPDXID="SPDXRef-SourceBuild-retired",
+                         externalRefs=[dict(referenceType="purl", referenceLocator="pkg:generic/retired@1")])
+            with self.assertRaisesRegex(ValueError, "Runtime and SPDX package inventories differ"):
+                native["verify"](build, doc | {"packages": [*doc["packages"], extra]}, None)
             for key, predicate in (
                     ("relationships", lambda row: row["relationshipType"] == "STATIC_LINK"),
                     ("relationships", lambda row: row["relatedSpdxElement"] == "SPDXRef-SourceBuild-zlib"

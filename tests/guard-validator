@@ -17,7 +17,8 @@ def decoder_cases():
 
 def verify(executable, secret_path, foreign_fd):
     # Exit 125 is also a container-engine failure, so check it only on direct invocation.
-    for mode, original, expected in (*decoder_cases(), ("jpeg", b"", 125), ("unknown", b"sample", 125)):
+    for mode, original, expected in (*decoder_cases(), ("jpeg", b"", 125), ("unknown", b"sample", 125),
+                                     ("pdf-check", b"%PDF-1.7", 125), ("pdf-encryption", b"%PDF-1.7", 125)):
         result = subprocess.run([executable, mode], input=original, capture_output=True, timeout=15)
         if result.returncode != expected:
             raise RuntimeError(f"{mode} returned {result.returncode}: {result.stderr.decode(errors='replace')}")
