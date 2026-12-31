@@ -144,7 +144,7 @@ if (identitySettings is not null)
 {
     builder.Services.AddIdentityWeb(identitySettings);
 #if SECPAL_DOCUMENT_QUALIFICATION
-    builder.Services.AddPersonalDocuments(builder.Configuration);
+    builder.Services.AddPersonalDocuments(builder.Configuration, new DocumentConverter());
     builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 #endif
     builder.Services.AddMemoryCache();

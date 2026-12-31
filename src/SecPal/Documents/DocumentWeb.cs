@@ -19,12 +19,11 @@ internal static class DocumentWeb
     private sealed record SearchRequest(string Query, SearchDocument[] Documents);
 
     internal static void AddPersonalDocuments(this IServiceCollection services, IConfiguration config,
-        IDocumentConverter? converter = null)
+        IDocumentConverter converter)
     {
         if (config["SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY"] is not { Length: > 0 } directory ||
             config["SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE"] is not { Length: > 0 } keyPath)
             return;
-        converter ??= new DocumentConverter();
         if (!Path.IsPathFullyQualified(directory) || !Path.IsPathFullyQualified(keyPath))
             throw new InvalidOperationException("Document qualification needs absolute storage paths.");
 
