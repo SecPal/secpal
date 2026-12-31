@@ -119,7 +119,7 @@ internal static partial class PersonalDocumentFixture
             (await Recognize(2)).StatusCode == HttpStatusCode.NotFound && (await Search()).StatusCode == HttpStatusCode.NotFound &&
             (await Export()).StatusCode == HttpStatusCode.NotFound &&
             (await post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.NotFound, "no revival under stale release");
-        foreach (var sample in new[] { "reject-copy", "reject-bad-second" })
+        foreach (var sample in new[] { "reject-copy", "reject-bad-second", "reject-pixel", "reject-blank-second", "reject-black-second" })
         {
             var refused = target with { Id = Guid.NewGuid() };
             await IssueAsync(db, refused);
@@ -128,9 +128,13 @@ internal static partial class PersonalDocumentFixture
             var proof = open.GetProperty("confirmation").GetString();
             var input = File.ReadAllBytes(Path.Combine(samples, sample));
             Check(Status(await Read(await post(url + "/submit", input, proof))) == "queued", sample);
-            Check((await post(url + "/resume")).StatusCode == HttpStatusCode.UnprocessableEntity &&
-                vault.Closed(refused.Id) && (await client.GetAsync(url)).StatusCode == HttpStatusCode.NotFound &&
-                !Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(folder)!).Any(), "rejection without partial view");
+            var content = Path.GetDirectoryName(folder)!;
+            Check(File.Exists(Path.Combine(content, refused.Id.ToString("N"), "source")), $"stored before processing: {sample}");
+            using var rejection = await post(url + "/resume");
+            Check(rejection.StatusCode == HttpStatusCode.UnprocessableEntity, $"{sample}: {rejection.StatusCode}");
+            Check(vault.Closed(refused.Id) && (await client.GetAsync(url)).StatusCode == HttpStatusCode.NotFound &&
+                (await client.GetAsync(url + "/pages/1")).StatusCode == HttpStatusCode.NotFound &&
+                !Directory.EnumerateFileSystemEntries(content).Any(), $"rejection without partial view: {sample}");
         }
         Console.WriteLine(withOcr
             ? "USER application: conversion, OCR, sealed page-two hit, searchable PDF and joint erasure passed."

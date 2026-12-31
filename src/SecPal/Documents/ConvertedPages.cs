@@ -8,6 +8,14 @@ namespace SecPal.Documents;
 
 internal static class ConvertedPages
 {
+    // Intake only, on an exact RGB8 frame. A single row/column or a solid
+    // fill cannot show a document. Compare adjacent RGB triples, not channels.
+    // No trusted optional-page designation exists for this qualification:
+    // even a white back cannot be distinguished from a lost required page.
+    // Visible variation is not proof of focus, readable text or qualification.
+    internal static bool HasVisibleDetail(int width, int height, ReadOnlySpan<byte> rgb) =>
+        width > 1 && height > 1 && !rgb[..^3].SequenceEqual(rgb[3..]);
+
     internal static bool Complete(DocumentConversion conversion)
     {
         if (conversion.Status != DocumentConversionStatus.Success ||

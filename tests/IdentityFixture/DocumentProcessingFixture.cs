@@ -33,7 +33,8 @@ internal static partial class PersonalDocumentFixture
         foreach (var (name, type, count) in new[]
         {
             ("scan", "application/pdf", 3), ("allowed", "application/pdf", 2), ("text", "application/pdf", 2),
-            ("photo", "image/jpeg", 1), ("still", "image/png", 1), ("many", "application/pdf", 26)
+            ("photo", "image/jpeg", 1), ("still", "image/png", 1), ("many", "application/pdf", 26),
+            ("separator", "application/pdf", 2), ("image-pdf", "application/pdf", 1)
         })
         {
             var target = await RequestAsync();
@@ -112,16 +113,7 @@ internal static partial class PersonalDocumentFixture
                 var page = rendered.Pages[i];
                 using var stream = new ZLibStream(new MemoryStream(page.Bytes), CompressionMode.Decompress);
                 Check(page.Page == i + 1, "PDF page sequence");
-                if (type == "application/pdf")
-                    Check(SHA256.HashData(stream).SequenceEqual(expected[i]), "ordered PDF pixels");
-                else
-                {
-                    // The PDF renderer scales the tiny 1x1 PNG and 16x8 JPEG to the view edge.
-                    var row = new byte[page.Width * 3];
-                    stream.ReadExactly(row);
-                    Check(row is [> 240, < 16, < 16, ..] && (name == "still" || row is [.., < 16, < 16, > 240]),
-                        "image export colors");
-                }
+                Check(SHA256.HashData(stream).SequenceEqual(expected[i]), "ordered PDF pixels");
             }
             Array.Clear(export.Bytes);
             if (name == "scan")
@@ -141,7 +133,11 @@ internal static partial class PersonalDocumentFixture
 
         using var store = new DocumentStorage(control, content, key);
         using var processing = Service(store);
-        foreach (var name in new[] { "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg" })
+        foreach (var name in new[]
+        {
+            "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg",
+            "pixel", "strip", "transparent", "black-photo", "blank", "blank-second", "hidden-second", "black-second"
+        })
         {
             var target = await RequestAsync();
             var original = File.ReadAllBytes(Path.Combine(samples, "reject-" + name));
