@@ -130,9 +130,9 @@ def check_binary_notices(path, content):
         raise ValueError(f"Review new license information in {path}")
 
 
-def package_notices(owner):
-    found = {license_id for path, name in OWNERS.items() if name == owner
-             for license_id in FILE_NOTICES[path] if license_id != "NONE"}
+def package_notices(owner, paths=OWNERS, notices=FILE_NOTICES):
+    found = {license_id for path, name in paths.items() if name == owner
+             for license_id in notices[path] if license_id != "NONE"}
     return sorted(found) or ["NONE"]
 
 
@@ -274,11 +274,11 @@ def static_zlib(native, installed, runtime, recipe):
     return version, digest, f"https://snapshot.ubuntu.com/ubuntu/{snapshot}/pool/main/z/zlib/{filename}"
 
 
-def bindings(build, read):
+def bindings(build, read, archived=None):
     native = build["native"]
-    if "scripts/guard-page.c" not in build["inputs"]:
-        raise ValueError("Use the matching archived verifier for pre-renderer builds")
-    owners = OWNERS
+    if ("scripts/guard-page.c" in build["inputs"]) != (archived is None):
+        raise ValueError("Unexpected native build profile")
+    owners = OWNERS if archived is None else LEGACY_OWNERS | archived
     if set(native["files"]) != set(owners) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
         raise ValueError("Incomplete native file evidence")
     if set(native["sha1"]) != set(owners) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
@@ -307,14 +307,15 @@ def bindings(build, read):
     verify_headers(archives, validator["linux_headers"])
     sources = {"guard-validator": (build["revision"], build["inputs"]["scripts/guard-validator.c"],
                                     f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-validator.c')}
-    if not installed.get("make"):
-        raise ValueError("Missing renderer build tool")
-    if any(native["files"][path] != value for path, value in PAGE_NOTICES.items()):
-        raise ValueError("Review changed renderer notices")
-    sources["guard-page"] = (build["revision"], build["inputs"]["scripts/guard-page.c"],
-                             f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-page.c')
-    sources.update(page_sources(read("scripts/build-guard-page")))
-    sources["zlib"] = static_zlib(native, installed, build["runtime"]["sbom"], recipe)
+    if archived is None:
+        if not installed.get("make"):
+            raise ValueError("Missing renderer build tool")
+        if any(native["files"][path] != value for path, value in PAGE_NOTICES.items()):
+            raise ValueError("Review changed renderer notices")
+        sources["guard-page"] = (build["revision"], build["inputs"]["scripts/guard-page.c"],
+                                 f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-page.c')
+        sources.update(page_sources(read("scripts/build-guard-page")))
+        sources["zlib"] = static_zlib(native, installed, build["runtime"]["sbom"], recipe)
     for pkg in JPEG:
         archive, = [name for name in archives if Path(name).name == f"{pkg}_{installed[pkg]}_amd64.deb"]
         sources[pkg] = (installed[pkg], archives[archive], archive)
@@ -351,10 +352,10 @@ def verification_code(hashes):
     return hashlib.sha1("".join(sorted(hashes)).encode("ascii"), usedforsecurity=False).hexdigest()
 
 
-def file_relationship(path, package, file_id):
+def file_relationship(path, package, file_id, paths=OWNERS):
     # Only the source builds are completely represented here. The other
     # packages are the origin of a subset of files selected from their archives.
-    if path in PAGE_FILES or OWNERS[path] == "guard-validator":
+    if paths[path] not in (*JPEG, "libsodium"):
         return dict(spdxElementId=package, relationshipType="CONTAINS", relatedSpdxElement=file_id)
     if path == "app/JPEG-NOTICE":
         kind = "DOCUMENTATION_OF"
@@ -369,8 +370,42 @@ def source_purl(name, version):
     return f"pkg:generic/{name}@{quote(version, safe='')}"
 
 
-def spdx_records(build, document, read):
-    sources = bindings(build, read)
+ARCHIVED_RECIPE = "f97b03481b49bb5ca411a642ed778942f2c2a1c353c3853ce8a3a413bc9dad43"
+
+
+def archived_component(build, document, archived):
+    # Frozen metadata only. Bind each recipe checksum to its source identity
+    # without loading an obsolete builder. The caller checks every SPDX field.
+    name, = set(archived.values())
+    pkg, = [p for p in document["packages"] if p["name"] == name]
+    recipe, = [sha for path, sha in build["inputs"].items()
+               if hashlib.sha256(path.encode()).hexdigest() == ARCHIVED_RECIPE]
+    facts = [recipe, pkg["versionInfo"], pkg["sourceInfo"], pkg["downloadLocation"]]
+    if any("\n" in fact for fact in facts) or hashlib.sha256(("\n".join(facts) + "\n").encode()).hexdigest() not in {
+            "729717240115a4483814d50b26823a9f77ebe1ae17d7675b97d9e7f49781a0be",
+            "cb6749b21d14adc060904da7ddabe54f81e02ecca2f72064cfc73d9b086982bc",
+            "9dc2b02f2b83c7ec6c210eca759724efcd0b6bdd6f03981048c8c01e98bb4fb3",
+            "04115f7569b3151c533ef26fcd02e18e9a05bc736a54555bd898a0933aad1df0"}:
+        raise ValueError("Unexpected archived source binding")
+    notices = {f["fileName"][2:]: f["licenseInfoInFiles"] for f in document["files"]
+               if f["fileName"][2:] in archived}
+    texts = {path: build["native"]["files"][path] for path in archived if "/share/" in path}
+    if hashlib.sha256(json.dumps([notices, texts], sort_keys=True).encode()).hexdigest() != (
+            "4a4b01c2f4bb607d5450b1e44af32ab9a8df407bdcaf149f291d7b6ad43a8043"):
+        raise ValueError("Different archived notices")
+    return name, (facts[1], facts[2].removeprefix("Source SHA256 "), facts[3]), notices
+
+
+def spdx_records(build, document, read, *, page=True):
+    paths, licenses, notices = OWNERS, LICENSES, FILE_NOTICES
+    if page:
+        sources = bindings(build, read)
+    else:
+        archived = archived_sources(document)
+        sources = bindings(build, read, archived)
+        name, source, extra = archived_component(build, document, archived)
+        sources[name] = source
+        paths, licenses, notices = LEGACY_OWNERS | archived, LICENSES | {name: "Apache-2.0"}, FILE_NOTICES | extra
     owners = {}
     additions = []
     links = []
@@ -382,13 +417,13 @@ def spdx_records(build, document, read):
             identifier = package["SPDXID"]
         else:
             identifier = "SPDXRef-SourceBuild-" + name
-            code = verification_code(build["native"]["sha1"][path] for path, owner in OWNERS.items() if owner == name)
+            code = verification_code(build["native"]["sha1"][path] for path, owner in paths.items() if owner == name)
             additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=True,
                                   packageVerificationCode=dict(packageVerificationCodeValue=code),
-                                  licenseInfoFromFiles=package_notices(name), licenseConcluded=LICENSES[name],
+                                  licenseInfoFromFiles=package_notices(name, paths, notices), licenseConcluded=licenses[name],
                                   copyrightText=("2026 SecPal Contributors" if name in ("guard-validator", "guard-page")
                                                  else "NOASSERTION"),
-                                  downloadLocation=location, licenseDeclared=LICENSES[name],
+                                  downloadLocation=location, licenseDeclared=licenses[name],
                                   sourceInfo=(f"Ubuntu zlib1g-dev SHA256 {checksum}; {LIBZ} SHA256 {LIBZ_SHA256}"
                                               if name == "zlib" else f"Source SHA256 {checksum}"),
                                   externalRefs=[dict(referenceCategory="PACKAGE-MANAGER", referenceType="purl",
@@ -401,16 +436,16 @@ def spdx_records(build, document, read):
             links.append(dict(spdxElementId=owners["guard-page"], relationshipType="STATIC_LINK",
                               relatedSpdxElement=owners[name]))
     files = []
-    for path, owner in OWNERS.items():
+    for path, owner in paths.items():
         file_id = "SPDXRef-Delivered-" + hashlib.sha256(path.encode()).hexdigest()
         files.append(dict(SPDXID=file_id, fileName="./" + path,
                           checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
                                      dict(algorithm="SHA256", checksumValue=build["native"]["files"][path])],
-                          licenseInfoInFiles=FILE_NOTICES.get(path, ["NOASSERTION"]),
-                          licenseConcluded=FILE_LICENSES.get(path, LICENSES[owner]),
+                          licenseInfoInFiles=notices.get(path, ["NOASSERTION"]),
+                          licenseConcluded=FILE_LICENSES.get(path, licenses[owner]),
                           copyrightText=("2026 SecPal Contributors" if path == "app/guard-validator" else "NOASSERTION"),
                           comment=file_origin(build, path, sources[owner])))
-        links.append(file_relationship(path, owners[owner], file_id))
+        links.append(file_relationship(path, owners[owner], file_id, paths))
     return {"packages": additions, "files": files, "relationships": links}
 
 
@@ -473,8 +508,7 @@ def inventory(document, scan, *, page=True):
             if name != owner:
                 continue
             entry, = [f for f in document["files"] if f["fileName"] == "./" + path]
-            link = (file_relationship(path, package["SPDXID"], entry["SPDXID"]) if path in OWNERS else
-                    dict(spdxElementId=package["SPDXID"], relationshipType="CONTAINS", relatedSpdxElement=entry["SPDXID"]))
+            link = file_relationship(path, package["SPDXID"], entry["SPDXID"], owners)
             digest, = [c["checksumValue"] for c in entry["checksums"] if c["algorithm"] == "SHA256"]
             if document["relationships"].count(link) != 1 or not re.fullmatch(SHA, digest):
                 raise ValueError("Missing SPDX file binding")
@@ -514,9 +548,9 @@ def verify_runtime_packages(sbom, document, scan=None, *, page=True):
             raise ValueError("Incomplete SPDX scanner inventory")
 
 
-def verify(build, document, read):
-    verify_runtime_packages(build["runtime"]["sbom"], document)
-    records_by_type = spdx_records(build, document, read)
+def verify(build, document, read, *, page=True):
+    verify_runtime_packages(build["runtime"]["sbom"], document, page=page)
+    records_by_type = spdx_records(build, document, read, page=page)
     delivered = {entry["SPDXID"] for entry in records_by_type["files"]}
     for link in document["relationships"]:
         if (link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"
@@ -530,7 +564,7 @@ def verify(build, document, read):
         if any(document[key].count(item) != 1 for item in records):
             raise ValueError(f"Missing or ambiguous native SPDX {key}")
     names = [entry["fileName"] for entry in document["files"]]
-    if any(names.count("./" + path) != 1 for path in OWNERS):
+    if any(names.count(entry["fileName"]) != 1 for entry in records_by_type["files"]):
         raise ValueError("Unexpected native SPDX file count")
 
 

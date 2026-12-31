@@ -116,6 +116,21 @@ def checked_inputs(revision):
     return files if revision in BEFORE_PAGE else files | PAGE_INPUTS
 
 
+def attested_inputs(revision, inputs):
+    files = checked_inputs(revision)
+    # A published pre-renderer image included one additional recipe member.
+    # Pin its path (not just the member count); never add it to new builds.
+    if revision in BEFORE_PAGE and revision not in THREE_BASES:
+        extra = set(inputs) - files.keys() - {PNPM_ARCHIVE}
+        if len(extra) != 1 or hashlib.sha256(next(iter(extra)).encode()).hexdigest() != NATIVE["ARCHIVED_RECIPE"]:
+            raise ValueError("Unexpected archived recipe member")
+        source, = extra
+        files = files | {source: "recipe/" + Path(source).name}
+    if set(inputs) != {*files, PNPM_ARCHIVE}:
+        raise ValueError("Unexpected effective build inputs")
+    return files
+
+
 def base_count(revision):
     return 3 if revision in THREE_BASES else 4
 
@@ -372,10 +387,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
 
 def verify_recipe(revision, build, member):
     validate_bases(revision, build["bases"])
-    files = checked_inputs(revision)
     inputs = build["inputs"]
-    if set(inputs) != {*files, PNPM_ARCHIVE}:
-        raise ValueError("Unexpected effective build inputs")
+    files = attested_inputs(revision, inputs)
     for source, name in files.items():
         if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
             raise ValueError("Effective-stage inputs differ from the assessed source")
@@ -708,8 +721,9 @@ def verify_compiler_inventory(web, member, inventory):
 def verify_current(build, spdx, member, revision, *, inventory=None):
     verify_images(build, revision=revision)
     verify_compiler_inventory(build["stages"]["web"], member, inventory)
-    files = checked_inputs(revision)
-    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
+    files = attested_inputs(revision, build["inputs"])
+    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode(),
+                     page=revision not in BEFORE_PAGE)
 
 
 def record(directory, revision, *, work=False):
@@ -751,7 +765,8 @@ def coverage(directory, revision, publication, targets, inventory):
     evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
     published = publication["revision"]
     validate_bases(published, evidence["bases"])
-    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
+    attested_inputs(published, evidence["inputs"])
+    if (set(evidence["stages"]) != set(STAGES)
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
             or evidence["revision"] != publication["revision"]):
         raise ValueError("Invalid attested effective-stage inputs")
@@ -835,7 +850,12 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--archive":
         from shutil import copyfile
         directory = Path(sys.argv[2])
-        for source, name in checked_inputs(sys.argv[3]).items():
+        revision = sys.argv[3]
+        files = checked_inputs(revision)
+        if revision in BEFORE_PAGE:
+            build = json.loads((directory / "effective-build.json").read_bytes())
+            files = attested_inputs(revision, build["inputs"])
+        for source, name in files.items():
             (directory / name).parent.mkdir(exist_ok=True, parents=True)
             copyfile(source, directory / name)
     elif sys.argv[1] == "--bases":

@@ -128,6 +128,19 @@ class ContainerTests(unittest.TestCase):
         self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
         self.assertEqual(BUILD["checked_inputs"]("a" * 40), inputs | BUILD["PAGE_INPUTS"])
 
+    def test_attested_recipe_profiles_are_disjoint(self):
+        current = "a" * 40
+        previous = "98cc5800830e0812699905da81742a46c0b62c6d"
+        inputs = BUILD["checked_inputs"](current)
+        checked = BUILD["attested_inputs"]
+        names = {*inputs, BUILD["PNPM_ARCHIVE"]}
+        self.assertEqual(inputs, checked(current, names))
+        archived = {*BUILD["checked_inputs"](previous), BUILD["PNPM_ARCHIVE"]}
+        for revision, invalid in ((current, names | {"extra"}), (previous, archived),
+                                  (previous, archived | {"scripts/unknown"}), (previous, names)):
+            with self.assertRaises(ValueError):
+                checked(revision, invalid)
+
     def test_runtime_packages_match_the_signed_archives(self):
         native = BUILD["NATIVE"]
         verify = native["verify_runtime_root"]
