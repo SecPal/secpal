@@ -66,9 +66,12 @@ def integrity_bytes(value):
 class Lock:
     def __init__(self, data):
         document = parse_yaml(data)
-        require(isinstance(document, dict) and set(document) == {"lockfileVersion", "settings", "importers", "packages", "snapshots"}
+        require(isinstance(document, dict) and set(document) - {"overrides"} == {"lockfileVersion", "settings", "importers", "packages", "snapshots"}
                 and document["lockfileVersion"] == "9.0" and document["importers"].keys() == {"."},
                 "Unexpected pnpm lockfile format, importer or config")
+        self.overrides = document.get("overrides", {})
+        if "overrides" in document:
+            require(self.overrides == {"orval@8.54.0>js-yaml": "4.3.3"}, "Unexpected pnpm override")
         self.settings = document["settings"]
         self.root = document["importers"]["."]
         self.snapshots = document["snapshots"]
@@ -85,6 +88,26 @@ class Lock:
         require(self.packages and {package_pair(key) for key in self.snapshots} == self.packages.keys(),
                 "pnpm package and snapshot inventories disagree")
         require(self.reachable(DEPENDENCIES) == self.packages.keys(), "pnpm inventory contains unreachable packages")
+
+        if self.overrides:
+            self.check_orval_patch()
+
+    def check_orval_patch(self):
+        # GHSA-2xrw-5p2q-h55j: remove with the first qualified Orval that
+        # no longer pins the affected parser. Never generalize the exception.
+        expected = {
+            ("orval", "8.54.0"): "sha512-urw6E3jjcQnLggt4/ayD1opSILQobpVKrNrB09lvzIU/RoFoHHmGYNAZc5PD7dr9VLUrEo9umct6rdg0R7g/Fw==",
+            ("js-yaml", "4.3.3"): "sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==",
+        }
+        actual = {key: entry["resolution"]["integrity"] for key, entry in self.packages.items()
+                  if key[0] in {"orval", "js-yaml"}}
+        require(actual == expected, "Unexpected Orval patch versions or integrity")
+        parent = self.root.get("devDependencies", {}).get("orval", {})
+        edges = [(key, field, entry[field]["js-yaml"]) for key, entry in self.snapshots.items()
+                 for field in EDGES if "js-yaml" in entry.get(field, {})]
+        require(parent.get("specifier") == "8.54.0" and edges == [(f"orval@{parent.get('version')}", "dependencies", "4.3.3")]
+                and all("js-yaml" not in entries for entries in self.root.values())
+                and ("js-yaml", "4.3.3") not in self.reachable(EDGES), "Unexpected Orval patch edge")
 
     def importer_matches(self, manifest):
         return all({name: entry["specifier"] for name, entry in self.root.get(scope, {}).items()} == manifest.get(scope, {})
@@ -125,7 +148,7 @@ class Lock:
                 field: {name: reference(name, value) for name, value in contents.items()} if field in EDGES else contents
                 for field, contents in snapshot.items()
             }
-        return imports, snapshots
+        return imports, snapshots, self.overrides
 
     def versions(self):
         versions = defaultdict(set)

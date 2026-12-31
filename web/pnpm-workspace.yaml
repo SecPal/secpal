@@ -5,3 +5,6 @@
 pmOnFail: ignore
 registry: https://registry.npmjs.org/
 ignoreScripts: true
+
+overrides:
+  "orval@8.54.0>js-yaml": "4.3.3"
