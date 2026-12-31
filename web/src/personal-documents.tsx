@@ -1,0 +1,444 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import {
+  Button,
+  Checkbox,
+  Group,
+  Paper,
+  Stack,
+  Text,
+  Title,
+} from "@mantine/core";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { DocumentViewer } from "./document-viewer";
+import { IdentityError } from "./identity-client";
+import {
+  checkDocument,
+  checkOriginal,
+  listDocuments,
+  loadPersonalPage,
+  processDocument,
+  sameRequest,
+  type PersonalDocument,
+} from "./personal-document-client";
+import { PersonalCamera, CapturedPhoto } from "./personal-camera";
+import styles from "./tenants.module.css";
+
+type Selection = { item: PersonalDocument; original: Blob; filename?: string };
+type Notice = ReturnType<typeof failureMessage> | "personalDocumentsCancelled";
+function failureMessage(error: unknown, writing = false) {
+  const status = error instanceof IdentityError ? error.status : 0;
+  if (status === 401) return "userSignInRequired";
+  if (status === 403 || status === 404) return "personalDocumentsUnavailable";
+  if (status === 409) return "personalDocumentsChanged";
+  if (status === 422) return "personalDocumentsRejected";
+  if ([400, 413, 415].includes(status)) return "personalDocumentsInvalid";
+  return writing ? "personalDocumentsUnknown" : "personalDocumentsTemporary";
+}
+
+type Panel =
+  | { kind: "loading" | "writing" }
+  | { kind: "failed"; message: Notice }
+  | {
+      kind: "ready";
+      items: PersonalDocument[];
+      selection?: Selection;
+      signal: AbortSignal;
+      message?: Notice;
+    };
+
+export function PersonalDocuments() {
+  const { t } = useTranslation();
+  const [panel, setPanel] = useState<Panel>({ kind: "loading" });
+  const current = useRef<AbortController>(undefined);
+  const [camera, setCamera] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  // System selection can temporarily hide the page. Only the binding may
+  // survive that trip, never an old draft or the user's previous confirmation.
+  const picking = useRef<PersonalDocument>(undefined);
+  const interrupted = useRef(false);
+
+  function clear() {
+    current.current?.abort();
+    current.current = undefined;
+  }
+  function fail(error: unknown) {
+    clear();
+    picking.current = undefined;
+    const writing = interrupted.current;
+    const message = failureMessage(error, writing);
+    interrupted.current = false;
+    if (writing && message === "personalDocumentsRejected")
+      void refresh(undefined, message);
+    else setPanel({ kind: "failed", message });
+  }
+  function cancel() {
+    if (interrupted.current) return fail(null);
+    clear();
+    picking.current = undefined;
+    setPanel({ kind: "failed", message: "personalDocumentsCancelled" });
+  }
+  function begin(writing: boolean) {
+    clear();
+    const controller = new AbortController();
+    current.current = controller;
+    setCamera(undefined);
+    interrupted.current = writing;
+    setPanel({ kind: writing ? "writing" : "loading" });
+    const deadline = window.setTimeout(
+      () => fail(null),
+      writing ? 90000 : 15000,
+    );
+    controller.signal.addEventListener("abort", () => clearTimeout(deadline), {
+      once: true,
+    });
+    return { signal: controller.signal, deadline };
+  }
+  async function refresh(selection?: Selection, message?: Notice) {
+    const { signal, deadline } = begin(false);
+    try {
+      if (document.hidden) throw new Error();
+      if (selection) {
+        checkOriginal(selection.original);
+        await checkDocument(selection.item, signal);
+      }
+      const items = await listDocuments(signal);
+      if (signal.aborted) return;
+      if (
+        selection &&
+        !items.some((candidate) => sameRequest(selection.item, candidate))
+      )
+        throw new IdentityError(409);
+      setPanel({ kind: "ready", items, signal, selection, message });
+    } catch (error) {
+      if (!signal.aborted) fail(error);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+  async function submit(item: PersonalDocument, original?: Blob) {
+    if (panel.kind !== "ready" || panel.signal.aborted) return;
+    const { signal } = begin(true);
+    try {
+      await processDocument(item, signal, original);
+      if (!signal.aborted) void refresh();
+    } catch (error) {
+      if (!signal.aborted) fail(error);
+    }
+  }
+
+  const invalidate = useEffectEvent(fail);
+  const leave = useEffectEvent((discardPicker: boolean) => {
+    if (discardPicker) {
+      picking.current = undefined;
+      if (input.current) input.current.value = "";
+    }
+    clear();
+    setPanel({ kind: "loading" });
+  });
+  const enter = useEffectEvent(() => {
+    if (document.hidden) return;
+    if (interrupted.current) fail(null);
+    else void refresh();
+  });
+  useLayoutEffect(() => {
+    const picker = input.current!;
+    function cancelled() {
+      picking.current = undefined;
+      enter();
+    }
+    function visibility() {
+      if (document.hidden) leave(false);
+      else enter();
+    }
+    function hide() {
+      leave(true);
+    }
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) enter();
+    }
+    function offline() {
+      hide();
+      invalidate(null);
+    }
+    picker.addEventListener("cancel", cancelled);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", restore);
+    window.addEventListener("offline", offline);
+    enter();
+    return () => {
+      picker.removeEventListener("cancel", cancelled);
+      picker.value = "";
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("offline", offline);
+      clear();
+    };
+  }, []);
+
+  // Rotate short-lived proofs for future selections only. A draft, open
+  // picker or camera must keep the proof from before the user left.
+  const updateIdle = useEffectEvent((items: PersonalDocument[]) => {
+    if (
+      panel.kind === "ready" &&
+      !panel.selection &&
+      !camera &&
+      !picking.current
+    )
+      setPanel({ ...panel, items });
+  });
+  useLayoutEffect(() => {
+    if (panel.kind !== "ready") return;
+    const { items, signal } = panel;
+    let timer: number;
+    async function verify() {
+      if (signal.aborted) return;
+      timer = window.setTimeout(() => invalidate(null), 10000);
+      try {
+        const latest = await listDocuments(signal);
+        if (signal.aborted) return;
+        clearTimeout(timer);
+        const byId = new Map(latest.map((item) => [item.id, item]));
+        if (
+          items.length !== latest.length ||
+          items.some((item) => !sameRequest(item, byId.get(item.id)))
+        )
+          throw new IdentityError(409);
+        timer = window.setTimeout(verify, 15000);
+        updateIdle(latest);
+      } catch (error) {
+        if (!signal.aborted) invalidate(error);
+      }
+    }
+    timer = window.setTimeout(verify, 15000);
+    const expiry = items.reduce(
+      (end, item) => Math.min(end, Date.parse(item.deleteAt)),
+      Infinity,
+    );
+    const delay = expiry - Date.now();
+    const expires =
+      delay <= 2147483647
+        ? window.setTimeout(
+            () => invalidate(new IdentityError(404)),
+            Math.max(delay, 0),
+          )
+        : undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      clearTimeout(expires);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    return () => {
+      stop();
+      signal.removeEventListener("abort", stop);
+    };
+  }, [panel]);
+
+  return (
+    <section aria-label={t("personalDocuments")} className={styles.item}>
+      <Stack gap="sm">
+        <Title order={2} size="h3">
+          {t("personalDocuments")}
+        </Title>
+        <input
+          hidden
+          ref={input}
+          type="file"
+          autoComplete="off"
+          accept="application/pdf,image/jpeg,image/png"
+          onChange={(event) => {
+            const item = picking.current;
+            picking.current = undefined;
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (item && file && !document.hidden)
+              void refresh({ item, original: file, filename: file.name });
+          }}
+        />
+        {"message" in panel && panel.message && (
+          <Text role="alert">{t(panel.message)}</Text>
+        )}
+        {panel.kind === "loading" && <Text role="status">{t("loading")}</Text>}
+        {panel.kind === "writing" && (
+          <Text role="status">{t("personalDocumentsSending")}</Text>
+        )}
+        {panel.kind === "ready" && (
+          <>
+            {!panel.items.length && <Text>{t("personalDocumentsEmpty")}</Text>}
+            {panel.items
+              .filter(
+                (item) =>
+                  (!camera || item.id === camera) &&
+                  (!panel.selection || panel.selection.item.id === item.id),
+              )
+              .map((item) => (
+                <DocumentCard
+                  key={item.id}
+                  item={item}
+                  authority={panel.signal}
+                  camera={camera === item.id}
+                  setCamera={(on) => setCamera(on ? item.id : undefined)}
+                  selection={panel.selection}
+                  fail={fail}
+                  submit={submit}
+                  review={refresh}
+                  choose={() => {
+                    picking.current = item;
+                    input.current?.click();
+                  }}
+                />
+              ))}
+          </>
+        )}
+        <Group>
+          {panel.kind === "writing" || panel.kind === "loading" ? (
+            <Button variant="default" onClick={cancel}>
+              {t("userCancel")}
+            </Button>
+          ) : (
+            <Button variant="default" onClick={() => void refresh()}>
+              {t("personalDocumentsRefresh")}
+            </Button>
+          )}
+        </Group>
+      </Stack>
+    </section>
+  );
+}
+
+function DocumentCard({
+  item,
+  authority,
+  selection,
+  fail,
+  submit,
+  review,
+  choose,
+  camera,
+  setCamera,
+}: {
+  camera: boolean;
+  setCamera: (on: boolean) => void;
+  item: PersonalDocument;
+  authority: AbortSignal;
+  selection?: Selection;
+  fail: (error: unknown) => void;
+  submit: (item: PersonalDocument, original?: Blob) => void;
+  review: (selection?: Selection) => void;
+  choose: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [confirmed, setConfirmed] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const selected = selection?.item.id === item.id ? selection : undefined;
+  const expires = new Date(item.deleteAt).toLocaleString(i18n.language);
+  return (
+    <Paper withBorder p="sm" className={styles.item}>
+      <Stack gap="xs">
+        <Title order={3} size="h4">
+          {t("personalDocumentsPurpose")}
+        </Title>
+        <Text>
+          {t("personalDocumentsEmployer")} <bdi>{item.employer}</bdi>
+        </Text>
+        <Text>
+          {t("personalDocumentsRequest")} {item.id}
+        </Text>
+        <Text size="sm">{t("personalDocumentsDelete", { date: expires })}</Text>
+        <Text role="status">{t(`personalDocuments_${item.status}`)}</Text>
+        {item.status === "open" && !selection && (
+          <>
+            <Text size="sm">{t("personalDocumentsHint")}</Text>
+            {camera ? (
+              <PersonalCamera
+                item={item}
+                authority={authority}
+                captured={(original) => review({ item, original })}
+                close={() => setCamera(false)}
+                fail={fail}
+              />
+            ) : (
+              <Group>
+                <Button variant="default" onClick={choose}>
+                  {t("personalDocumentsChoose")}
+                </Button>
+                <Button variant="default" onClick={() => setCamera(true)}>
+                  {t("personalDocumentsCamera")}
+                </Button>
+              </Group>
+            )}
+          </>
+        )}
+        {selected && (
+          <>
+            {selected.filename === undefined && (
+              <CapturedPhoto photo={selected.original} />
+            )}
+            <Text>
+              <bdi>{selected.filename ?? t("personalDocumentsPhoto")}</bdi> ·{" "}
+              {selected.original.type} ·{" "}
+              {selected.original.size.toLocaleString(i18n.language)} Bytes
+            </Text>
+            <Checkbox
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.currentTarget.checked)}
+              label={t("personalDocumentsConfirm")}
+            />
+            <Group>
+              <Button
+                disabled={!confirmed}
+                onClick={() => {
+                  if (confirmed) submit(selected.item, selected.original);
+                }}
+              >
+                {t("personalDocumentsSubmit")}
+              </Button>
+              <Button variant="default" onClick={() => review()}>
+                {t("personalDocumentsDiscard")}
+              </Button>
+            </Group>
+          </>
+        )}
+        {!selection &&
+          (item.status === "queued" || item.status === "retry") && (
+            <Button onClick={() => submit(item)}>
+              {t("personalDocumentsResume")}
+            </Button>
+          )}
+        {!selection && item.status === "accepted" && (
+          <Button variant="default" onClick={() => setPreview(true)}>
+            {t("guardAttachmentPreview")}
+          </Button>
+        )}
+        {preview && (
+          <DocumentViewer
+            name={`${item.employer} · ${item.id}`}
+            authority={authority}
+            close={() => setPreview(false)}
+            checkAccess={async (signal) => {
+              try {
+                await checkDocument(item, signal);
+              } catch (error) {
+                if (!signal.aborted) fail(error);
+                throw error;
+              }
+            }}
+            load={async (page, _count, signal) => {
+              try {
+                return await loadPersonalPage(item, page, signal);
+              } catch (error) {
+                if (!signal.aborted && error instanceof IdentityError)
+                  fail(error);
+                throw error;
+              }
+            }}
+          />
+        )}
+      </Stack>
+    </Paper>
+  );
+}
