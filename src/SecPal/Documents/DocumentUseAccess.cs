@@ -67,7 +67,7 @@ internal sealed partial class PersonalDocuments
                 if (entry is null)
                     return Results.NotFound();
                 entries.Add(entry);
-                if (entry.Case != target || entry.ViewId != grant.ViewId || entry.Pages is not { Length: > 0 } ||
+                if (entry.Case != target || entry.ViewId != grant.ViewId || entry.Pages is not { Length: > 0 and <= DocumentLimits.Pages } ||
                     Current(entry) != DocumentStatus.Accepted)
                     return Results.NotFound();
                 documents.Add(new(entry, grant));

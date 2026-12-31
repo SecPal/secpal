@@ -196,35 +196,16 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             {
                 using var item = store.Find(target.Id);
                 if (item?.Case != target || Current(item) != Accepted || viewId == Guid.Empty ||
-                    item.ViewId != viewId || item.Pages is not { Length: > 0 and <= DocumentLimits.Pages } sizes)
+                    item.ViewId != viewId || item.Pages is not { Length: > 0 and <= DocumentLimits.Pages })
                     return Unavailable;
 
                 bool Permitted(DocumentUse use) => allowed(session, target, viewId, use);
                 bool Released() => Permitted(DocumentUse.Export) && Permitted(DocumentUse.CopyText);
                 if (!Released()) return Unavailable;
-                var pages = new ReleasedPage[sizes.Length];
-                try
-                {
-                    var remaining = DocumentLimits.RgbBytes;
-                    for (int i = 0; i < sizes.Length; i++)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        var bytes = store.ReadPage(item, i + 1);
-                        try
-                        {
-                            pages[i] = ConvertedPages.Release(new(i + 1, sizes.Length, sizes[i].Width, sizes[i].Height, bytes),
-                                ref remaining);
-                        }
-                        finally { CryptographicOperations.ZeroMemory(bytes); }
-                    }
-                    try { output = DocumentPdf.Export(pages, Permitted, token); }
-                    catch (UnauthorizedAccessException) { return Unavailable; }
-                }
-                finally
-                {
-                    foreach (var page in pages) page?.ClearPixels();
-                }
-                return await stillAuthorized() && Current(item) == Accepted && Released() ? Accepted : Unavailable;
+                try { output = ExportView(item, Permitted, includeOcr: false, token); }
+                catch (UnauthorizedAccessException) { return Unavailable; }
+                return output is not null && await stillAuthorized() && Current(item) == Accepted && Released()
+                    ? Accepted : Unavailable;
             }, token);
             token.ThrowIfCancellationRequested();
             if (status != Accepted) return null;

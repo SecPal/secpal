@@ -31,8 +31,14 @@ internal static class ConvertedPages
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException) { return false; }
     }
 
+    internal static void Validate(DocumentPage page)
+    {
+        var remaining = DocumentLimits.RgbBytes;
+        Decode(page, ref remaining, release: false);
+    }
+
     // Only for the explicitly authorized, complete unredacted view. No source
-    // parsing, embedded strings, OCR or substitute pages on the output path.
+    // parsing, embedded strings or substitute pages on the output path.
     internal static ReleasedPage Release(DocumentPage page, ref int remaining) =>
         Decode(page, ref remaining, release: true)!;
 

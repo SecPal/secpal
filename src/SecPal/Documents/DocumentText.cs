@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using System.IO.Compression;
 using System.Security.Cryptography;
 using SecPal.Identity;
 
@@ -9,23 +8,39 @@ namespace SecPal.Documents;
 
 internal sealed partial class PersonalDocuments
 {
-    private ReleasedPage Raster(DocumentEntry entry, int page)
+    private ReleasedPage Raster(DocumentEntry entry, int page, ref int remaining)
     {
         var size = entry.Pages![page - 1];
-        var pixels = new byte[checked(size.Width * size.Height * 3)];
         var bytes = store.ReadPage(entry, page);
         try
         {
-            using var input = new MemoryStream(bytes, writable: false);
-            using var stream = new ZLibStream(input, CompressionMode.Decompress);
-            stream.ReadExactly(pixels);
-            if (stream.ReadByte() != -1) throw new InvalidDataException();
-            return ReleasedPage.FromSubmission(page, entry.Pages.Length, size.Width, size.Height, pixels, []);
+            return ConvertedPages.Release(new(page, entry.Pages.Length, size.Width, size.Height, bytes), ref remaining);
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    // Only the USER release barrier authorizes stored OCR. The internal
+    // whole-view callback grants raster export only, even when text exists.
+    private PdfExport? ExportView(DocumentEntry entry, Func<DocumentUse, bool> allowed, bool includeOcr,
+        CancellationToken token)
+    {
+        var pages = new ReleasedPage[entry.Pages!.Length];
+        try
+        {
+            var remaining = DocumentLimits.RgbBytes;
+            for (var index = 0; index < pages.Length; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                pages[index] = Raster(entry, index + 1, ref remaining);
+                if (includeOcr && store.ReadText(entry, index + 1) is { } words)
+                    pages[index] = pages[index].WithStoredOcr(words);
+            }
+            try { return DocumentPdf.Export(pages, allowed, token); }
+            catch (InvalidDataException) { return null; } // Writer limit, not a damaged stored frame.
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(pixels);
-            CryptographicOperations.ZeroMemory(bytes);
+            foreach (var page in pages) page?.ClearPixels();
         }
     }
 
@@ -63,7 +78,8 @@ internal sealed partial class PersonalDocuments
                     return await WriteTextAsync(http, words, current, token);
                 if (!await worker.WaitAsync(0, token)) return Results.StatusCode(429);
                 claimed = true;
-                raster = Raster(document.Entry, page);
+                var remaining = DocumentLimits.RgbBytes;
+                raster = Raster(document.Entry, page, ref remaining);
                 started = document.Grant;
                 active = new(selection.Target.Id, stop, new(TaskCreationOptions.RunContinuationsAsynchronously));
                 return Results.Empty;
@@ -101,19 +117,10 @@ internal sealed partial class PersonalDocuments
         {
             var document = documents[0];
             if (!document.Grant.Export) return Results.NotFound();
-            var pages = new ReleasedPage[document.Count];
-            PdfExport? pdf = null;
+            var pdf = ExportView(document.Entry, document.Grant.Allows, includeOcr: true, token);
+            if (pdf is null) return Results.UnprocessableEntity();
             try
             {
-                for (var index = 0; index < pages.Length; index++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    pages[index] = Raster(document.Entry, index + 1);
-                    if (store.ReadText(document.Entry, index + 1) is { } words)
-                        pages[index] = pages[index].WithStoredOcr(words);
-                }
-                try { pdf = DocumentPdf.Export(pages, document.Grant.Allows, token); }
-                catch (InvalidDataException) { return Results.UnprocessableEntity(); }
                 if (!await current()) return Results.NotFound();
                 http.Response.ContentType = "application/pdf";
                 http.Response.Headers.ContentDisposition = "attachment; filename=derived.pdf";
@@ -122,10 +129,6 @@ internal sealed partial class PersonalDocuments
                 await http.Response.Body.WriteAsync(pdf.Bytes, token);
                 return Results.Empty;
             }
-            finally
-            {
-                if (pdf is not null) CryptographicOperations.ZeroMemory(pdf.Bytes);
-                foreach (var page in pages) page?.ClearPixels();
-            }
+            finally { CryptographicOperations.ZeroMemory(pdf.Bytes); }
         });
 }

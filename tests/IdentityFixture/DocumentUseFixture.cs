@@ -203,6 +203,22 @@ internal static partial class PersonalDocumentFixture
             Check((await Get(first, 1)).StatusCode == HttpStatusCode.ServiceUnavailable, "page substitution denied");
             File.WriteAllBytes(cache, sealedText);
             Check((await Json(await Get(first, 1))).GetProperty("words").GetArrayLength() == 2, "sealed OCR reload");
+            // Even a sealed frame left incomplete by a faulty producer must
+            // not yield an export just because it expands to enough samples.
+            var vault = app.Services.GetRequiredService<DocumentStorage>();
+            using (var entry = vault.Find(second.Id)!)
+            {
+                var last = Path.Combine(Folder(second), "view", "2");
+                var frame = vault.ReadPage(entry, 2);
+                var saved = File.ReadAllBytes(last);
+                File.Delete(last);
+                vault.SaveView(entry, [new(2, 2, 4, 1, frame[..^1])]);
+                Check((await Pdf(second)).StatusCode == HttpStatusCode.ServiceUnavailable, "incomplete sealed page");
+                Check((await client.GetAsync($"{Documents}/{second.Id}/pages/2")).StatusCode == HttpStatusCode.ServiceUnavailable,
+                    "no incomplete raster response");
+                Check((await Recognize(second, 2)).StatusCode == HttpStatusCode.ServiceUnavailable, "no OCR of incomplete raster");
+                File.WriteAllBytes(last, saved);
+            }
             var late = await StartPaused();
             await Deny(second);
             File.Delete(wait);

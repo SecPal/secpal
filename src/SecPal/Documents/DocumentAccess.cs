@@ -56,20 +56,21 @@ internal sealed partial class PersonalDocuments
         {
             using var item = store.Find(target.Id);
             if (item?.Case != target || Current(item) != DocumentStatus.Accepted ||
-                item.Pages is not { } pages || number < 1 || number > pages.Length)
+                item.Pages is not { Length: > 0 and <= DocumentLimits.Pages } pages || number < 1 || number > pages.Length)
                 return DocumentStatus.Unavailable;
             var size = pages[number - 1];
             var bytes = store.ReadPage(item, number);
             try
             {
+                var page = new DocumentPage(number, pages.Length, size.Width, size.Height, bytes);
+                ConvertedPages.Validate(page);
                 if (!await stillAuthorized() || Current(item) != DocumentStatus.Accepted)
                     return DocumentStatus.Unavailable;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));
                 // Identifies only this already-visible raster. Never an authorization token.
                 context.Response.Headers["X-Document-View"] = item.ViewId.ToString("D");
-                await context.Response.WriteAsJsonAsync(new DocumentPage(number, pages.Length, size.Width, size.Height, bytes),
-                    deadline.Token);
+                await context.Response.WriteAsJsonAsync(page, deadline.Token);
                 return DocumentStatus.Accepted;
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
