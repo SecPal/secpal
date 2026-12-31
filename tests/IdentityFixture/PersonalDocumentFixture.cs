@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using Npgsql;
 using SecPal.Identity;
 
-internal static class PersonalDocumentFixture
+internal static partial class PersonalDocumentFixture
 {
     private const string Origin = "https://documents.synthetic.invalid";
 
@@ -102,6 +102,7 @@ internal static class PersonalDocumentFixture
             await end.ExecuteNonQueryAsync();
         }
         Console.WriteLine("USER session and employment boundaries passed.");
+        await LifecycleAsync(directory, runtime, db, process, session, tenant, link, period);
     }
 
     private static void Check(bool success, string scenario)
