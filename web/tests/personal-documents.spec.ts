@@ -395,9 +395,12 @@ const otherView = "718f4143-7d16-4443-883f-491d6bc85c00";
 const hit = { id: second, viewId: otherView, page: 2, first: 1, last: 1 };
 const missing = { id, viewId, page: 1, retry: true };
 
-async function released(page: Page, language = "en") {
+async function released(page: Page, language = "en", pages = 2) {
   const state = await open(page, language, "accepted");
+  state.item.pageCount = pages;
   const use = {
+    requests: [] as string[],
+    single: false,
     export: true,
     recognized: false,
     retry: false,
@@ -412,6 +415,7 @@ async function released(page: Page, language = "en") {
     missing: [missing],
     posts: [] as string[],
     query: "Orchid",
+    words: (_page: number) => ["Blue", "Orchid"],
   };
   const items = [
     state.item,
@@ -426,6 +430,9 @@ async function released(page: Page, language = "en") {
     const req = route.request();
     expect(new URL(req.url()).search).toBe("");
     const path = new URL(req.url()).pathname.slice(base.length);
+    use.requests.push(path);
+    // Count even the list and grant checks in one identity-management window.
+    if (use.requests.length > 90) return route.fulfill({ status: 429 });
     if (!path) return route.fulfill({ json: items });
     if (req.method() === "POST") {
       use.posts.push(path);
@@ -435,11 +442,13 @@ async function released(page: Page, language = "en") {
       expect(req.headers()["content-type"]).toBe("application/json");
       expect(req.postDataJSON()).toEqual({
         query: use.query,
-        documents: items.map(({ id, confirmation }, i) => ({
-          id,
-          confirmation,
-          viewId: i ? otherView : viewId,
-        })),
+        documents: (use.single ? [items[0]!] : items).map(
+          ({ id, confirmation }, i) => ({
+            id,
+            confirmation,
+            viewId: i ? otherView : viewId,
+          }),
+        ),
       });
       use.afterSearch();
       return route.fulfill({ json: { hits: use.hits, missing: use.missing } });
@@ -454,12 +463,10 @@ async function released(page: Page, language = "en") {
         },
         json: {
           page: Number(version),
-          pageCount: 2,
-          width: 2,
-          height: 1,
-          bytes: deflateSync(Buffer.from([10, 20, 30, 40, 50, 60])).toString(
-            "base64",
-          ),
+          pageCount: pages,
+          width: 8,
+          height: 4,
+          bytes: deflateSync(Buffer.alloc(8 * 4 * 3, 40)).toString("base64"),
         },
       });
     expect(req.headers()["x-document-confirmation"]).toBe(item.confirmation);
@@ -491,19 +498,19 @@ async function released(page: Page, language = "en") {
     }
     expect(kind).toBe("pages");
     if (req.method() === "POST") use.recognized = !use.retry;
-    const available = use.recognized || number === "2";
+    const available = use.recognized || Number(number) === pages;
     return route.fulfill({
       json: {
         status: available ? "uncertain" : "missing",
         retry: !available,
         words: available
-          ? ["Blue", "Orchid"].map((text, order) => ({
+          ? use.words(Number(number)).map((text, order) => ({
               text,
               order,
-              left: order,
+              left: order * 4,
               top: 0,
-              width: 1,
-              height: 1,
+              width: 4,
+              height: 4,
             }))
           : [],
       },
@@ -572,12 +579,101 @@ test("search names every missing page and highlights the first hit on its author
       .locator("canvas")
       .evaluate(
         (c: HTMLCanvasElement) =>
-          c.getContext("2d")!.getImageData(1, 0, 1, 1).data[0],
+          c.getContext("2d")!.getImageData(6, 2, 1, 1).data[0],
       ),
   ).toBeGreaterThan(40);
   expect(
     await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
   ).not.toMatch(/Orchid|session-other/);
+});
+
+for (const found of [true, false])
+  test(`viewer search in 30 pages stays within one request window: ${found ? "last page" : "no match"}`, async ({
+    page,
+  }) => {
+    const use = await released(page, "en", 30);
+    use.single = true;
+    use.query = found ? "Orchid" : "Daisy";
+    use.hits = found ? [{ ...hit, id, viewId, page: 30 }] : [];
+    use.missing = [];
+    use.recognized = true;
+    use.words = (number) => ["Blue", number === 30 ? "Orchid" : "Rose"];
+    await button(page, "Open preview").first().click();
+    const search = page.getByRole("searchbox", { name: "Search document" });
+    await search.fill(use.query);
+    const before = use.requests.length;
+    await search.press("Enter");
+    await expect(
+      page.getByText(
+        found ? /Match highlighted/ : /No match in recognized text/,
+      ),
+    ).toBeVisible();
+    const target = found ? 30 : 1;
+    await expect(page.getByText(`Page ${target} of 30`)).toBeVisible();
+    expect(use.posts).toEqual(["/search"]);
+    expect(use.requests.slice(before)).toEqual([
+      "/search",
+      `/${id}`,
+      `/${id}/pages/${target}`,
+      `/${id}/use/${viewId}/pages/${target}`,
+      `/${id}/use`,
+    ]);
+  });
+
+test("viewer continues within a hit page, wraps, and rejects changed word ranges", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.single = true;
+  use.recognized = true;
+  use.words = () => ["Orchid", "Orchid"];
+  use.hits = [1, 2].map((page) => ({ id, viewId, page, first: 0, last: 0 }));
+  use.missing = [];
+  await button(page, "Open preview").first().click();
+  const search = page.getByRole("searchbox", { name: "Search document" });
+  await search.fill(use.query);
+  for (const [number, word] of [
+    [1, 0],
+    [1, 1],
+    [2, 0],
+    [2, 1],
+    [1, 0],
+  ] as const) {
+    await search.press("Enter");
+    await expect(page.getByText(/Match highlighted/)).toBeVisible();
+    await expect(page.getByText(`Page ${number} of 2`)).toBeVisible();
+    const marked = await page
+      .locator("canvas")
+      .evaluate((c: HTMLCanvasElement) =>
+        [2, 6].map(
+          (x) => c.getContext("2d")!.getImageData(x, 2, 1, 1).data[0]! > 40,
+        ),
+      );
+    expect(marked).toEqual([word === 0, word === 1]);
+  }
+  use.words = () => ["Blue", "Orchid"];
+  await search.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("canvas, textarea")).toHaveCount(0);
+});
+
+test("viewer search drops the document on withdrawal after a no-hit response", async ({
+  page,
+}) => {
+  const use = await released(page);
+  use.single = true;
+  use.hits = [];
+  use.query = "Daisy";
+  use.afterSearch = () => {
+    use.revoke = id;
+  };
+  await button(page, "Open preview").first().click();
+  const search = page.getByRole("searchbox", { name: "Search document" });
+  await search.fill(use.query);
+  await search.press("Enter");
+  await expect(page.getByRole("alert")).toContainText(/no longer available/);
+  await expect(page.locator("dialog, canvas, textarea")).toHaveCount(0);
+  await expect(page.getByText(/No match|Match highlighted/)).toHaveCount(0);
 });
 
 test("no partial search results after one document loses access", async ({

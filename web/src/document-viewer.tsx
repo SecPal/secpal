@@ -20,6 +20,7 @@ import {
   loadView,
   type DocumentView,
   type PageLoader,
+  type PageSearch,
   type ViewRequest,
 } from "./document-view";
 import styles from "./document-viewer.module.css";
@@ -37,6 +38,7 @@ type Props = {
   authority: AbortSignal;
   name: string;
   load: PageLoader;
+  searchPages?: PageSearch;
   checkAccess: (signal: AbortSignal) => Promise<void>;
   close: () => void;
   textAccess?: TextAccess;
@@ -105,6 +107,7 @@ function ViewerSession({
   authority,
   name,
   load,
+  searchPages,
   checkAccess,
   close,
   textAccess,
@@ -117,9 +120,17 @@ function ViewerSession({
     initial ?? { page: 1 },
   );
   const [active, setActive] = useState<ActiveView>();
-  const read = useEffectEvent(load);
-  const verifyAccess = useEffectEvent(checkAccess);
   const readText = textAccess?.read === true;
+  const read = useEffectEvent((request: ViewRequest, signal: AbortSignal) =>
+    loadView(
+      load,
+      request,
+      readText,
+      signal,
+      textAccess?.search ? searchPages : undefined,
+    ),
+  );
+  const verifyAccess = useEffectEvent(checkAccess);
 
   useLayoutEffect(() => {
     const modal = dialog.current!;
@@ -166,7 +177,7 @@ function ViewerSession({
       if (signal.aborted) return;
       timer = window.setTimeout(fail, request.resume ? 90_000 : 30_000);
       try {
-        const view = await loadView(read, request, readText, signal);
+        const view = await read(request, signal);
         await verify();
         if (signal.aborted) return;
         clearTimeout(timer);
