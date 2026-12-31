@@ -26,14 +26,13 @@ internal class OfflineSnapshotTooLarge : java.io.IOException()
 
 // Owned by the WORK transport executor. Only the authenticated native workflow
 // may read a grant or handle queued evidence; this is outside the bridge API.
-internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
-    private val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
+internal class OfflineWorkStore private constructor(private val directory: File, private val endpoint: UUID) {
     private val authority = File(directory, "authority")
     private val dutyRefresh = File(directory, "duty-refresh")
     private val authorityKey = "secpal.offline.$endpoint.authority"
     private val pendingKey = "secpal.offline.$endpoint.pending"
 
-    init {
+    constructor(context: Context, endpoint: UUID) : this(File(context.noBackupFilesDir, "work-offline-$endpoint"), endpoint) {
         if (!directory.isDirectory) {
             check(directory.mkdir())
             syncDirectory(context.noBackupFilesDir)
@@ -134,6 +133,19 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         }
 
     fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)), MAX_PENDING)
+
+    fun pendingItem(request: UUID): JSONObject {
+        val encoded = readPending(request)
+        return try {
+            JSONObject(encoded.toString(Charsets.UTF_8)).also { item ->
+                // Re-evaluate authenticated old files on every read (including
+                // restore), before projection, registration or any transfer.
+                if (hasGuardPdf(item)) item.put("state", "pdf-check")
+            }
+        } finally {
+            encoded.fill(0)
+        }
+    }
 
     fun canShowPending(request: UUID): Boolean = key(visibilityAlias(request)) != null
 
@@ -241,6 +253,19 @@ internal class OfflineWorkStore(context: Context, private val endpoint: UUID) {
         fun hasPending(context: Context, endpoint: UUID): Boolean {
             val directory = File(context.noBackupFilesDir, "work-offline-$endpoint")
             return directory.exists() && checkNotNull(directory.list()).any { it.startsWith(PENDING_PREFIX) }
+        }
+
+        // Recovery owns its directory. Read only atomically published files;
+        // never initialize the writer, clean temporary files or open old grants.
+        fun historicalPdfNotices(context: Context, binding: EndpointBinding, grant: JSONObject, member: String): Set<PdfNotice> {
+            if (!hasPending(context, binding.id)) return emptySet()
+            binding.entry() // Verify the retained key and enrollment fingerprint.
+            val source = OfflineWorkStore(File(context.noBackupFilesDir, "work-offline-${binding.id}"), binding.id)
+            return source.pendingRequests().mapNotNullTo(mutableSetOf()) { request ->
+                runCatching {
+                    PdfNotice.from(source.pendingItem(request), binding.id, grant, member)
+                }.getOrNull()
+            }
         }
 
         private const val KEYSTORE = "AndroidKeyStore"

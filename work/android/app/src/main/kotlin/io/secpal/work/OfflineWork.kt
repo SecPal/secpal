@@ -79,6 +79,29 @@ internal fun JSONArray.markOwnChanges(bases: Set<PendingBase>, personal: Boolean
     return this
 }
 
+// Only the state and the required current authority survive projection.
+// A confidential opening is a submission, not an addressed follow-up.
+@ConsistentCopyVisibility
+internal data class PdfNotice private constructor(val scope: String?, val state: String) {
+    companion object {
+        fun from(item: JSONObject, source: UUID, grant: JSONObject, member: String): PdfNotice? {
+            val state = item.field("state")
+            if (state != "pdf-check" && state != "pdf-aborted") return null
+            if (member.isBlank() || item.field("membership") != member || item.field("endpoint") != source.toString() ||
+                listOf("installation", "tenant", "site").any {
+                    grant.field(it).isNullOrBlank() || item.field(it) != grant.field(it)
+                }) return null
+            val scope = when {
+                !item.optBoolean("confidential") -> null
+                !item.has("amendment") || item.getJSONObject("amendment").getString("kind") == "opened" -> "confidential"
+                item.has("matterGrant") -> "privateMatters"
+                else -> "privateChanges"
+            }
+            return PdfNotice(scope, state)
+        }
+    }
+}
+
 internal class OfflineWork(
     private val context: Context,
     private val endpoint: UUID,
@@ -329,9 +352,24 @@ internal class OfflineWork(
             current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
     }
 
-    fun snapshot(id: String): JSONObject = snapshot(active(id))
+    fun snapshot(id: String, history: List<EndpointBinding> = emptyList()): JSONObject {
+        val current = active(id)
+        val grant = current.attempt.grant.response
+        val member = current.credential.getString("membership")
+        val notices = mutableSetOf<PdfNotice>()
+        for (binding in history) {
+            if (binding.id == endpoint) continue
+            try {
+                notices.addAll(OfflineWorkStore.historicalPdfNotices(context, binding, grant, member))
+            } catch (_: Exception) {
+                // Inaccessible history is not a verdict. Leave it for recovery.
+            }
+        }
+        return snapshot(active(id), notices = notices).also { active(id) }
+    }
 
-    private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null): JSONObject {
+    private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null,
+        notices: MutableSet<PdfNotice> = mutableSetOf()): JSONObject {
         val snapshot = current.attempt.grant.response.getJSONObject("logbook")
         val read = current.credential.getBoolean("canRead")
         val write = current.credential.getBoolean("canWrite")
@@ -367,7 +405,6 @@ internal class OfflineWork(
         var confidentialHeld = false
         var uncertain = false
         val site = current.attempt.grant.response.getString("site")
-        val privatePdf = mutableSetOf<String>()
         val policy = current.attempt.grant.response.getString("policy")
         val members = (0 until current.attempt.grant.credentials.length())
             .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
@@ -387,18 +424,16 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
-            val pdf = item.optString("state")
+            val pdf = item.field("state")
             if (pdf == "pdf-check" || pdf == "pdf-aborted") {
-                if (item.field("membership") != memberId ||
-                    listOf("installation", "endpoint", "tenant").any { item.field(it) != grant.response.field(it) }) continue
-                val status = JSONObject().put("state", pdf)
-                if (!item.optBoolean("confidential")) {
-                    if (read || write) pending.put(status.put("requestId", request.toString()))
-                } else if (item.has("matterGrant")) {
-                    matterPending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
-                } else if (item.has("amendment")) {
-                    privatePending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
-                } else privatePdf.add(pdf)
+                val notice = PdfNotice.from(item, endpoint, grant.response, memberId) ?: continue
+                val status = JSONObject().put("state", notice.state)
+                when (notice.scope) {
+                    null -> if (read || write) pending.put(status.put("requestId", request.toString()))
+                    "privateMatters" -> matterPending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                    "privateChanges" -> privatePending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                    else -> notices.add(notice)
+                }
                 continue
             }
             if (item.has("duty")) {
@@ -544,17 +579,21 @@ internal class OfflineWork(
                 }
                 if (confidential != null) {
                     val remaining = current.attempt.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
-                    if (remaining == 0L) return@also
-                    result.put("confidential", JSONObject()
+                    if (remaining > 0) result.put("confidential", JSONObject()
                         .put("validForMillis", remaining)
                         .put("routes", confidential.getJSONArray("routes"))
                         .put("canOpenMatter", canManage(current) && current.credential.has("openingTargets"))
                         .put("templates", snapshot.getJSONArray("confidentialTemplates"))
                         .put("pending", confidentialPending)
                         .put("uncertain", uncertain)
-                        .put("pdfCheck", "pdf-check" in privatePdf)
-                        .put("pdfAborted", "pdf-aborted" in privatePdf)
                         .put("held", confidentialHeld))
+                }
+                // Never create a scope, expose a historical identifier or
+                // count, or borrow the current operator's recipient rights.
+                for (notice in notices) {
+                    val target = if (notice.scope == null) result.takeIf { read || write }
+                        else result.optJSONObject(notice.scope)
+                    target?.put(if (notice.state == "pdf-check") "pdfCheck" else "pdfAborted", true)
                 }
             }
     }
@@ -1422,18 +1461,7 @@ internal class OfflineWork(
         }
     }
 
-    private fun readPending(id: UUID): JSONObject {
-        val encoded = store.readPending(id)
-        return try {
-            JSONObject(encoded.toString(Charsets.UTF_8)).also { item ->
-                // Re-evaluate authenticated old files on every read (including
-                // restore), before projection, registration or any transfer.
-                if (hasGuardPdf(item)) item.put("state", "pdf-check")
-            }
-        } finally {
-            encoded.fill(0)
-        }
-    }
+    private fun readPending(id: UUID): JSONObject = store.pendingItem(id)
 
     private fun active(id: String): PersonalSession {
         val current = checkNotNull(session)
