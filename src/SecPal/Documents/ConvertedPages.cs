@@ -8,13 +8,78 @@ namespace SecPal.Documents;
 
 internal static class ConvertedPages
 {
-    // Intake only, on an exact RGB8 frame. A single row/column or a solid
-    // fill cannot show a document. Compare adjacent RGB triples, not channels.
-    // No trusted optional-page designation exists for this qualification:
-    // even a white back cannot be distinguished from a lost required page.
-    // Visible variation is not proof of focus, readable text or qualification.
-    internal static bool HasVisibleDetail(int width, int height, ReadOnlySpan<byte> rgb) =>
-        width > 1 && height > 1 && !rgb[..^3].SequenceEqual(rgb[3..]);
+    // Intake only, on an exact RGB8 frame. A line or a 2x2 tile cannot
+    // resolve even a stroke between two sides of its background.
+    internal static bool HasVisibleDetail(int width, int height, ReadOnlySpan<byte> rgb)
+    {
+        if (width < 2 || height < 2 || (width == 2 && height == 2)) return false;
+
+        // If at most one pixel differs, two of the first three must be
+        // background. Count whole pixels, including a speck at either end.
+        var background = rgb[..3].SequenceEqual(rgb[3..6]) ? rgb[..3] : rgb[6..9];
+        var different = 0;
+        for (var i = 0; i < rgb.Length; i += 3)
+            if (!rgb.Slice(i, 3).SequenceEqual(background) && ++different == 2)
+                return true;
+        return false;
+    }
+
+    // A soft check, never grounds for erasure. Look for repeated strokes
+    // on two parallel lines. Compare steps to the page's own contrast,
+    // not to a fixed brightness, ink area or paper size.
+    internal static bool HasResolvedStrokes(int width, int height, ReadOnlySpan<byte> rgb)
+    {
+        var range = 0;
+        for (var channel = 0; channel < 3 && range < 255; channel++)
+        {
+            int low = 255, high = 0;
+            for (var i = channel; i < rgb.Length; i += 3)
+            {
+                low = Math.Min(low, rgb[i]);
+                high = Math.Max(high, rgb[i]);
+            }
+            range = Math.Max(range, high - low);
+        }
+
+        // Even a full-contrast ramp spread evenly over more than 16
+        // pixels is insufficient by itself. A faint sharp mark can pass.
+        const int rampPixels = 16;
+        var step = (range + rampPixels - 1) / rampPixels;
+        return TwoLines(rgb, height, width * 3, width, 3, step) ||
+            TwoLines(rgb, width, 3, height, width * 3, step);
+    }
+
+    private static bool TwoLines(ReadOnlySpan<byte> rgb, int lines, int stride, int length, int advance, int step)
+    {
+        var matched = 0;
+        for (var line = 0; line < lines; line++)
+        {
+            for (var channel = 0; channel < 3; channel++)
+            {
+                if (!TwoStrokes(rgb[(line * stride + channel)..], length, advance, step)) continue;
+                if (++matched == 2) return true;
+                break; // Count a line once, not once per colour.
+            }
+        }
+        return false;
+    }
+
+    // Four alternating edges in one channel. A lone rule or a single
+    // contrast ramp, even with many intermediate colours, is insufficient.
+    private static bool TwoStrokes(ReadOnlySpan<byte> samples, int length, int advance, int step)
+    {
+        int direction = 0, edges = 0;
+        for (var i = advance; i < length * advance; i += advance)
+        {
+            var delta = samples[i] - samples[i - advance];
+            if (Math.Abs(delta) < step) continue;
+            var sign = Math.Sign(delta);
+            if (sign == direction) continue;
+            direction = sign;
+            if (++edges == 4) return true;
+        }
+        return false;
+    }
 
     internal static bool Complete(DocumentConversion conversion)
     {

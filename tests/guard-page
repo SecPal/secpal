@@ -461,11 +461,15 @@ def check_browser_pdf(copy, root):
         assert not chars
 
 
+GLYPH = (' ###    # ', '#   #  ## ', '#   #   # ', '#####   # ',
+         '#   #   # ', '#   #   # ', '#   #  ###')
+
+
 def qualification_images():
     # The same visible A1 on paper for both image codecs. The two header
     # colors also expose orientation errors. No text layer or OCR needed.
     rows = [RED * 800 + BLUE * 800] * 80 + [WHITE * 1600] * 80
-    for line in (' ###    # ', '#   #  ## ', '#   #   # ', '#####   # ', '#   #   # ', '#   #   # ', '#   #  ###'):
+    for line in GLYPH:
         ink = b''.join((bytes(3) if mark == '#' else WHITE) * 80 for mark in line)
         rows.extend([WHITE * 400 + ink + WHITE * 400] * 80)
     rows.extend([WHITE * 1600] * 80)
@@ -491,7 +495,7 @@ def capture_samples(root, photo, black, still):
     tiny = jpeg()
     (root / 'captures').write_bytes(pair)
     (root / 'turned').write_bytes(capture((2, photo)))
-    (root / 'hundred').write_bytes(capture(*[(0, tiny)] * 100))
+    detail_samples(root, photo)
     # Nine individually legal 25 MP inputs, well under both byte limits.
     large = subprocess.run(['cjpeg'], check=True, capture_output=True,
                            input=b'P5\n5000 5000\n255\n' + bytes(12500000) + b'\xff' * 12500000).stdout
@@ -507,6 +511,53 @@ def capture_samples(root, photo, black, still):
         ('rgb', capture(*[(1, photo)] * 35)), ('source-pixels', capture(*[(1, large)] * 9)),
     ]:
         (root / ('reject-capture-' + label)).write_bytes(data)
+
+
+def detail_samples(root, first):
+    # Same A1 at one pixel per cell and on a larger sheet. The narrow
+    # chromatic stroke on the small PNG needs neither dark ink nor OCR.
+    small = ['   ' + line + '   ' for line in GLYPH] + [' ' * 16]
+    rows = [b''.join(b'\xff\xf0\xff' if c == '#' else WHITE for c in line) for line in small]
+    (root / 'faint').write_bytes(png(b''.join(b'\0' + row for row in rows), 16, 8))
+    ink = bytes(0 if c == '#' else 255 for row in small for c in row)
+    tiny = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                          input=b'P5\n16 8\n255\n' + ink).stdout
+    (root / 'hundred').write_bytes(capture(*[(0, tiny)] * 100))
+    (root / 'split').write_bytes(jpeg())  # Former two-colour positive at the very same size.
+
+    # Defocus the actual strokes before JPEG encoding. Three separable
+    # box filters approximate a Gaussian, from mild softness to a smudge.
+    # The white border includes the entire support of all three filters.
+    sheet = [[255] * 256 for _ in range(256)]
+    for y, line in enumerate(GLYPH):
+        for x, c in enumerate(line):
+            if c == '#':
+                for row in sheet[100 + y*8:108 + y*8]:
+                    row[88 + x*8:96 + x*8] = [0] * 8
+
+    def blur(line, radius):
+        padded = [255] * radius + list(line) + [255] * radius
+        size = 2 * radius + 1
+        return [sum(padded[i:i+size]) // size for i in range(len(line))]
+
+    def pair(name, pixels):
+        photo = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                               input=b'P5\n1600 800\n255\n' + pixels).stdout
+        (root / name).write_bytes(capture((0, first), (1, photo)))
+
+    for name, radius in [('sharp-pair', 0), ('soft-pair', 2), ('blurred-pair', 20)]:
+        image = sheet
+        if radius:
+            for _ in range(6):  # alternate axes
+                image = [blur(line, radius) for line in zip(*image)]
+        # Keep a sparse mark at native scale even on PDF round-trip.
+        margin = b'\xff' * (1600 * 272)
+        center = b''.join(b'\xff' * 672 + bytes(row) + b'\xff' * 672 for row in image)
+        pair(name, margin + center + margin)
+        if name == 'blurred-pair':
+            # A single sharp rule must not rescue the lost glyphs.
+            ruled = margin[:1600*80] + bytes(1600 * 8) + margin[1600*88:]
+            pair('blurred-rule', ruled + center + margin)
 
 
 def conversion(fixture, processing, ocr):
@@ -542,6 +593,8 @@ def conversion(fixture, processing, ocr):
         # rejection cannot mask a decoder regression. Insert after IHDR.
         apng = still[:33] + chunk(b'acTL', struct.pack('>II', 1, 0)) + still[33:]
         for label, data in [
+            ('two-by-two', png(b'\0' + RED + BLUE + b'\0' + WHITE + bytes(3), 2, 2)),
+            ('speck-second', pdf(paint=first, following=b'0 g 50 25 .0625 .0625 re f')),
             ('pixel', png()), ('strip', png(b'\0' + RED * 800 + BLUE * 800, 1600)),
             ('transparent', png((b'\0' + (RED + b'\0' + BLUE + b'\0') * 400) * 600, 800, 600, color=6)),
             ('black-photo', black), ('blank', pdf(1, paint=b' ')),
@@ -557,6 +610,19 @@ def conversion(fixture, processing, ocr):
             ('short-jpeg', photo[:-12] + photo[-2:]), ('two-jpegs', photo * 2), ('short-png', still[:-1]),
             ('other', b'<svg/>')]:
             (root / ('reject-' + label)).write_bytes(data)
+        # A decoder failure or a rounded-away PDF mark would not exercise
+        # the intended intake checks. Pin the actual second frames.
+        for name, kind, size in [('reject-speck-second', 'pdf', (1600, 800)), ('blurred-pair', 'capture', (800, 1600))]:
+            result = subprocess.run([fixture.with_name('guard-page'), 'convert', kind],
+                                    input=(root / name).read_bytes(), capture_output=True, check=True, timeout=15)
+            frame = 8 + 1600 * 800 * 3
+            assert not result.stderr and len(result.stdout) == 4 + 2 * frame
+            assert result.stdout[4+frame:12+frame] == struct.pack('>BBBBHH', 1, 2, 2, 3, *size)
+            pixels = result.stdout[12+frame:]
+            if kind == 'pdf':
+                assert pixels.count(WHITE) == 1600 * 800 - 1 and bytes(3) in pixels
+            else:
+                assert 0 < min(pixels) < max(pixels) and len(set(pixels)) > 2
         subprocess.run(['dotnet', fixture, 'exercise-document-conversion', root], check=True, timeout=90)
         if processing:
             # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
