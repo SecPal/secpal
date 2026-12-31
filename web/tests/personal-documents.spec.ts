@@ -131,7 +131,9 @@ async function open(
       });
     throw new Error(`Unexpected document action: ${path}`);
   });
+  const list = page.waitForResponse("**/api/identity/documents");
   await page.goto("https://personal.test/account/employment");
+  await list;
   await expect(page.getByText(/EMP-123/)).toBeVisible();
   return state;
 }
@@ -286,7 +288,34 @@ test("German camera preview, discard, validation, rejection and empty list", asy
   expect(state.writes).toHaveLength(1);
 });
 
-for (const status of [404, 503])
+test("regular employment without document routes has no document panel or alarm", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await open(page, "en", "open", 404);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("Requested documents")).toHaveCount(0);
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+  await page.clock.fastForward(16000);
+  await expect(page.getByText(/EMP-123/)).toBeVisible();
+  expect(state.reads).toEqual([base]);
+});
+
+test("a later list 404 clears an enabled panel and reports withdrawn access", async ({
+  page,
+}) => {
+  const state = await open(page, "en", "accepted");
+  await button(page, "Open preview").click();
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  state.unavailable = 404;
+  await page.keyboard.press("Escape");
+  await button(page, "Refresh status").click();
+  await expect(page.getByRole("alert")).toContainText(/no longer available/);
+  await expect(button(page, "Open preview")).toHaveCount(0);
+  await expect(page.getByText(id, { exact: false })).toHaveCount(0);
+});
+
+for (const status of [403, 503])
   test(`unavailable endpoint ${status} does not offer a file`, async ({
     page,
   }) => {

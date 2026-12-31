@@ -39,7 +39,7 @@ function failureMessage(error: unknown, writing = false) {
 }
 
 type Panel =
-  | { kind: "loading" | "writing" }
+  | { kind: "loading" | "writing" | "disabled" }
   | { kind: "failed"; message: Notice }
   | {
       kind: "ready";
@@ -53,6 +53,8 @@ type Panel =
 export function PersonalDocuments() {
   const { t } = useTranslation();
   const [panel, setPanel] = useState<Panel>({ kind: "loading" });
+  const [available, setAvailable] = useState(false);
+  const disabled = panel.kind === "disabled";
   const current = useRef<AbortController>(undefined);
   const [camera, setCamera] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
@@ -112,9 +114,21 @@ export function PersonalDocuments() {
         !items.some((candidate) => sameRequest(selection.item, candidate))
       )
         throw new IdentityError(409);
+      setAvailable(true);
       setPanel({ kind: "ready", items, signal, selection, message });
     } catch (error) {
-      if (!signal.aborted) fail(error);
+      if (signal.aborted) return;
+      // Only discovery of the optional collection can mean an ordinary
+      // build without document routes. Never hide a later loss of access.
+      if (
+        !available &&
+        !selection &&
+        error instanceof IdentityError &&
+        error.status === 404
+      ) {
+        clear();
+        setPanel({ kind: "disabled" });
+      } else fail(error);
     } finally {
       clearTimeout(deadline);
     }
@@ -145,6 +159,7 @@ export function PersonalDocuments() {
     else void refresh();
   });
   useLayoutEffect(() => {
+    if (disabled) return;
     const picker = input.current!;
     function cancelled() {
       picking.current = undefined;
@@ -179,7 +194,7 @@ export function PersonalDocuments() {
       window.removeEventListener("offline", offline);
       clear();
     };
-  }, []);
+  }, [disabled]);
 
   // Rotate short-lived proofs for future selections only. A draft, open
   // picker or camera must keep the proof from before the user left.
@@ -245,8 +260,13 @@ export function PersonalDocuments() {
     };
   }, [items, signal]);
 
+  if (disabled) return null;
   return (
-    <section aria-label={t("personalDocuments")} className={styles.item}>
+    <section
+      aria-label={t("personalDocuments")}
+      className={styles.item}
+      hidden={!available && panel.kind === "loading"}
+    >
       <Stack gap="sm">
         <Title order={2} size="h3">
           {t("personalDocuments")}
