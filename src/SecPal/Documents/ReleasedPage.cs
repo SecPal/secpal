@@ -38,9 +38,6 @@ internal sealed class ReleasedPage
 
     internal ReadOnlySpan<byte> Pixels => pixels;
 
-    // Only the owner of the last snapshot (including any OCR aliases) may clear it.
-    internal void ClearPixels() => Array.Clear(pixels);
-
     internal static ReleasedPage FromSubmission(int page, int count, int width, int height,
         ReadOnlySpan<byte> rgb, ReadOnlySpan<PixelBox> redactions) =>
         new(page, count, width, height, rgb, [], redactions);
@@ -79,6 +76,13 @@ internal sealed class ReleasedPage
         words = Visible(candidates);
         Status = words.Length == 0 ? whenEmpty : Recognition.Uncertain;
     }
+
+    // Only authenticated OCR of this exact raster, never source or client text.
+    internal ReleasedPage WithStoredOcr(VisibleWord[] words) => new(this, words, Recognition.NoText);
+
+    // All OCR snapshots of a page share the same pixels. Called by their owner
+    // only after the worker and any final export have drained.
+    internal void ClearPixels() => Array.Clear(pixels);
 
     internal VisibleWord[] CopyText(Func<DocumentUse, bool> allowed)
     {

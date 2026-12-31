@@ -11,7 +11,7 @@ using static SecPal.Documents.DocumentStatus;
 
 internal static partial class PersonalDocumentFixture
 {
-    private static async Task ProcessingAsync(string directory, string samples, NpgsqlDataSource runtime,
+    private static async Task ProcessingAsync(string directory, string samples, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, Guid tenant, Guid link, Guid period)
     {
         var control = Directory.CreateDirectory(Path.Combine(directory, "processing-control")).FullName;
@@ -22,8 +22,13 @@ internal static partial class PersonalDocumentFixture
         var converter = new DocumentConverter();
         PersonalDocuments Service(DocumentStorage vault) =>
             new(runtime, process, Origin, vault, converter, clock, NullLogger<PersonalDocuments>.Instance);
-        DocumentCase Request() => new(Guid.NewGuid(), tenant, link, period, session.AccountId,
-            DocumentPurpose.Qualification, clock.Now.AddHours(1));
+        async Task<DocumentCase> RequestAsync()
+        {
+            var target = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
+                DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
+            await IssueAsync(db, target);
+            return target;
+        }
 
         foreach (var (name, type, count) in new[]
         {
@@ -31,7 +36,7 @@ internal static partial class PersonalDocumentFixture
             ("photo", "image/jpeg", 1), ("still", "image/png", 1), ("many", "application/pdf", 26)
         })
         {
-            var target = Request();
+            var target = await RequestAsync();
             var path = Path.Combine(samples, name);
             var source = File.ReadAllBytes(path);
             var folder = Path.Combine(content, target.Id.ToString("N"));
@@ -138,7 +143,7 @@ internal static partial class PersonalDocumentFixture
         using var processing = Service(store);
         foreach (var name in new[] { "bad-second", "missing-second", "password", "copy", "print", "modify", "apng", "short-jpeg" })
         {
-            var target = Request();
+            var target = await RequestAsync();
             var original = File.ReadAllBytes(Path.Combine(samples, "reject-" + name));
             Check(await processing.SubmitAsync(session, target, original) == Queued, name);
             Check(await processing.ResumeAsync(session, target) == Rejected, name);

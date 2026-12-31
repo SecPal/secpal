@@ -15,6 +15,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <NuGetAuditMode>all</NuGetAuditMode>
     <OpenApiDocumentsDirectory>$(MSBuildProjectDirectory)/obj</OpenApiDocumentsDirectory>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalSyntheticDocuments)' == 'Qualification'">
+    <DefineConstants>$(DefineConstants);SECPAL_DOCUMENT_QUALIFICATION</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(SecPalSyntheticWork)' == 'Preview'">
     <DefineConstants>$(DefineConstants);SECPAL_SYNTHETIC_WORK_PREVIEW</DefineConstants>
   </PropertyGroup>

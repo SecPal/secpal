@@ -15,7 +15,8 @@ internal static partial class PersonalDocumentFixture
         await using var owner = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
         await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
         var process = new IdentityProcess();
-        var session = new ManagedSession(Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var secret = IdentitySecrets.Create();
+        var session = new ManagedSession(Guid.NewGuid(), IdentitySecrets.Hash(secret)!);
         var tenant = Guid.NewGuid();
         var link = Guid.NewGuid();
         var period = Guid.NewGuid();
@@ -104,7 +105,8 @@ internal static partial class PersonalDocumentFixture
         Console.WriteLine("USER session and employment boundaries passed.");
         await LifecycleAsync(directory, runtime, db, process, session, tenant, link, period);
         if (samples is not null)
-            await ProcessingAsync(directory, samples, runtime, process, session, tenant, link, period);
+            await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
+        await HttpAsync(directory, runtime, db, process, session, secret, tenant, link, period);
     }
 
     private static void Check(bool success, string scenario)
