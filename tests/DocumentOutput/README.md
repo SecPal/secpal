@@ -38,7 +38,9 @@ do not log or cache them. No original access, signature or proof is implied.
 ## Offline qualification
 
 Run only in a disposable, resource-limited offline Linux build environment with
-reviewed inputs and the repository SDK. From a private source copy at its root:
+reviewed inputs and the repository SDK. The dynamic library in the following
+fixture is a **laboratory reference only**, never a delivery recipe. From a
+private source copy at its root:
 
 ```sh
 mkdir empty-feed
@@ -47,8 +49,8 @@ dotnet build tests/DocumentOutput --no-restore -c Release
 bash tests/DocumentOutput/models "$ARCHIVES"
 bash scripts/stage-ocr-models "$ARCHIVES" model-stage
 cp -r model-stage/app/. tests/DocumentOutput/bin/Release/net11.0/
-cc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
-  -Wl,-z,now,-z,relro scripts/document-ocr.c -l:libtesseract.so.5 \
+cc -std=c17 -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
+  -fPIE -pie -Wl,-z,now,-z,relro,-z,noexecstack scripts/document-ocr.c -l:libtesseract.so.5 \
   -o tests/DocumentOutput/bin/Release/net11.0/document-ocr
 python3 -s -P tests/DocumentOutput/check.py
 ```
@@ -60,6 +62,22 @@ notices before publishing, and emits `model-sources.tsv` and `models.sha256`
 alongside the payload. Keep only the `app/` tree in the application. The
 worker runs in the fixed application directory and loads only these adjacent
 models; no CLI, optional OSD model or automatic language discovery is required.
+
+For a product check, use a fresh copy of the actual framework-dependent
+linux-x64 Release publish as `APP`, not a recompilation of the document sources.
+Build `tests/IdentityFixture` in Release against the same revision and locked
+offline feed. As in the image crypto check, add **only** the fixture DLL to the
+disposable copy. The probe resolves the published SecPal.dll via the product
+deps file. Never ship this probe or the fixture's test files.
+
+```sh
+cp tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll "$APP/probe.dll"
+python3 -s -P tests/DocumentOutput/check.py --published "$APP" --without-ocr
+# In the isolated test copy only, add the built helper and model payload.
+cp tests/DocumentOutput/bin/Release/net11.0/document-ocr "$APP/"
+cp -r model-stage/app/. "$APP/"
+python3 -s -P tests/DocumentOutput/check.py --published "$APP"
+```
 
 The check generates only synthetic data. It requires procfs, Python with Pillow,
 DejaVu Sans and MuPDF's `mutool` (test only). It compares decoded PDF image

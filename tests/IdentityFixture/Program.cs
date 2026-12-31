@@ -13,6 +13,12 @@ using Fido2NetLib.Cbor;
 using Npgsql;
 using SecPal.Identity;
 
+if (args is ["exercise-document-output", .. var options])
+{
+    await DocumentOutputFixture.ExerciseAsync(options);
+    return 0;
+}
+
 if (args is ["exercise-image-crypto"])
 {
     var algorithm = NSec.Cryptography.SignatureAlgorithm.Ed25519;
