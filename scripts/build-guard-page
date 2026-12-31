@@ -45,6 +45,12 @@ cc "${common[@]}" -O2 -x c -DGUARD_CONFINEMENT_IMPLEMENTATION \
 cc "${common[@]}" -O2 "$source_dir/guard-validator.c" -o "$scratch/validator.o"
 cc "${common[@]}" -Os "${flags[@]}" -Iinclude -Ithirdparty/libjpeg -Iscripts/libjpeg \
   "$source_dir/guard-page.c" -o "$scratch/page.o"
+# The diagnostic wrapper must use the same IJG headers as the embedded decoder,
+# even on hosted runners with libjpeg-turbo development files preinstalled.
+for header in jpeglib jconfig; do
+  grep -Eq "(^|[[:space:]])(thirdparty|scripts)/libjpeg/$header[.]h([[:space:]]|$)" "$scratch/page.d"
+done
+nm -g --defined-only build/small/libmupdf-third.a | grep -E ' T jpeg_std_error$' >/dev/null
 # Check the actual compiler dependencies, including transitive includes.
 for header in audit filter landlock seccomp; do
   grep -Fq "/linux/$header.h" "$scratch/confinement.d"
