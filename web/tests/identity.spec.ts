@@ -14,6 +14,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -1869,6 +1870,31 @@ test("USER documents through the published application", async ({
   await page.getByRole("button", { name: /Match.*2/ }).click();
   await expect(page.getByText("Page 2 of 2")).toBeVisible();
   await expect(page.getByText(/Match highlighted/)).toBeVisible();
+
+  // Search inside this released view, not just from the document list.
+  const field = page.getByRole("dialog").getByRole("searchbox");
+  for (const query of ["first page", "absent"]) {
+    await field.fill(query);
+    const result = page.waitForResponse("**/api/identity/documents/search");
+    await field.press("Enter");
+    const response = await result;
+    expect(response.status()).toBe(200);
+    const request = response.request();
+    expect(request.method()).toBe("POST");
+    const body = request.postDataJSON();
+    expect(body.query).toBe(query);
+    expect(body.documents.length).toBe(1);
+    expect(body.documents[0].id).toBe(id);
+    expect(body.documents[0].viewId).toBe(view);
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await expect(
+      page.getByText(
+        query === "absent"
+          ? /No match in recognized text/
+          : /Match highlighted/,
+      ),
+    ).toBeVisible();
+  }
   const download = page.waitForEvent("download");
   const exported = page.waitForResponse(`**${path}/use/${view}/pdf`);
   await button("Download PDF copy").click();
@@ -1891,6 +1917,9 @@ test("USER documents through the published application", async ({
   expect(existsSync(join(content, "view", "ocr-2"))).toBe(true);
   await expect.poll(() => existsSync(content), { timeout: 80_000 }).toBe(false);
   expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+  await expect
+    .poll(() => statSync(join(root, "control", ".lock")).size)
+    .toBe(0);
   expect((await page.request.get(path)).status()).toBe(404);
   const list = await page.request.get("/api/identity/documents");
   expect(list.status()).toBe(200);

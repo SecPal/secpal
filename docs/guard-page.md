@@ -35,6 +35,11 @@ original and successful page buffers and must clear them after use.
   pending, not file rejection. The single slot is process-local; queueing,
   authorization, persistence and retry belong to the caller. Cancellation
   kills and reaps the worker before releasing the slot.
+- After successful conversion and complete protocol validation, the .NET
+  adapter rejects the entire submission if any visible RGB8 frame is a single
+  row, a single column or a solid colour. Even blank backs count. This intake
+  minimum is not proof of legibility and does not change guard admission,
+  single-page display or recovery of stored views.
 - PDF: open once via MuPDF, render each page on white and release it before
   continuing. No separate PDF conformance test. Require no repairs, incomplete
   rendering, warnings or reported errors. Reject XFA. For encrypted PDFs
