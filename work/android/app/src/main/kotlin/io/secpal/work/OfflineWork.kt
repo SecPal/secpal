@@ -101,8 +101,8 @@ internal class OfflineWork(
         val id: UUID = UUID.fromString(response.getString("id"))
         val window = deadline(response.getLong("expiresAt"))
         val credentials: JSONArray = response.getJSONArray("credentials")
-        val photos = OfflineGuardFiles.photosGranted(response)
-        val pngAttachments = OfflineGuardFiles.pngGranted(response)
+        val photos get() = OfflineGuardFiles.photosGranted(response)
+        val pngAttachments get() = OfflineGuardFiles.pngGranted(response)
 
         fun privateTargets(credential: JSONObject, now: WorkBootTime): List<JSONObject> {
             val authority = credential.optJSONObject("privateChanges") ?: return emptyList()
