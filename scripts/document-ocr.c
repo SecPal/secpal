@@ -25,9 +25,8 @@ extern int TessResultIteratorNext(TessResultIterator *, int);
 extern int TessPageIteratorBoundingBox(const TessPageIterator *, int, int *, int *, int *, int *);
 extern void TessDeleteText(const char *);
 
-#ifndef TESSDATA
-#define TESSDATA "/usr/share/tesseract-ocr/5/tessdata"
-#endif
+// The parent fixes cwd to the application directory, never an upload path.
+#define TESSDATA "./document-ocr-data"
 
 static void receive(unsigned char *dst, size_t size)
 {

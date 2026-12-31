@@ -33,7 +33,7 @@ baseline = next(int(line.split(":")[1]) for line in Path("/proc/self/status").re
 # Hold the real process just before the first byte. Check its effective policy,
 # then reject a truncated frame and a valid frame with trailing bytes.
 for payload in [b"\\x01", b"\\x01\\0\\x01\\0RGB!"]:
-    with subprocess.Popen([worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([worker.resolve()], cwd=binary, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           env={"OMP_THREAD_LIMIT": "1", "OMP_NUM_THREADS": "1"}) as proc:
         try:
             path = Path(f"/proc/{proc.pid}")

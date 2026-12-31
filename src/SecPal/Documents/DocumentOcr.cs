@@ -23,7 +23,7 @@ internal static class DocumentOcr
             var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "document-ocr"))
             {
                 UseShellExecute = false,
-                WorkingDirectory = "/",
+                WorkingDirectory = AppContext.BaseDirectory,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true

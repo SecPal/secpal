@@ -44,11 +44,22 @@ reviewed inputs and the repository SDK. From a private source copy at its root:
 mkdir empty-feed
 dotnet restore tests/DocumentOutput --locked-mode --source empty-feed
 dotnet build tests/DocumentOutput --no-restore -c Release
+bash tests/DocumentOutput/models "$ARCHIVES"
+bash scripts/stage-ocr-models "$ARCHIVES" model-stage
+cp -r model-stage/app/. tests/DocumentOutput/bin/Release/net11.0/
 cc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 \
   -Wl,-z,now,-z,relro scripts/document-ocr.c -l:libtesseract.so.5 \
   -o tests/DocumentOutput/bin/Release/net11.0/document-ocr
 python3 -s -P tests/DocumentOutput/check.py
 ```
+
+Set `ARCHIVES` to the verified offline input directory containing
+`tesseract-ocr-{deu,eng}_4.1.0-2build1_all.deb` (Ubuntu universe). The staging
+script checks both archives before extraction, the individual models and
+notices before publishing, and emits `model-sources.tsv` and `models.sha256`
+alongside the payload. Keep only the `app/` tree in the application. The
+worker runs in the fixed application directory and loads only these adjacent
+models; no CLI, optional OSD model or automatic language discovery is required.
 
 The check generates only synthetic data. It requires procfs, Python with Pillow,
 DejaVu Sans and MuPDF's `mutool` (test only). It compares decoded PDF image
