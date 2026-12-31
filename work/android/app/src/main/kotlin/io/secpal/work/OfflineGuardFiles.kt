@@ -17,8 +17,12 @@ internal object OfflineGuardFiles {
     const val TOTAL_BYTES = 8 * 1024 * 1024
     private const val COUNT = 3
 
+    // A cached legacy grant still permits photos. No grant enables new PDFs.
+    fun photosGranted(response: JSONObject): Boolean =
+        (response.opt("photoAttachments") == true) xor (response.opt("attachments") == true)
+
     fun pngGranted(response: JSONObject): Boolean =
-        response.opt("attachments") == true && response.opt("pngAttachments") == true
+        photosGranted(response) && response.opt("pngAttachments") == true
 
     // Keep the original framing checks for already sealed evidence. A newer
     // admission profile must not prevent a digest-only receipt for old bytes.
@@ -57,7 +61,7 @@ internal object OfflineGuardFiles {
     private fun media(bytes: ByteArray, allowPng: Boolean, sealedEvidence: Boolean): String = when {
         bytes.size in 8..FILE_BYTES && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
             && bytes[bytes.lastIndex - 1] == 0xff.toByte() && bytes.last() == 0xd9.toByte() -> "image/jpeg"
-        bytes.size in 8..FILE_BYTES && bytes.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray()) -> "application/pdf"
+        sealedEvidence && bytes.size in 8..FILE_BYTES && bytes.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray()) -> "application/pdf"
         allowPng && bytes.size in 8..FILE_BYTES && ByteBuffer.wrap(bytes).long == 0x89504e470d0a1a0aUL.toLong() -> {
             if (!staticPng(bytes, sealedEvidence)) throw UnsupportedOfflinePng()
             "image/png"

@@ -101,6 +101,7 @@ internal class OfflineWork(
         val id: UUID = UUID.fromString(response.getString("id"))
         val window = deadline(response.getLong("expiresAt"))
         val credentials: JSONArray = response.getJSONArray("credentials")
+        val photos = OfflineGuardFiles.photosGranted(response)
         val pngAttachments = OfflineGuardFiles.pngGranted(response)
 
         fun privateTargets(credential: JSONObject, now: WorkBootTime): List<JSONObject> {
@@ -118,7 +119,7 @@ internal class OfflineWork(
 
         fun transportAvailable(item: JSONObject, now: WorkBootTime): Boolean =
             window.at(now) != null && (!item.optBoolean("requiresPng") || pngAttachments) &&
-                (!item.getJSONObject("submission").has("attachments") || response.optBoolean("attachments"))
+                (!item.getJSONObject("submission").has("attachments") || photos)
 
         // A fresh device/site approval permits transport of this sealed
         // original. No credential, inbox or session is recreated for its author.
@@ -229,7 +230,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&pngAttachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&photoAttachments=true&pngAttachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -480,7 +481,7 @@ internal class OfflineWork(
                             if (it.field("decision") in setOf("notice", "withdrawn")) canWrite else canDeclare
                         })
                         .put("canDeclare", canDeclare).put("canWriteNotice", canWrite)
-                        .put("share", share).put("photos", canDeclare && grant.response.optBoolean("attachments"))
+                        .put("share", share).put("photos", canDeclare && grant.photos)
                         .also { projection ->
                             if (current.credential.optBoolean("dutyUnavailable")) projection.put("areas", JSONArray())
                             if (inspecting) {
@@ -498,7 +499,7 @@ internal class OfflineWork(
                 }
             })
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
-            .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
+            .put("attachments", (write || supplement) && grant.photos)
             .put("pngAttachments", (write || supplement) && grant.pngAttachments)
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
@@ -514,7 +515,7 @@ internal class OfflineWork(
                     val remaining = current.attempt.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
                     if (remaining > 0) result.put("privateChanges", JSONObject()
                         .put("entries", privateEntries.markOwnChanges(bases, true)).put("pending", privatePending).put("validForMillis", remaining)
-                        .put("attachments", grant.response.optBoolean("attachments"))
+                        .put("attachments", grant.photos)
                         .put("pngAttachments", grant.pngAttachments))
                 }
                 if (privateScope != null && addressed != null) {
@@ -544,7 +545,7 @@ internal class OfflineWork(
     fun checkAttachmentSession(id: String): Boolean {
         val current = active(id)
         val response = current.attempt.grant.response
-        check(response.optBoolean("attachments"))
+        check(current.attempt.grant.photos)
         check(current.credential.getBoolean("canWrite") ||
             current.attempt.grant.privateTargets(current.credential, now()).any { "supplemented" in actions(current, it) } ||
             (objects(response.getJSONObject("logbook"), "entries") + matterTargets(response)).any { "supplemented" in actions(current, it) })
@@ -759,7 +760,7 @@ internal class OfflineWork(
         require(draft.getString("note").length <= 2000 && draft.getString("decision") in setOf("", "accepted", "refused"))
         val files = OfflineGuardFiles.prepare(draft.optJSONArray("attachments") ?: JSONArray())
         if (files.originals.length() > 0) {
-            check(grant.optBoolean("attachments"))
+            check(current.attempt.grant.photos)
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
         }
         val survey = draft.optJSONObject("survey")?.takeIf { it.length() > 0 }
@@ -867,7 +868,7 @@ internal class OfflineWork(
         val photos = files.originals.length() > 0
         val payload = envelope(current, capture, record).put("duty", duty)
         if (photos) {
-            check(grant.optBoolean("attachments"))
+            check(current.attempt.grant.photos)
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
             payload.put("originals", files.originals)
         }
@@ -989,7 +990,7 @@ internal class OfflineWork(
         }
         val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray(), grant.pngAttachments)
         val hasFiles = files.uploads.length() != 0
-        check(!hasFiles || grant.response.optBoolean("attachments"))
+        check(!hasFiles || grant.photos)
         check(target != null || hasFiles || !form.optBoolean("attachmentsRequired"))
         check(!hasFiles || target == null || kind == "supplemented")
         val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()

@@ -946,7 +946,8 @@ class OfflineStartupTest {
             val recipient = UUID.randomUUID().toString()
             val bytes = if (png) "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
                 else Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
-            val files = OfflineGuardFiles.prepare(JSONArray().put(JSONObject().put("source", "imported").put("bytes", bytes)), png)
+            val uploadsForTicket = JSONArray().put(JSONObject().put("source", "imported").put("bytes", bytes))
+            val files = OfflineGuardFiles.Submission(uploadsForTicket, OfflineGuardFiles.sealedOriginals(uploadsForTicket, png))
             val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
                 .put("expectedRecipient", recipient)
             val payload = JSONObject().put("record", record).put("originals", files.originals)
@@ -970,7 +971,7 @@ class OfflineStartupTest {
                     JSONObject(scope.toString()).put("timeChallenge", if (fresh) challenge else "stale")
                         .put("id", UUID.randomUUID().toString()).put("rpId", WorkTransport.HOST)
                         .put("issuedAt", 10000L).put("expiresAt", 70000L)
-                        .put("attachments", available).put("credentials", JSONArray())
+                        .put("photoAttachments", available).put("credentials", JSONArray())
                         .apply { if (pngAvailable) put("pngAttachments", true) }
                 } else {
                     val body = checkNotNull(data)
@@ -1512,9 +1513,10 @@ class OfflineStartupTest {
                 .put("tenant", "org").put("site", "site").put("policy", "active")
             val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
             val pdf = Base64.getEncoder().encodeToString("%PDF-1.4\nSynthetic\n%%EOF".toByteArray())
-            val files = OfflineGuardFiles.prepare(JSONArray(listOf(pdf, png).map {
+            val uploadsForTicket = JSONArray(listOf(pdf, png).map {
                 JSONObject().put("source", "imported").put("bytes", it)
-            }), true)
+            })
+            val files = OfflineGuardFiles.Submission(uploadsForTicket, OfflineGuardFiles.sealedOriginals(uploadsForTicket, true))
             val record = JSONObject().put("requestId", request.toString()).put("confidential", false)
             val capture = JSONObject().put("record", record).put("originals", files.originals)
             val item = JSONObject(scope.toString()).put("requiresPng", true)
@@ -1564,6 +1566,7 @@ class OfflineStartupTest {
             fun reconnect(withdrawn: Boolean) = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
                 if (method == "GET") {
                     if (withdrawn) throw WorkRequestException(403)
+                    assertTrue(path.contains("&photoAttachments=true&") && !path.contains("&attachments=true"))
                     JSONObject(scope.toString()).put("id", UUID.randomUUID().toString())
                         .put("timeChallenge", android.net.Uri.parse(path).getQueryParameter("timeChallenge"))
                         .put("rpId", WorkTransport.HOST).put("issuedAt", 10000L).put("expiresAt", 70000L)

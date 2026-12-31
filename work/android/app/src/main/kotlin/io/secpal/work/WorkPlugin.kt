@@ -468,7 +468,7 @@ class WorkPlugin : Plugin() {
                         offlineDocument = OfflineDocument(call, checkNotNull(id), generation, png)
                         offlineDocumentOpen = true
                         bridge.webView.visibility = View.INVISIBLE
-                        val types = arrayOf("image/jpeg", "application/pdf")
+                        val types = arrayOf("image/jpeg")
                         offlineDocumentPicker.value.launch(if (png) types + "image/png" else types)
                     } catch (_: Exception) {
                         if (offlineDocument?.call === call) {
