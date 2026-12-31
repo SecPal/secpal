@@ -15,6 +15,7 @@ export type PersonalDocument = {
   id: string;
   employer: string;
   purpose: "qualification";
+  qualification: string;
   deleteAt: string;
   retentionUntil: string;
   status: "open" | "queued" | "retry" | "legibilityUnclear" | "accepted";
@@ -35,6 +36,8 @@ function parse(input: unknown, requestedAt = Date.now()): PersonalDocument {
     typeof item.id !== "string" ||
     !documentId.test(item.id) ||
     item.purpose !== "qualification" ||
+    typeof item.qualification !== "string" ||
+    !item.qualification.trim() ||
     typeof item.employer !== "string" ||
     !item.employer.trim() ||
     typeof item.confirmation !== "string" ||
@@ -70,6 +73,7 @@ export function sameRequest(
     expected.id === actual?.id &&
     expected.employer === actual.employer &&
     expected.purpose === actual.purpose &&
+    expected.qualification === actual.qualification &&
     expected.deleteAt === actual.deleteAt &&
     expected.retentionUntil === actual.retentionUntil &&
     expected.status === actual.status &&
@@ -156,6 +160,7 @@ export async function processDocument(
   if (
     result.id !== item.id ||
     result.employer !== item.employer ||
+    result.qualification !== item.qualification ||
     result.retentionUntil !== item.retentionUntil ||
     result.attempt !== item.attempt ||
     result.status === "open"
@@ -195,6 +200,7 @@ export async function decideDocument(
   if (
     result.id !== item.id ||
     result.employer !== item.employer ||
+    result.qualification !== item.qualification ||
     result.retentionUntil !== item.retentionUntil ||
     result.status !== (pages ? "accepted" : "open")
   )

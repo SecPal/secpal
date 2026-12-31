@@ -25,7 +25,7 @@ internal static partial class PersonalDocumentFixture
         async Task<DocumentCase> RequestAsync()
         {
             var target = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
-                DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
+                DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic", "First aid");
             await IssueAsync(db, target);
             return target;
         }

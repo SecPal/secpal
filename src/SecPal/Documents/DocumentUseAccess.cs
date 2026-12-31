@@ -52,7 +52,7 @@ internal sealed partial class PersonalDocuments
                 session.Hash, process.Id, origin, session.AccountId, ids);
             Task<Permission[]> ReadAsync() => TenantStore.ReadAsync(query, row => new Permission(
                 new DocumentCase(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), session.AccountId,
-                    DocumentPurpose.Qualification, row.GetDateTime(4), row.GetString(5)),
+                    DocumentPurpose.Qualification, row.GetDateTime(4), row.GetString(5), row.GetString(9)),
                 row.GetGuid(6), row.GetGuid(7), row.GetBoolean(8)), token);
             var permissions = await ReadAsync();
             if (permissions.Length != ids.Length)

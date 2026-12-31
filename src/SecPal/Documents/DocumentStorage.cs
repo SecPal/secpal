@@ -12,7 +12,7 @@ internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, B
 
 // Resolved by the owning server workflow, never bound from a client DTO.
 internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
-    DocumentPurpose Purpose, DateTimeOffset DeleteAt, string Employer);
+    DocumentPurpose Purpose, DateTimeOffset DeleteAt, string Employer, string Qualification);
 
 internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,

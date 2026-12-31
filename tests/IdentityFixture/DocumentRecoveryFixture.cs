@@ -334,7 +334,7 @@ internal static partial class PersonalDocumentFixture
         var session = new ManagedSession(Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         var first = new DocumentCase(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             session.AccountId, DocumentPurpose.Qualification, DateTimeOffset.FromUnixTimeSeconds(
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600), "Synthetic");
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600), "Synthetic", "First aid");
         await SeedAsync(db, process, session, first.Tenant, first.Link, first.Period);
         async Task<DocumentSelection> Accept(DocumentCase target, byte source, string word)
         {

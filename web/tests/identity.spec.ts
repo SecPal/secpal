@@ -3623,9 +3623,53 @@ test("personnel WORK enforces scoped organization, employment and published pers
     enabled: true,
     until: date(45),
   });
+  await post(a.request, `${alicePath}/qualifications`, {
+    title: "Synthetic course",
+    issuer: "Example issuer",
+  });
+  const pending = (await read(a, alicePath)).qualifications[0];
+  expect(pending.intake).toBeNull();
   await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
     enabled: true,
   });
+  await a.goto(`/work/${workA.split("/").at(-1)}`);
+  await a.getByRole("tab", { name: "Personnel directory" }).click();
+  await a
+    .getByRole("button", { name: "Open record for Alice Transfer Synthetic" })
+    .click();
+  await a
+    .getByText("Request qualification evidence", { exact: true })
+    .first()
+    .click();
+  const deadline = `${date(1)}T18:45`;
+  await a.getByLabel("Submission and deletion deadline (UTC)").fill(deadline);
+  await a
+    .getByLabel("I have checked the recipient, purpose and deadline.")
+    .check();
+  await a
+    .getByRole("button", { name: "Request qualification evidence" })
+    .click();
+  await expect(a.getByText(/This is not a receipt/)).toBeVisible();
+  const assigned = (await read(a, alicePath)).qualifications[0];
+  expect(assigned).toMatchObject({
+    state: "claimed",
+    evidenceVersion: pending.evidenceVersion,
+    intake: { periodId: current, deleteAt: `${deadline}:00Z` },
+  });
+  const path = `${alicePath}/qualifications/${pending.id}/requests`;
+  await post(
+    a.request,
+    path,
+    { revision: assigned.intake.revision, deleteAt: `${deadline}:00Z` },
+    409,
+  );
+  await a.locator("summary").filter({ hasText: "Withdraw request" }).click();
+  await a.getByLabel(/End access to this case/).check();
+  await a.getByRole("button", { name: "Withdraw request" }).click();
+  await expect(a.getByText(/This is not a receipt/)).toHaveCount(0);
+  expect(
+    (await read(a, alicePath)).qualifications[0].intake.requestId,
+  ).toBeNull();
   let own = await read(dual, `${personal}/employment`);
   expect(own).toHaveLength(2);
   expect(await read(a, `${personal}/employment`)).toEqual([]);
@@ -3740,10 +3784,6 @@ test("personnel WORK enforces scoped organization, employment and published pers
     ["planned", "completed", "completed"],
   );
 
-  await post(a.request, `${alicePath}/qualifications`, {
-    title: "Synthetic course",
-    issuer: "Example issuer",
-  });
   let qualification = (await read(a, alicePath)).qualifications[0];
   expect(qualification.state).toBe("claimed");
   const record = `${alicePath}/qualifications/${qualification.id}`;

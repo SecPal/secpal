@@ -70,8 +70,11 @@ internal sealed record QualificationInput(string Title, string? Issuer, string? 
 
 internal sealed record QualificationEvidence(string EvidenceReference);
 internal sealed record QualificationVerification(Guid EvidenceVersion);
+internal sealed record QualificationIntake(Guid PeriodId, string Revision, Guid? RequestId, DateTime? DeleteAt);
+internal sealed record QualificationRequest(string Revision, DateTime DeleteAt);
+internal sealed record QualificationWithdrawal(string Revision);
 internal sealed record QualificationSummary(Guid Id, QualificationInput Qualification, string State, Guid EvidenceVersion,
-    DateTime? VerifiedAt, string? VerifiedBy, DateTime? InvalidatedAt, string? InvalidatedBy);
+    DateTime? VerifiedAt, string? VerifiedBy, DateTime? InvalidatedAt, string? InvalidatedBy, QualificationIntake? Intake);
 
 internal static class PersonnelInput
 {

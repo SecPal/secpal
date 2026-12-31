@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
+using SecPal.Tenants;
 
 internal static partial class PersonalDocumentFixture
 {
@@ -32,7 +33,7 @@ internal static partial class PersonalDocumentFixture
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
             await reset.ExecuteNonQueryAsync();
         var target = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
-            DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddHours(1), "Synthetic");
+            DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddHours(1), "Synthetic", "First aid");
         var root = Directory.CreateDirectory(Path.Combine(directory, "http")).FullName;
         var ring = Directory.CreateDirectory(Path.Combine(root, "ring")).FullName;
         var certificate = Path.Combine(root, "test.pfx");
@@ -47,6 +48,8 @@ internal static partial class PersonalDocumentFixture
         builder.WebHost.ConfigureKestrel(server => server.ListenUnixSocket(socketPath));
         builder.Services.AddSingleton(runtime);
         builder.Services.AddIdentityWeb(settings);
+        builder.Services.AddMemoryCache();
+        builder.Services.AddSingleton<TenantStore>();
         builder.Services.AddSingleton(process);
         var converted = 0;
         var converter = new Converter
@@ -104,11 +107,16 @@ internal static partial class PersonalDocumentFixture
                 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
             """))
             Check(await rights.ExecuteScalarAsync() is false, "no direct request privileges");
-        await IssueAsync(db, target);
+        if (probe is null && samples is null)
+            target = await PersonnelRequestAsync(app.Services.GetRequiredService<TenantStore>(), db, process,
+                app.Services.GetRequiredService<PersonalDocuments>(), session, target);
+        else
+            await IssueAsync(db, target);
         var path = $"{Documents}/{target.Id}";
         var open = (await Read(await client.GetAsync(Documents)))[0];
         Check(open.GetProperty("id").GetGuid() == target.Id && Status(open) == "open" &&
             open.GetProperty("employer").GetString() == "Synthetic" &&
+            open.GetProperty("qualification").GetString() == "First aid" &&
             open.GetProperty("purpose").GetString() == "qualification", "HTTP: authorized request");
         var confirmation = open.GetProperty("confirmation").GetString()!;
         Check((await client.GetAsync($"{Documents}/{Guid.NewGuid()}")).StatusCode == HttpStatusCode.NotFound, "unknown request");
@@ -183,6 +191,13 @@ internal static partial class PersonalDocumentFixture
         Check(Status(await Read(await Post(path + "/resume", proof: confirmation))) == "retry", "HTTP: retry without upload");
         var accepted = await Read(await Post(path + "/resume", proof: confirmation));
         Check(Status(accepted) == "accepted" && accepted.GetProperty("pageCount").GetInt32() == 2, "HTTP: accepted");
+        await using (var unchanged = db.Command("""
+            SELECT q.verified_at IS NULL AND q.evidence_reference IS NULL AND q.evidence_version = r.evidence_version
+                AND NOT EXISTS (SELECT FROM secpal.personal_document_release g WHERE g.request_id = r.id)
+            FROM secpal.personal_document_request r JOIN secpal.employee_qualification q
+                ON (q.tenant_id, q.id) = (r.tenant_id, r.qualification_id) WHERE r.id = $1
+            """, target.Id))
+            Check(await unchanged.ExecuteScalarAsync() is true, "technical acceptance does not verify or release");
         var page = await Read(await client.GetAsync(path + "/pages/2"));
         Check(page.GetProperty("page").GetInt32() == 2 && page.GetProperty("pageCount").GetInt32() == 2 &&
             page.GetProperty("width").GetInt32() == 3 && page.GetProperty("height").GetInt32() == 2 &&

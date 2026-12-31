@@ -7,7 +7,7 @@ using SecPal.Tenants;
 
 namespace SecPal.Documents;
 
-internal sealed record DocumentDescription(Guid Id, string Employer, string Purpose, DateTimeOffset DeleteAt,
+internal sealed record DocumentDescription(Guid Id, string Employer, string Purpose, string Qualification, DateTimeOffset DeleteAt,
     DateTimeOffset RetentionUntil, string Status, int PageCount, string Confirmation, Guid? ReviewId, Guid Attempt)
 {
     internal Guid Epoch { get; init; }
@@ -25,7 +25,7 @@ internal sealed partial class PersonalDocuments
             session.Hash, process.Id, origin, session.AccountId, (object?)id ?? DBNull.Value);
         return await TenantStore.ReadAsync(query, row => new DocumentCase(row.GetGuid(0), row.GetGuid(1),
             row.GetGuid(2), row.GetGuid(3), session.AccountId, DocumentPurpose.Qualification,
-            row.GetDateTime(4), row.GetString(5)), token);
+            row.GetDateTime(4), row.GetString(5), row.GetString(6)), token);
     }
 
     internal async Task<DocumentDescription?> DescribeAsync(ManagedSession session, DocumentCase target,
@@ -50,7 +50,7 @@ internal sealed partial class PersonalDocuments
             var review = item?.Status == DocumentStatus.LegibilityUnclear ? item.ViewId : (Guid?)null;
             var attempt = item?.Attempt ?? Guid.Empty;
             if (state is not null)
-                result = new(target.Id, target.Employer, "qualification",
+                result = new(target.Id, target.Employer, "qualification", target.Qualification,
                     item?.Expires ?? target.DeleteAt, target.DeleteAt, state, item?.Pages?.Length ?? 0,
                     confirmation(attempt, review, epoch), review, attempt)
                 { Epoch = epoch };

@@ -33,6 +33,7 @@ export function DocumentReview({
     new Date(value).toLocaleString(i18n.language);
   const title = [
     t("personalDocumentsPurpose"),
+    item.qualification,
     item.employer,
     item.id,
     t("personalDocumentsDecision", { date: date(item.validUntil) }),

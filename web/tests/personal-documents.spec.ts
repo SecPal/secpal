@@ -36,6 +36,7 @@ async function open(
       id,
       employer: "Current Ltd",
       purpose: "qualification",
+      qualification: "First aid",
       deleteAt: "2099-12-31T12:00:00Z",
       retentionUntil: "2099-12-31T12:00:00Z",
       status: initial,
@@ -353,6 +354,7 @@ test("personal employment binds one original to its request, resumes without res
   const state = await open(page);
   await expect(page.getByText(id, { exact: false })).toBeVisible();
   await expect(page.getByText(/Qualification evidence/)).toBeVisible();
+  await expect(page.getByText("First aid")).toBeVisible();
   await choose(page);
   await expect(page.getByText(/proof\.pdf/)).toBeVisible();
   await expect(

@@ -98,7 +98,7 @@ internal static partial class PersonalDocumentFixture
         await db.OpenAsync();
         await using var transaction = await db.BeginTransactionAsync();
         var target = new DocumentCase(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            Guid.NewGuid(), DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddMinutes(1), "Synthetic");
+            Guid.NewGuid(), DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddMinutes(1), "Synthetic", "First aid");
         await SeedAsync(db, origin, target.Tenant, target.Account, target.Link, target.Period);
         // Login challenges also bind the installation generation. Its owner has no credential or session.
         await using var generation = db.Command("""
@@ -147,12 +147,21 @@ internal static partial class PersonalDocumentFixture
             ), member AS (
                 INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
                 SELECT company.installation_id, company.id, account_id, company.authority_epoch FROM company, person RETURNING id
+            ), staff_account AS (
+                INSERT INTO secpal.identity_account (id, kind, activated_at)
+                VALUES (gen_random_uuid(), 'user', now()) RETURNING id
+            ), staff AS (
+                INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+                SELECT staff_account.id, installation_id, 'Personnel', 'active' FROM staff_account, company RETURNING *
+            ), manager AS (
+                INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+                SELECT company.installation_id, company.id, account_id, company.authority_epoch FROM company, staff RETURNING id
             ), employee AS (
                 INSERT INTO secpal.employee (tenant_id, reference, given_name, family_name)
                 SELECT id, 'DOC', 'Synthetic', 'User' FROM company RETURNING *
             ), binding AS (
                 INSERT INTO secpal.employee_membership (tenant_id, id, employee_id, membership_id, linked_by)
-                SELECT $2, $4, employee.id, member.id, member.id FROM employee, member
+                SELECT $2, $4, employee.id, member.id, manager.id FROM employee, member, manager
             )
             INSERT INTO secpal.employment_period (tenant_id, id, employee_id, employee_key, starts_on,
                 personal_access, personal_access_months, personal_access_epoch)

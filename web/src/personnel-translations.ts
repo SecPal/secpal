@@ -188,6 +188,21 @@ export const personnelTranslations = {
     personnelAttained: "Date acquired",
     personnelValidThrough: "Valid through",
     personnelAddQualification: "Record qualification claim",
+    personnelRequestEvidence: "Request qualification evidence",
+    personnelRequestUnavailable:
+      "A request requires current employment, a linked account with personal access and the relevant personnel permissions.",
+    personnelRequestHelp:
+      "Employment from {{date}}. The linked person will see the qualification title and request under My employment information. This does not grant access to the document, verify the qualification or approve an assignment.",
+    personnelRequestDeadline: "Submission and deletion deadline (UTC)",
+    personnelRequestDeadlineHelp:
+      "Enter the authorised deadline for this case. Accepted documents are deleted then, even if access ends earlier.",
+    personnelRequestConfirm:
+      "I have checked the recipient, purpose and deadline.",
+    personnelRequested:
+      "Request {{id}} · deletion {{date}}. This is not a receipt or a verification.",
+    personnelWithdraw: "Withdraw request",
+    personnelWithdrawConfirm:
+      "End access to this case. The deletion deadline stays the same. A new request will be separate.",
     personnelRecordEvidence: "Record evidence reference",
     personnelVerify: "Verify qualification",
     personnelReviewEvidenceAgain:
@@ -415,6 +430,20 @@ export const personnelTranslations = {
     personnelAttained: "Erworben am",
     personnelValidThrough: "Gültig bis einschließlich",
     personnelAddQualification: "Qualifikationsangabe erfassen",
+    personnelRequestEvidence: "Qualifikationsnachweis anfordern",
+    personnelRequestUnavailable:
+      "Die Anforderung setzt eine aktuelle Beschäftigung, ein verknüpftes Konto mit persönlichem Zugriff und die passenden Personalrechte voraus.",
+    personnelRequestHelp:
+      "Beschäftigung seit {{date}}. Die verknüpfte Person sieht die Bezeichnung der Qualifikation und die Anforderung unter „Meine Beschäftigungsdaten“. Das erteilt weder Einsicht ins Dokument noch eine Anerkennung oder Einsatzfreigabe.",
+    personnelRequestDeadline: "Einreichungs- und Löschfrist (UTC)",
+    personnelRequestDeadlineHelp:
+      "Die für diesen Vorgang festgelegte Frist eintragen. Angenommene Dokumente werden dann gelöscht, auch wenn der Zugriff früher endet.",
+    personnelRequestConfirm: "Ich habe Empfänger, Zweck und Frist geprüft.",
+    personnelRequested:
+      "Anforderung {{id}} · Löschung {{date}}. Dies bestätigt weder Eingang noch Prüfung.",
+    personnelWithdraw: "Anforderung zurückziehen",
+    personnelWithdrawConfirm:
+      "Zugriff auf diesen Vorgang beenden. Die Löschfrist bleibt bestehen. Eine neue Anforderung ist ein eigener Vorgang.",
     personnelRecordEvidence: "Nachweisreferenz erfassen",
     personnelVerify: "Qualifikation prüfen",
     personnelReviewEvidenceAgain:

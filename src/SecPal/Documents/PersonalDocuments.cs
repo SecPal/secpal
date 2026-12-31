@@ -370,10 +370,10 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             await TenantStore.LockAsync(db, "tenant", target.Tenant.ToByteArray(bigEndian: true), token);
             await using var access = target.Purpose == DocumentPurpose.Qualification
                 ? db.Command("""
-                    SELECT review_epoch FROM secpal.personal_document_authority($1,$2,$3,$4,$5)
-                    WHERE (tenant_id,link_id,period_id,delete_at,employer) = ($6,$7,$8,$9,$10)
+                    SELECT review_epoch FROM secpal.personal_document_requests($1,$2,$3,$4,$5)
+                    WHERE (tenant_id,link_id,period_id,delete_at,employer,title) = ($6,$7,$8,$9,$10,$11)
                     """, session.Hash, process.Id, origin, session.AccountId, target.Id, target.Tenant, target.Link,
-                    target.Period, target.DeleteAt, target.Employer)
+                    target.Period, target.DeleteAt, target.Employer, target.Qualification)
                 : db.Command("SELECT secpal.personal_document_access($1, $2, $3, $4, $5, $6, $7)",
                     session.Hash, process.Id, origin, session.AccountId, target.Tenant, target.Link, target.Period);
             var grant = await access.ExecuteScalarAsync(token);
