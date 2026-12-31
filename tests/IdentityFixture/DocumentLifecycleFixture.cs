@@ -51,6 +51,7 @@ internal static partial class PersonalDocumentFixture
             DocumentPurpose.Qualification, clock.Now.AddHours(1));
         var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
         var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
+        File.WriteAllBytes(Path.Combine(control, ".lock"), []);
         var converter = new Converter
         {
             Convert = bytes =>
@@ -60,7 +61,9 @@ internal static partial class PersonalDocumentFixture
             }
         };
         DocumentStorage Storage() => new(control, content, key);
-        PersonalDocuments Service(DocumentStorage store) => new(runtime, process, Origin, store, converter, clock);
+        PersonalDocuments Service(DocumentStorage store, IRegisterUploadVerifier? register = null) =>
+            new(runtime, process, Origin, store, converter, clock,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PersonalDocuments>.Instance, register);
 
         using (var storage = Storage())
         using (var first = Service(storage))
@@ -75,7 +78,8 @@ internal static partial class PersonalDocumentFixture
                 Check(File.ReadAllBytes(file).AsSpan().IndexOf(original) < 0, "plaintext source");
         }
         using var vault = Storage();
-        using var service = Service(vault);
+        var copy = request with { Id = Guid.NewGuid(), Purpose = DocumentPurpose.RegisterCopy };
+        using var service = Service(vault, new SyntheticReceipt(copy, SHA256.HashData(original)));
         Check(await service.StatusAsync(session, request) == Retry, "pending across restart");
         Check(await service.StatusAsync(session, request with { Purpose = DocumentPurpose.RegisterCopy }) == Unavailable, "purpose");
         Check(await service.StatusAsync(session with { Hash = new byte[32] }, request) == Unavailable, "bad session");
@@ -94,6 +98,17 @@ internal static partial class PersonalDocumentFixture
             Check(item.Status == Accepted && item.ViewId != Guid.Empty, "distinct derivative identity");
             Check(vault.ReadOriginal(item).SequenceEqual(original), "original fidelity");
             Check(vault.ReadPage(item, 2).SequenceEqual(Page(2).Bytes), "second derivative");
+        }
+        var source = Path.Combine(content, request.Id.ToString("N"), "source");
+        var ciphertext = File.ReadAllBytes(source);
+        ciphertext[^1] ^= 1;
+        File.WriteAllBytes(source, ciphertext);
+        using (var item = vault.Find(request.Id)!)
+        {
+            var authenticated = true;
+            try { vault.ReadOriginal(item); }
+            catch (AuthenticationTagMismatchException) { authenticated = false; }
+            Check(!authenticated, "source tampering detected");
         }
         await SetAccess(false);
         Check(await service.StatusAsync(session, request) == Unavailable, "revocation");
@@ -122,30 +137,41 @@ internal static partial class PersonalDocumentFixture
         }
 
         var inFlight = request with { Id = Guid.NewGuid() };
-        converter.Convert = async _ =>
+        var started = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<DocumentConversion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        converter.Convert = bytes =>
         {
-            Check(await service.EraseAsync(inFlight), "erase during processing");
-            return Complete();
+            started.SetResult(bytes);
+            return finish.Task;
         };
         Check(await service.SubmitAsync(session, inFlight, original) == Queued, "before concurrent deletion");
-        Check(await service.ResumeAsync(session, inFlight) == Unavailable, "late worker cannot revive");
+        var processing = service.ResumeAsync(session, inFlight);
+        var borrowed = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var deletion = service.EraseAsync(inFlight);
+        Check(await service.StatusAsync(session, inFlight) == Unavailable, "block immediately");
+        Check(!deletion.IsCompleted, "no erasure acknowledgement while the worker holds bytes");
+        var late = Complete();
+        finish.SetResult(late);
+        Check(await processing == Unavailable && await deletion, "late worker cannot revive");
+        Check(borrowed.All(b => b == 0) && late.Pages.All(p => p.Bytes.All(b => b == 0)), "clear working copies");
         Empty(inFlight);
 
-        var copy = request with { Id = Guid.NewGuid(), Purpose = DocumentPurpose.RegisterCopy };
         converter.Convert = _ => Task.FromResult(Complete());
         Check(await service.SubmitAsync(session, copy, original) == Queued, "register intake");
-        var verifier = new SyntheticReceipt(copy, SHA256.HashData(original));
-        Check(!await service.RegisterUploadedAsync(copy, new byte[] { 1 }, verifier), "selection");
+        Check(!await service.RegisterUploadedAsync(copy, new byte[] { 1 }), "selection");
         Check(await service.ResumeAsync(session, copy) == Accepted, "register conversion");
-        Check(!await service.RegisterUploadedAsync(copy, new byte[] { 0 }, verifier), "no confirmed upload");
-        Check(!await service.RegisterUploadedAsync(copy, new byte[] { 1 },
-            new SyntheticReceipt(copy, new byte[32])), "confirmation for a different source");
+        Check(!await service.RegisterUploadedAsync(copy, new byte[] { 0 }), "no confirmed upload");
+        var other = copy with { Id = Guid.NewGuid() };
+        Check(await service.SubmitAsync(session, other, [1]) == Queued, "second copy");
+        Check(await service.ResumeAsync(session, other) == Accepted, "second conversion");
+        Check(!await service.RegisterUploadedAsync(other, new byte[] { 1 }), "confirmation for a different source");
+        Check(await service.EraseAsync(other), "separate retention action");
         Check(await service.StatusAsync(session, copy) == Accepted, "failed transfer does not erase");
         var folder = Path.Combine(content, copy.Id.ToString("N"));
         var saved = Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
             .ToDictionary(file => file, File.ReadAllBytes);
         Check(saved.Count == 3, "source and both pages");
-        Check(await service.RegisterUploadedAsync(copy, new byte[] { 1 }, verifier), "confirmed upload erases");
+        Check(await service.RegisterUploadedAsync(copy, new byte[] { 1 }), "confirmed upload erases");
         Empty(copy);
         foreach (var (file, bytes) in saved)
         {
@@ -157,11 +183,42 @@ internal static partial class PersonalDocumentFixture
         Empty(copy);
         Check(await service.SubmitAsync(session, copy, original) == Unavailable, "no register replay");
 
-        var expiring = request with { Id = Guid.NewGuid() };
-        Check(await service.SubmitAsync(session, expiring, original) == Queued, "pending expiry");
-        clock.Now += TimeSpan.FromMinutes(16);
+        if (OperatingSystem.IsLinux())
+        {
+            var broken = request with { Id = Guid.NewGuid() };
+            Check(await service.SubmitAsync(session, broken, original) == Queued, "before failed unlink");
+            var blocked = Path.Combine(content, broken.Id.ToString("N"));
+            var permissions = File.GetUnixFileMode(blocked);
+            File.SetUnixFileMode(blocked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                var signaled = false;
+                try { await service.EraseAsync(broken); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { signaled = true; }
+                Check(signaled && Directory.Exists(blocked), "failed unlink is not success");
+                Check(await service.StatusAsync(session, broken) == Unavailable, "inaccessible pending cleanup");
+            }
+            finally { File.SetUnixFileMode(blocked, permissions); }
+            await service.SweepAsync();
+            Empty(broken);
+        }
+
+        var accepted = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddMinutes(5) };
+        Check(await service.SubmitAsync(session, accepted, original) == Queued, "limited retention");
+        Check(await service.ResumeAsync(session, accepted) == Accepted, "accepted before deadline");
+        DocumentCase[] queue = [.. Enumerable.Range(0, 33).Select(_ => request with { Id = Guid.NewGuid() })];
+        foreach (var waiting in queue[..32])
+            Check(await service.SubmitAsync(session, waiting, original) == Queued, "queue");
+        Check(await service.SubmitAsync(session, queue[^1], original) == Busy, "capacity is not rejection");
+        Check(!vault.Closed(queue[^1].Id) && vault.Find(queue[^1].Id) is null, "overflow not persisted");
+        clock.Now += TimeSpan.FromMinutes(5);
         await service.SweepAsync();
-        Empty(expiring);
+        Check(vault.Closed(accepted.Id) && await service.StatusAsync(session, queue[0]) == Queued, "independent deadlines");
+        clock.Now += TimeSpan.FromMinutes(10);
+        await service.SweepAsync();
+        foreach (var expired in queue[..32])
+            Empty(expired);
+        Console.WriteLine("Receipt binding, content restore, late worker, failed unlink, tampering and queue bounds passed.");
         Console.WriteLine("Protected intake, restart, permission changes, fidelity, rejection, expiry and erasure passed.");
 
         async Task SetAccess(bool enabled)

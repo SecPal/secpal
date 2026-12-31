@@ -36,6 +36,7 @@ internal sealed class DocumentStorage : IDisposable
     private readonly string content;
     private readonly byte[] wrappingKey;
     private readonly FileStream lease;
+    private readonly HashSet<Guid> pendingErasure = [];
 
     internal DocumentStorage(string control, string content, byte[] wrappingKey)
     {
@@ -44,7 +45,7 @@ internal sealed class DocumentStorage : IDisposable
             throw new InvalidOperationException("Private document storage required.");
         this.control = control;
         this.content = content;
-        lease = new FileStream(Path.Combine(control, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        lease = new FileStream(Path.Combine(control, ".lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         this.wrappingKey = wrappingKey.ToArray();
     }
 
@@ -53,7 +54,8 @@ internal sealed class DocumentStorage : IDisposable
     private string Source(Guid id) => Path.Combine(Folder(id), "source");
     private string View(Guid id) => Path.Combine(Folder(id), "view");
 
-    internal bool Closed(Guid id) => File.Exists(Slot(id)) && new FileInfo(Slot(id)).Length == 0;
+    internal bool Closed(Guid id) => pendingErasure.Contains(id) ||
+        (File.Exists(Slot(id)) && new FileInfo(Slot(id)).Length == 0);
 
     internal DocumentEntry? Find(Guid id)
     {
@@ -99,11 +101,12 @@ internal sealed class DocumentStorage : IDisposable
             Seal(slot + ".tmp", wrappingKey, $"slot:{entry.Case.Id:N}", bytes);
             File.Move(slot + ".tmp", slot, overwrite: !create);
         }
-        finally
+        catch
         {
-            CryptographicOperations.ZeroMemory(bytes);
             File.Delete(slot + ".tmp");
+            throw;
         }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     internal byte[] ReadOriginal(DocumentEntry entry)
@@ -136,9 +139,12 @@ internal sealed class DocumentStorage : IDisposable
     // to the caller and to the next sweep; it cannot re-enable the document.
     internal void Erase(Guid id)
     {
+        pendingErasure.Add(id);
         using (var marker = new FileStream(Slot(id), FileMode.Create, FileAccess.Write, FileShare.None))
             marker.Flush(flushToDisk: true);
+        File.Delete(Slot(id) + ".tmp");
         RemoveContent(id);
+        pendingErasure.Remove(id);
     }
 
     private void RemoveContent(Guid id)
@@ -156,19 +162,22 @@ internal sealed class DocumentStorage : IDisposable
     internal IEnumerable<Guid> Slots() => Directory.EnumerateFiles(control, "*.slot")
         .Select(path => Guid.ParseExact(Path.GetFileNameWithoutExtension(path), "N"));
 
-    internal void Reconcile()
+    internal IEnumerable<Guid> RecoverySet() => Slots()
+        .Concat(Directory.EnumerateDirectories(content).Select(path => Guid.ParseExact(Path.GetFileName(path), "N")))
+        .Concat(Directory.EnumerateFiles(control, "*.slot.tmp")
+            .Select(path => Guid.ParseExact(Path.GetFileName(path)[..32], "N")))
+        .Concat(pendingErasure).Distinct().ToArray();
+
+    internal void Reconcile(Guid id)
     {
-        foreach (var path in Directory.EnumerateFiles(control, "*.slot.tmp"))
-            File.Delete(path);
-        foreach (var path in Directory.EnumerateDirectories(content))
+        File.Delete(Slot(id) + ".tmp");
+        if (pendingErasure.Contains(id))
         {
-            var id = Guid.ParseExact(Path.GetFileName(path), "N");
-            using var item = Find(id);
-            if (item is null)
-                RemoveContent(id);
-            else if (item.Status != DocumentStatus.Accepted)
-                RemoveView(id);
+            Erase(id);
+            return;
         }
+        if (Directory.Exists(Folder(id)) && (!File.Exists(Slot(id)) || Closed(id)))
+            Erase(id);
     }
 
     private static void Seal(string path, byte[] key, string binding, ReadOnlySpan<byte> bytes)

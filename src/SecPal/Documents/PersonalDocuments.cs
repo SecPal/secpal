@@ -20,10 +20,13 @@ internal interface IRegisterUploadVerifier
 // One singleton, including the hosted expiry sweep. No live endpoint or
 // production registration until the owning workflow and custody are qualified.
 internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProcess process, string origin,
-    DocumentStorage store, IDocumentConverter converter, TimeProvider clock) : BackgroundService
+    DocumentStorage store, IDocumentConverter converter, TimeProvider clock, ILogger<PersonalDocuments> logger,
+    IRegisterUploadVerifier? register = null) : BackgroundService
 {
     private readonly SemaphoreSlim gate = new(1);
     private readonly SemaphoreSlim worker = new(1);
+    private sealed record Processing(Guid Id, CancellationTokenSource Stop, TaskCompletionSource Cleared);
+    private Processing? active;
 
     internal Task<DocumentStatus> SubmitAsync(ManagedSession session, DocumentCase target, byte[] original,
         CancellationToken token = default) => AuthorizedAsync(session, target, () =>
@@ -67,6 +70,7 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
         if (!await worker.WaitAsync(0, token))
             return await StatusAsync(session, target, token);
 
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         byte[]? original = null;
         DocumentConversion? result = null;
         try
@@ -81,18 +85,19 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
                 {
                     original = store.ReadOriginal(item);
                     store.Save(item with { Status = Retry });
+                    active = new(target.Id, timeout, new(TaskCreationOptions.RunContinuationsAsynchronously));
                 }
                 return state;
             }, token);
             if (original is null)
                 return status;
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromMinutes(2));
             try
             {
                 result = await converter.ConvertAsync(original, timeout.Token);
-                timeout.Token.ThrowIfCancellationRequested();
+                if (result.Status != DocumentConversionStatus.Rejected)
+                    timeout.Token.ThrowIfCancellationRequested();
             }
             catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
             {
@@ -110,11 +115,16 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
             {
                 // A definitive rejection cannot be kept by logging out or
                 // aborting the caller just before cleanup.
-                await EraseAsync(target);
-                return Rejected;
+                await gate.WaitAsync();
+                try
+                {
+                    store.Erase(target.Id);
+                    return Rejected;
+                }
+                finally { gate.Release(); }
             }
 
-            return await AuthorizedAsync(session, target, () =>
+            return await AuthorizedAsync(session, target, async stillAuthorized =>
             {
                 using var item = store.Find(target.Id);
                 if (item?.Case != target || Current(item) != Retry)
@@ -127,11 +137,23 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
                     Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
                 };
                 store.RemoveView(target.Id);
-                store.SaveView(accepted, result.Pages);
-                if (Current(item) == Unavailable)
+                try
+                {
+                    store.SaveView(accepted, result.Pages);
+                    // Session or deadline can expire while flushing the pages.
+                    if (await stillAuthorized() && Current(item) == Retry)
+                    {
+                        store.Save(accepted);
+                        return Accepted;
+                    }
+                    store.RemoveView(target.Id);
                     return Unavailable;
-                store.Save(accepted);
-                return Accepted;
+                }
+                catch
+                {
+                    store.RemoveView(target.Id);
+                    throw;
+                }
             }, token);
         }
         finally
@@ -141,29 +163,44 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
             if (result is not null)
                 foreach (var page in result.Pages)
                     CryptographicOperations.ZeroMemory(page.Bytes);
-            worker.Release();
+            await gate.WaitAsync();
+            try
+            {
+                active?.Cleared.SetResult();
+                active = null;
+            }
+            finally
+            {
+                gate.Release();
+                worker.Release();
+            }
         }
     }
 
     // Privileged lifecycle operations only. Never map these to USER routes.
     internal async Task<bool> EraseAsync(DocumentCase target)
     {
+        Task drained = Task.CompletedTask;
         await gate.WaitAsync();
         try
         {
             using var entry = store.Find(target.Id);
             if (entry?.Case != target && !store.Closed(target.Id))
                 return false;
+            if (active?.Id == target.Id)
+                drained = Task.WhenAll(active.Stop.CancelAsync(), active.Cleared.Task);
             store.Erase(target.Id);
-            return true;
         }
         finally { gate.Release(); }
+        // Never hold the gate while waiting for the worker's finally block.
+        await drained;
+        return true;
     }
 
     internal async Task<bool> RegisterUploadedAsync(DocumentCase target, ReadOnlyMemory<byte> receipt,
-        IRegisterUploadVerifier verifier, CancellationToken token = default)
+        CancellationToken token = default)
     {
-        if (target.Purpose != DocumentPurpose.RegisterCopy || receipt.IsEmpty)
+        if (register is null || target.Purpose != DocumentPurpose.RegisterCopy || receipt.IsEmpty)
             return false;
         byte[] digest;
         await gate.WaitAsync(token);
@@ -177,7 +214,7 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
         finally { gate.Release(); }
         try
         {
-            return await verifier.VerifySuccessAsync(target, digest, receipt, token) && await EraseAsync(target);
+            return await register.VerifySuccessAsync(target, digest, receipt, token) && await EraseAsync(target);
         }
         finally { CryptographicOperations.ZeroMemory(digest); }
     }
@@ -187,13 +224,23 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
         await gate.WaitAsync(token);
         try
         {
-            store.Reconcile();
-            foreach (var id in store.Slots())
+            var failed = false;
+            foreach (var id in store.RecoverySet())
             {
-                using var item = store.Find(id);
-                if (item is not null)
-                    Current(item);
+                try
+                {
+                    store.Reconcile(id);
+                    using var item = store.Find(id);
+                    if (item is not null && Current(item) is Queued or Retry)
+                        store.RemoveView(id);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+                {
+                    failed = true;
+                }
             }
+            if (failed)
+                throw new IOException("Incomplete document cleanup.");
         }
         finally { gate.Release(); }
     }
@@ -203,21 +250,33 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), clock);
         do
         {
-            await SweepAsync(stoppingToken);
+            try { await SweepAsync(stoppingToken); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError("Document cleanup pending; retrying. Check protected storage.");
+            }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
     private DocumentStatus Current(DocumentEntry entry)
     {
         var now = clock.GetUtcNow();
-        if (now >= entry.Received && now < entry.Expires)
+        if (now < entry.Received)
+            return Unavailable;
+        if (now < entry.Expires)
             return entry.Status;
+        if (active?.Id == entry.Case.Id)
+            _ = active.Stop.CancelAsync();
         store.Erase(entry.Case.Id);
         return Unavailable;
     }
 
+    private Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
+        Func<DocumentStatus> action, CancellationToken token) =>
+        AuthorizedAsync(session, target, _ => Task.FromResult(action()), token);
+
     private async Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,
-        Func<DocumentStatus> action, CancellationToken token)
+        Func<Func<Task<bool>>, Task<DocumentStatus>> action, CancellationToken token)
     {
         if (target.Account != session.AccountId || target.Id == Guid.Empty || !Enum.IsDefined(target.Purpose))
             return Unavailable;
@@ -230,9 +289,9 @@ internal sealed class PersonalDocuments(NpgsqlDataSource database, IdentityProce
             await TenantStore.LockAsync(db, "tenant", target.Tenant.ToByteArray(bigEndian: true), token);
             await using var access = db.Command("SELECT secpal.personal_document_access($1, $2, $3, $4, $5, $6, $7)",
                 session.Hash, process.Id, origin, session.AccountId, target.Tenant, target.Link, target.Period);
-            if (await access.ExecuteScalarAsync(token) is not true || target.DeleteAt <= clock.GetUtcNow())
-                return Unavailable;
-            return action();
+            async Task<bool> StillAuthorized() =>
+                await access.ExecuteScalarAsync(token) is true && target.DeleteAt > clock.GetUtcNow();
+            return await StillAuthorized() ? await action(StillAuthorized) : Unavailable;
         }
         finally { gate.Release(); }
     }
