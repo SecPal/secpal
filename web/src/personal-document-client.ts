@@ -71,7 +71,12 @@ export async function checkDocument(
   // not compare their bytes or replace a selection's original binding. Only
   // the server can validate it. Submit always carries that proof itself.
   const latest = parse(
-    await (await request(`documents/${item.id}`, { signal })).json(),
+    await (
+      await request(`documents/${item.id}`, {
+        signal,
+        headers: { "X-Document-Confirmation": item.confirmation },
+      })
+    ).json(),
   );
   signal.throwIfAborted();
   if (!sameRequest(item, latest)) throw new IdentityError(409);

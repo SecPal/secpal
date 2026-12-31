@@ -89,8 +89,15 @@ internal static class DocumentWeb
         });
 
         group.MapGet("/{id:guid}", (HttpContext http, Guid id) =>
-            WithCase(http, id, async (session, target) => await Describe(session, target, http.RequestAborted)
-                is { } description ? Results.Ok(description) : Results.NotFound()));
+            WithCase(http, id, async (session, target) =>
+            {
+                // Check the pre-picker binding before the client sends any original bytes.
+                if (http.Request.Headers.TryGetValue("X-Document-Confirmation", out var proof) &&
+                    (proof.Count != 1 || !Confirmed(session, target, proof[0]!)))
+                    return Results.Conflict();
+                return await Describe(session, target, http.RequestAborted) is { } description
+                    ? Results.Ok(description) : Results.NotFound();
+            }));
 
         group.MapGet("/{id:guid}/pages/{page:int}", (HttpContext http, Guid id, int page) =>
             WithCase(http, id, async (session, target) => await service.WritePageAsync(session, target, page, http)

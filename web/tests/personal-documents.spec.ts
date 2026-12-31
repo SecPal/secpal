@@ -92,10 +92,15 @@ async function open(
       return state.unavailable
         ? route.fulfill({ status: state.unavailable })
         : route.fulfill({ json: state.rejected ? [] : [fresh()] });
-    if (path === `${base}/${id}`)
+    if (path === `${base}/${id}/use`) return route.fulfill({ status: 404 });
+    if (path === `${base}/${id}`) {
+      const proof = request.headers()["x-document-confirmation"];
+      if (proof && !proof.startsWith(state.item.confirmation + "-"))
+        return route.fulfill({ status: 409 });
       return state.detailError
         ? route.fulfill({ status: state.detailError })
         : route.fulfill({ json: fresh() });
+    }
     if (path === `${base}/${id}/submit`) {
       state.writes.push(request);
       await state.waitForUpload;
@@ -215,6 +220,21 @@ test("changed session on picker return or immediately before sending never trans
   await page.getByRole("checkbox").check();
   state.beforePost = () => {
     state.item.employer = "Different Ltd";
+  };
+  await button(page, "Submit document").click();
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  await expect(page.getByText(/proof\.pdf/)).toHaveCount(0);
+  expect(state.writes).toHaveLength(0);
+});
+
+test("a new session with the identical request fails preflight before any file POST", async ({
+  page,
+}) => {
+  const state = await open(page);
+  await choose(page);
+  await page.getByRole("checkbox").check();
+  state.beforePost = () => {
+    state.item.confirmation = "session-two";
   };
   await button(page, "Submit document").click();
   await expect(page.getByRole("alert")).toContainText(/changed/i);

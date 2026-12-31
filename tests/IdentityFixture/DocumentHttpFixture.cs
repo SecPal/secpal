@@ -127,6 +127,14 @@ internal static partial class PersonalDocumentFixture
             """, session.Hash, IdentitySecrets.Hash(second)!))
             Check(await session2.ExecuteNonQueryAsync() == 1, "second session");
         var alternate = await SessionCookieAsync(app, session.AccountId, second);
+        using var detail = new HttpRequestMessage(HttpMethod.Get, path);
+        detail.Headers.Add("X-Document-Confirmation", confirmation);
+        Check(Status(await Read(await client.SendAsync(detail))) == "open", "HTTP: original session confirmed");
+        using var switched = new HttpRequestMessage(HttpMethod.Get, path);
+        switched.Headers.Add("Cookie", alternate);
+        switched.Headers.Add("X-Document-Confirmation", confirmation);
+        Check((await client.SendAsync(switched)).StatusCode == HttpStatusCode.Conflict,
+            "HTTP: same request in a new session must fail before transmitting the file");
         Check((await Post(path + "/submit", source, confirmation, cookie: alternate)).StatusCode
             == HttpStatusCode.Conflict, "another active session cannot reuse confirmation");
         Check(Status(await Read(await Post(path + "/submit", source, confirmation))) == "queued", "HTTP: protected intake");
