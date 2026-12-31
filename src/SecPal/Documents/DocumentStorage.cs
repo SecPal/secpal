@@ -36,7 +36,11 @@ internal sealed class DocumentStorage : IDisposable
     private readonly string content;
     private readonly byte[] wrappingKey;
     private readonly FileStream lease;
-    private readonly HashSet<Guid> pendingErasure = [];
+    // The pre-provisioned exclusive lease doubles as a write-ahead list of
+    // opaque case IDs. No new directory entry or writable slot is needed.
+    // Even an intent not yet flushed (false) denies access in this process.
+    private readonly Dictionary<Guid, bool> pendingErasure = [];
+    private const int IntentLength = 32;
 
     internal DocumentStorage(string control, string content, byte[] wrappingKey)
     {
@@ -46,7 +50,23 @@ internal sealed class DocumentStorage : IDisposable
         this.control = control;
         this.content = content;
         lease = new FileStream(Path.Combine(control, ".lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        this.wrappingKey = wrappingKey.ToArray();
+        try
+        {
+            Span<byte> record = stackalloc byte[IntentLength];
+            while (lease.Position < lease.Length)
+            {
+                lease.ReadExactly(record);
+                if (!Guid.TryParseExact(Encoding.ASCII.GetString(record), "N", out var id) || id == Guid.Empty)
+                    throw new InvalidDataException("Invalid document erasure intent.");
+                pendingErasure[id] = true;
+            }
+            this.wrappingKey = wrappingKey.ToArray();
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     private string Slot(Guid id) => Path.Combine(control, $"{id:N}.slot");
@@ -54,7 +74,7 @@ internal sealed class DocumentStorage : IDisposable
     private string Source(Guid id) => Path.Combine(Folder(id), "source");
     private string View(Guid id) => Path.Combine(Folder(id), "view");
 
-    internal bool Closed(Guid id) => pendingErasure.Contains(id) ||
+    internal bool Closed(Guid id) => pendingErasure.ContainsKey(id) ||
         (File.Exists(Slot(id)) && new FileInfo(Slot(id)).Length == 0);
 
     internal DocumentEntry? Find(Guid id)
@@ -187,15 +207,41 @@ internal sealed class DocumentStorage : IDisposable
         return FormattableString.Invariant($"page:{entry.Case.Id:N}:{entry.ViewId:N}:{page}:{entry.Pages.Length}:{size.Width}:{size.Height}");
     }
 
-    // Drop the only wrapped document key first. Any failed unlink is visible
-    // to the caller and to the next sweep; it cannot re-enable the document.
+    private long? RecordErasure(Guid id)
+    {
+        if (pendingErasure.GetValueOrDefault(id)) return null;
+        pendingErasure[id] = false;
+        var offset = lease.Seek(0, SeekOrigin.End);
+        if (offset % IntentLength != 0)
+            throw new IOException("Incomplete document erasure intent.");
+        lease.Write(Encoding.ASCII.GetBytes(id.ToString("N")));
+        lease.Flush(flushToDisk: true);
+        pendingErasure[id] = true;
+        return offset;
+    }
+
     internal void Erase(Guid id)
     {
-        pendingErasure.Add(id);
-        using (var marker = new FileStream(Slot(id), FileMode.Create, FileAccess.Write, FileShare.None))
+        long? appended;
+        try { appended = RecordErasure(id); }
+        finally
+        {
+            // Even a full intent store must not prevent dropping the key.
+            // Propagate either failure; do not acknowledge partial cleanup.
+            using var marker = new FileStream(Slot(id), FileMode.Create, FileAccess.Write, FileShare.None);
             marker.Flush(flushToDisk: true);
+        }
         File.Delete(Slot(id) + ".tmp");
         RemoveContent(id);
+
+        // Only trim our own append or a completely settled batch. Never
+        // rewrite another outstanding intent. Replaying closed IDs is safe.
+        var truncateTo = pendingErasure.Count == 1 ? 0 : appended;
+        if (truncateTo is long length)
+        {
+            lease.SetLength(length);
+            lease.Flush(flushToDisk: true);
+        }
         pendingErasure.Remove(id);
     }
 
@@ -218,16 +264,16 @@ internal sealed class DocumentStorage : IDisposable
         .Concat(Directory.EnumerateDirectories(content).Select(path => Guid.ParseExact(Path.GetFileName(path), "N")))
         .Concat(Directory.EnumerateFiles(control, "*.slot.tmp")
             .Select(path => Guid.ParseExact(Path.GetFileName(path)[..32], "N")))
-        .Concat(pendingErasure).Distinct().ToArray();
+        .Concat(pendingErasure.Keys).Distinct().ToArray();
 
     internal void Reconcile(Guid id)
     {
-        File.Delete(Slot(id) + ".tmp");
-        if (pendingErasure.Contains(id))
+        if (pendingErasure.ContainsKey(id))
         {
             Erase(id);
             return;
         }
+        File.Delete(Slot(id) + ".tmp");
         if (Directory.Exists(Folder(id)) && (!File.Exists(Slot(id)) || Closed(id)))
             Erase(id);
         else if (Directory.Exists(View(id)))

@@ -54,6 +54,12 @@ if (args is ["seed-document-browser"])
     return 0;
 }
 
+if (args is ["document-recovery", "interrupt" or "restart"])
+{
+    await PersonalDocumentFixture.ErasureProcessAsync(directory, args[1]);
+    return 0;
+}
+
 if (args is ["document-recovery", "prepare" or "erase" or "restore" or "current"])
 {
     await PersonalDocumentFixture.RecoveryAsync(directory, args[1]);

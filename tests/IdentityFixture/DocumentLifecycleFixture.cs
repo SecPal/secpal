@@ -64,6 +64,8 @@ internal static partial class PersonalDocumentFixture
         var request = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
             DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic");
         await IssueAsync(db, request);
+        await RestartErasureAsync(Path.Combine(directory, "early"), runtime, db, process, session,
+            request with { Id = Guid.NewGuid() });
         var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
         var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
         File.WriteAllBytes(Path.Combine(control, ".lock"), []);
@@ -166,12 +168,28 @@ internal static partial class PersonalDocumentFixture
         Check(await service.SubmitAsync(session, inFlight, original) == Queued, "before concurrent deletion");
         var processing = service.ResumeAsync(session, inFlight);
         var borrowed = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (OperatingSystem.IsLinux())
+        {
+            var slot = Path.Combine(control, $"{inFlight.Id:N}.slot");
+            var mode = File.GetUnixFileMode(slot);
+            File.SetUnixFileMode(slot, UnixFileMode.UserRead);
+            try
+            {
+                var failed = false;
+                try { await service.EraseAsync(inFlight); }
+                catch (UnauthorizedAccessException) { failed = true; }
+                Check(failed && await service.StatusAsync(session, inFlight) == Unavailable, "failed erasure during conversion");
+            }
+            finally { File.SetUnixFileMode(slot, mode); }
+        }
         var deletion = service.EraseAsync(inFlight);
+        var sweep = service.SweepAsync();
         Check(await service.StatusAsync(session, inFlight) == Unavailable, "block immediately");
-        Check(!deletion.IsCompleted, "no erasure acknowledgement while the worker holds bytes");
+        Check(!deletion.IsCompleted && !sweep.IsCompleted, "no erasure acknowledgement while the worker holds bytes");
         var late = Complete();
         finish.SetResult(late);
         Check(await processing == Unavailable && await deletion, "late worker cannot revive");
+        await sweep;
         Check(borrowed.All(b => b == 0) && late.Pages.All(p => p.Bytes.All(b => b == 0)), "clear working copies");
         Empty(inFlight);
 

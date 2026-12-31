@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -12,6 +13,143 @@ using static SecPal.Documents.DocumentStatus;
 
 internal static partial class PersonalDocumentFixture
 {
+    // The failed deletion and the following startup run in different
+    // processes. Only the parent holds the still-authorized USER session.
+    internal static async Task ErasureProcessAsync(string directory, string phase)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var control = Path.Combine(directory, "control");
+        Check(File.GetUnixFileMode(Directory.GetFiles(control, "*.slot").Single()) == UnixFileMode.UserRead,
+            "read-only synthetic slot required");
+        await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
+        using var store = new DocumentStorage(control, Path.Combine(directory, "content"),
+            File.ReadAllBytes(Path.Combine(directory, "wrapping-key")));
+        using var service = new PersonalDocuments(runtime, new IdentityProcess(), Origin, store,
+            new Converter { Convert = _ => throw new InvalidOperationException() }, TimeProvider.System,
+            NullLogger<PersonalDocuments>.Instance);
+        var id = store.Slots().Single();
+        if (phase == "restart")
+        {
+            Check(store.Closed(id) && store.Find(id) is null, "deny before startup sweep");
+            try { await service.SweepAsync(); }
+            catch (IOException) { return; }
+            throw new InvalidOperationException("Startup must fail while slot cannot be erased.");
+        }
+        using var item = store.Find(id)!;
+        Check(item.Status == Accepted && item.Expires > DateTimeOffset.UtcNow, "early purpose end");
+        try { await service.EraseAsync(item.Case); }
+        catch (UnauthorizedAccessException)
+        {
+            Check(store.Closed(item.Case.Id) && store.Find(item.Case.Id) is null, "deny on failed slot truncate");
+            return;
+        }
+        throw new InvalidOperationException("Failed slot truncate must surface.");
+    }
+
+    private static async Task RestartErasureAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
+        IdentityProcess process, ManagedSession session, DocumentCase target)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        target = target with { DeleteAt = DateTimeOffset.FromUnixTimeSeconds(target.DeleteAt.ToUnixTimeSeconds()) };
+        var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
+        var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
+        var key = RandomNumberGenerator.GetBytes(32);
+        File.WriteAllBytes(Path.Combine(directory, "wrapping-key"), key);
+        File.WriteAllBytes(Path.Combine(control, ".lock"), []);
+        PersonalDocuments Service(DocumentStorage vault) => new(runtime, process, Origin, vault,
+            new Converter { Convert = _ => Task.FromResult(Complete()) }, TimeProvider.System,
+            NullLogger<PersonalDocuments>.Instance);
+        await IssueAsync(db, target);
+        DocumentSelection selection;
+        using (var vault = new DocumentStorage(control, content, key))
+        using (var service = Service(vault))
+        {
+            Check(await service.SubmitAsync(session, target, [1]) == Queued &&
+                await service.ResumeAsync(session, target) == Accepted, "accepted before early erasure");
+            using var item = vault.Find(target.Id)!;
+            vault.SaveText(item, 2, [new("Former", new(0, 0, 1, 1))]);
+            await AllowAsync(db, new(target.Id, item.ViewId, ""), pdf: true);
+            selection = new(target, item.ViewId);
+            Check(await service.WritePageAsync(session, target, 2, new DefaultHttpContext()), "live USER before erasure");
+            using var output = new MemoryStream();
+            var http = new DefaultHttpContext();
+            http.Response.Body = output;
+            await service.SearchAsync(session, [selection], "Former", http);
+            using var result = JsonDocument.Parse(output.ToArray());
+            Check(result.RootElement.GetProperty("hits").GetArrayLength() == 1, "live search before erasure");
+        }
+
+        var slot = Path.Combine(control, $"{target.Id:N}.slot");
+        var folder = Path.Combine(content, target.Id.ToString("N"));
+        var length = new FileInfo(slot).Length;
+        var mode = File.GetUnixFileMode(slot);
+        var directoryMode = File.GetUnixFileMode(control);
+        async Task Run(string phase)
+        {
+            using var child = Process.Start(new ProcessStartInfo("dotnet")
+            {
+                ArgumentList = { typeof(PersonalDocumentFixture).Assembly.Location, "document-recovery", phase },
+                Environment = { ["SECPAL_TEST_FIXTURE"] = directory }
+            })!;
+            try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+            catch (TimeoutException)
+            {
+                child.Kill();
+                await child.WaitForExitAsync();
+                throw;
+            }
+            Check(child.ExitCode == 0, $"erasure process: {phase}");
+        }
+
+        File.SetUnixFileMode(slot, UnixFileMode.UserRead);
+        File.SetUnixFileMode(control, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            await Run("interrupt");
+            Check(length > 0 && new FileInfo(slot).Length == length &&
+                Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Length == 4, "failed before marker, no restore");
+
+            await Run("restart");
+            using var vault = new DocumentStorage(control, content, key);
+            using var service = Service(vault);
+            Check(await service.StatusAsync(session, target) == Unavailable &&
+                !await service.WritePageAsync(session, target, 2, new DefaultHttpContext()) &&
+                await service.ResumeAsync(session, target) == Unavailable &&
+                await service.SubmitAsync(session, target, [1]) == Unavailable, "no use or replay on restart");
+            await NoUseAsync(service, session, selection);
+
+            // A second completed erasure must not retire the first intent.
+            File.SetUnixFileMode(control, directoryMode);
+            var other = target with { Id = Guid.NewGuid() };
+            await IssueAsync(db, other);
+            Check(await service.SubmitAsync(session, other, [2]) == Queued && await service.EraseAsync(other),
+                "independent cleanup during slot failure");
+        }
+        finally
+        {
+            File.SetUnixFileMode(control, directoryMode);
+            File.SetUnixFileMode(slot, mode);
+        }
+
+        using var reopened = new DocumentStorage(control, content, key);
+        using var retry = Service(reopened);
+        Check(reopened.Closed(target.Id), "intent survives independent cleanup");
+        await retry.SweepAsync();
+        Check(new FileInfo(slot).Length == 0 && !Directory.Exists(folder) &&
+            await retry.SubmitAsync(session, target, [2]) == Unavailable, "retry erased source, both pages and OCR");
+        await DenyAsync(db, new(target.Id, selection.ViewId!.Value, ""));
+        var torn = Directory.CreateDirectory(Path.Combine(directory, "incomplete-control")).FullName;
+        var empty = Directory.CreateDirectory(Path.Combine(directory, "empty-content")).FullName;
+        File.WriteAllBytes(Path.Combine(torn, ".lock"), [1]);
+        try
+        {
+            using var invalid = new DocumentStorage(torn, empty, key);
+            throw new InvalidOperationException("Incomplete intent must block startup.");
+        }
+        catch (EndOfStreamException) { }
+        Console.WriteLine("Failed slot truncate and process exit: USER denied, independent cleanup and joint retry passed.");
+    }
+
     // Synthetic expectations outside both snapshots. No session, document key or payload.
     private sealed record RecoveryPair(uint Database, DocumentSelection Erased, DocumentSelection Kept);
 
