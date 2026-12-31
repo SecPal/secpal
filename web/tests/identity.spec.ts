@@ -11089,11 +11089,19 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.waitForEvent("filechooser"),
     staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
   ]);
-  await originalChooser.setFiles({
-    name: "synthetic-camera-detail.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(picture, "base64"),
-  });
+  // A file provider may return no media type. Set it in the browser so
+  // Playwright cannot infer it from the extension.
+  await originalChooser.element().evaluate((element, jpeg) => {
+    const input = element as HTMLInputElement;
+    const transfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob(jpeg), (c) => c.charCodeAt(0));
+    transfer.items.add(new File([bytes], "synthetic-camera-detail.jpg"));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, picture);
+  await expect(
+    staff.page.getByText("synthetic-camera-detail.jpg"),
+  ).toBeVisible();
   const entryRoute = `**${root(staffWork)}/entries-with-attachments`;
   const saveUpload = staff.page.getByRole("button", {
     name: "Speichern",
@@ -11246,9 +11254,12 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   );
   await detailChooser.setFiles({
     name: "detail.png",
-    mimeType: "image/png",
+    mimeType: "application/octet-stream",
     buffer: Buffer.from(png, "base64"),
   });
+  await expect(
+    staff.page.getByText("detail.png", { exact: true }),
+  ).toBeVisible();
   const added = await interruptedUpload("supplement-with-attachments");
   expect(added.entryId).toBe(recorded.entryId);
   expect(added.version).not.toBe(recorded.version);

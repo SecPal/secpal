@@ -51,15 +51,13 @@ const formats = new Map<string, { extension: string; label: string }>([
 // Historical PDFs remain viewable, never selectable for a new event.
 const photoTypes = ["image/jpeg", "image/png"];
 
-function photoHeader(type: string, base64: string) {
-  return (
-    (type === "image/jpeg" && base64.startsWith("/9j/")) ||
-    (type === "image/png" && base64.startsWith("iVBORw0KGgo"))
-  );
+function photoType(base64: string) {
+  if (base64.startsWith("/9j/")) return "image/jpeg";
+  if (base64.startsWith("iVBORw0KGgo")) return "image/png";
 }
 
 export function offlineOriginal(type: string, value: string) {
-  if (!photoHeader(type, value)) throw new Error("Unsupported original");
+  if (photoType(value) !== type) throw new Error("Unsupported original");
   const bytes = boundedBase64(value, fileLimit);
   const file = new Blob([bytes], { type });
   bytes.fill(0);
@@ -154,7 +152,7 @@ function readGuardDraftFile(file: Blob, authority: AbortSignal) {
     reader.onloadend = () => authority.removeEventListener("abort", abort);
     reader.onload = () => {
       const bytes = String(reader.result).split(",", 2)[1];
-      if (bytes && photoHeader(file.type, bytes)) resolve(bytes);
+      if (bytes && photoType(bytes) === file.type) resolve(bytes);
       else reject(new Error("File could not be read"));
     };
     reader.onabort = () => reject(authority.reason);
@@ -269,6 +267,8 @@ export function GuardFilePicker({
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const reset = useRef<() => void>(null);
+  const latestAllowed = useRef(allowed);
+  latestAllowed.current = allowed;
   const latestFiles = useRef(files);
   latestFiles.current = files;
 
@@ -297,11 +297,36 @@ export function GuardFilePicker({
     const next = [...latestFiles.current, ...selected];
     const rejected =
       next.length > countLimit ||
-      selected.some(({ file }) => !allowed.includes(file.type)) ||
+      selected.some(({ file }) => !latestAllowed.current.includes(file.type)) ||
       next.some(({ file }) => file.size === 0 || file.size > fileLimit) ||
       next.reduce((total, { file }) => total + file.size, 0) > totalLimit;
     setError(rejected);
     if (!rejected) onChange(next);
+  }
+
+  async function pickPhotos(picked: File[], selectedIn: AbortSignal) {
+    if (picked.length + latestFiles.current.length > countLimit) {
+      setError(true);
+      return;
+    }
+    try {
+      // File providers may omit or mislabel the MIME type. Inspect only the
+      // signature here; the server validates the complete unchanged original.
+      const selected = await Promise.all(
+        picked.map(async (file): Promise<GuardDraftFile> => {
+          const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+          const type = photoType(btoa(String.fromCharCode(...header)));
+          if (!type) throw new Error("Unsupported photo");
+          return {
+            file: new File([file], file.name, { type }),
+            source: "imported",
+          };
+        }),
+      );
+      if (!selectedIn.aborted) add(selected);
+    } catch {
+      if (!selectedIn.aborted) setError(true);
+    }
   }
 
   async function startCamera() {
@@ -440,7 +465,7 @@ export function GuardFilePicker({
                 selectedIn === pickerAuthority &&
                 picked.length
               )
-                add(picked.map((file) => ({ file, source: "imported" })));
+                void pickPhotos(picked, selectedIn);
             }}
           >
             {(props) => (

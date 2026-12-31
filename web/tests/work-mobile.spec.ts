@@ -750,18 +750,19 @@ test("native WORK discards tenant and site state when the session changes", asyn
     "pdf",
   );
   await originalChooser.setFiles({
-    name: "blocked.pdf",
-    mimeType: "application/pdf",
+    name: "blocked.jpg",
+    mimeType: "image/jpeg",
     buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
   });
-  await expect(page.getByText("blocked.pdf")).toHaveCount(0);
+  await expect(page.getByText(/Choose up to three nonempty/)).toBeVisible();
+  await expect(page.getByText("blocked.jpg")).toHaveCount(0);
   const [photoChooser] = await Promise.all([
     page.waitForEvent("filechooser"),
     page.getByRole("button", { name: "Choose files" }).click(),
   ]);
   await photoChooser.setFiles({
     name: "prior-session-original.png",
-    mimeType: "image/png",
+    mimeType: "application/octet-stream",
     buffer: Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
       "base64",
