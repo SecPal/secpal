@@ -11,6 +11,7 @@
   color: var(--mantine-color-text);
   background: var(--mantine-color-body);
   overscroll-behavior: contain;
+  overflow-wrap: anywhere;
 }
 
 .dialog::backdrop {
@@ -27,6 +28,50 @@
   display: block;
   margin-inline: auto;
   object-fit: contain;
+}
+
+.control,
+.overview button {
+  font: inherit;
+  color: inherit;
+  background: var(--mantine-color-body);
+  border: 1px solid var(--mantine-color-dimmed);
+  border-radius: var(--mantine-radius-sm);
+  padding: 0.4rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: var(--mantine-spacing-xs);
+}
+
+.overview button {
+  cursor: pointer;
+}
+
+.overview button[aria-current] {
+  outline: 2px solid var(--mantine-primary-color-filled);
+}
+
+.overview canvas {
+  display: block;
+  width: 100%;
+  height: min(25dvh, 12rem);
+  object-fit: contain;
+  background: var(--mantine-color-gray-8);
+}
+
+.readOnly {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.dialog :focus-visible {
+  outline: 3px solid var(--mantine-primary-color-filled);
+  outline-offset: 3px;
 }
 
 @media print {
