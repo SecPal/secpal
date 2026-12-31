@@ -129,6 +129,39 @@ internal sealed class DocumentStorage : IDisposable
     internal byte[] ReadPage(DocumentEntry entry, int page) =>
         Open(Path.Combine(View(entry.Case.Id), page.ToString()), entry.Key, PageBinding(entry, page), 8 << 20);
 
+    private string TextPath(DocumentEntry item, int page) =>
+        Path.Combine(View(item.Case.Id), FormattableString.Invariant($"ocr-{page}"));
+
+    // Only completed OCR outcomes are cached. Missing files (including after a
+    // restore) mean retry from the sealed raster, never from native PDF strings.
+    internal VisibleWord[]? ReadText(DocumentEntry item, int page)
+    {
+        byte[] bytes;
+        try { bytes = Open(TextPath(item, page), item.Key, "ocr:" + PageBinding(item, page), 1 << 20); }
+        catch (FileNotFoundException) { return null; }
+        try { return JsonSerializer.Deserialize<VisibleWord[]>(bytes) ?? throw new InvalidDataException(); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal void SaveText(DocumentEntry item, int page, VisibleWord[] words)
+    {
+        var path = TextPath(item, page);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(words);
+        try
+        {
+            if (bytes.Length > 1 << 20)
+                throw new InvalidDataException();
+            File.Delete(path + ".tmp");
+            Seal(path + ".tmp", item.Key, "ocr:" + PageBinding(item, page), bytes);
+            File.Move(path + ".tmp", path);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            File.Delete(path + ".tmp");
+        }
+    }
+
     private static string PageBinding(DocumentEntry entry, int page)
     {
         var size = entry.Pages![page - 1];
@@ -178,6 +211,9 @@ internal sealed class DocumentStorage : IDisposable
         }
         if (Directory.Exists(Folder(id)) && (!File.Exists(Slot(id)) || Closed(id)))
             Erase(id);
+        else if (Directory.Exists(View(id)))
+            foreach (var file in Directory.EnumerateFiles(View(id), "ocr-*.tmp"))
+                File.Delete(file);
     }
 
     private static void Seal(string path, byte[] key, string binding, ReadOnlySpan<byte> bytes)

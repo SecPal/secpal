@@ -77,6 +77,13 @@ internal sealed class ReleasedPage
         Status = words.Length == 0 ? whenEmpty : Recognition.Uncertain;
     }
 
+    // Only authenticated OCR of this exact raster, never source or client text.
+    internal ReleasedPage WithStoredOcr(VisibleWord[] words) => new(this, words, Recognition.NoText);
+
+    // All OCR snapshots of a page share the same pixels. Called by their owner
+    // only after the worker and any final export have drained.
+    internal void ClearPixels() => Array.Clear(pixels);
+
     internal VisibleWord[] CopyText(Func<DocumentUse, bool> allowed)
     {
         if (!allowed(DocumentUse.CopyText)) throw new UnauthorizedAccessException();

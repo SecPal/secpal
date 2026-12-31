@@ -163,17 +163,22 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             if (result is not null)
                 foreach (var page in result.Pages)
                     CryptographicOperations.ZeroMemory(page.Bytes);
-            await gate.WaitAsync();
-            try
-            {
-                active?.Cleared.SetResult();
-                active = null;
-            }
-            finally
-            {
-                gate.Release();
-                worker.Release();
-            }
+            await FinishWorkerAsync();
+        }
+    }
+
+    private async Task FinishWorkerAsync()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            active?.Cleared.SetResult();
+            active = null;
+        }
+        finally
+        {
+            gate.Release();
+            worker.Release();
         }
     }
 
@@ -221,6 +226,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
 
     internal async Task SweepAsync(CancellationToken token = default)
     {
+        Task drained = Task.CompletedTask;
         await gate.WaitAsync(token);
         try
         {
@@ -241,8 +247,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             }
             if (failed)
                 throw new IOException("Incomplete document cleanup.");
+            if (active is not null && store.Closed(active.Id))
+                drained = active.Cleared.Task;
         }
         finally { gate.Release(); }
+        await drained;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
