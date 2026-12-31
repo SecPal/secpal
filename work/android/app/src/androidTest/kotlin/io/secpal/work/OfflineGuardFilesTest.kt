@@ -97,7 +97,8 @@ class OfflineGuardFilesTest {
     fun receiptUsesOriginalCommitmentWithoutSendingReportAndRefusesSubstitution() {
         val request = UUID.randomUUID()
         val target = UUID.randomUUID().toString()
-        val files = OfflineGuardFiles.prepare(JSONArray().put(imported("%PDF-1.4 synthetic".toByteArray())))
+        val uploads = JSONArray().put(imported("%PDF-1.4 synthetic".toByteArray()))
+        val files = OfflineGuardFiles.Submission(uploads, OfflineGuardFiles.sealedOriginals(uploads, false))
         val record = JSONObject().put("requestId", request.toString()).put("confidential", true)
             .put("expectedRecipient", target).put("content", "synthetic medical incident")
         val payload = JSONObject().put("record", record).put("originals", files.originals).toString().toByteArray()
@@ -122,16 +123,31 @@ class OfflineGuardFilesTest {
 
     @Test
     fun descriptorBindsExactBytesAndIgnoresProviderClaims() {
-        val original = "%PDF-1.4\nSynthetic bytes\n%%EOF\n".toByteArray()
-        val result = OfflineGuardFiles.prepare(JSONArray().put(imported(original).put("type", "image/jpeg")))
+        val original = byteArrayOf(-1, -40, -1, 0, 1, 2, -1, -39)
+        val result = OfflineGuardFiles.prepare(JSONArray().put(imported(original).put("type", "application/pdf")))
         val upload = result.uploads.getJSONObject(0)
         val descriptor = result.originals.getJSONObject(0)
         assertArrayEquals(original, Base64.getDecoder().decode(upload.getString("bytes")))
-        assertEquals("application/pdf", descriptor.getString("type"))
+        assertEquals("image/jpeg", descriptor.getString("type"))
         assertEquals(original.size.toString(), descriptor.getString("length"))
         assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(original)), descriptor.getString("sha256"))
         assertFalse(descriptor.has("bytes"))
         assertFalse(upload.has("type"))
+    }
+
+    @Test
+    fun pdfIsOnlyRecognizedForAlreadySealedEvidence() {
+        val pdf = "%PDF-1.4\nSynthetic\n%%EOF".toByteArray()
+        val input = JSONArray().put(imported(pdf).put("type", "image/jpeg"))
+        for (png in listOf(false, true)) {
+            assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.media(pdf, png) }
+            assertThrows(IllegalArgumentException::class.java) { OfflineGuardFiles.prepare(input, png) }
+            assertEquals("application/pdf", OfflineGuardFiles.sealedOriginals(input, png).getJSONObject(0).getString("type"))
+        }
+        val fresh = JSONObject().put("photoAttachments", true).put("pngAttachments", true)
+        assertEquals(true, OfflineGuardFiles.pngGranted(fresh))
+        assertFalse(OfflineGuardFiles.photosGranted(fresh.put("attachments", true)))
+        assertFalse(OfflineGuardFiles.photosGranted(JSONObject().put("photoAttachments", "true")))
     }
 
     @Test
@@ -261,9 +277,10 @@ class OfflineGuardFilesTest {
     @Test
     fun unsupportedDuplicateOversizeAndMislabelledCameraInputAreRejected() {
         val pdf = "%PDF-1.4\nSynthetic bytes\n%%EOF\n".toByteArray()
+        val jpeg = byteArrayOf(-1, -40, -1, 0, 1, 2, -1, -39)
         listOf(
             JSONArray().put(imported("not an attachment".toByteArray())),
-            JSONArray().put(imported(pdf)).put(imported(pdf)),
+            JSONArray().put(imported(jpeg)).put(imported(jpeg)),
             JSONArray().put(imported(ByteArray(OfflineGuardFiles.FILE_BYTES + 1))),
             JSONArray().put(imported(pdf).put("source", "captured").put("capturedAt", "2026-12-11T12:00:00Z")),
         ).forEach { files ->

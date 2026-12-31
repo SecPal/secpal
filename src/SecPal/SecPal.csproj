@@ -15,6 +15,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <NuGetAuditMode>all</NuGetAuditMode>
     <OpenApiDocumentsDirectory>$(MSBuildProjectDirectory)/obj</OpenApiDocumentsDirectory>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SecPalSyntheticDocuments)' == 'Qualification'">
+    <DefineConstants>$(DefineConstants);SECPAL_DOCUMENT_QUALIFICATION</DefineConstants>
+    <DefineConstants Condition="Exists('Documents/DocumentConverter.cs')">$(DefineConstants);SECPAL_DOCUMENT_CONVERTER</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(SecPalSyntheticWork)' == 'Preview'">
     <DefineConstants>$(DefineConstants);SECPAL_SYNTHETIC_WORK_PREVIEW</DefineConstants>
   </PropertyGroup>
@@ -25,6 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <DefineConstants>$(DefineConstants);SECPAL_ANDROID_WORK_QUALIFICATION</DefineConstants>
     <NuGetLockFilePath>packages.work-qualification.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <ItemGroup Condition="Exists('Documents/DocumentConverter.cs')">
+    <Compile Remove="Documents/ConversionContract.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="[11.0.0]" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.25.0]" Condition="'$(SecPalAndroidWork)' != 'Qualification'" />

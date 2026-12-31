@@ -693,7 +693,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await record.click();
   await draft.fill("Unsent original draft");
   const category = page.getByLabel("Event category");
-  const original = page.getByText("prior-session-original.pdf", {
+  const original = page.getByText("prior-session-original.png", {
     exact: true,
   });
   await category.selectOption("fixture-category");
@@ -746,10 +746,26 @@ test("native WORK discards tenant and site state when the session changes", asyn
   expect(await originalChooser.element().getAttribute("accept")).toContain(
     "image/png",
   );
+  expect(await originalChooser.element().getAttribute("accept")).not.toContain(
+    "pdf",
+  );
   await originalChooser.setFiles({
-    name: "prior-session-original.pdf",
+    name: "blocked.pdf",
     mimeType: "application/pdf",
     buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
+  });
+  await expect(page.getByText("blocked.pdf")).toHaveCount(0);
+  const [photoChooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Choose files" }).click(),
+  ]);
+  await photoChooser.setFiles({
+    name: "prior-session-original.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+      "base64",
+    ),
   });
   await expect(original).toBeVisible();
 

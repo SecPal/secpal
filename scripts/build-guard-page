@@ -43,7 +43,7 @@ common=(-std=c17 -Wall -Wextra -Werror -fstack-protector-strong -fPIE -MD -c)
 cc "${common[@]}" -O2 -x c -DGUARD_CONFINEMENT_IMPLEMENTATION \
   "$source_dir/guard-confinement.h" -o "$scratch/confinement.o"
 cc "${common[@]}" -O2 "$source_dir/guard-validator.c" -o "$scratch/validator.o"
-cc "${common[@]}" -Os "${flags[@]}" -Iinclude \
+cc "${common[@]}" -Os "${flags[@]}" -Iinclude -Ithirdparty/libjpeg -Iscripts/libjpeg \
   "$source_dir/guard-page.c" -o "$scratch/page.o"
 # Check the actual compiler dependencies, including transitive includes.
 for header in audit filter landlock seccomp; do
@@ -62,8 +62,13 @@ cc "${link[@]}" "$scratch/validator.o" "$scratch/confinement.o" -o "$scratch/gua
 # PNG admission. Verify both the front end and MuPDF use the system archive.
 zlib=/usr/lib/x86_64-linux-gnu/libz.a
 grep -Fq /usr/include/zlib.h "$scratch/page.d"
-cc "${link[@]}" "$scratch/page.o" "$scratch/confinement.o" build/small/libmupdf{,-third}.a \
+# Capture the two viewer fallbacks that do not reach MuPDF's diagnostic callbacks.
+cc "${link[@]}" -Wl,--wrap=jpeg_std_error,--wrap=pdf_load_hail_mary_font \
+  "$scratch/page.o" "$scratch/confinement.o" build/small/libmupdf{,-third}.a \
   "$zlib" -lm -s -Wl,-Map,"$scratch/page.map" -o guard-page
+for symbol in jpeg_std_error pdf_load_hail_mary_font; do
+  grep -Fq "__wrap_$symbol" "$scratch/page.map"
+done
 for member in uncompr crc32 inflate; do
   grep -Fq "$zlib($member.o)" "$scratch/page.map"
 done

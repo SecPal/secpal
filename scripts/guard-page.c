@@ -12,6 +12,7 @@
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
 #include <zlib.h>
+#include <jpeglib.h>
 
 #define INVALID 2
 #define EDGE 1600
@@ -19,15 +20,45 @@
 #define MAX_RAW (64 * 1024 * 1024)
 
 typedef unsigned char byte;
-static byte input[4 * 1024 * 1024 + 1];
-static int diagnostic;
+static byte *input;
+static int diagnostic, converting;
 
-// One disposable process. Never emit diagnostics, partial decoder results or metadata.
+// The bundled IJG decoder reports recoverable damage through emit_message.
+// MuPDF normally discards its output (including in embedded scan images).
+// Keep the viewer unchanged; a conversion must not accept repaired pixels.
+static void jpeg_message(j_common_ptr info, int level)
+{
+    (void)info;
+    if (level < 0)
+        diagnostic = 1;
+}
+
+struct jpeg_error_mgr *__real_jpeg_std_error(struct jpeg_error_mgr *);
+struct jpeg_error_mgr *__wrap_jpeg_std_error(struct jpeg_error_mgr *errors)
+{
+    errors = __real_jpeg_std_error(errors);
+    if (converting)
+        errors->emit_message = jpeg_message;
+    return errors;
+}
+
+// One disposable process. Never emit diagnostics or metadata; an earlier
+// complete frame remains provisional until successful exit and EOF.
 static void reject(void *user, const char *message)
 {
     (void)user;
     (void)message;
     diagnostic = 1;
+}
+
+// A missing font resource can otherwise silently select a last-resort
+// font. This is distinct from MuPDF's built-in Base 14 fonts.
+pdf_font_desc *__real_pdf_load_hail_mary_font(fz_context *, pdf_document *);
+pdf_font_desc *__wrap_pdf_load_hail_mary_font(fz_context *ctx, pdf_document *doc)
+{
+    if (converting)
+        diagnostic = 1;
+    return __real_pdf_load_hail_mary_font(ctx, doc);
 }
 
 static unsigned u16(const byte *p, int little)
@@ -66,25 +97,39 @@ static int orientation(const byte *p, size_t n)
     return value ? value : 1;
 }
 
-// JPEG admission remains the strict external decoder's job. APP1 need not be first.
+// APP1 need not be first. For conversion, follow the marker boundaries
+// through entropy-coded segments to exclude concatenated/trailing data.
 static int jpeg_orientation(size_t n)
 {
     if (n < 4 || u16(input, 0) != 0xffd8 || u16(input + n - 2, 0) != 0xffd9)
         return 0;
-    int value = 0;
+    int value = 0, scans = 0;
     for (size_t pos = 2; pos < n;) {
-        if (input[pos] != 255)
+        if (scans)
+            while (pos < n && input[pos] != 255)
+                ++pos;
+        if (pos == n || input[pos] != 255)
             return 0;
         while (pos < n && input[pos] == 255)
             ++pos;
-        if (n - pos < 3)
+        if (pos == n)
             return 0;
         int marker = input[pos++];
+        if (scans && (!marker || (marker >= 0xd0 && marker <= 0xd7)))
+            continue;
+        if (marker == 0xd9)
+            return scans && pos == n ? (value ? value : 1) : 0;
+        if (n - pos < 2)
+            return 0;
         size_t length = u16(input + pos, 0);
         if (length < 2 || length > n - pos)
             return 0;
-        if (marker == 0xda)
-            return value ? value : 1;
+        if (marker == 0xda) {
+            if (!converting)
+                return value ? value : 1;
+            if (++scans > 32)
+                return 0;
+        }
         if (marker == 0xe1 && length >= 8 && !memcmp(input + pos + 2, "Exif\0\0", 6)) {
             if (value || !(value = orientation(input + pos + 8, length - 8)))
                 return 0;
@@ -133,19 +178,8 @@ static fz_pixmap *picture(fz_context *ctx, size_t n, int exif)
     return pix;
 }
 
-static fz_pixmap *document(fz_context *ctx, size_t n, int number, int *count)
+static fz_pixmap *document_page(fz_context *ctx, pdf_document *doc, int number)
 {
-    if (n < 5 || memcmp(input, "%PDF-", 5))
-        return NULL;
-    fz_stream *stream = fz_open_memory(ctx, input, n);
-    pdf_document *doc = pdf_open_document_with_stream(ctx, stream);
-    pdf_obj *trailer = pdf_trailer(ctx, doc);
-    if (pdf_was_repaired(ctx, doc) || pdf_needs_password(ctx, doc) ||
-        pdf_dict_gets(ctx, trailer, "Encrypt") || pdf_dict_getp(ctx, trailer, "Root/AcroForm/XFA"))
-        return NULL;
-    *count = fz_count_pages(ctx, (fz_document *)doc);
-    if (*count < number || *count > 100)
-        return NULL;
     fz_page *page = fz_load_page(ctx, (fz_document *)doc, number - 1);
     fz_rect box = fz_bound_page(ctx, page);
     float w = box.x1 - box.x0, h = box.y1 - box.y0;
@@ -165,8 +199,6 @@ static fz_pixmap *document(fz_context *ctx, size_t n, int number, int *count)
     fz_drop_device(ctx, dev);
     fz_drop_page(ctx, page);
     int failed = cookie.abort || cookie.errors || cookie.incomplete || pdf_was_repaired(ctx, doc);
-    pdf_drop_document(ctx, doc);
-    fz_drop_stream(ctx, stream);
     return failed ? NULL : pix;
 }
 
@@ -181,33 +213,76 @@ static void send_bytes(const byte *p, size_t n)
     }
 }
 
-static int render(fz_context *ctx, const char *format, int number, size_t n)
+static int send_page(fz_context *ctx, fz_pixmap *pix, int number, int count, size_t *remaining)
 {
-    int count = 1;
-    fz_pixmap *pix;
-    if (!strcmp(format, "pdf"))
-        pix = document(ctx, n, number, &count);
-    else if (number == 1 && !strcmp(format, "png"))
-        pix = picture(ctx, n, png_orientation(n));
-    else if (number == 1 && !strcmp(format, "jpeg"))
-        pix = picture(ctx, n, jpeg_orientation(n));
-    else
-        return INVALID;
     fz_flush_warnings(ctx);
     if (!pix || diagnostic || pix->n != 3 || pix->alpha || pix->stride != pix->w * 3)
         return INVALID;
+    size_t size = pix->stride * pix->h;
+    if (size > *remaining)
+        return INVALID;
+    *remaining -= size;
     byte header[] = {1, number, count, 3, pix->w >> 8, pix->w, pix->h >> 8, pix->h};
     send_bytes(header, sizeof(header));
-    send_bytes(pix->samples, pix->stride * pix->h);
+    send_bytes(pix->samples, size);
+    fz_drop_pixmap(ctx, pix);
     return 0;
+}
+
+static int permitted(fz_context *ctx, pdf_document *doc, pdf_obj *trailer)
+{
+    pdf_obj *enc = pdf_dict_gets(ctx, trailer, "Encrypt");
+    if (!enc)
+        return !doc->crypt;
+    // Only the standard handler's password-free opening. Require explicit,
+    // unrestricted source permissions, not just effective viewer access.
+    if (!converting || !doc->crypt || pdf_needs_password(ctx, doc) ||
+        !pdf_name_eq(ctx, pdf_dict_gets(ctx, enc, "Filter"), PDF_NAME(Standard)) ||
+        pdf_dict_gets(ctx, enc, "SubFilter"))
+        return 0;
+    pdf_obj *permissions = pdf_dict_gets(ctx, enc, "P");
+    return pdf_is_int(ctx, permissions) && pdf_to_int64(ctx, permissions) == -4 &&
+        pdf_crypt_permissions(ctx, doc->crypt) == -4 && pdf_document_permissions(ctx, doc) == -4;
+}
+
+static int render(fz_context *ctx, const char *format, int number, size_t n)
+{
+    size_t remaining = 128 * 1024 * 1024;
+    if (number == 1 && !strcmp(format, "png"))
+        return send_page(ctx, picture(ctx, n, png_orientation(n)), 1, 1, &remaining);
+    if (number == 1 && !strcmp(format, "jpeg"))
+        return send_page(ctx, picture(ctx, n, jpeg_orientation(n)), 1, 1, &remaining);
+    if (strcmp(format, "pdf") || n < 5 || memcmp(input, "%PDF-", 5))
+        return INVALID;
+
+    fz_stream *stream = fz_open_memory(ctx, input, n);
+    pdf_document *doc = pdf_open_document_with_stream(ctx, stream);
+    pdf_obj *trailer = pdf_trailer(ctx, doc);
+    if (pdf_was_repaired(ctx, doc) || !permitted(ctx, doc, trailer) ||
+        pdf_dict_getp(ctx, trailer, "Root/AcroForm/XFA"))
+        return INVALID;
+    int count = fz_count_pages(ctx, (fz_document *)doc);
+    if (count < number || count > 100)
+        return INVALID;
+    int last = converting ? count : number;
+    for (; number <= last; ++number) {
+        fz_pixmap *pix = document_page(ctx, doc, number);
+        if (send_page(ctx, pix, number, count, &remaining))
+            return INVALID;
+    }
+    pdf_drop_document(ctx, doc);
+    fz_drop_stream(ctx, stream);
+    fz_flush_warnings(ctx);
+    return diagnostic ? INVALID : 0;
 }
 
 int main(int argc, char **argv)
 {
     if (argc != 3 || argv[2][0] == '0')
         return INVALID;
-    int page = 0;
-    for (const char *s = argv[2]; *s; ++s) {
+    converting = !strcmp(argv[1], "convert");
+    int page = converting ? 1 : 0;
+    for (const char *s = argv[2]; !converting && *s; ++s) {
         if (*s < '0' || *s > '9' || (page = page * 10 + *s - '0') > 100)
             return INVALID;
     }
@@ -216,16 +291,22 @@ int main(int argc, char **argv)
     alarm(8);
     if (close_inherited(2) || confine(NULL))
         return UNAVAILABLE;
+    size_t capacity = (converting ? 32 : 4) * 1024 * 1024 + 1;
+    input = malloc(capacity);
+    if (!input)
+        return UNAVAILABLE;
     size_t n = 0;
-    while (n < sizeof(input)) {
-        ssize_t size = read(STDIN_FILENO, input + n, sizeof(input) - n);
+    while (n < capacity) {
+        ssize_t size = read(STDIN_FILENO, input + n, capacity - n);
         if (size < 0)
             return UNAVAILABLE;
         if (!size)
             break;
         n += size;
     }
-    if (!n || n == sizeof(input))
+    if (converting)
+        send_bytes((const byte *)"SPC1", 4);
+    if (!n || n == capacity)
         return INVALID;
     fz_context *ctx = fz_new_context(NULL, NULL, 32 * 1024 * 1024);
     if (!ctx)
@@ -236,7 +317,7 @@ int main(int argc, char **argv)
     fz_var(page);
     fz_var(n);
     fz_try(ctx)
-        _exit(render(ctx, argv[1], page, n));
+        _exit(render(ctx, argv[converting ? 2 : 1], page, n));
     fz_catch(ctx)
         _exit(fz_caught(ctx) == FZ_ERROR_SYSTEM ? UNAVAILABLE : INVALID);
     return UNAVAILABLE;

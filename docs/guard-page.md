@@ -9,15 +9,58 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Read stdout through a bounded pipe. Require EOF, exit 0, and exactly `[1, page, count, 3, width:u16be, height:u16be]` followed by `width * height * 3` row-major RGB8 bytes on white. Verify the requested page, page count (1–100), both dimensions (1–1600), and the exact length before use. Exit 2 means invalid or unsupported input, 125 means unavailable. Discard all output on any failure, including a signal, timeout, malformed response or partial write. Never fall back to displaying original bytes. The caller owns authorization, aggregate limits, cancellation, concurrency and the distinction between an unavailable view and the original document.
 
-## PDF admission
+## Complete document conversion (separate from guard admission)
 
-Only the separate `guard-validator` checks decide PDF validity after the application's input checks: require `pdf-encryption` exit 2, then `pdf-check` exit 0. MuPDF's detection of linearization does not validate the hint tables as QPDF does. A cumulative decoded-stream limit can also reject ordinary multi-page scans within the upload limit. Neither rendering success nor the view's resource limits are admission criteria. The regression tests include linearized documents and three different A4 JPEG pages at 300 dpi.
+`SecPal.Documents.DocumentConverter` calls the same executable as
+`guard-page convert pdf|jpeg|png` with an empty environment. It selects a decoder
+from the actual input prefix; no filename, password or client MIME assertion.
+This mode is for the common document intake, **not** a new guard upload path.
+It never calls QPDF, djpeg, OCR or a network service. The single-page modes
+and their original size and encryption rules remain separate.
+
+One confined process reads one original (1 byte–32 MiB), then replies with
+ASCII `SPC1` followed by the same RGB8 frames as above for **all** pages, once
+in order, at most 128 MiB of samples in total. The first count is binding;
+images have exactly one page. Frames are provisional even when individually
+complete. Require a complete input write, the protocol prefix, all frames,
+consistent counts, exact dimensions and lengths, EOF, no diagnostics and
+exit 0. Only .NET encodes the checked samples as zlib streams within the
+`document-page.ts` bound. Do not retain partial output. The caller owns the
+original and successful page buffers and must clear them after use.
+
+- Reject unsupported content, explicit limits and decoder failures. A late
+  failure may leave earlier frames in the pipe; exit 2 **after** the protocol
+  prefix rejects the entire file. A legacy executable without the prefix,
+  unavailable isolation, busy slot, broken protocol, signal or timeout means
+  pending, not file rejection. The single slot is process-local; queueing,
+  authorization, persistence and retry belong to the caller. Cancellation
+  kills and reaps the worker before releasing the slot.
+- PDF: open once via MuPDF, render each page on white and release it before
+  continuing. No separate PDF conformance test. Require no repairs, incomplete
+  rendering, warnings or reported errors. Reject XFA. For encrypted PDFs
+  accept only the standard handler opening without password entry and
+  explicit unrestricted permissions (`P = -4`, checked against both source
+  and library). This confers no application permission to copy, export or
+  access the original. No claim of signature validity or exact font fidelity.
+- The pinned viewer normally suppresses IJG warnings and can synthesize a
+  last-resort font for missing resources. The link intercepts these two
+  fallbacks for conversion only, including JPEG scans inside PDFs. Recheck
+  both on upgrades. Standalone JPEG also requires one complete marker stream
+  and at most 32 scans. The static PNG profile below applies unchanged.
+- The Product integration test runs
+  `python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL"`
+  against the installed worker, then a private fixture copy with a faulty
+  pipe peer. The final image also exercises the conversion command.
+
+## Legacy offline PDF admission
+
+New logbook entries and supplements accept photos only. Historical PDF display and original recovery do not run QPDF. Outstanding PDF submissions under the old protected offline authority still require its full decision, including for late custody transfers. Only the separate `guard-validator` checks decide PDF validity after the application's input checks: require `pdf-encryption` exit 2, then `pdf-check` exit 0. MuPDF's detection of linearization does not validate the hint tables as QPDF does. A cumulative decoded-stream limit can also reject ordinary multi-page scans within the upload limit. Neither rendering success nor the view's resource limits are admission criteria. The regression tests include linearized documents and three different A4 JPEG pages at 300 dpi.
 
 ## Processing boundary
 
 The worker closes inherited descriptors including stderr and installs the resource limits, no-new-privileges, Landlock (ABI 3 or newer, no allowed paths) and a separate in-process seccomp allowlist **before reading stdin**. No loader, file opens, sockets, child processes, executable mappings or temporary files are required after confinement. The launcher retains its distinct loader/file policy for QPDF and djpeg. Both policies are in `scripts/guard-confinement.h`. The renderer is limited to 256 MiB address space, three CPU seconds, an eight-second alarm and no core or regular-file output. Allow a shorter deadline in the caller. Use only a trusted executable and loader environment. Run the application unprivileged.
 
-- PDF: explicit PDF handler, no JavaScript engine, requested page only. Reject encryption (including empty user passwords), XFA, repairs, rendering errors, warnings and incomplete work. Page count is limited to 100. The build includes Base 14 substitutes but not large fallback font packs. Embedded fonts are preferable; font substitution and scaling can affect fidelity. This is a view, not an assertion of completeness, a signature check or an archival conversion.
+- Single-page PDF mode: explicit PDF handler, no JavaScript engine, requested page only. Reject encryption (including empty user passwords), XFA, repairs, rendering errors, warnings and incomplete work. Page count is limited to 100. The build includes Base 14 substitutes but not large fallback font packs. Embedded fonts are preferable; font substitution and scaling can affect fidelity. This is a view, not an assertion of completeness, a signature check or an archival conversion.
 - Still images: at most 25 million source pixels. Interpret the eight EXIF IFD0 orientations, including PNG `eXIf`, separately from the decoder. No EXIF, text or other original metadata is included in the response. Visible information within the pixels is not redacted.
 - PNG: validate framing, CRCs, ordering, palette and transparency, exact single zlib stream, scanline lengths, filter bytes and palette indices, including Adam7 passes. Limit inflated scanlines to 64 MiB. Supported ancillary chunks are `tRNS`, `sBIT`, `bKGD`, `pHYs`, `gAMA`, `cHRM`, `sRGB`, `tIME`, `tEXt`, `eXIf`. Other chunks, including APNG, compressed text and embedded PNG ICC profiles, are deliberately unsupported. Metadata is not a source of authority. This profile does not validate arbitrary TIFF subdirectories or guarantee calibrated color. Valid files outside the profile or the process budget can be refused.
 
