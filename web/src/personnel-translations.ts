@@ -117,11 +117,20 @@ export const personnelTranslations = {
     personalDocuments_accepted:
       "Processing complete. This is not a qualification approval.",
     personalDocumentsHint:
-      "One original up to 32 MiB: JPEG, PNG or PDF (including multiple pages). Files may contain metadata such as your location. Imported files are not displayed before processing.",
+      "Photograph up to 100 pages or choose one JPEG, PNG or PDF file. Maximum total size: 32 MiB. Files may contain metadata such as your location. Imported files are not displayed before processing.",
     personalDocumentsChoose: "Choose file",
     personalDocumentsCamera: "Open camera",
     personalDocumentsCapture: "Take photo",
     personalDocumentsPhoto: "New photo",
+    personalDocumentsAdd: "Add page",
+    personalDocumentsEarlier: "Move earlier",
+    personalDocumentsLater: "Move later",
+    personalDocumentsRemove: "Remove page",
+    personalDocumentsRetake: "Retake page",
+    personalDocumentsLimit:
+      "Change not added. The document would exceed the size or image limit. Check the remaining pages.",
+    personalDocumentsConfirmPages:
+      "I confirm all pages in this order and orientation, the employer, purpose and request shown above.",
     personalDocumentsConfirm:
       "I confirm the selected original, employer, purpose and request shown above.",
     personalDocumentsSubmit: "Submit document",
@@ -320,11 +329,20 @@ export const personnelTranslations = {
     personalDocuments_accepted:
       "Technisch angenommen. Das ist keine fachliche Freigabe der Qualifikation.",
     personalDocumentsHint:
-      "Ein Original bis 32 MiB: JPEG, PNG oder PDF (auch mehrseitig). Dateien können Metadaten wie Ihren Standort enthalten. Importierte Dateien werden erst nach der Verarbeitung angezeigt.",
+      "Fotografieren Sie bis zu 100 Seiten oder wählen Sie eine JPEG-, PNG- oder PDF-Datei aus. Insgesamt höchstens 32 MiB. Dateien können Metadaten wie Ihren Standort enthalten. Importierte Dateien werden erst nach der Verarbeitung angezeigt.",
     personalDocumentsChoose: "Datei auswählen",
     personalDocumentsCamera: "Kamera öffnen",
     personalDocumentsCapture: "Foto aufnehmen",
     personalDocumentsPhoto: "Neues Foto",
+    personalDocumentsAdd: "Seite hinzufügen",
+    personalDocumentsEarlier: "Nach vorne",
+    personalDocumentsLater: "Nach hinten",
+    personalDocumentsRemove: "Seite entfernen",
+    personalDocumentsRetake: "Neu aufnehmen",
+    personalDocumentsLimit:
+      "Änderung nicht übernommen. Die Datei oder die gesamte Bildfläche wäre zu groß. Prüfen Sie die verbleibenden Seiten.",
+    personalDocumentsConfirmPages:
+      "Ich bestätige alle Seiten in dieser Reihenfolge und Ausrichtung sowie den Arbeitgeber, den Zweck und den oben genannten Vorgang.",
     personalDocumentsConfirm:
       "Ich bestätige das ausgewählte Original, den Arbeitgeber, den Zweck und den oben genannten Vorgang.",
     personalDocumentsSubmit: "Unterlage einreichen",

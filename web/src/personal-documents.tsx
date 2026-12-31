@@ -23,10 +23,16 @@ import {
   sameRequest,
   type PersonalDocument,
 } from "./personal-document-client";
-import { PersonalCamera, CapturedPhoto } from "./personal-camera";
+import {
+  PersonalCamera,
+  CapturedPages,
+  type CaptureDraft,
+} from "./personal-camera";
+import { captureSize, type CapturePage } from "./personal-capture";
 import styles from "./tenants.module.css";
 
-type Selection = { item: PersonalDocument; original: Blob; filename?: string };
+type Selection = { item: PersonalDocument } & ({ file: File } | CaptureDraft);
+type Camera = { id: string; index: number };
 type Notice = ReturnType<typeof failureMessage> | "personalDocumentsCancelled";
 function failureMessage(error: unknown, writing = false) {
   const status = error instanceof IdentityError ? error.status : 0;
@@ -56,7 +62,7 @@ export function PersonalDocuments() {
   const [available, setAvailable] = useState(false);
   const disabled = panel.kind === "disabled";
   const current = useRef<AbortController>(undefined);
-  const [camera, setCamera] = useState<string>();
+  const [camera, setCamera] = useState<Camera>();
   const input = useRef<HTMLInputElement>(null);
   // System selection can temporarily hide the page. Only the binding may
   // survive that trip, never an old draft or the user's previous confirmation.
@@ -103,11 +109,11 @@ export function PersonalDocuments() {
     const { signal, deadline } = begin(false);
     try {
       if (document.hidden) throw new Error();
-      if (selection) {
-        checkOriginal(selection.original);
-        await checkDocument(selection.item, signal);
-      }
+      if (selection && "file" in selection) checkOriginal(selection.file);
       const items = await listDocuments(signal);
+      // A list can look identical after login. Validate the original proof
+      // last, before restoring any private preview or confirmation controls.
+      if (selection) await checkDocument(selection.item, signal);
       if (signal.aborted) return;
       if (
         selection &&
@@ -133,7 +139,10 @@ export function PersonalDocuments() {
       clearTimeout(deadline);
     }
   }
-  async function submit(item: PersonalDocument, original?: Blob) {
+  async function submit(
+    item: PersonalDocument,
+    original?: File | CapturePage[],
+  ) {
     if (panel.kind !== "ready" || panel.signal.aborted) return;
     const { signal } = begin(true);
     try {
@@ -211,6 +220,10 @@ export function PersonalDocuments() {
   // leave a second polling loop behind if a list read is still in flight.
   const items = panel.kind === "ready" ? panel.items : undefined;
   const signal = panel.kind === "ready" ? panel.signal : undefined;
+  const proof =
+    panel.kind === "ready"
+      ? (panel.selection?.item ?? panel.items[0])
+      : undefined;
   useLayoutEffect(() => {
     if (!items || !signal) return;
     let timer: number;
@@ -221,7 +234,7 @@ export function PersonalDocuments() {
         const latest = await listDocuments(signal);
         // A re-login can return identical UUIDs and metadata. Before rotating
         // proofs, require continuity with the session behind the old list.
-        if (items[0]) await checkDocument(items[0], signal);
+        if (proof) await checkDocument(proof, signal);
         if (signal.aborted) return;
         clearTimeout(timer);
         const byId = new Map(latest.map((item) => [item.id, item]));
@@ -258,7 +271,7 @@ export function PersonalDocuments() {
       stop();
       signal.removeEventListener("abort", stop);
     };
-  }, [items, signal]);
+  }, [items, signal, proof]);
 
   if (disabled) return null;
   return (
@@ -282,8 +295,7 @@ export function PersonalDocuments() {
             picking.current = undefined;
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
-            if (item && file && !document.hidden)
-              void refresh({ item, original: file, filename: file.name });
+            if (item && file && !document.hidden) void refresh({ item, file });
           }}
         />
         {"message" in panel && panel.message && (
@@ -329,7 +341,7 @@ export function PersonalDocuments() {
               .filter(
                 (item) =>
                   !panel.preview &&
-                  (!camera || item.id === camera) &&
+                  (!camera || item.id === camera.id) &&
                   (!panel.selection || panel.selection.item.id === item.id),
               )
               .map((item) => (
@@ -337,9 +349,13 @@ export function PersonalDocuments() {
                   key={item.id}
                   item={item}
                   authority={panel.signal}
-                  camera={camera === item.id}
-                  setCamera={(on) => setCamera(on ? item.id : undefined)}
+                  camera={camera?.index}
+                  startCamera={(index) => setCamera({ id: item.id, index })}
                   selection={panel.selection}
+                  edit={(selection) => {
+                    if (!panel.signal.aborted)
+                      setPanel({ ...panel, selection });
+                  }}
                   fail={fail}
                   open={() => setPanel({ ...panel, preview: { item } })}
                   submit={submit}
@@ -378,25 +394,53 @@ function DocumentCard({
   open,
   choose,
   camera,
-  setCamera,
+  startCamera,
+  edit,
 }: {
-  camera: boolean;
-  setCamera: (on: boolean) => void;
+  camera?: number;
+  startCamera: (index: number) => void;
+  edit: (selection: Selection) => void;
   item: PersonalDocument;
   authority: AbortSignal;
   selection?: Selection;
   fail: (error: unknown) => void;
-  submit: (item: PersonalDocument, original?: Blob) => void;
+  submit: (item: PersonalDocument, original?: File | CapturePage[]) => void;
   review: (selection?: Selection) => void;
   open: () => void;
   choose: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [confirmed, setConfirmed] = useState(false);
-  const selected = selection?.item.id === item.id ? selection : undefined;
+  const draft = selection && "pages" in selection ? selection : undefined;
+  const file = selection && "file" in selection ? selection.file : undefined;
+  const original = file ?? draft?.pages;
+  const bytes = draft ? captureSize(draft.pages) : file?.size;
+  // Never replace the proof from before the first capture with one from
+  // a later list read, even when the request looks identical.
+  const binding = selection?.item ?? item;
   const expires = new Date(item.deleteAt).toLocaleString(i18n.language);
+
+  function changePages(next: CaptureDraft) {
+    if (!draft) return;
+    if (next.pages !== draft.pages) setConfirmed(false);
+    if (!next.pages.length) return review();
+    if (captureSize(next.pages) === null) edit({ ...draft, limited: true });
+    else edit({ item: binding, ...next });
+  }
+
+  function captured(photo: CapturePage) {
+    if (camera === undefined || authority.aborted) return;
+    const pages = (draft?.pages ?? []).toSpliced(camera, 1, photo);
+    if (captureSize(pages) === null) {
+      if (draft) review({ ...draft, limited: true });
+      else fail(new IdentityError(413));
+      return;
+    }
+    review({ item: binding, pages, index: camera });
+  }
+
   return (
-    <Paper withBorder p="sm" className={styles.item}>
+    <Paper withBorder p="sm" className={`${styles.item} ${styles.actions}`}>
       <Stack gap="xs">
         <Title order={3} size="h4">
           {t("personalDocumentsPurpose")}
@@ -409,49 +453,74 @@ function DocumentCard({
         </Text>
         <Text size="sm">{t("personalDocumentsDelete", { date: expires })}</Text>
         <Text role="status">{t(`personalDocuments_${item.status}`)}</Text>
-        {item.status === "open" && !selection && (
+        {camera !== undefined && draft && (
+          <Text role="status">
+            {t(
+              camera === draft.pages.length
+                ? "personalDocumentsAdd"
+                : "personalDocumentsRetake",
+            )}{" "}
+            · {camera + 1}
+          </Text>
+        )}
+        {camera !== undefined ? (
+          <PersonalCamera
+            item={binding}
+            authority={authority}
+            captured={captured}
+            close={() => review(draft)}
+            fail={fail}
+          />
+        ) : item.status === "open" && !selection ? (
           <>
             <Text size="sm">{t("personalDocumentsHint")}</Text>
-            {camera ? (
-              <PersonalCamera
-                item={item}
-                authority={authority}
-                captured={(original) => review({ item, original })}
-                close={() => setCamera(false)}
-                fail={fail}
-              />
-            ) : (
-              <Group>
-                <Button variant="default" onClick={choose}>
-                  {t("personalDocumentsChoose")}
-                </Button>
-                <Button variant="default" onClick={() => setCamera(true)}>
-                  {t("personalDocumentsCamera")}
-                </Button>
-              </Group>
-            )}
+            <Group>
+              <Button variant="default" onClick={choose}>
+                {t("personalDocumentsChoose")}
+              </Button>
+              <Button variant="default" onClick={() => startCamera(0)}>
+                {t("personalDocumentsCamera")}
+              </Button>
+            </Group>
           </>
-        )}
-        {selected && (
+        ) : null}
+        {original && camera === undefined && (
           <>
-            {selected.filename === undefined && (
-              <CapturedPhoto photo={selected.original} />
+            {draft && (
+              <CapturedPages
+                draft={draft}
+                fail={fail}
+                camera={(index) => {
+                  setConfirmed(false);
+                  startCamera(index);
+                }}
+                edit={changePages}
+              />
             )}
             <Text>
-              <bdi>{selected.filename ?? t("personalDocumentsPhoto")}</bdi> ·{" "}
-              {selected.original.type} ·{" "}
-              {selected.original.size.toLocaleString(i18n.language)} Bytes
+              {file ? (
+                <>
+                  <bdi>{file.name}</bdi> · {file.type}
+                </>
+              ) : (
+                "JPEG"
+              )}{" "}
+              · {bytes?.toLocaleString(i18n.language)} Bytes
             </Text>
             <Checkbox
               checked={confirmed}
               onChange={(event) => setConfirmed(event.currentTarget.checked)}
-              label={t("personalDocumentsConfirm")}
+              label={t(
+                draft
+                  ? "personalDocumentsConfirmPages"
+                  : "personalDocumentsConfirm",
+              )}
             />
             <Group>
               <Button
                 disabled={!confirmed}
                 onClick={() => {
-                  if (confirmed) submit(selected.item, selected.original);
+                  if (confirmed) submit(binding, original);
                 }}
               >
                 {t("personalDocumentsSubmit")}
