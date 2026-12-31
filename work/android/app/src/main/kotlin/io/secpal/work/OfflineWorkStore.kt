@@ -14,6 +14,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
+import java.security.PublicKey
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -134,24 +135,36 @@ internal class OfflineWorkStore private constructor(private val directory: File,
 
     fun readPending(request: UUID): ByteArray = read(pendingFile(request), checkNotNull(key(pendingKey)), MAX_PENDING)
 
-    fun pendingItem(request: UUID, settleUnsent: Boolean = false): JSONObject {
+    fun pendingItem(request: UUID, signer: PublicKey, settleUnsent: Boolean = false): JSONObject {
         val encoded = readPending(request)
         return try {
             // Re-evaluate authenticated old files on every read, including
             // restore. Never infer non-delivery from file state alone.
             val item = JSONObject(encoded.toString(Charsets.UTF_8))
             if (!hasGuardPdf(item)) return item
+            if (!bindGuardPdf(request, endpoint, signer, item)) {
+                // Receipt only. Suppress attribution and any disposition,
+                // including retirement of the original visibility witness.
+                item.remove("endpoint")
+                return item.put("state", "pdf-check")
+            }
             val cancelled = "secpal.offline.$endpoint.cancelled.$request"
             // Only ordinary shared records and matter records had a visibility
             // key that every legacy writer destroyed BEFORE its first transfer.
             // Private reports and ordinary amendments had no such witness.
             val witnessed = !item.has("state") && !item.has("held") && item.has("visibleRecord") &&
                 (item.has("matterGrant") || !item.has("amendment") && !item.optBoolean("confidential")) &&
-                item.field("endpoint") == endpoint.toString() && (canShowPending(request) || key(cancelled) != null)
-            if (!witnessed || !matchesUnsentPdf(request, item)) return item.put("state", "pdf-check")
+                (canShowPending(request) || key(cancelled) != null)
+            if (!witnessed) return item.put("state", "pdf-check")
+            try {
+                // A witness is insufficient if any sealed original differs.
+                privateProbe(request, item, register = false, retirePdf = true)
+            } catch (_: Exception) {
+                return item.put("state", "pdf-check")
+            }
             val notice = pdfCancellation(item).put("state", "pdf-aborted")
             if (settleUnsent) {
-                // Transport executor only. Preserve the witness outside file
+                // Writer queue only. Preserve the witness outside file
                 // rollback before retiring visibility and replacing the original.
                 if (key(cancelled) == null) createKey(cancelled)
                 val bytes = notice.toString().toByteArray(Charsets.UTF_8)
@@ -271,15 +284,30 @@ internal class OfflineWorkStore private constructor(private val directory: File,
             return directory.exists() && checkNotNull(directory.list()).any { it.startsWith(PENDING_PREFIX) }
         }
 
+        // Run only on this binding's writer queue. No transport, login,
+        // saved grant or network transition is needed for local cancellation.
+        fun settleUnsentPdfs(context: Context, binding: EndpointBinding) {
+            if (!hasPending(context, binding.id)) return
+            val signer = binding.entry().certificate.publicKey
+            val store = OfflineWorkStore(context, binding.id)
+            for (request in store.pendingRequests()) {
+                try {
+                    store.pendingItem(request, signer, settleUnsent = true)
+                } catch (_: Exception) {
+                    // An unreadable original must not block independent requests.
+                }
+            }
+        }
+
         // Recovery owns its directory. Read only atomically published files;
         // never initialize the writer, clean temporary files or open old grants.
         fun historicalPdfNotices(context: Context, binding: EndpointBinding, grant: JSONObject, member: String): Set<PdfNotice> {
             if (!hasPending(context, binding.id)) return emptySet()
-            binding.entry() // Verify the retained key and enrollment fingerprint.
+            val signer = binding.entry().certificate.publicKey
             val source = OfflineWorkStore(File(context.noBackupFilesDir, "work-offline-${binding.id}"), binding.id)
             return source.pendingRequests().mapNotNullTo(mutableSetOf()) { request ->
                 runCatching {
-                    PdfNotice.from(source.pendingItem(request), binding.id, grant, member)
+                    PdfNotice.from(source.pendingItem(request, signer), binding.id, grant, member)
                 }.getOrNull()
             }
         }

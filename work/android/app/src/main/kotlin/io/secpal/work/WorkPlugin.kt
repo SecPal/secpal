@@ -227,7 +227,24 @@ class WorkPlugin : Plugin() {
 
     override fun load() {
         super.load()
-        executor.execute { resumeDutyJob() }
+        val app = context.applicationContext
+        executor.execute {
+            // The offline WebView never calls prepareOffline. Settle once at
+            // native startup, serialized with enrollment and each writer.
+            fun settle(binding: EndpointBinding) {
+                try {
+                    OfflineWorkStore.settleUnsentPdfs(app, binding)
+                } catch (_: Exception) {
+                    // Preserve inaccessible evidence for the next start or reconciliation.
+                }
+            }
+            val active = runCatching { enrollment.active() }
+            val history = runCatching { enrollment.history().filter { it.id != active.getOrThrow()?.id } }
+                .getOrDefault(emptyList())
+            if (history.isNotEmpty()) recovery.execute { history.forEach(::settle) }
+            active.getOrNull()?.let(::settle)
+            resumeDutyJob()
+        }
     }
 
     @PluginMethod

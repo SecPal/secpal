@@ -11,6 +11,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.Signature
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -1209,7 +1210,7 @@ internal class OfflineWork(
         val dependencies = mutableMapOf<UUID, List<UUID>>()
         if (selected == null) for (id in requests) {
             // Local cancellation does not require connectivity or a new grant.
-            val item = runCatching { store.pendingItem(id, settleUnsent = true) }.getOrNull() ?: continue
+            val item = runCatching { store.pendingItem(id, key.certificate.publicKey, settleUnsent = true) }.getOrNull() ?: continue
             if (item.has("dutyReceipt") || item.optString("state") == "pdf-aborted") {
                 received.add(id)
                 continue
@@ -1337,9 +1338,11 @@ internal class OfflineWork(
     }
 
     private fun retirePdf(request: UUID, item: JSONObject) {
-        store.hidePending(request)
         val probe = runCatching { privateProbe(request, item, register = false, retirePdf = true) }.getOrNull() ?: return
+        val bound = item.field("endpoint") == endpoint.toString()
+        if (bound) store.hidePending(request)
         val reply = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        if (!bound) return // Neither a receipt nor the current login repairs a contradictory local binding.
         when (privateReceiptState(probe, reply)) {
             "pdf-closed" -> store.removeAccepted(request)
             "pdf-aborted" -> saveDisposition(request, pdfCancellation(item), "pdf-aborted")
@@ -1451,7 +1454,7 @@ internal class OfflineWork(
         }
     }
 
-    private fun readPending(id: UUID): JSONObject = store.pendingItem(id)
+    private fun readPending(id: UUID): JSONObject = store.pendingItem(id, key.certificate.publicKey)
 
     private fun active(id: String): PersonalSession {
         val current = checkNotNull(session)
@@ -1551,16 +1554,38 @@ internal fun pdfCancellation(item: JSONObject): JSONObject = JSONObject().apply 
     }
 }
 
-internal fun matchesUnsentPdf(request: UUID, item: JSONObject): Boolean = runCatching {
-    // The local key is scoped to the endpoint and request. Also require the
-    // authenticated envelope, visible record and every original to agree.
-    privateProbe(request, item, register = false, retirePdf = true)
-    val payload = Base64.getDecoder().decode(item.getJSONObject("submission").getString("payload"))
+// The file is authenticated for this endpoint and request. Older writers
+// duplicated only site, policy and membership outside the signed capture.
+// Complete the in-memory projection only; never borrow a current grant or
+// alter the original submission. A discrepancy cannot prove non-delivery.
+internal fun bindGuardPdf(request: UUID, endpoint: UUID, signer: PublicKey, item: JSONObject): Boolean = runCatching {
+    val submission = item.getJSONObject("submission")
+    val payload = Base64.getDecoder().decode(submission.getString("payload"))
     try {
+        check(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(signer)
+            update(payload)
+            verify(Base64.getDecoder().decode(submission.getString("signature")))
+        })
         val capture = JSONObject(payload.toString(Charsets.UTF_8))
-        listOf("installation", "endpoint", "tenant", "site", "membership").all {
-            capture.getString(it) == item.getString(it)
-        } && capture.getJSONObject("record").toString() == item.getJSONObject("visibleRecord").toString()
+        val record = capture.getJSONObject("record")
+        check(record.getString("requestId") == request.toString() && capture.getString("endpoint") == endpoint.toString())
+        for (field in listOf("site", "policy", "membership")) {
+            check(!capture.field(field).isNullOrBlank() && capture.field(field) == item.field(field))
+        }
+        val scope = listOf("installation", "endpoint", "tenant")
+        for (field in scope) {
+            check(!capture.field(field).isNullOrBlank() && (!item.has(field) || item.field(field) == capture.field(field)))
+        }
+        check(record.getBoolean("confidential") == item.optBoolean("confidential"))
+        check(record.field("expectedRecipient") == item.field("recipient"))
+        check(!item.has("route") || item.field("route") == record.field("route"))
+        check(!item.has("visibleRecord") || item.getJSONObject("visibleRecord").toString() == record.toString())
+        check(item.opt("amendment")?.toString() == capture.opt("amendment")?.toString())
+        check(item.field("matterAfter") == capture.field("matterAfter"))
+        if (item.has("matterGrant")) check(item.getString("matterGrant") == capture.getString("grant"))
+        for (field in scope) item.put(field, capture.getString(field))
+        true
     } finally { payload.fill(0) }
 }.getOrDefault(false)
 
