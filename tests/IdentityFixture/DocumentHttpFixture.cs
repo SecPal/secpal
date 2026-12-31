@@ -139,6 +139,11 @@ internal static partial class PersonalDocumentFixture
             page.GetProperty("bytes").GetBytesFromBase64().SequenceEqual(Page(2).Bytes), "HTTP: RGB page contract");
         Check((await client.GetAsync(path + "/pages/3")).StatusCode == HttpStatusCode.NotFound, "HTTP: unknown page");
         Check((await client.GetAsync(path + "/original")).StatusCode == HttpStatusCode.NotFound, "no original route");
+        using var useProbe = new HttpRequestMessage(HttpMethod.Get, path + "/use");
+        useProbe.Headers.Add("X-Document-Confirmation", confirmation);
+        Check((await client.SendAsync(useProbe)).StatusCode == HttpStatusCode.NotFound, "view alone grants no use");
+        Check((await client.PostAsync(Documents + "/search", null)).StatusCode == HttpStatusCode.Forbidden,
+            "protected document search must exist and enforce CSRF");
         // A distinct, authenticated USER with membership of the same employer
         // does not acquire the target's employment link or assigned request.
         var other = Guid.NewGuid();
@@ -172,6 +177,7 @@ internal static partial class PersonalDocumentFixture
             == HttpStatusCode.NotFound, "HTTP: no cross-user submission");
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", login);
+        await UseAsync(app, db, client, session, target, converter, foreign, alternate, Post);
         await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
         await access.ExecuteNonQueryAsync();
         Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: access revoked");

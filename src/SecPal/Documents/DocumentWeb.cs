@@ -14,6 +14,9 @@ namespace SecPal.Documents;
 internal static class DocumentWeb
 {
     private const int UploadLimit = 32 << 20;
+    private const int SearchLimit = 64 << 10;
+    private sealed record SearchDocument(Guid Id, Guid ViewId, string Confirmation);
+    private sealed record SearchRequest(string Query, SearchDocument[] Documents);
 
     internal static void AddPersonalDocuments(this IServiceCollection services, IConfiguration config,
         IDocumentConverter? converter = null)
@@ -64,7 +67,7 @@ internal static class DocumentWeb
                 return Results.StatusCode(415);
             try { return await next(invocation); }
             catch (Exception ex) when (ex is NpgsqlException or IOException or CryptographicException
-                or UnauthorizedAccessException or OperationCanceledException)
+                or UnauthorizedAccessException or OperationCanceledException or InvalidDataException or JsonException)
             {
                 if (http.Response.HasStarted)
                 {
@@ -135,6 +138,52 @@ internal static class DocumentWeb
                 var state = await service.ResumeAsync(session, target, http.RequestAborted);
                 return await Outcome(session, target, state, http.RequestAborted);
             }));
+
+        const string use = "/{id:guid}/use";
+        const string text = use + "/{viewId:guid}/pages/{page:int}";
+        group.MapGet(use, (HttpContext http, Guid id) =>
+            WithConfirmation(http, id, (session, target) => service.UseAsync(session, target, http)));
+        group.MapGet(text, (HttpContext http, Guid id, Guid viewId, int page) =>
+            WithConfirmation(http, id, (session, target) => service.TextAsync(session, new(target, viewId), page, false, http)));
+        writes.MapPost(text, (HttpContext http, Guid id, Guid viewId, int page) =>
+            WithConfirmation(http, id, (session, target) => service.TextAsync(session, new(target, viewId), page, true, http)));
+        writes.MapPost(use + "/{viewId:guid}/pdf", (HttpContext http, Guid id, Guid viewId) =>
+            WithConfirmation(http, id, (session, target) => service.PdfAsync(session, new(target, viewId), http)));
+        writes.MapPost("/search", async Task<IResult> (HttpContext http) =>
+        {
+            if (ReadManagedSession(http) is not { } session) return Results.Unauthorized();
+            var request = http.Request;
+            if (!request.HasJsonContentType() || request.Headers.ContentEncoding.Count != 0)
+                return Results.StatusCode(415);
+            if (request.ContentLength is not long length || length < 1) return Results.BadRequest();
+            if (length > SearchLimit) return Results.StatusCode(413);
+            SearchRequest? search;
+            try { search = await JsonSerializer.DeserializeAsync<SearchRequest>(request.Body, JsonSerializerOptions.Web, http.RequestAborted); }
+            catch (JsonException) { return Results.BadRequest(); }
+            if (search?.Documents is not { Length: >= 1 and <= 16 } || string.IsNullOrWhiteSpace(search.Query) ||
+                search.Query.Length > 128 || search.Documents.Any(d => d is null || string.IsNullOrEmpty(d.Confirmation)) ||
+                search.Documents.DistinctBy(d => d.Id).Count() != search.Documents.Length)
+                return Results.BadRequest();
+            var selection = new List<DocumentSelection>();
+            foreach (var document in search.Documents)
+            {
+                if (await service.RequestsAsync(session, document.Id, http.RequestAborted) is not [var target])
+                    return Results.NotFound();
+                if (!Confirmed(session, target, document.Confirmation)) return Results.Conflict();
+                selection.Add(new(target, document.ViewId));
+            }
+            return await service.SearchAsync(session, selection.ToArray(), search.Query, http);
+        }).WithMetadata(new RequestSizeLimitAttribute(SearchLimit));
+
+        Task<IResult> WithConfirmation(HttpContext http, Guid id, Func<ManagedSession, DocumentCase, Task<IResult>> action) =>
+            WithCase(http, id, (session, target) =>
+            {
+                if (http.Request.ContentLength is > 0 || http.Request.Headers.TransferEncoding.Count != 0)
+                    return Task.FromResult(Results.BadRequest());
+                var proof = http.Request.Headers["X-Document-Confirmation"];
+                return proof.Count == 1 && Confirmed(session, target, proof[0]!)
+                    ? action(session, target) : Task.FromResult(Results.Conflict());
+            });
 
         async Task<IResult> WithCase(HttpContext http, Guid id, Func<ManagedSession, DocumentCase, Task<IResult>> action)
         {

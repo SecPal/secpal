@@ -66,6 +66,8 @@ internal sealed partial class PersonalDocuments
                     return DocumentStatus.Unavailable;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                // Identifies only this already-visible raster. Never an authorization token.
+                context.Response.Headers["X-Document-View"] = item.ViewId.ToString("D");
                 await context.Response.WriteAsJsonAsync(new DocumentPage(number, pages.Length, size.Width, size.Height, bytes),
                     deadline.Token);
                 return DocumentStatus.Accepted;
