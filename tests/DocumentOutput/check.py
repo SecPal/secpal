@@ -3,12 +3,30 @@
 
 """Exercise actual PDF readers, not the writer's content stream representation."""
 import argparse
+import os
+import tempfile
 from pathlib import Path
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw, ImageFont
+
+parser = argparse.ArgumentParser()
+target = parser.add_mutually_exclusive_group()
+target.add_argument("--published", type=Path, help="published app directory containing the fixture as probe.dll")
+target.add_argument("--image", help="exercise the saved product image with the existing IdentityFixture")
+parser.add_argument("--without-ocr", action="store_true", help="require fail-closed behavior without the helper")
+args = parser.parse_args()
+published = args.published
+if args.image:
+    probe = Path("tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll").resolve(strict=True)
+    scratch = tempfile.TemporaryDirectory()
+    work = Path(scratch.name) / "output"
+    # Private parent; only the synthetic I/O subdirectory is writable by image UID 1654.
+    work.mkdir()
+    work.chmod(0o777)
+    os.chdir(work)
 
 font = ImageFont.truetype("DejaVuSans.ttf", 28)
 first = Image.new("RGB", (400, 160), "white")
@@ -23,25 +41,34 @@ Path("first.rgb").write_bytes(first.tobytes())
 Path("second.rgb").write_bytes(second.tobytes())
 ImageDraw.Draw(first).rectangle((20, 75, 209, 119), fill="black")
 ImageDraw.Draw(first).rectangle((369, 110, 378, 119), fill="black")
-parser = argparse.ArgumentParser()
-parser.add_argument("--published", type=Path, help="published app directory containing the fixture as probe.dll")
-parser.add_argument("--without-ocr", action="store_true", help="require fail-closed behavior without the helper")
-args = parser.parse_args()
-published = args.published
-binary = published or Path("tests/DocumentOutput/bin/Release/net11.0")
-if published:
-    fixture = ["dotnet", "exec", "--depsfile", binary / "SecPal.deps.json",
-               "--runtimeconfig", binary / "SecPal.runtimeconfig.json",
-               binary / "probe.dll", "exercise-document-output"]
+binary = Path("/app") if args.image else published or Path("tests/DocumentOutput/bin/Release/net11.0")
+if published or args.image:
+    fixture = ["exec", "--depsfile", binary / "SecPal.deps.json", "--runtimeconfig",
+               binary / "SecPal.runtimeconfig.json", binary / "probe.dll", "exercise-document-output"]
+    if args.image:
+        docker = ["docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
+                  "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=768m", "--cpus=2",
+                  "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m", "--workdir=/output",
+                  "-v", f"{probe}:/app/probe.dll:ro", "-v", f"{work}:/output:rw", "--entrypoint=dotnet"]
+        if not args.without_ocr:
+            # Even with the English model present the German model is mandatory.
+            empty = Path(scratch.name) / "empty"
+            empty.touch(mode=0o644)
+            subprocess.run([*docker, "-v", f"{empty}:/app/document-ocr-data/deu.traineddata:ro",
+                            args.image, *fixture, "unavailable"], check=True, timeout=30)
+        fixture = [*docker, args.image, *fixture]
+    else:
+        fixture = ["dotnet", *fixture]
 else:
     fixture = ["dotnet", binary / "DocumentOutput.dll"]
 worker = binary / "document-ocr"
 if args.without_ocr:
-    assert not worker.exists()
+    if not args.image:
+        assert not worker.exists()
     fixture.append("unavailable")
 subprocess.run(fixture, check=True, timeout=30)
 
-if not args.without_ocr:
+if not args.without_ocr and not args.image:
     baseline = next(int(line.split(":")[1]) for line in Path("/proc/self/status").read_text().splitlines()
                     if line.startswith("Seccomp_filters:"))
 
@@ -104,3 +131,6 @@ else:
     check("mixed.pdf", [first, second], ["Tür", "Größe", "Öl", "für", "Köln"])
     print("OCR: pending, isolated worker, busy/cancel/retry, blank and mixed pages OK")
 print("PDF: exact RGB, page order, word positions, Unicode and redactions OK")
+if args.image:
+    os.chdir(probe.parent)
+    scratch.cleanup()

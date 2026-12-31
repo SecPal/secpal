@@ -108,8 +108,41 @@ left/top/width/height and bytes per word, zero length and final word count.
 The native inputs are Tesseract 5.5.6 (Apache-2.0), Leptonica 1.87.0
 (BSD-2-Clause) and tessdata_fast DE/EN 4.1.0-2build1 (Apache-2.0). Test-only
 reader: MuPDF 1.27.0+ds1-3ubuntu2 (AGPL), Pillow 12.1.1-2ubuntu1.6 and DejaVu
-2.37-8build1. Before integration, bind acquisition, toolchain, static links,
-models, notices and installed files into the product's effective build,
-native inventory, SBOM, advisory checks and saved-image tests. Do not copy
-this stage into the shared WORK base. Without the helper, OCR reports failure;
-no download or unrestricted fallback.
+2.37-8build1 in the offline lab; CI uses the Ubuntu runner's test readers.
+
+## Optional product image qualification
+
+The ordinary Bake group and the final Dockerfile target still build the product
+without OCR. WORK takes only `document-tools`. Neither path depends on the OCR
+builder. A missing helper or model reports failure without a download or a less
+restricted fallback. Only the explicit `runtime-ocr` target adds the six files
+from `/stage/app` to the product. This is not a feature grant or a release target.
+
+In the Product verification job, after preparing the normal inputs and checking
+the recipe and snapshot, use one Bake invocation for both variants:
+
+```sh
+docker buildx bake -f docker-bake.hcl --load default ocr-builder runtime-ocr
+scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
+# After the normal product tests, fixture restore and Trivy setup:
+dotnet build tests/IdentityFixture -c Release --no-restore
+bash tests/DocumentOutput/qualify-image
+```
+
+BuildKit checks the pinned source and data downloads. The offline native build
+inherits the checked Ubuntu builder without installing more packages. The
+qualification checks its layer ancestry and installed package inventory, the
+additional product layer, the saved and reloaded image ID, loader resolution,
+exported file hashes, owners and modes. The same fixture runs against the
+unchanged product, the variant with a masked German model and the intact
+variant. Only the disposable test container sees the fixture and synthetic I/O.
+
+Keep the qualification JSON separate from `checked-reference`. It includes the
+effective inputs, both static archives' digests, installed files, SPDX static
+links and model dependencies, scanner reports and native coverage. The image
+itself is neither uploaded nor published. Trivy does not necessarily assess
+generic source builds. An inventory match is **not** advisory clearance. Review
+both upstream revisions, the model packages and their licenses against current
+upstream information on renewal and before any delivery. Recheck affected
+evidence, including the saved image, after changes. Production use still needs
+independent security qualification and publication-bound maintenance coverage.
