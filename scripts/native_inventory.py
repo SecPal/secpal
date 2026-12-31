@@ -62,6 +62,41 @@ def page_sources(script):
             for name, (version, repo, commit, digest) in PAGE_SOURCES.items()}
 
 
+OCR = "app/document-ocr"
+OCR_INPUTS = ("scripts/build-document-ocr", "scripts/stage-ocr-models", "scripts/document-ocr.c",
+              "scripts/document-ocr-policy.c", "scripts/document-ocr-formats.c", "scripts/guard-confinement.h")
+OCR_URL = "https://snapshot.ubuntu.com/ubuntu/20261219T120000Z/pool/universe/t/tesseract-lang/"
+OCR_SOURCES = {
+    "leptonica": ("1.87.0", "bf61d070dd84511d34b84c279fe4c473e62a58b71724476efa1a736171755ebb",
+                   "https://codeload.github.com/DanBloomberg/leptonica/legacy.tar.gz/13275a278eb55b5746e33f95fbf5a2c8f604b3ab"),
+    "tesseract": ("5.5.6", "0511a17da9a740eab4fe90ddf8836c3660669303e4250550015ad9d3ead36922",
+                   "https://codeload.github.com/tesseract-ocr/tesseract/legacy.tar.gz/fd17c671c51d6f752f5497345b8cd789297042a6"),
+    "tesseract-ocr-deu": ("4.1.0-2build1", "9fefa09dfe8fdde390a17259b9df3e2fe1fd6294d1ccad9f25a06371f3fc4501",
+                           OCR_URL + "tesseract-ocr-deu_4.1.0-2build1_all.deb"),
+    "tesseract-ocr-eng": ("4.1.0-2build1", "cfd4055be0740a651c80b82dcddee67d4635510a092a2a4dc86eff54589a557e",
+                           OCR_URL + "tesseract-ocr-eng_4.1.0-2build1_all.deb"),
+}
+OCR_LINKS = ("leptonica", "tesseract")
+OCR_MODELS = ("tesseract-ocr-deu", "tesseract-ocr-eng")
+OCR_NOTICE = OCR + "-licenses/"
+OCR_FILES = {
+    OCR: "document-ocr",
+    OCR_NOTICE + "leptonica": "leptonica",
+    OCR_NOTICE + "Apache-2.0.txt": "tesseract",
+    OCR_NOTICE + "tessdata_fast": "tesseract-ocr-deu",  # Identical notice for both models.
+    **{OCR + "-data/" + name[-3:] + ".traineddata": name for name in OCR_MODELS},
+}
+OCR_LOCK = {
+    OCR + "-data/deu.traineddata": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+    OCR + "-data/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    OCR_NOTICE + "leptonica": "87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806",
+    OCR_NOTICE + "tessdata_fast": "33fb8161898e34fcf5c6b8585d6be97642d7e8f34a922e783c6c5c970d0b09ad",
+    OCR_NOTICE + "Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+}
+OCR_STATIC = {"leptonica": "prefix/lib/libleptonica.a", "tesseract": "tb/libtesseract.a"}
+OCR_NEEDED = ["[ld-linux-x86-64.so.2]", "[libc.so.6]", "[libgcc_s.so.1]", "[libm.so.6]", "[libstdc++.so.6]"]
+
+
 JPEG = ("libjpeg-turbo-progs", "libjpeg-turbo8")
 QPDF = "opt/secpal/qpdf/"
 OWNERS = {
@@ -92,7 +127,10 @@ LICENSES = {"libsodium": "ISC", "guard-validator": "AGPL-3.0-or-later", "qpdf": 
             JPEG[0]: "IJG AND BSD-3-Clause AND Zlib", JPEG[1]: "IJG AND BSD-3-Clause AND Zlib"}
 LICENSES.update({"guard-page": "AGPL-3.0-or-later", "mupdf": "AGPL-3.0-or-later", "jbig2dec": "AGPL-3.0-or-later",
                  "libjpeg": "IJG", "openjpeg": "BSD-2-Clause", "lcms2": "MIT", "zlib": "Zlib", "freetype": "FTL"})
+LICENSES.update({"document-ocr": "AGPL-3.0-or-later", "leptonica": "BSD-2-Clause", "tesseract": "Apache-2.0",
+                 **dict.fromkeys(OCR_MODELS, "Apache-2.0")})
 FILE_LICENSES = {
+    OCR: "AGPL-3.0-or-later AND Apache-2.0 AND BSD-2-Clause",
     NOTICES + "urw": "OFL-1.1",
     PAGE: "AGPL-3.0-or-later AND OFL-1.1 AND IJG AND BSD-2-Clause AND MIT AND Zlib AND FTL",
     # djpeg includes the NTP-licensed rdcolmap.c color map reader.
@@ -104,6 +142,7 @@ FILE_LICENSES = {
 # License notices observed in the delivered bytes, independent of the selected
 # redistribution license. The other upstream files have no per-file assertion.
 FILE_NOTICES = {
+    **{path: [LICENSES[name]] if path.startswith(OCR_NOTICE) else ["NONE"] for path, name in OCR_FILES.items()},
     PAGE: ["NONE"],  # Embedded copyrights, but no per-file license statement.
     NOTICES + "NOTICE": ["AGPL-3.0-or-later"],
     NOTICES + "urw": ["OFL-1.1"],
@@ -147,7 +186,7 @@ def check_binary_notices(path, content):
 
 
 def package_notices(owner):
-    found = {license_id for path, name in OWNERS.items() if name == owner
+    found = {license_id for path, name in (OWNERS | OCR_FILES).items() if name == owner
              for license_id in FILE_NOTICES[path] if license_id != "NONE"}
     return sorted(found) or ["NONE"]
 
@@ -160,33 +199,40 @@ def verify_work_server(image, files, revision):
         raise ValueError("Missing WORK qualification server")
 
 
-def inspect_runtime(archive, shipped, linux_x64, libraries=None, *, work_revision=None):
+def inspect_runtime(archive, shipped, linux_x64, libraries=None, *, work_revision=None, ocr_files=None):
     if set(shipped) != VALIDATOR_FILES | SECRETS:
         raise ValueError("Incomplete validator payload")
+    if ocr_files is not None and (work_revision or set(ocr_files) != set(OCR_FILES)):
+        raise ValueError("Incomplete or misplaced OCR payload")
+    ocr_files = ocr_files or {}
     sha1 = {}
     with tarfile.open(archive) as image:
         files = {f.name.removeprefix("./"): f for f in image if not f.isdir()}
+        extras = [f.name.removeprefix("./") for f in image if not f.isdir() and
+                  (f.name.removeprefix("./").startswith(OCR) or f.name.endswith(".traineddata"))]
+        if sorted(extras) != sorted(ocr_files):
+            raise ValueError("Unexpected OCR files in runtime")
         if work_revision:
             verify_work_server(image, files, work_revision)
         elif {"app/source-revision.txt", "app/OpenIddict.Server.AspNetCore.dll"} & files.keys():
             raise ValueError("Qualification output in reference image")
-        for name, checksum in ((libraries or {}) | shipped | SODIUM_FILES).items():
+        for name, checksum in ((libraries or {}) | shipped | SODIUM_FILES | ocr_files).items():
             entry = files.get(name)
             if (not entry or not entry.isfile() or not entry.size and name not in SECRETS
                     or name in SECRETS and entry.size
                     or hashlib.file_digest(image.extractfile(entry), "sha256").hexdigest() != checksum):
                 raise ValueError(f"Different or missing delivered file {name}")
-            if name in VALIDATOR_FILES:
-                executable = name in {PAGE, "app/guard-validator", QPDF + "bin/qpdf", "usr/bin/djpeg"}
+            if name in VALIDATOR_FILES or name in ocr_files:
+                executable = name in {PAGE, OCR, "app/guard-validator", QPDF + "bin/qpdf", "usr/bin/djpeg"}
                 if entry.uid or entry.gid or entry.mode & 0o7777 != (0o755 if executable else 0o644):
                     raise ValueError(f"Unexpected ownership or mode for {name}")
             if name in FILE_NOTICES and name not in QPDF_NOTICES and name not in PAGE_NOTICES and name not in SODIUM_FILES:
                 check_binary_notices(name, image.extractfile(entry).read())
             # SPDX 2.3 requires SHA1 in addition to the verified SHA256.
-            if name in OWNERS:
+            if name in OWNERS or name in ocr_files:
                 sha1[name] = hashlib.file_digest(image.extractfile(entry), lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()
         for path, entry in files.items():
-            if path in OWNERS:
+            if path in OWNERS or path in ocr_files:
                 continue
             if (path.startswith((QPDF, "usr/include/", "usr/share/dotnet/sdk/", "secrets/")) and path not in SECRETS
                     or path.startswith(("bin/", "sbin/", "usr/bin/", "usr/sbin/")) and
@@ -200,16 +246,47 @@ def inspect_runtime(archive, shipped, linux_x64, libraries=None, *, work_revisio
     return sha1
 
 
-def capture(directory, linux_x64, *, work_revision=None):
+def ocr_evidence(stage):
+    return {"inputs": checksums((stage / "inputs.sha256").read_text()),
+            "archives": checksums((stage / "static.sha256").read_text()),
+            "models": checksums((stage / "models.sha256").read_text()),
+            "sources": [line.split("\t") for kind in ("static", "model")
+                        for line in (stage / f"{kind}-sources.tsv").read_text().splitlines()],
+            "needed": (stage / "needed").read_text().splitlines()}
+
+
+def ocr_sources(build):
+    native = build["native"]
+    evidence = native["ocr"]
+    inputs = {path: build["inputs"][path] for path in (*OCR_INPUTS, "LICENSES/Apache-2.0.txt")}
+    if (evidence["inputs"] != inputs or any(not re.fullmatch(SHA, sha) for sha in inputs.values())
+            or inputs["LICENSES/Apache-2.0.txt"] != OCR_LOCK[OCR_NOTICE + "Apache-2.0.txt"]
+            or evidence["sources"] != [[name, version, LICENSES[name], sha, url]
+                                       for name, (version, sha, url) in OCR_SOURCES.items()]
+            or evidence["needed"] != OCR_NEEDED or set(evidence["archives"]) != set(OCR_STATIC.values())
+            or any(not re.fullmatch(SHA, sha) for sha in evidence["archives"].values())
+            or evidence["models"] != {k: v for k, v in OCR_LOCK.items() if k != OCR_NOTICE + "leptonica"}
+            or any(native["files"].get(path) != sha for path, sha in OCR_LOCK.items())):
+        raise ValueError("Different OCR inputs, static links, models or notices")
+    source = "scripts/document-ocr.c"
+    return OCR_SOURCES | {"document-ocr": (build["revision"], inputs[source],
+                                           f'https://github.com/SecPal/secpal/blob/{build["revision"]}/{source}')}
+
+
+def capture(directory, linux_x64, *, work_revision=None, ocr=False):
     root = directory / "evidence"
     shipped = {key.removeprefix("./"): value for key, value in
                checksums((root / "shipped.sha256").read_text()).items()}
     libraries = checksums((root / "runtime-libs.sha256").read_text())
-    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries, work_revision=work_revision)
-    return {"runtime_debs": checksums((root / "runtime-debs.sha256").read_text()),
+    stage = directory / "ocr"
+    extra = checksums((stage / "shipped.sha256").read_text()) if ocr else None
+    sha1 = inspect_runtime(directory / "runtime.tar", shipped, linux_x64, libraries,
+                           work_revision=work_revision, ocr_files=extra)
+    return {**({"ocr": ocr_evidence(stage)} if ocr else {}),
+            "runtime_debs": checksums((root / "runtime-debs.sha256").read_text()),
             "runtime_libraries": libraries,
             "static_archives": checksums((root / "static.sha256").read_text()),
-            "sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES,
+            "sha1": sha1, "files": {path: shipped[path] for path in VALIDATOR_FILES} | SODIUM_FILES | (extra or {}),
             "archives": checksums((root / "packages.sha256").read_text()),
             "installed": (root / "installed").read_text(),
             "indexes": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in root.glob("*.InRelease")}}
@@ -294,6 +371,11 @@ def bindings(build, read):
     native = build["native"]
     page = "scripts/guard-page.c" in build["inputs"]
     owners = OWNERS if page else LEGACY_OWNERS
+    ocr = build.get("qualification") == "document-ocr"
+    if ocr != ("ocr" in native) or ocr != ("ocr-builder" in build["stages"]):
+        raise ValueError("Wrong OCR build profile")
+    if ocr:
+        owners = owners | OCR_FILES
     if set(native["files"]) != set(owners) or any(not re.fullmatch(SHA, value) for value in native["files"].values()):
         raise ValueError("Incomplete native file evidence")
     if set(native["sha1"]) != set(owners) or any(not re.fullmatch("[0-9a-f]{40}", h) for h in native["sha1"].values()):
@@ -333,6 +415,13 @@ def bindings(build, read):
                                  f'https://github.com/SecPal/secpal/blob/{build["revision"]}/scripts/guard-page.c')
         sources.update(page_sources(read("scripts/build-guard-page")))
         sources["zlib"] = static_zlib(native, installed, build["runtime"]["sbom"], recipe)
+    if ocr:
+        builder = build["stages"]["ocr-builder"]
+        packages = [(c["name"], c["version"]) for c in builder["sbom"]["components"]
+                    if c.get("purl", "").startswith("pkg:deb/ubuntu/")]
+        if Counter(packages) != Counter(installed.items()) or not {"cmake", "make", "g++", "binutils"} <= installed.keys():
+            raise ValueError("Different OCR toolchain")
+        sources.update(ocr_sources(build))
     script = read("scripts/build-guard-pdf-validator")
     version, = re.findall(r"^version=([0-9.]+)$", script, re.M)
     digest, = re.findall(r"^digest=([0-9a-f]{64})$", script, re.M)
@@ -358,6 +447,9 @@ def file_origin(build, path, source):
     if path in {PAGE, "app/guard-validator"} and "scripts/guard-confinement.h" in build["inputs"]:
         headers = ["guard-confinement.h"] + (["guard-png.h"] if path == PAGE else [])
         return origin + "".join(f'; scripts/{name} SHA256 {build["inputs"]["scripts/" + name]}' for name in headers)
+    if path == OCR:
+        return origin + "".join(f'; {name} SHA256 {build["inputs"][name]}' for name in OCR_INPUTS
+                                if name != "scripts/document-ocr.c")
     if path == NOTICES + "NOTICE":
         return f'Generated by scripts/build-guard-page SHA256 {build["inputs"]["scripts/build-guard-page"]}'
     if path == "app/JPEG-NOTICE" or path.startswith("var/lib/dpkg/status.d/"):
@@ -376,7 +468,7 @@ def verification_code(hashes):
 def file_relationship(path, package, file_id):
     # Only the source builds are completely represented here. The other
     # packages are the origin of a subset of files selected from their archives.
-    if path in PAGE_FILES or OWNERS[path] in ("guard-validator", "qpdf"):
+    if path in PAGE_FILES or path in OCR_FILES or OWNERS[path] in ("guard-validator", "qpdf"):
         return dict(spdxElementId=package, relationshipType="CONTAINS", relatedSpdxElement=file_id)
     if path == "app/JPEG-NOTICE":
         kind = "DOCUMENTATION_OF"
@@ -393,6 +485,9 @@ def source_purl(name, version):
 
 def spdx_records(build, document, read):
     sources = bindings(build, read)
+    delivered = OWNERS if "guard-page" in sources else LEGACY_OWNERS
+    if "document-ocr" in sources:
+        delivered = delivered | OCR_FILES
     owners = {}
     additions = []
     links = []
@@ -404,15 +499,20 @@ def spdx_records(build, document, read):
             identifier = package["SPDXID"]
         else:
             identifier = "SPDXRef-SourceBuild-" + name
-            code = verification_code(build["native"]["sha1"][path] for path, owner in OWNERS.items() if owner == name)
+            code = verification_code(build["native"]["sha1"][path] for path, owner in delivered.items() if owner == name)
+            source_info = f"Source SHA256 {checksum}"
+            if name == "zlib":
+                source_info = f"Ubuntu zlib1g-dev SHA256 {checksum}; {LIBZ} SHA256 {LIBZ_SHA256}"
+            elif name in OCR_STATIC:
+                path = OCR_STATIC[name]
+                source_info += f'; {path} SHA256 {build["native"]["ocr"]["archives"][path]}'
             additions.append(dict(SPDXID=identifier, name=name, versionInfo=version, filesAnalyzed=True,
                                   packageVerificationCode=dict(packageVerificationCodeValue=code),
                                   licenseInfoFromFiles=package_notices(name), licenseConcluded=LICENSES[name],
-                                  copyrightText=("2026 SecPal Contributors" if name in ("guard-validator", "guard-page")
+                                  copyrightText=("2026 SecPal Contributors" if name in ("guard-validator", "guard-page", "document-ocr")
                                                  else "NOASSERTION"),
                                   downloadLocation=location, licenseDeclared=LICENSES[name],
-                                  sourceInfo=(f"Ubuntu zlib1g-dev SHA256 {checksum}; {LIBZ} SHA256 {LIBZ_SHA256}"
-                                              if name == "zlib" else f"Source SHA256 {checksum}"),
+                                  sourceInfo=source_info,
                                   externalRefs=[dict(referenceCategory="PACKAGE-MANAGER", referenceType="purl",
                                                      referenceLocator=source_purl(name, version))]))
             links.append(dict(spdxElementId="SPDXRef-DOCUMENT", relationshipType="DESCRIBES",
@@ -422,8 +522,12 @@ def spdx_records(build, document, read):
         for name in PAGE_LINKS:
             links.append(dict(spdxElementId=owners["guard-page"], relationshipType="STATIC_LINK",
                               relatedSpdxElement=owners[name]))
+    if "document-ocr" in owners:
+        for name in OCR_SOURCES:
+            links.append(dict(spdxElementId=owners["document-ocr"], relatedSpdxElement=owners[name],
+                              relationshipType="STATIC_LINK" if name in OCR_LINKS else "DEPENDS_ON"))
     files = []
-    for path, owner in (OWNERS if "guard-page" in owners else LEGACY_OWNERS).items():
+    for path, owner in delivered.items():
         file_id = "SPDXRef-Delivered-" + hashlib.sha256(path.encode()).hexdigest()
         files.append(dict(SPDXID=file_id, fileName="./" + path,
                           checksums=[dict(algorithm="SHA1", checksumValue=build["native"]["sha1"][path]),
@@ -433,6 +537,9 @@ def spdx_records(build, document, read):
                           copyrightText=("2026 SecPal Contributors" if path == "app/guard-validator" else "NOASSERTION"),
                           comment=file_origin(build, path, sources[owner])))
         links.append(file_relationship(path, owners[owner], file_id))
+        if path == OCR_NOTICE + "tessdata_fast":
+            links.append(dict(spdxElementId=file_id, relationshipType="DOCUMENTATION_OF",
+                              relatedSpdxElement=owners["tesseract-ocr-eng"]))
     return {"packages": additions, "files": files, "relationships": links}
 
 
@@ -455,12 +562,15 @@ def package_identities(scan, *, references=False):
             yield (*identity, pkg["Identifier"]["BOMRef"]) if references else identity
 
 
-def inventory(document, scan, *, page=True):
+def inventory(document, scan, *, page=True, ocr=False):
     """Report source builds even when the scanner cannot resolve generic packages."""
     assessed = set(package_identities(scan))
     result = {}
     packages = document["packages"]
-    for owner in sorted(set((OWNERS if page else LEGACY_OWNERS).values())):
+    delivered = OWNERS if page else LEGACY_OWNERS
+    if ocr:
+        delivered = delivered | OCR_FILES
+    for owner in sorted(set(delivered.values())):
         package, = [pkg for pkg in packages if pkg["name"] == owner]
         version = package["versionInfo"]
         purl, = [ref["referenceLocator"] for ref in package["externalRefs"] if ref["referenceType"] == "purl"]
@@ -475,7 +585,7 @@ def inventory(document, scan, *, page=True):
         if purl != expected or (owner in (*JPEG, "libsodium") and not present):
             raise ValueError(f"Different or missing native package {owner}")
         files = {}
-        for path, name in OWNERS.items():
+        for path, name in delivered.items():
             if name != owner:
                 continue
             entry, = [f for f in document["files"] if f["fileName"] == "./" + path]
@@ -493,7 +603,7 @@ def component_identity(component):
     return kind, component["name"], component["version"], component["purl"]
 
 
-def verify_runtime_packages(sbom, document, scan=None):
+def verify_runtime_packages(sbom, document, scan=None, *, ocr=False):
     identities = [component_identity(c) for c in sbom["components"] if c.get("purl")]
     expected = Counter(item[1:] for item in identities)
     source_builds = set()
@@ -504,7 +614,7 @@ def verify_runtime_packages(sbom, document, scan=None):
             if ref["referenceType"] != "purl":
                 continue
             version, purl = package["versionInfo"], ref["referenceLocator"]
-            if name in ("guard-validator", "qpdf", "guard-page", *PAGE_LINKS):
+            if name in ("guard-validator", "qpdf", "guard-page", *PAGE_LINKS) or ocr and name in OCR_FILES.values():
                 if purl != source_purl(name, version):
                     raise ValueError("Unexpected source build identifier")
                 source_builds.add(purl)
@@ -519,10 +629,18 @@ def verify_runtime_packages(sbom, document, scan=None):
 
 
 def verify(build, document, read):
-    verify_runtime_packages(build["runtime"]["sbom"], document)
+    ocr = build.get("qualification") == "document-ocr"
+    verify_runtime_packages(build["runtime"]["sbom"], document, ocr=ocr)
     records_by_type = spdx_records(build, document, read)
     delivered = {entry["SPDXID"] for entry in records_by_type["files"]}
+    if ocr:
+        for name in set(OCR_FILES.values()):
+            if sum(p["name"] == name for p in document["packages"]) != 1:
+                raise ValueError("Missing or duplicate OCR package")
     for link in document["relationships"]:
+        if (link["spdxElementId"] == "SPDXRef-SourceBuild-document-ocr"
+                and link not in records_by_type["relationships"]):
+            raise ValueError("Unexpected OCR relationship")
         if (link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"
                 and link not in records_by_type["relationships"]):
             raise ValueError("Unexpected static renderer dependency")
@@ -535,6 +653,8 @@ def verify(build, document, read):
             raise ValueError(f"Missing or ambiguous native SPDX {key}")
     names = [entry["fileName"] for entry in document["files"]]
     expected = OWNERS if "scripts/guard-page.c" in build["inputs"] else LEGACY_OWNERS
+    if ocr:
+        expected = expected | OCR_FILES
     if any(names.count("./" + path) != 1 for path in expected):
         raise ValueError("Unexpected native SPDX file count")
 

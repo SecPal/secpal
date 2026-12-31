@@ -18,6 +18,11 @@
 !scripts/guard-png.h
 !scripts/guard-confinement.h
 !scripts/build-guard-page
+!scripts/build-document-ocr
+!scripts/stage-ocr-models
+!scripts/document-ocr.c
+!scripts/document-ocr-policy.c
+!scripts/document-ocr-formats.c
 !scripts/install-validator-dependencies
 !scripts/stage-validator
 !scripts/stage-runtime

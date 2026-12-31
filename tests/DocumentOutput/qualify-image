@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+
+# Same Bake invocation as the reference; never put the variant in checked-reference.
+reference=artifacts/reference/effective-build.json
+out=artifacts/ocr
+mkdir "$out"
+image=secpal-ocr:checked
+id=$(docker image inspect -f '{{.Id}}' "$image")
+docker save "$image" -o "$out/image.tar"
+docker image rm "$image"
+docker load -i "$out/image.tar"
+[[ $(docker image inspect -f '{{.Id}}' "$image") == "$id" ]]
+scripts/record-effective-build "$GITHUB_SHA" "$out/effective-build.json" --ocr
+jq -e --arg id "$id" '.runtime.image.id == $id' "$out/effective-build.json"
+
+# Scan the saved bytes, the builder inventory, and the enriched SPDX document.
+# Retain all severities and unresolved packages alongside the usual image gate.
+scan() {
+  docker run --rm -v secpal-trivy:/root/.cache/ -v "$PWD/$out:/inputs:ro" "$TRIVY_IMAGE" "$@"
+}
+scan image --input /inputs/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+scan image --input /inputs/image.tar --format spdx-json |
+  python3 scripts/native_inventory.py "$out/effective-build.json" > "$out/sbom.spdx.json"
+jq -e '.stages["ocr-builder"].sbom' "$out/effective-build.json" > "$out/builder.json"
+: > "$out/empty.ignore"
+options=(--scanners vuln --list-all-pkgs --detection-priority comprehensive --format json --ignorefile /inputs/empty.ignore)
+scan image "${options[@]}" --input /inputs/image.tar > "$out/image-scan.json"
+scan sbom "${options[@]}" /inputs/builder.json > "$out/builder-scan.json"
+scan sbom "${options[@]}" /inputs/sbom.spdx.json > "$out/spdx-scan.json"
+python3 scripts/effective_build.py --ocr-scan "$out" "$reference" > "$out/native.json"
+jq -r 'to_entries[] | select(.value.in_scanner_inventory == false) |
+  "::notice title=Separate upstream review required::\(.value.purl)"' "$out/native.json"
+
+# Same published assembly and test fixture; only the additional OCR layer differs.
+/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$(jq -er .runtime.image.id "$reference")" --without-ocr
+/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$id"
