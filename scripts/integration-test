@@ -255,36 +255,6 @@ for helper in guard-validator guard-page; do
   install -m 0700 "$synthetic_dir/$helper" "$fixture_helper"
   cmp "$synthetic_dir/$helper" "$fixture_helper"
 done
-# This fixture seeds a fresh USER. Never reuse the browser installation or
-# restore its test state into a database with live sessions.
-pg -c 'CREATE DATABASE secpal_documents TEMPLATE template0'
-pg -c 'REVOKE ALL ON DATABASE secpal_documents FROM PUBLIC'
-pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
-pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
-(
-  export SECPAL_TEST_FIXTURE="$scratch/documents"
-  mkdir -m 700 "$SECPAL_TEST_FIXTURE"
-  for role in migration runtime; do
-    sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
-    grep -q ';Database=secpal_documents;' "$SECPAL_TEST_FIXTURE/$role"
-  done
-  export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
-  export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
-  dotnet "$app_dir/SecPal.dll" --migrate
-  dotnet "$app_dir/SecPal.dll" --migrate
-  ocr=()
-  if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
-    ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
-  elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
-    ocr=(--ocr "$app_dir")
-  fi
-  python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
-)
-pg -c 'DROP DATABASE secpal_documents'
-[[ $(http_status "$base/health/fido-metadata") == 503 ]]
-dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
-dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
-[[ $(http_status "$base/health/fido-metadata") == 503 ]]
 export SECPAL_TEST_DB="$db"
 export SECPAL_TEST_ENGINE="$engine"
 browser_test() {
@@ -292,7 +262,65 @@ browser_test() {
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
   SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
 }
-browser_test installation.spec.ts document-viewer.spec.ts
+
+# Each test seeds its own fresh USER. Never reuse the browser installation or
+# restore test state into a database with live sessions.
+document_test() {
+  pg -c 'CREATE DATABASE secpal_documents TEMPLATE template0'
+  pg -c 'REVOKE ALL ON DATABASE secpal_documents FROM PUBLIC'
+  pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
+  pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
+  (
+    export SECPAL_TEST_FIXTURE="$scratch/documents-$1"
+    mkdir -m 700 "$SECPAL_TEST_FIXTURE"
+    for role in migration runtime; do
+      sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
+      grep -q ';Database=secpal_documents;' "$SECPAL_TEST_FIXTURE/$role"
+    done
+    export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
+    export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
+    dotnet "$app_dir/SecPal.dll" --migrate
+    dotnet "$app_dir/SecPal.dll" --migrate
+    if [[ $1 == browser ]]; then
+      # Separate qualification publish, origin, key ring and document vault.
+      app_dir=$(realpath "$SECPAL_TEST_DOCUMENT_APP")
+      test -x "$app_dir/guard-page" && test -x "$app_dir/document-ocr" || exit 1
+      scratch=$SECPAL_TEST_FIXTURE
+      base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
+      export SECPAL_IDENTITY_ORIGIN="$base"
+      export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
+      export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
+      export SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY="$scratch/docs"
+      export SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE="$scratch/wrapping-key"
+      export SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/qualification.pdf"
+      export SECPAL_TEST_DATABASE=secpal_documents
+      mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
+      touch "$scratch/docs/control/.lock"
+      openssl rand -out "$SECPAL_DOCUMENT_QUALIFICATION_KEY_FILE" 32
+      python3 -B tests/guard-page --browser-sample > "$SECPAL_TEST_DOCUMENT_SAMPLE"
+      app_pid=
+      trap 'if [[ -n $app_pid ]]; then stop_app; fi' EXIT
+      start_app
+      browser_test identity.spec.ts --project desktop --grep "USER documents through the published application"
+    else
+      ocr=()
+      if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
+        ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
+      elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
+        ocr=(--ocr "$app_dir")
+      fi
+      python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
+    fi
+  )
+  pg -c 'DROP DATABASE secpal_documents'
+}
+document_test processing
+if [[ -n ${SECPAL_TEST_DOCUMENT_APP:-} ]]; then document_test browser; fi
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
+dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
+dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
+[[ $(http_status "$base/health/fido-metadata") == 503 ]]
+browser_test installation.spec.ts document-viewer.spec.ts personal-documents.spec.ts
 browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
 browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
 browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"

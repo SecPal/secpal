@@ -390,6 +390,11 @@ class Pages(unittest.TestCase):
             self.assertFalse(child.stdout.read())
 
 
+def qualification_pdf():
+    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
+               following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True)
+
+
 def conversion(fixture, processing, ocr):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
@@ -426,9 +431,7 @@ def conversion(fixture, processing, ocr):
         if processing:
             # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
             (root / 'many').write_bytes(pdf(26))
-            (root / 'qualification').write_bytes(pdf(
-                paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
-                following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True))
+            (root / 'qualification').write_bytes(qualification_pdf())
             # Only the disposable copy can install workers or run protocol peers.
             app = shutil.copytree(fixture.parent, root / 'application', ignore=shutil.ignore_patterns('document-ocr*'))
             (app / 'guard-page').rename(app / 'guard-page.ready')
@@ -444,7 +447,9 @@ def conversion(fixture, processing, ocr):
         subprocess.run(['dotnet', peer, 'exercise-document-conversion', 'protocol'], check=True, timeout=30)
 
 
-if PROGRAM == ['--conversion']:
+if PROGRAM == ['--browser-sample']:
+    sys.stdout.buffer.write(qualification_pdf())
+elif PROGRAM == ['--conversion']:
     args = sys.argv[2:]
     if args not in ([], ['--processing']) and not (len(args) == 3 and args[:2] == ['--processing', '--ocr']):
         raise SystemExit('expected fixture DLL and optionally --processing [--ocr STAGED_APP]')

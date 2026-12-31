@@ -73,3 +73,18 @@ python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing
 ```
 
 With a stage, missing inputs or failed recognition fail the test. A disposable fixture copy first checks pending recognition, then uses the real worker and both models. It must find the phrase only on page two, recover the positioned words without a worker, respect revocation and separate PDF permission, and produce a searchable derivative with the same rendered pixels. Without a stage, the test instead requires retryable missing text and an explicitly incomplete PDF. The separate protocol peer never substitutes for the real-worker pass. These are synthetic server checks, not browser, sign-in, OCR quality or register qualification.
+
+### Published USER browser check
+
+For the additional end-to-end check, use a separate, disposable qualification publish **including the built Web client**, not the normal or WORK publish. In the integration environment above, after building the Web client, synthetic helpers and OCR stage:
+
+```sh
+dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false \
+  -p:SecPalSyntheticDocuments=Qualification -o artifacts/document-app
+cp artifacts/synthetic/guard-page artifacts/document-app/
+cp -R "$STAGE/app/." artifacts/document-app/
+SECPAL_TEST_DOCUMENT_APP="$PWD/artifacts/document-app" SECPAL_TEST_DOCUMENT_OCR="$STAGE/app" \
+  scripts/integration-test artifacts/app artifacts/synthetic
+```
+
+This opt-in path recreates the disposable database, starts a separate HTTPS listener on localhost (default port 18081, override with `SECPAL_TEST_DOCUMENT_PORT`), and uses the same synthetic two-page PDF. The fixture provisions an employment, assignment and virtual passkey, not a session. Chromium signs in through the application. A second login after selection must invalidate the old confirmation **before** any upload. The browser then submits once, resumes conversion, checks the unreleased preview, runs both OCR pages after the test owner releases the exact view, searches, opens the highlighted page and downloads a searchable copy. The test removes the release, observes withdrawal, then checks the real expiry sweep, empty control slot, missing content and denied access. Allow at least a minute for the assigned deadline. Discard the qualification publish afterwards. This is not a physical authenticator, proxy, saved-image, restore or production qualification.

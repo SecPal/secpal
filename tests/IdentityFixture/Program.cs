@@ -48,6 +48,12 @@ var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? thr
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");
 // These commands work only against the integration database passed to the fixture.
+if (args is ["seed-document-browser"])
+{
+    await PersonalDocumentFixture.SeedBrowserAsync();
+    return 0;
+}
+
 if (args is ["exercise-personal-documents"] or ["exercise-personal-documents", _])
 {
     await PersonalDocumentFixture.ExerciseAsync(directory, args.ElementAtOrDefault(1));

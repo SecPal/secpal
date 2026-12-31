@@ -1765,6 +1765,138 @@ async function fixtureTenantKey(
       ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata), repeat('a',64), ARRAY[repeat('a',64)]` : "NULL, NULL, NULL, NULL"}) RETURNING reference) SELECT reference FROM added;`);
 }
 
+test("USER documents through the published application", async ({
+  page,
+}, info) => {
+  const sample = process.env.SECPAL_TEST_DOCUMENT_SAMPLE;
+  test.skip(
+    info.project.name !== "desktop" || !sample,
+    "Requires a fresh document qualification database and both workers",
+  );
+  test.setTimeout(120_000);
+  const seed = run("dotnet", [fixture, "seed-document-browser"]);
+  expect(seed.status, seed.stderr).toBe(0);
+  const { account, id }: { account: string; id: string } = JSON.parse(
+    seed.stdout,
+  );
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  const path = `/api/identity/documents/${id}`;
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page.goto("/");
+  await addVirtualKey(page);
+  await fixtureTenantKey(page, account, "Synthetic", "passkey");
+  page.setDefaultTimeout(10_000);
+  const login = page.waitForResponse("**/api/identity/login/verify");
+  await button("Sign in with a passkey").click();
+  expect((await login).status()).toBe(204);
+  await page.goto("/account/employment");
+  await expect(page.getByText(id, { exact: false })).toBeVisible();
+
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname === path || pathname === `${path}/submit`) {
+      requests.push(
+        request.headers()["x-document-confirmation"]
+          ? `${request.method()} ${pathname}`
+          : "missing confirmation",
+      );
+    }
+  });
+  async function select() {
+    const picker = page.waitForEvent("filechooser");
+    await button("Choose file").click();
+    await (await picker).setFiles(sample!);
+    await page.getByRole("checkbox").check();
+  }
+  await select();
+  // Same USER and request, but a new login between file selection and submission.
+  const options = await (await write(page.request, "login/options")).json();
+  const renewed = await write(
+    page.request,
+    "login/verify",
+    await fixtureAssertion(page, options),
+  );
+  expect(renewed.status()).toBe(204);
+  const stale = page.waitForResponse(`**${path}`);
+  await button("Submit document").click();
+  expect((await stale).status()).toBe(409);
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  expect(requests).toEqual([`GET ${path}`, `GET ${path}`]);
+
+  requests.length = 0;
+  await page.reload();
+  await select();
+  await button("Submit document").click();
+  await expect(button("Resume processing")).toBeVisible();
+  expect(requests).toEqual([
+    `GET ${path}`,
+    `GET ${path}`,
+    `POST ${path}/submit`,
+  ]);
+  await button("Resume processing").click();
+  const raster = page.waitForResponse(`**${path}/pages/1`);
+  await button("Open preview").click();
+  const view = (await raster).headers()["x-document-view"];
+  expect(view).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  await expect(button("Run text recognition")).toHaveCount(0);
+  await expect(button("Download PDF copy")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Only the isolated fixture owner can release this exact synthetic rendition.
+  expect(
+    sql(`INSERT INTO secpal.personal_document_release
+    (request_id, view_id, source_permits_use, allow_text, allow_search, allow_copy, allow_pdf)
+    VALUES ('${id}', '${view}', true, true, true, true, true)`),
+  ).toBe("INSERT 0 1");
+  await page.reload();
+  await button("Open preview").click();
+  for (const text of ["First page", "Training record"]) {
+    if (text === "Training record") await button("Next page").click();
+    await button("Run text recognition").click();
+    await button("Show text").click();
+    await expect(
+      page.getByRole("textbox", { name: "Recognized text" }),
+    ).toHaveValue(text);
+  }
+  await page.keyboard.press("Escape");
+  const search = "Search selected documents";
+  await page.getByRole("searchbox", { name: search }).fill("training record");
+  await page.getByRole("checkbox").check();
+  await button(search).click();
+  await page.getByRole("button", { name: /Match.*2/ }).click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(page.getByText(/Match highlighted/)).toBeVisible();
+  const download = page.waitForEvent("download");
+  const exported = page.waitForResponse(`**${path}/use/${view}/pdf`);
+  await button("Download PDF copy").click();
+  expect((await exported).headers()["x-document-text"]).toBe("uncertain");
+  const pdf = readFileSync(await (await download).path());
+  expect(pdf.includes("/ToUnicode")).toBe(true);
+  expect(pdf.includes("SecPal-synthetic-location")).toBe(false);
+
+  expect(
+    sql(
+      `DELETE FROM secpal.personal_document_release WHERE request_id = '${id}'`,
+    ),
+  ).toBe("DELETE 1");
+  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 22_000 });
+  await expect(page.getByRole("button", { name: /Match.*2/ })).toHaveCount(0);
+  // Wait for the real hosted sweep, without polling an endpoint that could erase on access.
+  const root = process.env.SECPAL_DOCUMENT_QUALIFICATION_DIRECTORY!;
+  const slot = id.replaceAll("-", "");
+  const content = join(root, "content", slot);
+  expect(existsSync(join(content, "view", "ocr-2"))).toBe(true);
+  await expect.poll(() => existsSync(content), { timeout: 80_000 }).toBe(false);
+  expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+  expect((await page.request.get(path)).status()).toBe(404);
+  const list = await page.request.get("/api/identity/documents");
+  expect(list.status()).toBe(200);
+  expect(await list.json()).toEqual([]);
+});
+
 async function fixtureAssertion(
   page: Page,
   options: PublicKeyCredentialRequestOptionsJSON,

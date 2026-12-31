@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
+using System.Text.Json;
 using Npgsql;
+using SecPal.Documents;
 using SecPal.Identity;
 
 internal static partial class PersonalDocumentFixture
@@ -21,58 +23,18 @@ internal static partial class PersonalDocumentFixture
         var link = Guid.NewGuid();
         var period = Guid.NewGuid();
         await using var db = await owner.OpenConnectionAsync();
-        await using (var seed = db.Command("""
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT FROM secpal.installation WHERE identity_setup_required)
-                   OR EXISTS (SELECT FROM secpal.identity_account) THEN
-                    RAISE EXCEPTION 'Need a fresh test database';
-                END IF;
-            END $$;
-            UPDATE secpal.installation SET identity_setup_required = false;
-            """))
-        {
-            await seed.ExecuteNonQueryAsync();
-        }
-        await using (var seed = db.Command("""
-            WITH continuity AS (
-                INSERT INTO secpal.installation_identity_continuity (installation_id, origin, database_oid)
-                SELECT id, $1, (SELECT oid FROM pg_database WHERE datname = current_database()) FROM secpal.installation
-                RETURNING installation_id
-            ), company AS (
-                INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
-                SELECT $2, installation_id, 'Synthetic', 'GmbH', 'Test', '12345', 'Berlin', 'DE' FROM continuity
-                RETURNING *
-            ), live AS (
-                INSERT INTO secpal.tenant_continuity SELECT id FROM company
-            ), account AS (
-                INSERT INTO secpal.identity_account (id, kind, activated_at)
-                VALUES ($3, 'user', now()) RETURNING id
-            ), person AS (
-                INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
-                SELECT account.id, installation_id, 'Synthetic', 'active' FROM account, company RETURNING *
-            ), credential AS (
+        await SeedAsync(db, Origin, tenant, session.AccountId, link, period);
+        await using (var login = db.Command("""
+            WITH credential AS (
                 INSERT INTO secpal.identity_credential (id, account_id, public_key, signature_counter, account_kind)
-                SELECT $4, account_id, $4, 0, 'user' FROM person RETURNING id
-            ), login AS (
-                INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
-                SELECT $5, account_id, $6, now() + interval '1 hour', credential.id, generation FROM person, credential
-            ), member AS (
-                INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
-                SELECT company.installation_id, company.id, account_id, company.authority_epoch FROM company, person RETURNING id
-            ), employee AS (
-                INSERT INTO secpal.employee (tenant_id, reference, given_name, family_name)
-                SELECT id, 'DOC', 'Synthetic', 'User' FROM company RETURNING *
-            ), binding AS (
-                INSERT INTO secpal.employee_membership (tenant_id, id, employee_id, membership_id, linked_by)
-                SELECT $2, $7, employee.id, member.id, member.id FROM employee, member
+                VALUES ($1, $2, $1, 0, 'user') RETURNING id
             )
-            INSERT INTO secpal.employment_period (tenant_id, id, employee_id, employee_key, starts_on,
-                personal_access, personal_access_months, personal_access_epoch)
-            SELECT $2, $8, employee.id, range_key, current_date - 2, true, 0, company.authority_epoch FROM employee, company
-            """, Origin, tenant, session.AccountId, RandomNumberGenerator.GetBytes(32), session.Hash, process.Id, link, period))
+            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
+            SELECT $3, account_id, $4, now() + interval '1 hour', credential.id, generation
+            FROM secpal.user_identity, credential WHERE account_id = $2
+            """, RandomNumberGenerator.GetBytes(32), session.AccountId, session.Hash, process.Id))
         {
-            await seed.ExecuteNonQueryAsync();
+            Check(await login.ExecuteNonQueryAsync() == 1, "fixture session");
         }
         await using var app = await runtime.OpenConnectionAsync();
         await using var visible = app.Command("SELECT count(*) FROM secpal.personal_employments($1, $2, $3)",
@@ -111,6 +73,81 @@ internal static partial class PersonalDocumentFixture
             await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
         }
         await HttpAsync(directory, runtime, db, process, session, secret, tenant, link, period);
+    }
+
+    // The browser registers its virtual key separately and must sign in through the application.
+    internal static async Task SeedBrowserAsync()
+    {
+        var origin = IdentitySettings.ValidateOrigin(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN"),
+            Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID"));
+        await using var db = new NpgsqlConnection(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
+        Check(db.Database == "secpal_documents" && new Uri(origin).Host == "localhost", "dedicated browser fixture only");
+        await db.OpenAsync();
+        await using var transaction = await db.BeginTransactionAsync();
+        var target = new DocumentCase(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddMinutes(1), "Synthetic");
+        await SeedAsync(db, origin, target.Tenant, target.Account, target.Link, target.Period);
+        // Login challenges also bind the installation generation. Its owner has no credential or session.
+        await using var generation = db.Command("""
+            WITH owner AS (INSERT INTO secpal.identity_account (id) VALUES (gen_random_uuid()) RETURNING id)
+            INSERT INTO secpal.installation_identity_authority (installation_id, account_id)
+            SELECT installation.id, owner.id FROM secpal.installation, owner
+            """);
+        Check(await generation.ExecuteNonQueryAsync() == 1, "installation generation");
+        await IssueAsync(db, target);
+        await transaction.CommitAsync();
+        Console.WriteLine(JsonSerializer.Serialize(new { account = target.Account, id = target.Id }));
+    }
+
+    private static async Task SeedAsync(NpgsqlConnection db, string origin, Guid tenant, Guid account, Guid link, Guid period)
+    {
+        await using (var seed = db.Command("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT FROM secpal.installation WHERE identity_setup_required)
+                   OR EXISTS (SELECT FROM secpal.identity_account) THEN
+                    RAISE EXCEPTION 'Need a fresh test database';
+                END IF;
+            END $$;
+            UPDATE secpal.installation SET identity_setup_required = false;
+            """))
+        {
+            await seed.ExecuteNonQueryAsync();
+        }
+        await using (var seed = db.Command("""
+            WITH continuity AS (
+                INSERT INTO secpal.installation_identity_continuity (installation_id, origin, database_oid)
+                SELECT id, $1, (SELECT oid FROM pg_database WHERE datname = current_database()) FROM secpal.installation
+                RETURNING installation_id
+            ), company AS (
+                INSERT INTO secpal.tenant (id, installation_id, legal_name, legal_form, street, postal_code, city, country)
+                SELECT $2, installation_id, 'Synthetic', 'GmbH', 'Test', '12345', 'Berlin', 'DE' FROM continuity
+                RETURNING *
+            ), live AS (
+                INSERT INTO secpal.tenant_continuity SELECT id FROM company
+            ), account AS (
+                INSERT INTO secpal.identity_account (id, kind, activated_at)
+                VALUES ($3, 'user', now()) RETURNING id
+            ), person AS (
+                INSERT INTO secpal.user_identity (account_id, installation_id, display_name, state)
+                SELECT account.id, installation_id, 'Synthetic', 'active' FROM account, company RETURNING *
+            ), member AS (
+                INSERT INTO secpal.tenant_membership (installation_id, tenant_id, account_id, tenant_epoch)
+                SELECT company.installation_id, company.id, account_id, company.authority_epoch FROM company, person RETURNING id
+            ), employee AS (
+                INSERT INTO secpal.employee (tenant_id, reference, given_name, family_name)
+                SELECT id, 'DOC', 'Synthetic', 'User' FROM company RETURNING *
+            ), binding AS (
+                INSERT INTO secpal.employee_membership (tenant_id, id, employee_id, membership_id, linked_by)
+                SELECT $2, $4, employee.id, member.id, member.id FROM employee, member
+            )
+            INSERT INTO secpal.employment_period (tenant_id, id, employee_id, employee_key, starts_on,
+                personal_access, personal_access_months, personal_access_epoch)
+            SELECT $2, $5, employee.id, range_key, current_date - 2, true, 0, company.authority_epoch FROM employee, company
+            """, origin, tenant, account, link, period))
+        {
+            await seed.ExecuteNonQueryAsync();
+        }
     }
 
     private static void Check(bool success, string scenario)
