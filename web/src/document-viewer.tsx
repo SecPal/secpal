@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   drawDocumentPage,
@@ -34,6 +40,8 @@ type Props = {
   checkAccess: (signal: AbortSignal) => Promise<void>;
   close: () => void;
   textAccess?: TextAccess;
+  initial?: Pick<ViewRequest, "page" | "search">;
+  actions?: (signal: AbortSignal) => ReactNode;
 };
 
 type ActiveView = {
@@ -100,12 +108,14 @@ function ViewerSession({
   checkAccess,
   close,
   textAccess,
+  initial,
+  actions,
 }: Props) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [request, select] = useState<ViewRequest & { failed?: boolean }>({
-    page: 1,
-  });
+  const [request, select] = useState<ViewRequest & { failed?: boolean }>(
+    initial ?? { page: 1 },
+  );
   const [active, setActive] = useState<ActiveView>();
   const read = useEffectEvent(load);
   const verifyAccess = useEffectEvent(checkAccess);
@@ -154,7 +164,7 @@ function ViewerSession({
     }
     async function display() {
       if (signal.aborted) return;
-      timer = window.setTimeout(fail, 30_000);
+      timer = window.setTimeout(fail, request.resume ? 90_000 : 30_000);
       try {
         const view = await loadView(read, request, readText, signal);
         await verify();
@@ -217,14 +227,17 @@ function ViewerSession({
           />
         ) : (
           view?.kind === "page" && (
-            <Page
-              page={view.page}
-              match={view.match}
-              search={request.search}
-              active={active}
-              select={select}
-              access={readText ? textAccess : undefined}
-            />
+            <>
+              <Page
+                page={view.page}
+                match={view.match}
+                search={request.search}
+                active={active}
+                select={select}
+                access={readText ? textAccess : undefined}
+              />
+              {actions?.(active.signal)}
+            </>
           )
         )}
       </Stack>
@@ -505,6 +518,14 @@ function Page({
                   : "documentMissing",
             )}
           </Text>
+          {page.text?.retry && (
+            <Button
+              variant="default"
+              onClick={() => select({ page: number, count, resume: true })}
+            >
+              {t("documentRunOcr")}
+            </Button>
+          )}
           {!!page.text?.words.length && (
             <>
               <Button

@@ -26,6 +26,7 @@ import {
   useTenantWrite,
 } from "./tenant-client";
 import { PersonalEquipment } from "./equipment-personal";
+import { PersonalDocuments } from "./personal-documents";
 import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
 
@@ -1101,6 +1102,7 @@ export function PersonalEmployment() {
       <Title order={1}>{t("personnelMyEmployment")}</Title>
       <Text>{t("personnelMyEmploymentHelp")}</Text>
       <TenantFeedback error={own.error} />
+      {own.isSuccess && <PersonalDocuments />}
       {own.isPending && <Text role="status">{t("loading")}</Text>}
       {own.isSuccess && !own.data.length && (
         <Text>{t("personnelNoPersonalEmployment")}</Text>

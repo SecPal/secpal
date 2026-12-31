@@ -12,13 +12,15 @@ export type PageLoader = (
   page: number,
   count: number | undefined,
   signal: AbortSignal,
+  mode?: "overview" | "resume",
 ) => Promise<DocumentPage>;
 
 export type ViewRequest = {
   page: number;
   count?: number;
   overview?: number;
-  search?: { query: string; start: number };
+  resume?: boolean;
+  search?: { query: string; start: number; expected?: DocumentMatch };
 };
 
 export type DocumentView =
@@ -47,7 +49,7 @@ function thumbnail(page: DocumentPage): DocumentPage {
 // A loader transfers ownership of a fresh buffer for every call.
 export async function loadView(
   load: PageLoader,
-  { page, count, overview, search }: ViewRequest,
+  { page, count, overview, search, resume }: ViewRequest,
   readText: boolean,
   signal: AbortSignal,
 ): Promise<DocumentView> {
@@ -63,7 +65,16 @@ export async function loadView(
 
   async function read(number: number) {
     signal.throwIfAborted();
-    const value = await load(number, count, signal);
+    const value = await load(
+      number,
+      count,
+      signal,
+      overview
+        ? "overview"
+        : readText && resume && !search
+          ? "resume"
+          : undefined,
+    );
     try {
       signal.throwIfAborted();
       return validateDocumentPage(value, number, count, readText && !overview);
@@ -106,6 +117,14 @@ export async function loadView(
           search.query,
           step === 0 ? search.start : 0,
         );
+      // A server hit belongs to one exact page and word range. Never wrap
+      // or silently substitute another occurrence after a rendition change.
+      if (
+        search?.expected &&
+        (match?.first !== search.expected.first ||
+          match?.last !== search.expected.last)
+      )
+        throw new Error("Document match changed");
       if (match || step === steps) {
         retained.push(current.rgb);
         keep = true;

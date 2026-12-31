@@ -84,6 +84,66 @@ export const personnelTranslations = {
     personnelExtendUntil: "Extension ends before this date",
     personnelExtensionHelp: "Leave blank to use the company default.",
     personnelMyEmployment: "My employment information",
+    personalDocuments: "Requested documents",
+    documentsRasterOnly: "Image only. Text access is unavailable.",
+    documentsSearch: "Search selected documents",
+    documentsDenied:
+      "Text access unavailable. Selection cleared; no search was run.",
+    documentsScope:
+      "Select up to {{limit}} documents. All must allow text access. Recognition is unverified and may miss words.",
+    documentsResults:
+      "First match per page in unverified text. Check the image.",
+    documentsHit: "Match · page {{page}}",
+    documentsMissing: "Missing text · page {{page}}",
+    documentsMissingRetry: "Missing text · page {{page}} · OCR available",
+    documentsPdf: "Download PDF copy",
+    documentsPdfHint:
+      "Processed copy, not the original. Recognition may be incorrect or incomplete. Run recognition on missing pages first.",
+    documentsPdfMissing:
+      "PDF copy: missing text on one or more pages. Other text is unverified.",
+    documentsPdfUncertain: "PDF copy: all recognized text is unverified.",
+    documentsPdfLimit: "PDF output limit exceeded. No copy was created.",
+    documentsPdfFailed: "PDF unavailable. Try again later.",
+    personalDocumentsEmpty: "No requests are currently available.",
+    personalDocumentsPurpose: "Qualification evidence",
+    personalDocumentsEmployer: "Employer:",
+    personalDocumentsRequest: "Request:",
+    personalDocumentsDelete: "Scheduled deletion: {{date}}",
+    personalDocuments_open: "Open – no document received.",
+    personalDocuments_queued:
+      "Received – waiting for processing. Do not upload again.",
+    personalDocuments_retry:
+      "Processing stopped due to a technical issue. Resume later without uploading again.",
+    personalDocuments_accepted:
+      "Processing complete. This is not a qualification approval.",
+    personalDocumentsHint:
+      "One original up to 32 MiB: JPEG, PNG or PDF (including multiple pages). Files may contain metadata such as your location. Imported files are not displayed before processing.",
+    personalDocumentsChoose: "Choose file",
+    personalDocumentsCamera: "Open camera",
+    personalDocumentsCapture: "Take photo",
+    personalDocumentsPhoto: "New photo",
+    personalDocumentsConfirm:
+      "I confirm the selected original, employer, purpose and request shown above.",
+    personalDocumentsSubmit: "Submit document",
+    personalDocumentsDiscard: "Discard selection",
+    personalDocumentsSending:
+      "Sending request. Receipt has not been confirmed yet.",
+    personalDocumentsResume: "Resume processing",
+    personalDocumentsRefresh: "Refresh status",
+    personalDocumentsCancelled:
+      "Check cancelled. Refresh to see the current status.",
+    personalDocumentsUnknown:
+      "Outcome unknown. Refresh the status before trying again.",
+    personalDocumentsInvalid:
+      "Choose one non-empty JPEG, PNG or PDF file up to 32 MiB.",
+    personalDocumentsRejected:
+      "Document rejected and deleted. The request list has been refreshed.",
+    personalDocumentsUnavailable:
+      "The request is no longer available or access is restricted.",
+    personalDocumentsTemporary:
+      "Cannot check requests right now. Refresh the status later.",
+    personalDocumentsChanged:
+      "The request or session has changed. Refresh the status and check the details again.",
     personnelMyEmploymentHelp:
       "Employment information your company has made available to your personal account.",
     personnelNoPersonalEmployment:
@@ -225,6 +285,68 @@ export const personnelTranslations = {
     personnelExtendUntil: "Verlängerung endet vor diesem Datum",
     personnelExtensionHelp: "Für die Unternehmensvorgabe leer lassen.",
     personnelMyEmployment: "Meine Beschäftigungsdaten",
+    personalDocuments: "Angeforderte Unterlagen",
+    documentsRasterOnly: "Nur Bildansicht. Textzugriff ist nicht verfügbar.",
+    documentsSearch: "Ausgewählte Unterlagen durchsuchen",
+    documentsDenied:
+      "Kein Textzugriff. Auswahl aufgehoben, keine Suche ausgeführt.",
+    documentsScope:
+      "Bis zu {{limit}} Unterlagen auswählen. Alle müssen für Textzugriff freigegeben sein. Die Erkennung ist ungeprüft und kann Wörter übersehen.",
+    documentsResults:
+      "Erster Treffer je Seite im ungeprüften Text. Bitte am Bild prüfen.",
+    documentsHit: "Treffer · Seite {{page}}",
+    documentsMissing: "Text fehlt · Seite {{page}}",
+    documentsMissingRetry: "Text fehlt · Seite {{page}} · OCR möglich",
+    documentsPdf: "PDF-Kopie herunterladen",
+    documentsPdfHint:
+      "Gebrauchsfassung, nicht das Original. Die Erkennung kann fehlerhaft oder unvollständig sein. Fehlenden Text möglichst vorher erkennen lassen.",
+    documentsPdfMissing:
+      "PDF-Kopie: Auf mindestens einer Seite fehlt Text. Übriger Text ist ungeprüft.",
+    documentsPdfUncertain:
+      "PDF-Kopie: Der gesamte erkannte Text ist ungeprüft.",
+    documentsPdfLimit:
+      "Ausgabegrenze des PDF überschritten. Keine Kopie erstellt.",
+    documentsPdfFailed: "PDF nicht verfügbar. Bitte später erneut versuchen.",
+    personalDocumentsEmpty: "Keine Anforderungen verfügbar.",
+    personalDocumentsPurpose: "Qualifikationsnachweis",
+    personalDocumentsEmployer: "Arbeitgeber:",
+    personalDocumentsRequest: "Vorgang:",
+    personalDocumentsDelete: "Geplante Löschung: {{date}}",
+    personalDocuments_open: "Offen – noch keine Unterlage eingegangen.",
+    personalDocuments_queued:
+      "Eingegangen – wartet auf Verarbeitung. Nicht erneut hochladen.",
+    personalDocuments_retry:
+      "Verarbeitung technisch unterbrochen. Später ohne erneuten Upload fortsetzen.",
+    personalDocuments_accepted:
+      "Technisch angenommen. Das ist keine fachliche Freigabe der Qualifikation.",
+    personalDocumentsHint:
+      "Ein Original bis 32 MiB: JPEG, PNG oder PDF (auch mehrseitig). Dateien können Metadaten wie Ihren Standort enthalten. Importierte Dateien werden erst nach der Verarbeitung angezeigt.",
+    personalDocumentsChoose: "Datei auswählen",
+    personalDocumentsCamera: "Kamera öffnen",
+    personalDocumentsCapture: "Foto aufnehmen",
+    personalDocumentsPhoto: "Neues Foto",
+    personalDocumentsConfirm:
+      "Ich bestätige das ausgewählte Original, den Arbeitgeber, den Zweck und den oben genannten Vorgang.",
+    personalDocumentsSubmit: "Unterlage einreichen",
+    personalDocumentsDiscard: "Auswahl verwerfen",
+    personalDocumentsSending:
+      "Anfrage wird gesendet. Der Eingang ist noch nicht bestätigt.",
+    personalDocumentsResume: "Verarbeitung fortsetzen",
+    personalDocumentsRefresh: "Status aktualisieren",
+    personalDocumentsCancelled:
+      "Prüfung abgebrochen. Für den aktuellen Stand bitte den Status aktualisieren.",
+    personalDocumentsUnknown:
+      "Ergebnis unbekannt. Vor einem neuen Versuch den Status aktualisieren.",
+    personalDocumentsInvalid:
+      "Eine nicht leere JPEG-, PNG- oder PDF-Datei bis 32 MiB auswählen.",
+    personalDocumentsRejected:
+      "Unterlage abgelehnt und gelöscht. Die Anforderungen wurden aktualisiert.",
+    personalDocumentsUnavailable:
+      "Der Vorgang ist nicht mehr verfügbar oder der Zugriff ist eingeschränkt.",
+    personalDocumentsTemporary:
+      "Anforderungen derzeit nicht abrufbar. Status später aktualisieren.",
+    personalDocumentsChanged:
+      "Vorgang oder Sitzung geändert. Status aktualisieren und Angaben erneut prüfen.",
     personnelMyEmploymentHelp:
       "Beschäftigungsdaten, die Ihr Unternehmen für Ihr persönliches Konto freigegeben hat.",
     personnelNoPersonalEmployment:

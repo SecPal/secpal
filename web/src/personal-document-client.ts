@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { decodeDocumentPage, readPageResponse } from "./document-page";
+import { IdentityError, request } from "./identity-client";
+
+// USER requests are assigned by the server, not inferred from names, WORK
+// memberships or employment history. Keep confirmations out of query caches.
+export type PersonalDocument = {
+  id: string;
+  employer: string;
+  purpose: "qualification";
+  deleteAt: string;
+  status: "open" | "queued" | "retry" | "accepted";
+  pageCount: number;
+  confirmation: string;
+};
+
+export const documentId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+function parse(input: unknown): PersonalDocument {
+  const item = input as PersonalDocument;
+  if (
+    !item ||
+    typeof item.id !== "string" ||
+    !documentId.test(item.id) ||
+    item.purpose !== "qualification" ||
+    typeof item.employer !== "string" ||
+    !item.employer.trim() ||
+    typeof item.confirmation !== "string" ||
+    !/^[\x21-\x7e]+$/.test(item.confirmation) ||
+    typeof item.deleteAt !== "string" ||
+    !(Date.parse(item.deleteAt) > Date.now()) ||
+    !["open", "queued", "retry", "accepted"].includes(item.status) ||
+    !Number.isInteger(item.pageCount) ||
+    (item.status === "accepted"
+      ? item.pageCount < 1 || item.pageCount > 100
+      : item.pageCount !== 0)
+  ) {
+    throw new IdentityError(409);
+  }
+  return item;
+}
+
+export function sameRequest(
+  expected: PersonalDocument,
+  actual?: PersonalDocument,
+) {
+  return (
+    expected.id === actual?.id &&
+    expected.employer === actual.employer &&
+    expected.purpose === actual.purpose &&
+    expected.deleteAt === actual.deleteAt &&
+    expected.status === actual.status &&
+    expected.pageCount === actual.pageCount
+  );
+}
+
+export async function listDocuments(signal: AbortSignal) {
+  const data: unknown = await (await request("documents", { signal })).json();
+  if (!Array.isArray(data)) throw new IdentityError(409);
+  const items = data.map(parse);
+  if (new Set(items.map((item) => item.id)).size !== items.length)
+    throw new IdentityError(409);
+  return items;
+}
+
+export async function checkDocument(
+  item: PersonalDocument,
+  signal: AbortSignal,
+) {
+  // Confirmations are time-limited, opaque and reissued on every read. Do
+  // not compare their bytes or replace a selection's original binding. Only
+  // the server can validate it. Submit always carries that proof itself.
+  const latest = parse(
+    await (
+      await request(`documents/${item.id}`, {
+        signal,
+        headers: { "X-Document-Confirmation": item.confirmation },
+      })
+    ).json(),
+  );
+  signal.throwIfAborted();
+  if (!sameRequest(item, latest)) throw new IdentityError(409);
+}
+
+export function checkOriginal(file: Blob) {
+  if (
+    file.size < 1 ||
+    file.size > 32 * 1024 ** 2 ||
+    !["application/pdf", "image/jpeg", "image/png"].includes(file.type)
+  ) {
+    throw new IdentityError(415);
+  }
+}
+
+export async function documentToken(signal: AbortSignal): Promise<string> {
+  const { token } = await (await request("csrf", { signal })).json();
+  if (typeof token !== "string" || !token) throw new IdentityError(403);
+  return token;
+}
+
+export async function processDocument(
+  item: PersonalDocument,
+  signal: AbortSignal,
+  original?: Blob,
+) {
+  if (original) {
+    checkOriginal(original);
+    if (item.status !== "open") throw new IdentityError(409);
+  } else if (item.status !== "queued" && item.status !== "retry")
+    throw new IdentityError(409);
+  const token = await documentToken(signal);
+  // Recheck after obtaining CSRF. Never silently replace the confirmed binding.
+  await checkDocument(item, signal);
+  signal.throwIfAborted();
+  const response = await request(
+    `documents/${item.id}/${original ? "submit" : "resume"}`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        "X-CSRF-Token": token,
+        ...(original
+          ? {
+              "Content-Type": "application/octet-stream",
+              "X-Document-Confirmation": item.confirmation,
+            }
+          : {}),
+      },
+      body: original,
+    },
+  );
+  const result = parse(await response.json());
+  if (
+    result.id !== item.id ||
+    result.employer !== item.employer ||
+    result.status === "open"
+  )
+    throw new IdentityError(409);
+  // The caller refreshes from the server; a successful upload is not acceptance.
+}
+
+export async function loadPersonalPage(
+  item: PersonalDocument,
+  page: number,
+  signal: AbortSignal,
+  viewId?: string,
+) {
+  if (item.status !== "accepted" || page < 1 || page > item.pageCount)
+    throw new IdentityError(409);
+  await checkDocument(item, signal);
+  const response = await request(`documents/${item.id}/pages/${page}`, {
+    signal,
+  });
+  if (viewId && response.headers.get("X-Document-View") !== viewId)
+    throw new IdentityError(409);
+  return decodeDocumentPage(
+    await readPageResponse(response, signal),
+    page,
+    item.pageCount,
+    signal,
+  );
+}

@@ -14,6 +14,7 @@ export type DocumentPage = {
 
 export type DocumentText = {
   status: "recognized" | "uncertain" | "missing";
+  retry?: boolean;
   words: {
     order: number;
     text: string;
@@ -150,7 +151,11 @@ export function validateDocumentPage(
     );
     previous = word.order;
   }
-  result.text = { status, words };
+  result.text = {
+    status,
+    words,
+    ...(input.text.retry === true ? { retry: true } : {}),
+  };
   return result;
 }
 
