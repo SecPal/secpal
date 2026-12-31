@@ -22,7 +22,7 @@ internal interface IDocumentConverter
 
 internal sealed class DocumentConverter : IDocumentConverter
 {
-    private enum Frames { Malformed, Incomplete, Complete }
+    private enum Frames { Malformed, Incomplete, Unusable, Complete }
     private static readonly SemaphoreSlim Slot = new(1, 1);
     private static readonly DocumentConversion Pending = new(DocumentConversionStatus.Pending, null, []);
     private static readonly DocumentConversion Rejected = new(DocumentConversionStatus.Rejected, null, []);
@@ -68,7 +68,7 @@ internal sealed class DocumentConverter : IDocumentConverter
             // A legacy viewer also exits 2 for unknown commands. It cannot reject a document.
             var frames = await read;
             if (await diagnostics != 0 || !await send || frames == Frames.Malformed) return Pending;
-            if (process.ExitCode == 2) return Rejected;
+            if (process.ExitCode == 2 || (process.ExitCode == 0 && frames == Frames.Unusable)) return Rejected;
             if (process.ExitCode != 0 || frames != Frames.Complete) return Pending;
             accepted = true;
             return new(DocumentConversionStatus.Success, format == "pdf" ? "application/pdf" : $"image/{format}", pages);
@@ -111,6 +111,7 @@ internal sealed class DocumentConverter : IDocumentConverter
         try
         {
             int count = 1, remaining = DocumentLimits.RgbBytes;
+            var usable = true;
             for (var number = 1; number <= count; number++)
             {
                 var length = await output.ReadAtLeastAsync(header, header.Length, false, token);
@@ -127,6 +128,10 @@ internal sealed class DocumentConverter : IDocumentConverter
                 if (size > remaining || await output.ReadAtLeastAsync(rgb.AsMemory(0, size), size, false, token) != size)
                     return Frames.Malformed;
                 remaining -= size;
+                // Still drain and validate the entire response. A partial frame,
+                // trailing data or worker failure must not trigger erasure.
+                usable = usable && ConvertedPages.HasVisibleDetail(width, height, rgb.AsSpan(0, size));
+                if (!usable) continue;
                 var bound = DocumentLimits.PackedBound(size);
                 using var buffer = new MemoryStream(bound);
                 try
@@ -141,7 +146,8 @@ internal sealed class DocumentConverter : IDocumentConverter
                     CryptographicOperations.ZeroMemory(buffer.GetBuffer());
                 }
             }
-            return await output.ReadAsync(header, token) == 0 ? Frames.Complete : Frames.Malformed;
+            if (await output.ReadAsync(header, token) != 0) return Frames.Malformed;
+            return usable ? Frames.Complete : Frames.Unusable;
         }
         finally
         {

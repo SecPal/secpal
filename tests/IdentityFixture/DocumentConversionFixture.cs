@@ -31,7 +31,8 @@ internal static class DocumentConversionFixture
         {
             ("still", "image/png", 1), ("photo", "image/jpeg", 1), ("scan", "application/pdf", 3),
             ("two", "application/pdf", 2), ("allowed", "application/pdf", 2),
-            ("linear", "application/pdf", 2), ("text", "application/pdf", 2), ("large", "application/pdf", 2)
+            ("linear", "application/pdf", 2), ("text", "application/pdf", 2), ("large", "application/pdf", 2),
+            ("separator", "application/pdf", 2), ("image-pdf", "application/pdf", 1)
         })
         {
             var original = File.ReadAllBytes(Path.Combine(samples, sample));
@@ -60,7 +61,16 @@ internal static class DocumentConversionFixture
                     }, sample);
                     Check(rgb.Min() < 64, sample); // rules below the heading on all three sheets
                 }
-                else if (sample == "text" && i == 0) Check(rgb.Min() < 64 && rgb.Max() == 255, sample);
+                else if (sample is "still" or "photo" or "image-pdf")
+                {
+                    Check(page is { Width: 1600, Height: 800 } && rgb is [> 240, < 16, < 16, ..] &&
+                        rgb.AsSpan(1599 * 3, 3) is [< 16, < 16, > 240], sample);
+                    // Crossbar and counter of the A, then stem of the 1.
+                    Check(rgb[(440 * 1600 + 600) * 3] < 16 && rgb[(360 * 1600 + 600) * 3] > 240 &&
+                        rgb[(440 * 1600 + 1040) * 3] < 16, sample);
+                }
+                else if ((sample == "text" && i == 0) || (sample == "separator" && i == 1))
+                    Check(rgb.Min() < 64 && rgb.Max() == 255, sample);
                 else Check(i == 0 ? rgb is [> 240, < 16, < 16, ..] : rgb is [< 16, < 16, > 240, ..], sample);
             }
         }
@@ -68,17 +78,24 @@ internal static class DocumentConversionFixture
 
     private static async Task ProtocolAsync()
     {
-        byte[] first = [1, 1, 2, 3, 0, 1, 0, 1, 1, 2, 3];
-        byte[] last = [1, 2, 2, 3, 0, 1, 0, 1, 4, 5, 6];
+        byte[] first = [1, 1, 2, 3, 0, 2, 0, 2, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0];
+        byte[] last = [1, 2, .. first[2..]];
+        byte[] flat = [.. last[..8], 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3];
+        byte[] blankFirst = [.. first[..8], .. new byte[12]];
         Task<DocumentConversion> Echo(byte[] bytes) => Converter.ConvertAsync([.. "%PDF-echo\n"u8, .. bytes], default);
         foreach (var data in new byte[][]
         {
-            [], first, last, [.. first, .. first], [.. first, .. last[..^1]], [.. first, .. last, 0],
+            [], first, last, blankFirst, [.. blankFirst, .. last[..^1]],
+            [.. first, .. flat, 0], [.. first, .. first], [.. first, .. last[..^1]], [.. first, .. last, 0],
             [.. first, 1, 2, 3, .. last[3..]], [.. first, 1, 2, 2, 4, .. last[4..]],
             [1, 1, 1, 3, 0, 0, 0, 1], [1, 1, 1, 3, 6, 65, 0, 1, .. new byte[4803]],
             [2, .. first[1..], .. last], [1, 1, 101, .. first[3..]]
         })
             Check(await Echo(data) is { Status: DocumentConversionStatus.Pending, Pages.Count: 0, ContentType: null }, "bad frames");
+        Check(await Echo([.. blankFirst, .. last]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "flat first page");
+        Check(await Echo([.. first, .. flat]) is { Status: DocumentConversionStatus.Rejected, Pages.Count: 0 }, "flat last page");
+        Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. first, .. flat], default)
+            is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "no verdict on failed worker");
         Check(await Converter.ConvertAsync([.. "%PDF-fail\n"u8, .. first, .. last], default)
             is { Status: DocumentConversionStatus.Pending, Pages.Count: 0 }, "failed exit");
         Check(await Converter.ConvertAsync([.. "%PDF-reject\n"u8, .. first, .. last[..^1]], default)

@@ -395,42 +395,71 @@ def qualification_pdf():
                following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True)
 
 
+def qualification_images():
+    # The same visible A1 on paper for both image codecs. The two header
+    # colors also expose orientation errors. No text layer or OCR needed.
+    rows = [RED * 800 + BLUE * 800] * 80 + [WHITE * 1600] * 80
+    for line in (' ###    # ', '#   #  ## ', '#   #   # ', '#####   # ', '#   #   # ', '#   #   # ', '#   #  ###'):
+        ink = b''.join((bytes(3) if mark == '#' else WHITE) * 80 for mark in line)
+        rows.extend([WHITE * 400 + ink + WHITE * 400] * 80)
+    rows.extend([WHITE * 1600] * 80)
+    still = png(b''.join(b'\0' + row for row in rows), 1600, 800, before=chunk(b'tEXt', b'Comment\0' + MARKER))
+    photo = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                           input=b'P6\n1600 800\n255\n' + b''.join(rows)).stdout
+    return still, photo
+
+
 def conversion(fixture, processing, ocr):
     # Exercise the application assembly and the installed isolated worker together.
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         source = root / 'two'
-        source.write_bytes(pdf())
-        (root / 'text').write_bytes(pdf(paint=b'BT /F1 14 Tf 4 20 Td (SecPal) Tj ET', flate=True))
+        first = b'1 0 0 rg 0 0 100 50 re f 1 g BT /F1 6 Tf 10 24 Td (First page) Tj ET'
+        second = b'0 0 1 rg 0 0 100 50 re f 1 g BT /F1 6 Tf 10 24 Td (Training record) Tj ET'
+        source.write_bytes(pdf(paint=first, following=second))
+        (root / 'text').write_bytes(pdf(paint=b'BT /F1 14 Tf 4 20 Td (SecPal) Tj ET', following=second, flate=True))
+        (root / 'separator').write_bytes(pdf(paint=first, following=b'BT /F1 4 Tf 30 24 Td (Intentionally blank) Tj ET'))
         (root / 'linear').write_bytes(rewrite_pdf(source, '--linearize'))
-        (root / 'large').write_bytes(pdf(paint=b'%' + b'x' * (5 * 1024 * 1024) + b'\n1 0 0 rg 0 0 100 50 re f'))
-        (root / 'still').write_bytes(png(before=chunk(b'tEXt', b'Comment\0' + MARKER)))
-        photo = jpeg()
+        (root / 'large').write_bytes(pdf(paint=b'%' + b'x' * (5 * 1024 * 1024) + b'\n' + first, following=second))
+        still, photo = qualification_images()
+        (root / 'still').write_bytes(still)
         (root / 'photo').write_bytes(photo)
+        (root / 'image-pdf').write_bytes(pdf(images=(photo,), size=(1600, 800)))
+        black = subprocess.run(['cjpeg'], check=True, capture_output=True,
+                               input=b'P6\n1600 800\n255\n' + bytes(1600 * 800 * 3)).stdout
         (root / 'scan').write_bytes(pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508)))
         (root / 'allowed').write_bytes(rewrite_pdf(source, '--encrypt', '', 'owner', '256', '--'))
         for label, password, flags in [('password', 'required', []), ('copy', '', ['--extract=n']),
                                        ('print', '', ['--print=none']), ('modify', '', ['--modify=none'])]:
             (root / ('reject-' + label)).write_bytes(
                 rewrite_pdf(source, '--encrypt', password, 'owner', '256', *flags, '--'))
-        broken = pdf(flate=True)
+        broken = pdf(paint=first, following=second, flate=True)
         last = broken.rindex(b'\nstream\n') + len(b'\nstream\n')
         broken[last:last+2] = b'!!'
-        missing = pdf().replace(b'0 0 1 rg 0 0 100 50 re f', b'/Missing Do'.ljust(24))
+        missing = pdf(paint=first, following=b'/Missing Do')
+        # Keep the APNG and truncated-PNG negatives nonblank so detail
+        # rejection cannot mask a decoder regression. Insert after IHDR.
+        apng = still[:33] + chunk(b'acTL', struct.pack('>II', 1, 0)) + still[33:]
         for label, data in [
-            ('bad-second', broken), ('missing-second', missing), ('missing-first', pdf(paint=b'/Missing Do')),
-            ('missing-font', pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET')),
-            ('short-scan', pdf(images=(photo, photo[:-12] + photo[-2:]))),
-            ('missing-contents', pdf().replace(b'/Contents 6 0 R', b'/Contents 9 0 R')),
-            ('bad-count', pdf().replace(b'/Count 2', b'/Count 1')), ('empty', pdf(0)), ('too-many', pdf(101)),
-            ('too-large', pdf(36)), ('apng', png(before=chunk(b'acTL', struct.pack('>II', 1, 0)))),
-            ('short-jpeg', photo[:-12] + photo[-2:]), ('two-jpegs', photo * 2), ('short-png', png()[:-1]),
+            ('pixel', png()), ('strip', png(b'\0' + RED * 800 + BLUE * 800, 1600)),
+            ('transparent', png((b'\0' + (RED + b'\0' + BLUE + b'\0') * 400) * 600, 800, 600, color=6)),
+            ('black-photo', black), ('blank', pdf(1, paint=b' ')),
+            ('blank-second', pdf(paint=first, following=b' ')),
+            ('hidden-second', pdf(paint=first, following=second + b' 1 g 0 0 100 50 re f')),
+            ('black-second', pdf(images=(photo, black), size=(1600, 800))),
+            ('bad-second', broken), ('missing-second', missing), ('missing-first', pdf(paint=b'/Missing Do', following=second)),
+            ('missing-font', pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET', following=second)),
+            ('short-scan', pdf(images=(photo, photo[:-12] + photo[-2:]), size=(1600, 800))),
+            ('missing-contents', source.read_bytes().replace(b'/Contents 6 0 R', b'/Contents 9 0 R')),
+            ('bad-count', source.read_bytes().replace(b'/Count 2', b'/Count 1')), ('empty', pdf(0)), ('too-many', pdf(101, paint=first, following=second)),
+            ('too-large', pdf(36, paint=first, following=second)), ('apng', apng),
+            ('short-jpeg', photo[:-12] + photo[-2:]), ('two-jpegs', photo * 2), ('short-png', still[:-1]),
             ('other', b'<svg/>')]:
             (root / ('reject-' + label)).write_bytes(data)
         subprocess.run(['dotnet', fixture, 'exercise-document-conversion', root], check=True, timeout=90)
         if processing:
             # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
-            (root / 'many').write_bytes(pdf(26))
+            (root / 'many').write_bytes(pdf(26, paint=first, following=second))
             (root / 'qualification').write_bytes(qualification_pdf())
             # Only the disposable copy can install workers or run protocol peers.
             app = shutil.copytree(fixture.parent, root / 'application', ignore=shutil.ignore_patterns('document-ocr*'))
