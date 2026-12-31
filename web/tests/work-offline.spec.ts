@@ -10,18 +10,21 @@ import { expect, test, type Page } from "@playwright/test";
 import { checkDutyAlerts } from "./duty-accessibility";
 import { webViewConnection } from "./work-connection";
 
+async function importedPhoto(page: Page) {
+  const bytes = await page.evaluate(
+    () =>
+      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1]!,
+  );
+  return { type: "image/jpeg", bytes };
+}
+
 test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
   page,
 }) => {
   let session: string | undefined;
   let signIns = 0;
-  const original = {
-    type: "application/pdf",
-    bytes: Buffer.from("%PDF-1.4 Synthetic offline original\n%%EOF").toString(
-      "base64",
-    ),
-  };
+  const original = await importedPhoto(page);
   let releaseImport = () => {};
   const lateImport = new Promise<typeof original>((resolve) => {
     releaseImport = () => resolve(original);
@@ -55,8 +58,14 @@ test("offline guard submits a required original and isolates a late import at ha
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "signOutOffline") session = undefined;
-      if (method === "importOfflineGuardOriginal")
-        return ++imports === 1 ? original : lateImport;
+      if (method === "importOfflineGuardOriginal") {
+        if (++imports === 1)
+          return {
+            type: "application/pdf",
+            bytes: Buffer.from("%PDF-1.4").toString("base64"),
+          };
+        return imports === 2 ? original : lateImport;
+      }
       if (method === "recordOfflineGuardEntry") submitted = input.record;
       if (method === "offlineLogbook")
         return {
@@ -110,7 +119,12 @@ test("offline guard submits a required original and isolates a late import at ha
   }
   const save = page.getByRole("button", { name: "Save on this device" });
   const choose = page.getByRole("button", { name: "Choose files" });
-  const draftOriginal = page.getByText("Imported PDF original");
+  const draftOriginal = page.getByText("Imported photo original");
+  await expect(save).toBeDisabled();
+  await choose.click();
+  await expect(
+    page.getByText(/could not be read in an allowed format/),
+  ).toBeVisible();
   await expect(save).toBeDisabled();
   await choose.click();
   await expect(draftOriginal).toBeVisible();
@@ -123,7 +137,7 @@ test("offline guard submits a required original and isolates a late import at ha
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toHaveCount(0);
   await choose.click();
-  await expect.poll(() => imports).toBe(2);
+  await expect.poll(() => imports).toBe(3);
   await page.getByRole("button", { name: "Sign out" }).click();
   await signIn.click();
   await expect(event).toHaveValue("");
@@ -557,12 +571,7 @@ test("confidential capture binds the selected person and keeps private state out
   let privateVersion = "restricted";
   let rejectFirstLink: (() => void) | undefined;
   const submissions: unknown[] = [];
-  const original = {
-    type: "application/pdf",
-    bytes: Buffer.from("%PDF-1.4 Synthetic medical incident\n%%EOF").toString(
-      "base64",
-    ),
-  };
+  const original = await importedPhoto(page);
   let release = () => {};
   const late = new Promise<typeof original>((resolve) => {
     release = () => resolve(original);
@@ -755,7 +764,7 @@ test("confidential capture binds the selected person and keeps private state out
   release();
   await expect(confidential).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText(
-    /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported PDF original|Your entries awaiting/,
+    /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported photo original|Your entries awaiting/,
   );
   const inbox = page.getByRole("button", {
     name: "Confidential entries addressed to me",
@@ -869,7 +878,7 @@ test("confidential capture binds the selected person and keeps private state out
   await save.click();
   await expect(sealed).toBeVisible();
   await choose.click();
-  await expect(page.getByText("Imported PDF original")).toBeVisible();
+  await expect(page.getByText("Imported photo original")).toBeVisible();
   await expect(sealed).toHaveCount(0);
   await expect(save).toBeDisabled();
   await page.clock.fastForward(61000);
@@ -897,9 +906,7 @@ test("amend an older confirmed version offline without rewriting the shared text
     title: string;
     attachments?: { bytes: string }[];
   }[] = [];
-  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
-    "base64",
-  );
+  const { bytes } = await importedPhoto(page);
   let session = "";
   let confirmed = false;
   await page.exposeFunction(
@@ -920,7 +927,7 @@ test("amend an older confirmed version offline without rewriting the shared text
         throw new Error("Old session");
       if (method === "signOutOffline") session = "";
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {
@@ -1017,9 +1024,7 @@ test("only the recipient can open private versions, amend and see their pending 
   let session = "";
   let employee = 0;
   const changes: unknown[] = [];
-  const bytes = Buffer.from(
-    "%PDF-1.4 Synthetic incident report\n%%EOF",
-  ).toString("base64");
+  const { bytes } = await importedPhoto(page);
   await page.exposeFunction(
     "offlineFixture",
     (method: string, input: { sessionId?: string; record?: unknown }) => {
@@ -1035,7 +1040,7 @@ test("only the recipient can open private versions, amend and see their pending 
         throw new Error("Old session");
       if (method === "signOutOffline") session = "";
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {
@@ -1381,9 +1386,7 @@ test("amend the selected confirmed matter stream independently of management", a
 }) => {
   await page.clock.install();
   const changes: unknown[] = [];
-  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
-    "base64",
-  );
+  const { bytes } = await importedPhoto(page);
   const entry = (id: string, actions: string[]) => ({
     id,
     version: id + "-version",
@@ -1427,7 +1430,7 @@ test("amend the selected confirmed matter stream independently of management", a
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {

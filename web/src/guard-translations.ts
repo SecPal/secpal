@@ -20,7 +20,7 @@ export const guardTranslations = {
     guardAttachmentRequired: "Protected attachment required",
     guardRequireAttachments: "Require at least one protected attachment",
     guardAttachmentLimits:
-      "Up to three JPEG photos or PDFs, 4 MiB each and 8 MiB total.",
+      "Up to three JPEG photos, 4 MiB each and 8 MiB total.",
     guardFormatsLimited:
       "Currently available: {{formats}}. Up to three files, 4 MiB each and 8 MiB total. PNG must be static.",
     guardFormatsUnavailable: "Attachment processing is currently unavailable.",
@@ -39,7 +39,7 @@ export const guardTranslations = {
     guardAttachmentPdf: "Imported PDF original",
     guardAttachmentRemove: "Remove attachment {{count}}",
     guardAttachmentTooLarge:
-      "Choose up to three nonempty files, 4 MiB each and 8 MiB total.",
+      "Choose up to three nonempty photos in the listed formats, 4 MiB each and 8 MiB total.",
     guardAttachmentCameraError:
       "The camera could not be opened or the photo could not be taken. Check the camera permission and try again.",
     guardAttachmentImportedPrivacy:
@@ -48,7 +48,7 @@ export const guardTranslations = {
     guardAttachmentRejected:
       "An attachment is missing, invalid, duplicated or unsupported. Check the category and replace the affected file before trying again.",
     guardAttachmentPngLimits:
-      "Up to three JPEG, static PNG or PDF files, 4 MiB each and 8 MiB total.",
+      "Up to three JPEG or static PNG photos, 4 MiB each and 8 MiB total.",
     guardAttachmentPng: "Imported PNG original",
     guardAttachmentPreview: "Open preview",
     documentPreview: "Processed preview",
@@ -284,7 +284,7 @@ export const guardTranslations = {
     guardAttachmentRequired: "Geschützter Anhang erforderlich",
     guardRequireAttachments: "Mindestens einen geschützten Anhang verlangen",
     guardAttachmentLimits:
-      "Bis zu drei JPEG-Fotos oder PDFs, je 4 MiB und insgesamt 8 MiB.",
+      "Bis zu drei JPEG-Fotos, je 4 MiB und insgesamt 8 MiB.",
     guardFormatsLimited:
       "Derzeit verfügbar: {{formats}}. Bis zu drei Dateien, je 4 MiB und insgesamt 8 MiB. PNG muss statisch sein.",
     guardFormatsUnavailable: "Anhänge können derzeit nicht verarbeitet werden.",
@@ -303,7 +303,7 @@ export const guardTranslations = {
     guardAttachmentPdf: "Importiertes PDF-Original",
     guardAttachmentRemove: "Anhang {{count}} entfernen",
     guardAttachmentTooLarge:
-      "Wählen Sie bis zu drei Dateien mit Inhalt, je 4 MiB und insgesamt 8 MiB.",
+      "Wählen Sie bis zu drei Fotos in den angegebenen Formaten, je 4 MiB und insgesamt 8 MiB.",
     guardAttachmentCameraError:
       "Die Kamera ließ sich nicht öffnen oder das Foto konnte nicht aufgenommen werden. Prüfen Sie die Kameraberechtigung und versuchen Sie es erneut.",
     guardAttachmentImportedPrivacy:
@@ -313,7 +313,7 @@ export const guardTranslations = {
     guardAttachmentRejected:
       "Ein Anhang fehlt, ist ungültig, doppelt vorhanden oder wird nicht unterstützt. Prüfen Sie die Kategorie und ersetzen Sie die betroffene Datei.",
     guardAttachmentPngLimits:
-      "Bis zu drei Dateien (JPEG, statisches PNG oder PDF), je 4 MiB und insgesamt 8 MiB.",
+      "Bis zu drei Fotos (JPEG oder statisches PNG), je 4 MiB und insgesamt 8 MiB.",
     guardAttachmentPng: "Importiertes PNG-Original",
     guardAttachmentPreview: "Vorschau öffnen",
     documentPreview: "Aufbereitete Vorschau",

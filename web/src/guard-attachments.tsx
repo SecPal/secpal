@@ -48,8 +48,18 @@ const formats = new Map<string, { extension: string; label: string }>([
   ["application/pdf", { extension: "pdf", label: "guardAttachmentPdf" }],
 ]);
 
+// Historical PDFs remain viewable, never selectable for a new event.
+const photoTypes = ["image/jpeg", "image/png"];
+
+function photoHeader(type: string, base64: string) {
+  return (
+    (type === "image/jpeg" && base64.startsWith("/9j/")) ||
+    (type === "image/png" && base64.startsWith("iVBORw0KGgo"))
+  );
+}
+
 export function offlineOriginal(type: string, value: string) {
-  if (!formats.has(type)) throw new Error("Unsupported original");
+  if (!photoHeader(type, value)) throw new Error("Unsupported original");
   const bytes = boundedBase64(value, fileLimit);
   const file = new Blob([bytes], { type });
   bytes.fill(0);
@@ -144,7 +154,7 @@ function readGuardDraftFile(file: Blob, authority: AbortSignal) {
     reader.onloadend = () => authority.removeEventListener("abort", abort);
     reader.onload = () => {
       const bytes = String(reader.result).split(",", 2)[1];
-      if (bytes) resolve(bytes);
+      if (bytes && photoHeader(file.type, bytes)) resolve(bytes);
       else reject(new Error("File could not be read"));
     };
     reader.onabort = () => reject(authority.reason);
@@ -226,12 +236,13 @@ export function GuardFilePicker({
   const nativeDownload = useContext(GuardAttachmentDevice);
   const offline = !!offlineImport || photoMode === "offline";
   // Online hints never change the signed offline grant or remove a draft.
-  const allowed = [...formats.keys()].filter(
+  const allowed = photoTypes.filter(
     (type) =>
       (!photoMode || type === "image/jpeg") &&
       (offline || !onlineFormats || onlineFormats.includes(type)),
   );
-  const limited = !offline && allowed.length < (photoMode ? 1 : formats.size);
+  const limited =
+    !offline && allowed.length < (photoMode ? 1 : photoTypes.length);
   const accept = allowed
     .flatMap((type) =>
       type === "image/jpeg"
@@ -286,9 +297,7 @@ export function GuardFilePicker({
     const next = [...latestFiles.current, ...selected];
     const rejected =
       next.length > countLimit ||
-      Boolean(
-        photoMode && next.some(({ file }) => file.type !== "image/jpeg"),
-      ) ||
+      selected.some(({ file }) => !allowed.includes(file.type)) ||
       next.some(({ file }) => file.size === 0 || file.size > fileLimit) ||
       next.reduce((total, { file }) => total + file.size, 0) > totalLimit;
     setError(rejected);
