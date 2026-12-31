@@ -99,6 +99,8 @@ export type OfflineSnapshot = {
       | "held"
       | "withheld"
       | "clarification"
+      | "pdf-check"
+      | "pdf-aborted"
       | "rejected";
   }[];
   privateChanges?: {
@@ -130,6 +132,8 @@ export type OfflineSnapshot = {
     pending: boolean;
     held: boolean;
     uncertain?: boolean;
+    pdfCheck?: boolean;
+    pdfAborted?: boolean;
   };
 };
 export type OfflineRecord = {
@@ -196,6 +200,10 @@ export const offlineMessages = {
     offlineHeld: "Your protected entries awaiting transfer for review",
     offlineWithheld: "Your entries received for authorized review",
     offlineClarification: "Your entries requiring clarification",
+    offlinePdfCheck:
+      "PDF transfer stopped. Checking whether the server already received the entry. No content will be sent.",
+    offlinePdfAborted:
+      "PDF submission cancelled. No part of this submission will be posted.",
     offlineAttachmentRejected:
       "The server rejected missing or invalid originals. Your entries stay protected on this device and need clarification.",
     offlineEnded: "Offline access ended. Sign in again to continue.",
@@ -265,6 +273,10 @@ export const offlineMessages = {
     offlineWithheld:
       "Deine Einträge sind zur autorisierten Prüfung eingegangen",
     offlineClarification: "Zu deinen Einträgen ist eine Klärung erforderlich",
+    offlinePdfCheck:
+      "PDF-Übertragung gestoppt. SecPal prüft, ob der Vorgang bereits eingegangen ist. Es werden keine Inhalte gesendet.",
+    offlinePdfAborted:
+      "PDF-Vorgang abgebrochen. Kein Teil dieses Vorgangs wird gebucht.",
     offlineAttachmentRejected:
       "Der Server hat fehlende oder ungültige Originale abgelehnt. Deine Einträge bleiben geschützt auf diesem Gerät und müssen geklärt werden.",
     offlineEnded: "Der Offline-Zugriff ist beendet. Melde dich erneut an.",
@@ -545,6 +557,22 @@ export function OfflineLogbook({
   const clarification =
     snapshot.data?.pending.filter((item) => item.state === "clarification")
       .length ?? 0;
+  function privateStatus(state: OfflineSnapshot["pending"][number]["state"]) {
+    switch (state) {
+      case "pending":
+        return "offlineEntryPending";
+      case "uncertain":
+        return "offlineChangeUncertain";
+      case "rejected":
+        return "offlineAttachmentRejected";
+      case "pdf-check":
+        return "offlinePdfCheck";
+      case "pdf-aborted":
+        return "offlinePdfAborted";
+      default:
+        return "offlinePrivateHeld";
+    }
+  }
   const rejected =
     snapshot.data?.pending.filter((item) => item.state === "rejected").length ??
     0;
@@ -722,16 +750,7 @@ export function OfflineLogbook({
               <Alert>{t("offlineInboxLimit")}</Alert>
               {inbox?.pending.map((item, index) => (
                 <Text key={index} role="status">
-                  {t(actions[item.kind])} ·{" "}
-                  {t(
-                    item.state === "pending"
-                      ? "offlineEntryPending"
-                      : item.state === "uncertain"
-                        ? "offlineChangeUncertain"
-                        : item.state === "rejected"
-                          ? "offlineAttachmentRejected"
-                          : "offlinePrivateHeld",
-                  )}
+                  {t(actions[item.kind])} · {t(privateStatus(item.state))}
                 </Text>
               ))}
             </>
@@ -744,15 +763,7 @@ export function OfflineLogbook({
               )}
               {addressed.pending.map((item, index) => (
                 <Text key={index} role="status">
-                  {t(
-                    item.state === "pending"
-                      ? "offlineEntryPending"
-                      : item.state === "uncertain"
-                        ? "offlineChangeUncertain"
-                        : item.state === "rejected"
-                          ? "offlineAttachmentRejected"
-                          : "offlinePrivateHeld",
-                  )}
+                  {t(privateStatus(item.state))}
                 </Text>
               ))}
               {addressed.matters.map((row) => (
@@ -784,6 +795,14 @@ export function OfflineLogbook({
           )}
           {!personal && (
             <>
+              {snapshot.data.pending
+                .filter((item) => item.state.startsWith("pdf-"))
+                .map((item) => (
+                  <Alert role="status" key={item.requestId}>
+                    {t(privateStatus(item.state))} ·{" "}
+                    {item.requestId.slice(0, 8)}
+                  </Alert>
+                ))}
               {held > 0 && (
                 <Alert color="orange">
                   {t("offlineHeld")} ({held})
@@ -846,6 +865,8 @@ export function OfflineLogbook({
                     withheld: "offlineWithheld",
                     clarification: "offlineClarification",
                     rejected: "offlineAttachmentRejected",
+                    "pdf-check": "offlinePdfCheck",
+                    "pdf-aborted": "offlinePdfAborted",
                   };
                   return (
                     <Text role="status" key={item.requestId}>
@@ -1275,6 +1296,12 @@ function OfflineDraft({
         )}
         {options?.held && (
           <Alert role="status">{t("offlineConfidentialHeld")}</Alert>
+        )}
+        {options?.pdfCheck && (
+          <Alert role="status">{t("offlinePdfCheck")}</Alert>
+        )}
+        {options?.pdfAborted && (
+          <Alert role="status">{t("offlinePdfAborted")}</Alert>
         )}
         {options && (
           <>

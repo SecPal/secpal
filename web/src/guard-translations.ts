@@ -147,6 +147,8 @@ export const guardTranslations = {
     guardOfflineOpen: "Open reviews",
     guardOfflineResolved: "Resolved reviews",
     guardOfflineEmpty: "No entries to show.",
+    guardReviewPdf:
+      "PDF submission cancelled. This evidence cannot be published in the logbook.",
     guardOffline_withheld: "Withheld",
     guardOffline_clarification: "Clarification required",
     guardOffline_accepted: "Accepted after review",
@@ -413,6 +415,8 @@ export const guardTranslations = {
     guardOfflineOpen: "Offene Prüfungen",
     guardOfflineResolved: "Abgeschlossene Prüfungen",
     guardOfflineEmpty: "Keine Einträge vorhanden.",
+    guardReviewPdf:
+      "PDF-Vorgang abgebrochen. Dieser Beleg kann nicht ins Wachbuch übernommen werden.",
     guardOffline_withheld: "Zurückgehalten",
     guardOffline_clarification: "Klärung erforderlich",
     guardOffline_accepted: "Nach Prüfung angenommen",

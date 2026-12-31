@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-#define QPDF "/opt/secpal/qpdf/bin/qpdf"
 #define DJPEG "/usr/bin/djpeg"
 #define ORIGINAL "/proc/self/fd/0"
 #define UNAVAILABLE 125
@@ -71,8 +70,7 @@ static int restrict_files(const char *program)
         restrict_path(ruleset, LOADER, execute, 0) ||
         restrict_path(ruleset, "/usr/lib", read_file, 0) ||
         restrict_path(ruleset, "/usr/lib64", read_file, 1) ||
-        restrict_path(ruleset, "/etc/ld.so.cache", read_file, 1) ||
-        (!strcmp(program, QPDF) && restrict_path(ruleset, "/opt/secpal/qpdf/lib", read_file, 0)))) ||
+        restrict_path(ruleset, "/etc/ld.so.cache", read_file, 1))) ||
         syscall(SYS_landlock_restrict_self, ruleset, 0);
     close(ruleset);
     return failed ? -1 : 0;
@@ -124,12 +122,6 @@ static int restrict_syscalls(int parser_exec)
         PERMIT(execve), PERMIT(openat), PERMIT(close), PERMIT(read), PERMIT(pread64),
         PERMIT(readv), PERMIT(write), PERMIT(writev), PERMIT(lseek), PERMIT(fstat),
         PERMIT(newfstatat), PERMIT(statx), PERMIT(faccessat), PERMIT(faccessat2),
-        // The ELF loader resolves /proc/self/exe for QPDF's $ORIGIN. Landlock
-        // still checks the subsequent library and other file opens.
-        PERMIT(readlinkat),
-#ifdef SYS_readlink
-        PERMIT(readlink),
-#endif
         PERMIT(fcntl), PERMIT(mmap), PERMIT(mprotect), PERMIT(munmap), PERMIT(mremap),
         PERMIT(madvise), PERMIT(brk), PERMIT(getrandom), PERMIT(clock_gettime),
         PERMIT(futex), PERMIT(set_tid_address), PERMIT(set_robust_list), PERMIT(rseq),

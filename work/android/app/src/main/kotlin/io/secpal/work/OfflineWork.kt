@@ -367,6 +367,7 @@ internal class OfflineWork(
         var confidentialHeld = false
         var uncertain = false
         val site = current.attempt.grant.response.getString("site")
+        val privatePdf = mutableSetOf<String>()
         val policy = current.attempt.grant.response.getString("policy")
         val members = (0 until current.attempt.grant.credentials.length())
             .map { current.attempt.grant.credentials.getJSONObject(it).getString("membership") }.toSet()
@@ -386,6 +387,20 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
+            val pdf = item.optString("state")
+            if (pdf == "pdf-check" || pdf == "pdf-aborted") {
+                if (item.field("membership") != memberId ||
+                    listOf("installation", "endpoint", "tenant").any { item.field(it) != grant.response.field(it) }) continue
+                val status = JSONObject().put("state", pdf)
+                if (!item.optBoolean("confidential")) {
+                    if (read || write) pending.put(status.put("requestId", request.toString()))
+                } else if (item.has("matterGrant")) {
+                    matterPending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                } else if (item.has("amendment")) {
+                    privatePending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                } else privatePdf.add(pdf)
+                continue
+            }
             if (item.has("duty")) {
                 if (item.getJSONObject("duty").field("decision") in dutyChanges) {
                     if (item.field("membership") == memberId) personalPending.add(request to item)
@@ -537,6 +552,8 @@ internal class OfflineWork(
                         .put("templates", snapshot.getJSONArray("confidentialTemplates"))
                         .put("pending", confidentialPending)
                         .put("uncertain", uncertain)
+                        .put("pdfCheck", "pdf-check" in privatePdf)
+                        .put("pdfAborted", "pdf-aborted" in privatePdf)
                         .put("held", confidentialHeld))
                 }
             }
@@ -1154,7 +1171,7 @@ internal class OfflineWork(
         val dependencies = mutableMapOf<UUID, List<UUID>>()
         if (selected == null) for (id in requests) {
             val item = runCatching { readPending(id) }.getOrNull() ?: continue
-            if (item.has("dutyReceipt")) {
+            if (item.has("dutyReceipt") || item.optString("state") == "pdf-aborted") {
                 received.add(id)
                 continue
             }
@@ -1175,7 +1192,19 @@ internal class OfflineWork(
             if (stopped() || noDefaultNetwork()) break
             lastSubmission = request
             val item = runCatching { readPending(request) }.getOrNull()
-            if (item == null || item.optString("state") == "rejected" ||
+            if (item?.field("state") == "pdf-check") {
+                // Even a rejected, hidden or previously authorized envelope may
+                // have committed before a lost reply. Never post it again.
+                try {
+                    retirePdf(request, item)
+                } catch (_: IOException) {
+                    // A legacy peer, interruption or mismatched reply is not a
+                    // verdict. Retry only the probe; independent photos proceed.
+                }
+                if (request in store.pendingRequests()) blocked.add(request) else changed = true
+                continue
+            }
+            if (item == null || item.optString("state") in setOf("rejected", "pdf-aborted") ||
                 predecessors[request].orEmpty().any { it in blocked }) {
                 blocked.add(request)
                 continue
@@ -1265,6 +1294,27 @@ internal class OfflineWork(
             }
         }
         return changed
+    }
+
+    private fun retirePdf(request: UUID, item: JSONObject) {
+        store.hidePending(request)
+        val probe = runCatching { privateProbe(request, item, register = false, retirePdf = true) }.getOrNull() ?: return
+        val reply = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        when (privateReceiptState(probe, reply)) {
+            "pdf-closed" -> store.removeAccepted(request)
+            "pdf-aborted" -> {
+                // Atomically replace the entire envelope, including any photos
+                // in the same submission, with an encrypted personal notice.
+                val notice = JSONObject()
+                for (field in listOf("installation", "endpoint", "tenant", "site", "membership", "confidential"))
+                    notice.put(field, item.opt(field))
+                if (item.optBoolean("confidential") && item.has("amendment")) {
+                    notice.put("amendment", JSONObject().put("kind", item.getJSONObject("amendment").getString("kind")))
+                    if (item.has("matterGrant")) notice.put("matterGrant", true)
+                }
+                saveDisposition(request, notice, "pdf-aborted")
+            }
+        }
     }
 
     // A current negative capability defers only the upload, never a receipt.
@@ -1375,7 +1425,11 @@ internal class OfflineWork(
     private fun readPending(id: UUID): JSONObject {
         val encoded = store.readPending(id)
         return try {
-            JSONObject(encoded.toString(Charsets.UTF_8))
+            JSONObject(encoded.toString(Charsets.UTF_8)).also { item ->
+                // Re-evaluate authenticated old files on every read (including
+                // restore), before projection, registration or any transfer.
+                if (hasGuardPdf(item)) item.put("state", "pdf-check")
+            }
         } finally {
             encoded.fill(0)
         }
@@ -1470,7 +1524,27 @@ internal fun privateMatterPermission(authority: JSONObject, link: Boolean): Bool
 
 private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"
 
-internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): JSONObject {
+internal fun hasGuardPdf(item: JSONObject): Boolean {
+    if (item.has("duty") || item.has("movement")) return false
+    val submission = item.optJSONObject("submission") ?: return false
+    if (!submission.has("attachments") && !submission.has("payload")) return false
+    val payload = Base64.getDecoder().decode(submission.getString("payload"))
+    try {
+        val claims = JSONObject(payload.toString(Charsets.UTF_8)).optJSONArray("originals")
+        if (claims != null && (0 until claims.length()).any { claims.getJSONObject(it).field("type") == "application/pdf" })
+            return true
+        // Also stop on disagreeing local bytes. A mismatch cannot authorize deletion.
+        val files = submission.optJSONArray("attachments") ?: return false
+        return (0 until files.length()).any { index ->
+            val start = Base64.getDecoder().decode(files.getJSONObject(index).getString("bytes").take(8))
+            try { start.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray()) } finally { start.fill(0) }
+        }
+    } finally {
+        payload.fill(0)
+    }
+}
+
+internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean, retirePdf: Boolean = false): JSONObject {
     val submission = item.getJSONObject("submission")
     val payload = Base64.getDecoder().decode(submission.getString("payload"))
     try {
@@ -1485,7 +1559,7 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             })
         }
         val opening = item.optJSONObject("amendment")?.optString("kind") == "opened"
-        val recipient = if (item.has("amendment") && !item.optBoolean("confidential")) {
+        val recipient = if ((retirePdf || item.has("amendment")) && !item.optBoolean("confidential")) {
             check(!register && !record.getBoolean("confidential") && !record.has("expectedRecipient"))
             NO_RECIPIENT
         } else {
@@ -1509,9 +1583,12 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             val claim = claims.getJSONObject(index)
             check(listOf("sha256", "type", "length", "source", "capturedAt").all { file.opt(it) == claim.opt(it) })
         }
+        check(retirePdf == (0 until claims.length()).any { claims.getJSONObject(it).field("type") == "application/pdf" })
+        check(!retirePdf || !register)
         return JSONObject().put("request", request.toString()).put("recipient", recipient)
             .apply {
                 if (!opening && item.has("amendment") && recipient != NO_RECIPIENT) put("target", capture.getString("target"))
+                if (retirePdf) put("retirePdf", true)
             }
             .put("ticket", submission.getString("ticket")).put("signature", submission.getString("signature"))
             .put("digest", Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload)))
@@ -1525,7 +1602,8 @@ internal fun privateReceiptState(probe: JSONObject, response: JSONObject): Strin
     if (response.optString("request") != probe.getString("request") ||
         response.optString("digest") != probe.getString("digest")) throw IOException("Unconfirmed receipt")
     val state = response.optString("state")
-    val valid = if (probe.optString("recipient") == NO_RECIPIENT)
+    val valid = if (probe.optBoolean("retirePdf")) setOf("pdf-closed", "pdf-aborted")
+    else if (probe.optString("recipient") == NO_RECIPIENT)
         setOf("accepted", "withheld", "clarification", "declined", "unconfirmed", "purged")
     else setOf("accepted", "archived", "authorized", "unconfirmed", "purged")
     if (state !in valid) throw IOException("Unknown receipt")

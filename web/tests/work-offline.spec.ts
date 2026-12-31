@@ -84,7 +84,11 @@ test("offline guard submits a required original and isolates a late import at ha
           ],
           pending:
             submitted && signIns === 1
-              ? [{ requestId: "pending", state: "pending" }]
+              ? [
+                  { requestId: "pending", state: "pending" },
+                  { requestId: "stopped", state: "pdf-check" },
+                  { requestId: "cancelled", state: "pdf-aborted" },
+                ]
               : [],
           entries: submitted
             ? [
@@ -132,6 +136,8 @@ test("offline guard submits a required original and isolates a late import at ha
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
+  await expect(page.getByText(/PDF transfer stopped/)).toBeVisible();
+  await expect(page.getByText(/PDF submission cancelled/)).toBeVisible();
   await event.fill("Private unsubmitted draft");
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
@@ -142,6 +148,8 @@ test("offline guard submits a required original and isolates a late import at ha
   await signIn.click();
   await expect(event).toHaveValue("");
   releaseImport();
+  await expect(page.getByText(/PDF transfer stopped/)).toHaveCount(0);
+  await expect(page.getByText(/PDF submission cancelled/)).toHaveCount(0);
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
   await expect(draftOriginal).toHaveCount(0);
   await expect(save).toBeDisabled();

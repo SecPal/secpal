@@ -995,6 +995,10 @@ DECLARE
     original uuid := gen_random_uuid();
     jpeg uuid := gen_random_uuid();
     pdf uuid := gen_random_uuid();
+    manifest jsonb;
+    grant_id uuid := gen_random_uuid();
+    origin text := current_setting('secpal.offline_origin');
+    cert bytea := decode(current_setting('secpal.offline_certificate'),'hex');
     received timestamptz := statement_timestamp();
     checkpoint bytea := sha256('synthetic checkpoint'::bytea);
     genesis bytea := decode(repeat('00', 32), 'hex');
@@ -1068,18 +1072,35 @@ BEGIN
     INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version, creator_membership,
         occurred_at, last_event, last_change, last_received, offline_review)
     VALUES (company, site, withheld, book, category, template, member, received, withheld_version, withheld_version, received, 'withheld');
-    INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
-        nonce, leaf, root, predecessor, checkpoint)
-    VALUES (company, site, withheld, withheld_version, 1, received, 'recorded',
-        jsonb_build_array('secpal-guard-evidence-v4', company, site, book, withheld, withheld_version, '1', 'recorded',
+    manifest := jsonb_build_array('secpal-guard-evidence-v4', company, site, book, withheld, withheld_version, '1', 'recorded',
             current_setting('secpal.test_guard'), member, endpoint, 'android-work-offline', received, received, received,
             category, template, null, null, null, null, '{"title":"Synthetic withheld evidence","answers":{}}'::jsonb,
             '{"label":{"original":"Synthetic ordinary entry"},"fields":[]}'::jsonb, withheld_request,
-            '{"withholdingReason":"authority-changed"}'::jsonb,
+            jsonb_build_object('withholdingReason','authority-changed','grant',grant_id,
+                'endpointPayloadDigest','digest','endpointSignature','signature'),
             jsonb_build_array(jsonb_build_object('id', jpeg, 'type', 'image/jpeg', 'source', 'imported', 'length', '42'),
                 jsonb_build_object('id', original, 'type', 'image/png', 'source', 'imported', 'length', '32'),
-                jsonb_build_object('id', pdf, 'type', 'application/pdf', 'source', 'imported', 'length', '52'))),
+                jsonb_build_object('id', pdf, 'type', 'application/pdf', 'source', 'imported', 'length', '52')));
+    IF secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,withheld_request,grant_id,
+        'digest','signature',NULL,NULL) IS DISTINCT FROM 'pdf-aborted'
+    THEN RAISE EXCEPTION 'Missing request not cancelled'; END IF;
+    BEGIN
+        INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
+            nonce, leaf, root, predecessor, checkpoint)
+        VALUES (company, site, withheld, withheld_version, 1, received, 'recorded',
+            manifest,
+            checkpoint, checkpoint, checkpoint, genesis, checkpoint);
+        RAISE EXCEPTION 'Runtime accepted a mixed PDF manifest';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    -- Simulate a historical row restored by migration, never by uploading an old capture.
+    SET LOCAL ROLE secpal_migration;
+    INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
+        nonce, leaf, root, predecessor, checkpoint)
+    VALUES (company, site, withheld, withheld_version, 1, received, 'recorded',
+        manifest,
         checkpoint, checkpoint, checkpoint, genesis, checkpoint);
+    SET LOCAL ROLE secpal_runtime;
     -- A mixed manifest must not commit with just its legacy originals.
     INSERT INTO secpal.guard_attachment (tenant_id, site_id, entry_id, event_id, id, wrapped_key, ciphertext_length, ciphertext_digest)
     VALUES (company, site, withheld, withheld_version, jpeg, checkpoint, 70, checkpoint),
@@ -1107,11 +1128,59 @@ BEGIN
     INSERT INTO secpal.guard_request (tenant_id, membership_id, request_id, site_id, entry_id, event_id, nonce, fingerprint)
     VALUES (company, member, withheld_request, site, withheld, withheld_version, checkpoint, checkpoint);
     SET CONSTRAINTS ALL IMMEDIATE;
+    IF secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,withheld_request,grant_id,
+            'digest','signature',NULL,NULL) IS DISTINCT FROM 'pdf-aborted'
+        OR secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,withheld_request,grant_id,
+            'wrong','signature',NULL,NULL) IS NOT NULL
+        OR secpal.guard_pdf_receipt(origin,sha256(cert),company,site,endpoint,member,withheld_request,grant_id,
+            'digest','signature',NULL,NULL) IS NOT NULL
+    THEN RAISE EXCEPTION 'Wrong review disposition or proof'; END IF;
     IF NOT EXISTS (SELECT FROM secpal.guard_offline_receipt(withheld_request) r
             WHERE r.entry_id = withheld AND r.event_id = withheld_version AND r.review = 'withheld')
         OR EXISTS (SELECT FROM secpal.guard_entry) OR EXISTS (SELECT FROM secpal.guard_evidence)
         OR EXISTS (SELECT FROM secpal.guard_request) OR EXISTS (SELECT FROM secpal.guard_attachment)
     THEN RAISE EXCEPTION 'Custody leaked evidence or failed to acknowledge the original'; END IF;
+    -- Reconcile a completed historical request twice without uploading
+    -- content. A separate subtransaction keeps the snapshot counts below.
+    BEGIN
+        SET LOCAL ROLE secpal_migration;
+        SET CONSTRAINTS ALL DEFERRED;
+        entry := gen_random_uuid();
+        version := gen_random_uuid();
+        request := gen_random_uuid();
+        pdf := gen_random_uuid();
+        manifest := jsonb_set(jsonb_set(jsonb_set(manifest,'{4}',to_jsonb(entry)),'{5}',to_jsonb(version)),
+            '{23}',to_jsonb(request));
+        manifest := jsonb_set(manifest,'{25}',jsonb_build_array(jsonb_set(manifest->25->2,'{id}',to_jsonb(pdf))));
+        manifest := manifest #- '{24,withholdingReason}';
+        INSERT INTO secpal.guard_entry (tenant_id, site_id, id, book_id, category_id, template_version, creator_membership,
+            occurred_at, last_event, last_change, last_received)
+        VALUES (company, site, entry, book, category, template, member, received, version, version, received);
+        INSERT INTO secpal.guard_evidence (tenant_id, site_id, entry_id, id, position, received_at, kind, document,
+            nonce, leaf, root, predecessor, checkpoint)
+        VALUES (company,site,entry,version,1,received,'recorded',manifest,checkpoint,checkpoint,checkpoint,genesis,checkpoint);
+        INSERT INTO secpal.guard_attachment (tenant_id,site_id,entry_id,event_id,id,wrapped_key,ciphertext_length,ciphertext_digest)
+        VALUES (company,site,entry,version,pdf,checkpoint,80,checkpoint);
+        INSERT INTO secpal.guard_request (tenant_id,membership_id,request_id,site_id,entry_id,event_id,nonce,fingerprint)
+        VALUES (company,member,request,site,entry,version,checkpoint,checkpoint);
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SET LOCAL ROLE secpal_runtime;
+        FOR i IN 1..2 LOOP
+            IF secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,request,grant_id,
+                    'digest','signature',NULL,NULL) IS DISTINCT FROM 'pdf-closed'
+                OR secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,request,grant_id,
+                    'digest','changed',NULL,NULL) IS NOT NULL
+                OR secpal.guard_pdf_receipt(origin,cert,company,site,endpoint,member,request,grant_id,
+                    'digest','signature',member,NULL) IS NOT NULL
+            THEN RAISE EXCEPTION 'Lost receipt or crossed proof binding'; END IF;
+        END LOOP;
+        SET LOCAL ROLE secpal_migration;
+        IF NOT EXISTS (SELECT FROM secpal.guard_evidence v JOIN secpal.guard_attachment a ON a.event_id=v.id
+            WHERE v.id=version AND v.document=manifest AND a.id=pdf AND a.ciphertext_digest=sha256('synthetic checkpoint'::bytea))
+        THEN RAISE EXCEPTION 'Receipt altered historical evidence'; END IF;
+        RAISE SQLSTATE 'Z0001';
+    EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
+    END;
     PERFORM set_config('secpal.offline_member', '', true);
     PERFORM set_config('secpal.offline_custodian_author', '', true);
     IF EXISTS (SELECT FROM secpal.guard_offline_receipt(withheld_request))

@@ -2,15 +2,9 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
-prefix=/opt/secpal/qpdf
 mkdir /ship/secrets
 touch /ship/secrets/{runtime,migration}
 sha256sum /usr/lib/x86_64-linux-gnu/libz.a > /evidence/static.sha256
-install -D "$prefix/bin/qpdf" "/ship$prefix/bin/qpdf"
-install -Dm644 "$prefix/lib/libqpdf.so.30" "/ship$prefix/lib/libqpdf.so.30"
-for notice in COPYING NOTICE.md; do
-  install -Dm644 "$prefix/share/qpdf/$notice" "/ship$prefix/share/qpdf/$notice"
-done
 install -D /usr/bin/djpeg /ship/usr/bin/djpeg
 library=/usr/lib/x86_64-linux-gnu/libjpeg.so.8
 install -Dm644 "$library" "/ship$library"

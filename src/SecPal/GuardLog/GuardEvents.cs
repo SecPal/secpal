@@ -77,7 +77,7 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        var files = uploads is null ? [] : DescribeGuardUploads(uploads, legacyPdf: offline is not null && LegacyPdfTicket);
+        var files = uploads is null ? [] : DescribeGuardUploads(uploads);
         if (files is null || offline is not null && ((signedOriginals?.Length ?? 0) != files.Length
             || files.Where((file, index) => signedOriginals![index]?.Matches(file.Original) != true).Any()))
         {
@@ -346,7 +346,7 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        var files = uploads is null ? [] : DescribeGuardUploads(uploads, legacyPdf: offline is not null && LegacyPdfTicket);
+        var files = uploads is null ? [] : DescribeGuardUploads(uploads);
         if (files is null || offline is not null && ((originals?.Length ?? 0) != files.Length
             || files.Where((file, index) => originals![index]?.Matches(file.Original) != true).Any()))
         {

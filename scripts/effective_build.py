@@ -102,7 +102,7 @@ e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
 
 EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
     "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
-    "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
+    "scripts/install-web-pnpm", "scripts/guard-validator.c",
     "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
 )}
 
@@ -137,8 +137,8 @@ def fresh_snapshot(script, now):
 # verified historical revision can use this Dockerfile and Bake graph.
 BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
 
-# Protected main revisions with the refreshed Alpine stages but online QPDF build.
-BEFORE_QPDF_ADD = frozenset("""
+# Protected main revisions preceding checksum-pinned source acquisition.
+BEFORE_SOURCE_ADD = frozenset("""
 24c5bdba14238731924ee6874294f78f24bdcb05
 07bf2481b3ee3ed6adf941bc250fa460817e838b
 8355d3f33fc618ecc3ae8aa922463d4fd5828ffd
@@ -167,7 +167,7 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 # Protected first-parent revisions using the original refreshed web builder.
 # Membership records the source recipe, not whether publication succeeded.
 # A new build never selects its own profile by declaring a base digest.
-NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
+NODE_26_15_0_REVISIONS = BEFORE_SOURCE_ADD | frozenset("""
 aeb11395f9082c1bb158ae3f7bdd367a29adda95
 00e4735f8110b630de5d3dda1b5687b1c4512ebe
 bbdc066f7c699090d4044f043aeb9428df1b8390
@@ -283,14 +283,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
         raise ValueError("Unexpected historical Dockerfile")
-    legacy_qpdf = historical or revision in BEFORE_QPDF_ADD
-    if revision in BEFORE_QPDF_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+    if revision in BEFORE_SOURCE_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
     page_steps = []
     if shared:
         page_steps.extend([
-            ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz"),
             ("guard-validator", f"COPY scripts/guard-validator.c {' '.join(PAGE_INPUTS)} /usr/local/src/"),
         ])
         for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
@@ -303,7 +301,7 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", "COPY LICENSE /license/app/"),
             ("guard-validator", "COPY LICENSES/ /licenses/app/LICENSES/"),
         ])
-    elif not legacy_qpdf:
+    elif not historical and revision not in BEFORE_SOURCE_ADD:
         if revision in NODE_26_15_0_REVISIONS:
             expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
         elif inherited:
@@ -312,6 +310,10 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             expected = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
         if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
             raise ValueError("Unexpected pre-renderer Dockerfile")
+    # Every pre-renderer graph is already pinned in full above. Never
+    # reconstruct or execute those obsolete stages for a new build.
+    if not shared:
+        return bases
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -347,41 +349,22 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("guard-validator", f'COPY --from={ca} /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
-            *([] if inherited or shared else [
-                ("guard-validator", 'COPY scripts/stage-runtime /usr/local/src/'),
-                ("guard-validator", 'RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime'),
-            ]),
-            ("guard-validator", 'COPY scripts/build-guard-pdf-validator /usr/local/src/' if shared else
-                                'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
-            *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
-                ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
-                                    'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
-                *page_steps,
-                ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
-            ]),
-            *([] if inherited else [
-                (final, 'COPY --from=guard-validator /runtime/ /'),
-                (final, 'COPY --link --from=guard-validator /managed/ /' if shared else
-                        'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
-                (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
-            ]),
+            *page_steps,
+            ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
+            (final, 'COPY --from=guard-validator /runtime/ /'),
+            (final, 'COPY --link --from=guard-validator /managed/ /'),
+            (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
             (final, 'WORKDIR /app'),
             (final, 'ARG REVISION'),
             (final, 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
                         '      org.opencontainers.image.revision="${REVISION}"  '
                         '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
             (final, 'ENV ASPNETCORE_HTTP_PORTS=8080'),
-            *([(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")]
-              if shared else [
-                ("runtime", 'COPY --from=backend /out ./'),
-                (final, 'COPY --from=guard-validator /ship/ /'),
-                (final, 'COPY LICENSE ./'),
-                (final, 'COPY LICENSES/ ./LICENSES/'),
-            ]),
+            *[(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")],
             (final, 'USER 1654'),
             (final, 'EXPOSE 8080'),
             (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
-            *([("runtime", 'COPY --from=backend /out ./')] if shared else []),
+            ("runtime", 'COPY --from=backend /out ./'),
     ]:
         raise ValueError("Unexpected build instructions or stage order")
     return bases
@@ -800,7 +783,7 @@ def coverage(directory, revision, publication, targets, inventory):
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
-        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
+        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded, page=published not in BEFORE_PAGE)
         inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded, page=published not in BEFORE_PAGE)
         runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
                                         final["image"]["id"], "runtime", final["sbom"])

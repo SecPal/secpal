@@ -109,6 +109,9 @@ internal sealed partial class TenantWork
         {
             return GuardUnavailable();
         }
+        var files = ReadGuardManifest(history[0].Document);
+        if (input.Outcome != "declined" && files.Any(file => file.Type == "application/pdf"))
+            return Changed();
         if (input.Outcome == "accepted")
         {
             var original = history[0];
@@ -118,7 +121,6 @@ internal sealed partial class TenantWork
             {
                 return Changed();
             }
-            var files = ReadGuardManifest(original.Document);
             if (!await CanPublishReviewedOfflineEntryAsync(site, stream, files.Length != 0))
             {
                 return Results.Conflict(new TenantDenial("offline_review_logbook"));

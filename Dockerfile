@@ -45,9 +45,6 @@ FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a4
 COPY --from=sdk /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/install-validator-dependencies /usr/local/src/
 RUN bash /usr/local/src/install-validator-dependencies
-COPY scripts/build-guard-pdf-validator /usr/local/src/
-ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz
-RUN --network=none bash /usr/local/src/build-guard-pdf-validator /opt/secpal/qpdf /usr/local/src/qpdf.tar.gz
 COPY scripts/guard-validator.c scripts/build-guard-page scripts/guard-confinement.h scripts/guard-page.c scripts/guard-png.h /usr/local/src/
 ADD --checksum=sha256:1e2434609bd7eef4c9c180ef67b68d8b37b6b46657e569d9acc0bb9bf9345922 https://codeload.github.com/ArtifexSoftware/mupdf/legacy.tar.gz/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e /usr/local/src/mupdf.tgz
 ADD --checksum=sha256:81d7bc51d37f5f2f48027ce1d50d504e5364ac96355597935c33a22a55eda41a https://codeload.github.com/ArtifexSoftware/thirdparty-freetype2/legacy.tar.gz/0a0221a1347e2f1e07c395263540026e9a0aa7c7 /usr/local/src/freetype.tgz

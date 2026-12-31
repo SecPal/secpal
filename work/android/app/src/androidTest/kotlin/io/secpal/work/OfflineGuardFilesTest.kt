@@ -9,6 +9,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -104,21 +105,25 @@ class OfflineGuardFilesTest {
         val payload = JSONObject().put("record", record).put("originals", files.originals).toString().toByteArray()
         val submission = JSONObject().put("ticket", "ticket").put("signature", "proof")
             .put("payload", Base64.getEncoder().encodeToString(payload)).put("attachments", files.uploads)
-        val item = JSONObject().put("submission", submission).put("recipient", target)
-        val probe = privateProbe(request, item, true)
-        assertEquals(setOf("request", "recipient", "signature", "ticket", "digest", "register"), probe.keys().asSequence().toSet())
+        val item = JSONObject().put("confidential", true).put("submission", submission).put("recipient", target)
+        assertTrue(hasGuardPdf(item))
+        assertThrows(IllegalStateException::class.java) { privateProbe(request, item, true) }
+        val probe = privateProbe(request, item, false, retirePdf = true)
+        assertFalse(probe.getBoolean("register"))
+        assertEquals(setOf("request", "recipient", "signature", "ticket", "digest", "register", "retirePdf"), probe.keys().asSequence().toSet())
         val response = JSONObject().put("request", request.toString()).put("digest", probe.getString("digest"))
-        for (state in listOf("unconfirmed", "authorized", "archived", "accepted", "purged")) {
+        for (state in listOf("pdf-closed", "pdf-aborted"))
             assertEquals(state, privateReceiptState(probe, response.put("state", state)))
-        }
+        for (state in listOf("unconfirmed", "authorized", "archived", "accepted", "purged"))
+            assertThrows(IOException::class.java) { privateReceiptState(probe, response.put("state", state)) }
         assertThrows(IOException::class.java) { privateReceiptState(probe, response.put("state", "unknown")) }
-        response.put("state", "accepted")
+        response.put("state", "pdf-aborted")
         for (field in listOf("request", "digest")) {
             assertThrows(IOException::class.java) { privateReceiptState(probe, JSONObject(response.toString()).put(field, "different")) }
         }
-        assertThrows(IllegalStateException::class.java) { privateProbe(UUID.randomUUID(), item, true) }
+        assertThrows(IllegalStateException::class.java) { privateProbe(UUID.randomUUID(), item, false, retirePdf = true) }
         submission.put("attachments", JSONArray().put(imported("%PDF-1.4 altered".toByteArray())))
-        assertThrows(IllegalStateException::class.java) { privateProbe(request, item, true) }
+        assertThrows(IllegalStateException::class.java) { privateProbe(request, item, false, retirePdf = true) }
     }
 
     @Test

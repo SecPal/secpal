@@ -44,11 +44,10 @@ class ContainerTests(unittest.TestCase):
                 ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
-                ("RUN --network=none bash /usr/local/src/build-guard-pdf-validator", "RUN bash /usr/local/src/build-guard-pdf-validator"),
                 ("RUN --network=none bash /usr/local/src/build-guard-page", "RUN bash /usr/local/src/build-guard-page"),
                 ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
-                ("https://codeload.github.com/qpdf/", "https://example.invalid/"),
-                ("qpdf.tar.gz", "other.tar.gz"),
+                ("https://codeload.github.com/ArtifexSoftware/", "https://example.invalid/"),
+                ("mupdf.tgz", "other.tar.gz"),
                 ("--network=none ", ""),
                 ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
                 ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
@@ -93,65 +92,14 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
-    def before_page(self):
-        original = self.dockerfile.split("\nFROM document-tools AS runtime\n")[0]
-        original = original.replace("# Microsoft Chiseled Extra with a single locked Ubuntu servicing delta (see stage-runtime).",
-                                    "# Use only the layout, application account and official .NET payload, never its OS layers.")
-        original = original.replace(" AS sdk\nFROM sdk AS backend", " AS backend")
-        original = original.replace("--from=sdk /etc", "--from=backend /etc")
-        prefix = original.split("COPY scripts/build-guard-pdf-validator ")[0]
-        add, = (line for line in original.splitlines() if "codeload.github.com/qpdf/" in line)
-        tail = "ENV APP_UID=" + original.split("ENV APP_UID=")[1]
-        tail = tail.split("COPY --link")[0] + """COPY --from=backend /out ./
-COPY --from=guard-validator /ship/ /
-COPY LICENSE ./
-COPY LICENSES/ ./LICENSES/
-USER 1654
-EXPOSE 8080
-ENTRYPOINT ["dotnet", "SecPal.dll"]
-"""
-        return prefix + f"""COPY scripts/stage-runtime /usr/local/src/
-RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime
-COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/
-{add}
-RUN --network=none bash /usr/local/src/stage-validator
-
-FROM scratch AS runtime
-COPY --from=guard-validator /runtime/ /
-COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
-""" + tail
-
-    def test_qpdf_source_and_offline_stage(self):
-        script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()
-        version, = (line.split("=")[1] for line in script if line.startswith("version="))
-        digest, = (line.split("=")[1] for line in script if line.startswith("digest="))
-        add = (f"ADD --checksum=sha256:{digest} https://codeload.github.com/qpdf/qpdf/tar.gz/"
-               f"refs/tags/v{version} /usr/local/src/qpdf.tar.gz\n")
-        self.assertIn(add, self.dockerfile)
-        prior = self.inherited(self.before_page())
-        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
-        previous_web = "docker.io/library/node:26.15.0-alpine3.25@" + BUILD["NODE_26_15_0_ROOTFS"][0]
-        old_prior = prior.replace(web, previous_web, 1)
-        for revision, expected, wrong in (
-                ("bbdc066f7c699090d4044f043aeb9428df1b8390", old_prior, prior),
-                ("269941eb4b4adb2e573a68d8e4f58ddf11e409a5", prior, old_prior)):
-            BUILD["recipe"](expected, self.bake, self.sdk, revision=revision)
-            with self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
-                BUILD["recipe"](wrong, self.bake, self.sdk, revision=revision)
-        with self.assertRaises(ValueError):
-            BUILD["recipe"](prior, self.bake, self.sdk)
-        online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
-        for revision in (None, "f" * 40):
+    def test_archived_recipes_are_not_current(self):
+        for revision in BUILD["BEFORE_PAGE"]:
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile, self.bake, self.sdk, revision=revision)
+        for marker in ("COPY scripts/guard-validator.c", "RUN --network=none bash /usr/local/src/stage-validator"):
             with self.assertRaises(ValueError):
-                BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
-        previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
-        online = prior.replace(add, "").replace("RUN --network=none bash", "RUN bash")
-        with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
-            BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
-        online = online.replace(web, previous_web, 1)
-        BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
-        with self.assertRaises(ValueError):
-            BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
+                BUILD["recipe"](self.dockerfile.replace(marker, "RUN true\n" + marker), self.bake, self.sdk)
+
 
     def test_renderer_pins(self):
         native = BUILD["NATIVE"]
@@ -169,34 +117,16 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
             with self.assertRaises(ValueError):
                 native["page_sources"](script.replace(digest, "0" * 64))
 
-    def inherited(self, dockerfile):
-        # Reconstruct the prior recipe, including its original external base order.
-        start, tail = dockerfile.split("# Use only the layout", 1)
-        dotnet, tail = tail.split("\n", 1)[1].split("\n\n", 1)
-        guard, runtime = tail.split("FROM scratch AS runtime\n")
-        guard = "".join(line for line in guard.splitlines(keepends=True) if "stage-runtime" not in line)
-        return start + guard + dotnet.replace(" AS dotnet", " AS runtime") + "\n" + runtime.split("\n", 3)[3]
-
     def test_only_archived_revisions_inherit_the_mcr_os(self):
         previous = "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"
-        scratch = self.before_page()
-        inherited = self.inherited(scratch)
-        legacy = BUILD["recipe"](inherited, self.bake, self.sdk, revision=previous)
-        current = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
-        self.assertEqual(legacy, current[:2] + current[2:][::-1])
+        self.assertIn(previous, BUILD["INHERITED_RUNTIME"])
         self.assertNotIn("scripts/stage-runtime", BUILD["checked_inputs"](previous))
         first_scratch = "98cc5800830e0812699905da81742a46c0b62c6d"
-        self.assertEqual(BUILD["recipe"](scratch, self.bake, self.sdk, revision=first_scratch), current)
+        self.assertNotIn(first_scratch, BUILD["INHERITED_RUNTIME"])
         inputs = BUILD["checked_inputs"](first_scratch)
         self.assertEqual(inputs, BUILD["checked_inputs"](previous) | {"scripts/stage-runtime": "recipe/stage-runtime"})
         self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
         self.assertEqual(BUILD["checked_inputs"]("a" * 40), inputs | BUILD["PAGE_INPUTS"])
-        for dockerfile, revision in (
-                (inherited, None), (inherited, "a" * 40), (self.dockerfile, previous),
-                (scratch, previous), (inherited, first_scratch), (self.dockerfile, first_scratch),
-                (scratch + "# edited\n", first_scratch), (scratch, None), (scratch, "a" * 40)):
-            with self.assertRaises(ValueError):
-                BUILD["recipe"](dockerfile, self.bake, self.sdk, revision=revision)
 
     def test_runtime_packages_match_the_signed_archives(self):
         native = BUILD["NATIVE"]
@@ -574,17 +504,10 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
             result = records(build, {"packages": packages}, None)
             info = {item["fileName"]: item["licenseInfoInFiles"] for item in result["files"]}
             self.assertEqual(info["./app/guard-validator"], ["NONE"])
-            self.assertEqual(info["./opt/secpal/qpdf/bin/qpdf"], ["NONE"])
-            self.assertEqual(info["./opt/secpal/qpdf/lib/libqpdf.so.30"], ["Apache-2.0", "Artistic-2.0"])
-            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/COPYING"], ["Apache-2.0"])
-            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/NOTICE.md"], ["Apache-2.0", "Artistic-2.0", "MIT"])
             self.assertEqual(info["./app/libsodium.LICENSE"], ["ISC"])
             for package in result["packages"]:
                 self.assertTrue(package["filesAnalyzed"])
-                if package["name"] == "qpdf":
-                    self.assertEqual(package["licenseConcluded"], "Apache-2.0")
-                    self.assertEqual(package["licenseInfoFromFiles"], ["Apache-2.0", "Artistic-2.0", "MIT"])
-                elif package["name"] in native["PAGE_FILES"].values():
+                if package["name"] in native["PAGE_FILES"].values():
                     self.assertEqual(package["licenseConcluded"], native["LICENSES"][package["name"]])
                 else:
                     self.assertEqual(package["licenseConcluded"], "AGPL-3.0-or-later")
@@ -593,7 +516,7 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
                 code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
                 self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
             contains = [link for link in result["relationships"] if link["relationshipType"] == "CONTAINS"]
-            self.assertEqual(len(contains), 5 + len(native["PAGE_FILES"]))
+            self.assertEqual(len(contains), 1 + len(native["PAGE_FILES"]))
             linked = {link["relatedSpdxElement"] for link in result["relationships"]
                       if link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"}
             self.assertEqual(linked, {"SPDXRef-SourceBuild-" + name for name in (*native["PAGE_SOURCES"], "zlib")})
@@ -637,12 +560,11 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
 
     def test_changed_binary_notices_require_review(self):
         check = BUILD["NATIVE"]["check_binary_notices"]
-        for path in ("app/guard-validator", "opt/secpal/qpdf/bin/qpdf"):
-            check(path, b"binary")
-            with self.assertRaises(ValueError):
-                check(path, b"new license")
+        check("app/guard-validator", b"binary")
         with self.assertRaises(ValueError):
-            check("opt/secpal/qpdf/lib/libqpdf.so.30", b"Apache License, Version 2.0")
+            check("app/guard-validator", b"new license")
+        with self.assertRaises(ValueError):
+            check("app/guard-page", b"missing renderer credits")
 
     def test_jpeg_file_origin_and_license(self):
         native = BUILD["NATIVE"]
@@ -681,10 +603,9 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
         for name in native["PAGE_LINKS"]:
             self.assertIn("app/guard-page-licenses/" + name, result[name]["files"])
             self.assertFalse(result[name]["in_scanner_inventory"])
-        legacy = native["inventory"](document, scan, page=False)
-        self.assertEqual(set(legacy), set(native["LEGACY_OWNERS"].values()))
-        self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
-        self.assertFalse(result["qpdf"]["in_scanner_inventory"])
+        with self.assertRaises(ValueError):
+            native["inventory"](document, scan, page=False)
+        self.assertFalse(result["guard-validator"]["in_scanner_inventory"])
         self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])
         for index in range(len(packages)):
             with self.assertRaises(ValueError):

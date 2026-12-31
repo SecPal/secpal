@@ -1656,6 +1656,9 @@ function OfflineDecision({
   saved: () => void;
 }) {
   const { t } = useTranslation();
+  const photoOnly = entry.attachments.every(
+    (file) => file.type !== "application/pdf",
+  );
   const [outcome, setOutcome] = useState("");
   const [reason, setReason] = useState("");
   const last = useRef<{ outcome: string; reason: string; id: string }>(null);
@@ -1683,6 +1686,7 @@ function OfflineDecision({
         decide.mutate();
       }}
     >
+      {!photoOnly && <Alert color="orange">{t("guardReviewPdf")}</Alert>}
       <NativeSelect
         label={t("guardOfflineDecision")}
         required
@@ -1690,10 +1694,10 @@ function OfflineDecision({
         disabled={decide.isPending}
         data={[
           { value: "", label: t("guardOfflineChoose") },
-          ...(entry.state === "withheld"
+          ...(photoOnly && entry.state === "withheld"
             ? [{ value: "clarification", label: t("guardOfflineAsk") }]
             : []),
-          ...(entry.amendment
+          ...(!photoOnly || entry.amendment
             ? []
             : [{ value: "accepted", label: t("guardOfflineAccept") }]),
           { value: "declined", label: t("guardOfflineDecline") },
