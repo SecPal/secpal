@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using SecPal.Documents;
+using SecPal.Identity;
+using static SecPal.Documents.DocumentStatus;
+
+internal static partial class PersonalDocumentFixture
+{
+    // Synthetic expectations outside both snapshots. No session, document key or payload.
+    private sealed record RecoveryPair(uint Database, DocumentSelection Erased, DocumentSelection Kept);
+
+    internal static async Task RecoveryAsync(string directory, string phase)
+    {
+        var control = Path.Combine(directory, "control");
+        var content = Path.Combine(directory, phase is "prepare" or "erase" ? "live" : "restored");
+        var key = Path.Combine(directory, "wrapping-key");
+        var expectations = Path.Combine(directory, "cases.json");
+        if (phase == "prepare")
+        {
+            Check(!Directory.EnumerateFileSystemEntries(directory).Any(), "empty private fixture required");
+            Directory.CreateDirectory(control);
+            Directory.CreateDirectory(content);
+            File.WriteAllBytes(Path.Combine(control, ".lock"), []);
+            File.WriteAllBytes(key, RandomNumberGenerator.GetBytes(32));
+        }
+        await using var db = new NpgsqlConnection(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
+        await db.OpenAsync();
+        await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
+        await using var oid = db.Command("SELECT oid FROM pg_database WHERE datname = current_database()");
+        var database = (uint)(await oid.ExecuteScalarAsync())!;
+        await using var app = await runtime.OpenConnectionAsync();
+        await using var same = app.Command(oid.CommandText);
+        Check(await same.ExecuteScalarAsync() is uint id && id == database, "runtime database");
+        var process = new IdentityProcess();
+        using var store = new DocumentStorage(control, content, File.ReadAllBytes(key));
+        var converter = new Converter { Convert = _ => Task.FromResult(Complete()) };
+        using var service = new PersonalDocuments(runtime, process, Origin, store, converter, TimeProvider.System,
+            NullLogger<PersonalDocuments>.Instance);
+        if (phase == "prepare")
+        {
+            var pair = await PrepareAsync(db, database, process, service, store);
+            File.WriteAllText(expectations, JsonSerializer.Serialize(pair));
+            Console.WriteLine("Two accepted synthetic qualifications with distinct originals, views, OCR and use decisions.");
+            return;
+        }
+
+        var expected = JsonSerializer.Deserialize<RecoveryPair>(File.ReadAllText(expectations))!;
+        Check((phase == "restore") == (database != expected.Database), "separate restore database");
+        var erased = expected.Erased.Target;
+        var kept = expected.Kept.Target;
+        var stale = Path.Combine(content, erased.Id.ToString("N"));
+        if (phase != "restore")
+        {
+            await using var live = db.Command("""
+                SELECT EXISTS (SELECT FROM secpal.live_installation_identity WHERE origin = $1)
+                   AND (SELECT count(*) FROM secpal.identity_account) = 1
+                   AND EXISTS (SELECT FROM secpal.identity_account WHERE id = $2)
+                """, Origin, kept.Account);
+            Check(await live.ExecuteScalarAsync() is true, "current synthetic installation only");
+        }
+        if (phase == "erase")
+        {
+            foreach (var selection in new[] { expected.Erased, expected.Kept })
+                await DenyAsync(db, new(selection.Target.Id, selection.ViewId!.Value, ""));
+            await using var logout = db.Command("DELETE FROM secpal.identity_session WHERE account_id = $1", kept.Account);
+            Check(await logout.ExecuteNonQueryAsync() == 1, "end source session");
+            Check(await service.EraseAsync(erased) && store.Closed(erased.Id) && !Directory.Exists(stale), "purpose ended");
+            Console.WriteLine("Both use decisions revoked, session ended, first slot closed and live tree removed.");
+            return;
+        }
+
+        Check(store.Closed(erased.Id) && store.Find(erased.Id) is null, "independent closure before sweep");
+        var fresh = new ManagedSession(kept.Account, RandomNumberGenerator.GetBytes(32));
+        if (phase == "restore")
+        {
+            await CheckRestoreAsync(db, service, store, expected, content, stale, fresh);
+            return;
+        }
+
+        // Only on the independent current database. Never insert authority into a restore.
+        Check(phase == "current" && !Directory.Exists(stale), "reopen after reconciliation");
+        await service.SweepAsync();
+        await using var login = db.Command("""
+            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
+            SELECT $1, account_id, $2, now() + interval '5 minutes', id, generation
+            FROM secpal.identity_credential JOIN secpal.user_identity USING (account_id) WHERE account_id = $3
+            """, fresh.Hash, process.Id, fresh.AccountId);
+        Check(await login.ExecuteNonQueryAsync() == 1, "new synthetic session on current database");
+        Check((await service.RequestsAsync(fresh, erased.Id, default)).Single() == erased, "assignment still authorized");
+        Check(await service.DescribeAsync(fresh, erased, "", default) is null &&
+            await service.StatusAsync(fresh, erased) == Unavailable &&
+            !await service.WritePageAsync(fresh, erased, 2, new DefaultHttpContext()) &&
+            await service.ResumeAsync(fresh, erased) == Unavailable &&
+            await service.SubmitAsync(fresh, erased, [1]) == Unavailable &&
+            await service.SubmitAsync(fresh, erased, [3]) == Unavailable && !Directory.Exists(stale), "no reading or replay");
+        await NoUseAsync(service, fresh, expected.Erased);
+        await NoUseAsync(service, fresh, expected.Kept);
+        using var retained = store.Find(kept.Id)!;
+        Check(retained.ViewId == expected.Kept.ViewId && store.ReadOriginal(retained) is [2] &&
+            store.ReadPage(retained, 1).SequenceEqual(Page(1).Bytes) && store.ReadPage(retained, 2).SequenceEqual(Page(2).Bytes) &&
+            store.ReadText(retained, 2) is [{ Text: "Current" }], "retained original, both pages and OCR");
+        var http = new DefaultHttpContext();
+        using var output = new MemoryStream();
+        http.Response.Body = output;
+        Check(await service.WritePageAsync(fresh, kept, 2, http) && output.Length > 0, "current raster access");
+        Console.WriteLine("Fresh USER: no replay under live assignment; retained original, pages, OCR verified separately; raster only.");
+    }
+
+    private static async Task<RecoveryPair> PrepareAsync(NpgsqlConnection db, uint database, IdentityProcess process,
+        PersonalDocuments service, DocumentStorage store)
+    {
+        var session = new ManagedSession(Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var first = new DocumentCase(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            session.AccountId, DocumentPurpose.Qualification, DateTimeOffset.FromUnixTimeSeconds(
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600), "Synthetic");
+        await SeedAsync(db, process, session, first.Tenant, first.Link, first.Period);
+        async Task<DocumentSelection> Accept(DocumentCase target, byte source, string word)
+        {
+            await IssueAsync(db, target);
+            Check(await service.SubmitAsync(session, target, [source]) == Queued &&
+                await service.ResumeAsync(session, target) == Accepted, "accepted qualification only");
+            using var item = store.Find(target.Id)!;
+            store.SaveText(item, 2, [new(word, new(0, 0, 1, 1))]);
+            await AllowAsync(db, new(target.Id, item.ViewId, ""), pdf: true);
+            var selection = new DocumentSelection(target, item.ViewId);
+            var http = new DefaultHttpContext();
+            using var output = new MemoryStream();
+            http.Response.Body = output;
+            await service.SearchAsync(session, [selection], word, http);
+            using var result = JsonDocument.Parse(output.ToArray());
+            Check(result.RootElement.GetProperty("hits")[0].GetProperty("page").GetInt32() == 2, "search before backup");
+            return selection;
+        }
+        return new RecoveryPair(database, await Accept(first, 1, "Former"),
+            await Accept(first with { Id = Guid.NewGuid() }, 2, "Current"));
+    }
+
+    private static async Task CheckRestoreAsync(NpgsqlConnection db, PersonalDocuments service, DocumentStorage store,
+        RecoveryPair expected, string content, string stale, ManagedSession fresh)
+    {
+        var erased = expected.Erased.Target;
+        var kept = expected.Kept.Target;
+        await using var isolated = db.Command("""
+            SELECT NOT EXISTS (SELECT FROM secpal.identity_session)
+               AND NOT EXISTS (SELECT FROM secpal.installation_identity_continuity)
+               AND NOT EXISTS (SELECT FROM secpal.tenant_continuity)
+               AND (SELECT count(*) FROM secpal.personal_document_release
+                    WHERE allow_pdf AND (request_id, view_id) IN (($1,$2), ($3,$4))) = 2
+            """, erased.Id, expected.Erased.ViewId!, kept.Id, expected.Kept.ViewId!);
+        Check(await isolated.ExecuteScalarAsync() is true, "stale decisions without live authority");
+        Check(new[] { "source", "view/1", "view/2", "view/ocr-2" }.All(file => File.Exists(Path.Combine(stale, file))),
+            "old encrypted source, pages and OCR really restored");
+        Check((await service.RequestsAsync(fresh, null, default)).Length == 0 &&
+            await service.StatusAsync(fresh, kept) == Unavailable &&
+            await service.SubmitAsync(fresh, erased, [1]) == Unavailable &&
+            !await service.WritePageAsync(fresh, erased, 2, new DefaultHttpContext()), "no restored USER access");
+        await NoUseAsync(service, fresh, expected.Kept);
+        await NoUseAsync(service, fresh, expected.Erased);
+        Console.WriteLine("Old DB and ciphertext present; no sessions, continuity or use from restored decisions.");
+
+        // Check every retry, including when a previous sweep already purged the closed tree.
+        var folder = Path.Combine(content, kept.Id.ToString("N"));
+        foreach (var file in new[] { "view/2", "source", "view/ocr-2" })
+        {
+            var path = Path.Combine(folder, file);
+            File.Move(path, path + ".held");
+            var failed = false;
+            try
+            {
+                if (file != "view/2") File.Copy(Path.Combine(folder, "view/1"), path);
+                try { await service.SweepAsync(); }
+                catch (IOException) { failed = true; }
+            }
+            finally { File.Move(path + ".held", path, overwrite: true); }
+            Check(failed, $"incomplete or mismatched {file} must block restart");
+            Check(!Directory.Exists(stale), "finish unrelated erasure even on failed restart");
+        }
+        await service.SweepAsync();
+        Check(!Directory.Exists(stale) && store.Closed(erased.Id), "sweep purged only stale ciphertext");
+        Console.WriteLine("Missing page and mismatched source/OCR blocked restart; repaired set reconciled under current control.");
+    }
+
+    private static async Task NoUseAsync(PersonalDocuments service, ManagedSession session, DocumentSelection selection)
+    {
+        var http = new DefaultHttpContext();
+        Check(await service.TextAsync(session, selection, 2, false, http) is IStatusCodeHttpResult { StatusCode: 404 } &&
+            await service.SearchAsync(session, [selection], "Former", http) is IStatusCodeHttpResult { StatusCode: 404 } &&
+            await service.PdfAsync(session, selection, http) is IStatusCodeHttpResult { StatusCode: 404 }, "no text, search or PDF");
+    }
+}

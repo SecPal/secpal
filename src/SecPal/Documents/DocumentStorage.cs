@@ -132,13 +132,32 @@ internal sealed class DocumentStorage : IDisposable
     private string TextPath(DocumentEntry item, int page) =>
         Path.Combine(View(item.Case.Id), FormattableString.Invariant($"ocr-{page}"));
 
+    // Authenticate one object at a time against the independent slot. No OCR
+    // strings, rendered pages or replacement keys are needed during recovery.
+    internal void VerifyContent(DocumentEntry item, CancellationToken token)
+    {
+        CryptographicOperations.ZeroMemory(ReadOriginal(item));
+        if (item.Status != DocumentStatus.Accepted) return;
+        if (item.Pages is not { Length: > 0 and <= DocumentLimits.Pages }) throw new InvalidDataException();
+        for (var page = 1; page <= item.Pages.Length; page++)
+        {
+            token.ThrowIfCancellationRequested();
+            CryptographicOperations.ZeroMemory(ReadPage(item, page));
+            if (OpenText(item, page) is { } text) CryptographicOperations.ZeroMemory(text);
+        }
+    }
+
     // Only completed OCR outcomes are cached. Missing files (including after a
     // restore) mean retry from the sealed raster, never from native PDF strings.
+    private byte[]? OpenText(DocumentEntry item, int page)
+    {
+        try { return Open(TextPath(item, page), item.Key, "ocr:" + PageBinding(item, page), 1 << 20); }
+        catch (FileNotFoundException) { return null; }
+    }
+
     internal VisibleWord[]? ReadText(DocumentEntry item, int page)
     {
-        byte[] bytes;
-        try { bytes = Open(TextPath(item, page), item.Key, "ocr:" + PageBinding(item, page), 1 << 20); }
-        catch (FileNotFoundException) { return null; }
+        if (OpenText(item, page) is not { } bytes) return null;
         try { return JsonSerializer.Deserialize<VisibleWord[]>(bytes) ?? throw new InvalidDataException(); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }

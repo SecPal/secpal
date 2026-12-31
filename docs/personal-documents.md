@@ -56,9 +56,46 @@ The service authenticates and decodes each stored page in manifest order under t
 
 Use two dedicated, private, non-overlapping local directories, no symlinks, no other writers, restrictive umask and bounded encrypted storage. The independent **control** directory must have a provisioned `.lock`; never create a fresh control directory as recovery. Use a separate deployment document wrapping key (32 random bytes, outside both directories and the DB). A sealed slot holds context, source digest, receipt time, state, random 256-bit document key and view manifest. In **content** the original and each page are encrypted before writing. AES-256-GCM v1 uses random 96-bit nonces, 128-bit tags and domain/slot/representation binding. Publication is by same-directory manifest rename. No payloads in PostgreSQL, WAL or application logs. No backups, snapshots, indexers, crash dumps or other copies of immediate-erasure data or control keys.
 
-Pending lifetime is at most 15 minutes from receipt, never extended by retries. The case deadline also applies to accepted documents. Access checks enforce expiry; the hosted sweep runs every 15 seconds. Only the authorized lifecycle owner may call `EraseAsync` for rejection, purpose end or retention, after resolving legal holds. It invalidates the slot and wrapped key, removes the entire content tree and waits for active conversion or OCR buffers to drain. Empty opaque slots deny replays. A failed unlink is not success: block access, surface the error and retry cleanup. If control storage is unavailable or inconsistent, stop serving, reconcile outstanding deletion requests with the owner and recheck before reopening. Never roll back control with content. The fixture reintroduces stale ciphertext under current control; this does **not** qualify host-loss, control rollback, forensic erasure, backups, power-loss durability or distributed recovery.
+Pending lifetime is at most 15 minutes from receipt, never extended by retries. The case deadline also applies to accepted documents. Access checks enforce expiry; the hosted sweep runs every 15 seconds. Only the authorized lifecycle owner may call `EraseAsync` for rejection, purpose end or retention, after resolving legal holds. It invalidates the slot and wrapped key, removes the entire content tree and waits for active conversion or OCR buffers to drain. Empty opaque slots deny replays. A failed unlink is not success: block access, surface the error and retry cleanup. If control storage is unavailable or inconsistent, stop serving, reconcile outstanding deletion requests with the owner and recheck before reopening. Never roll back control with content. A logical restore of synthetic qualifications is exercised below. This does **not** qualify host loss, control rollback or loss, forensic erasure, backup custody, power-loss durability, PITR or distributed recovery.
 
 `RegisterUploadedAsync` is a deletion event only. Disabled without `IRegisterUploadVerifier`; a qualified adapter must authenticate an actual successful register upload bound to the exact case and original digest. Neither selection, a transfer attempt, a client boolean nor later administrative approval is the trigger. The event source must replay outstanding confirmed uploads until erasure is verified, including after interruption. Never retain either side in evidence. No adapter is furnished or claimed. No sensitive use until these contracts, custody, trusted time, access, failure recovery, immediate deletion across all copies and independent review are qualified.
+
+### Restart with older content
+
+Keep the application and workers stopped, the recovered database quarantined and ingress closed. Establish the current independent control directory (including closed slots), wrapping key, outstanding erasures, trusted time and compatible application version **before** opening any content. Never copy, recreate or roll back control from the recovery set. Missing or unverifiable authority is a stop condition; the store cannot detect a substituted control history. An old request, release or identity row is not evidence of current access. Do not populate continuity or session tables to make a restored database live.
+
+Open the recovered content under the exclusive lease. The first `SweepAsync` must succeed before serving. It removes closed trees, applies deadlines and authenticates remaining originals, all accepted pages and any saved OCR against the slots. Absent OCR is retryable. If a required object is missing or authentication fails, keep access blocked, reconcile against a compatible permitted copy and retry the full startup check. Do not clear slots, fabricate pages or resubmit. Later periodic sweeps are for cleanup, not continuous integrity scans. Independently reconcile current identity, employment, assignments and use decisions before considering any access. The probe does not perform that authority recovery.
+
+### Isolated logical restore probe
+
+Use a new private offline PostgreSQL 19 test cluster with the roles and freshly migrated `secpal` database from the integration check below. No other writers, credentials or application traffic. Use a private disposable directory `$scratch`, restrictive umask and the Release fixture. Supply separate migration and runtime connection files `$scratch/{secpal,secpal_recovery}.{migration,runtime}` for the two databases in this cluster. PostgreSQL tools use its private socket. Run once, stopping on any error; discard the entire cluster and scratch area even on failure. Never use these fixture commands on existing installations.
+
+```bash
+set -eu
+umask 077
+export SECPAL_TEST_FIXTURE="$scratch/probe"
+mkdir "$SECPAL_TEST_FIXTURE"
+probe() {
+  SECPAL_MIGRATION_CONNECTION_FILE="$scratch/$1.migration" \
+  SECPAL_RUNTIME_CONNECTION_FILE="$scratch/$1.runtime" \
+    dotnet tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll document-recovery "$2"
+}
+probe secpal prepare
+pg_dump -U secpal_backup -d secpal --schema=secpal --format=custom \
+  --enable-row-security --no-unlogged-table-data > "$scratch/old.dump"
+cp -r "$SECPAL_TEST_FIXTURE/live" "$scratch/old-content"
+probe secpal erase
+createdb -T template0 -O secpal_migration secpal_recovery
+psql -X -v ON_ERROR_STOP=1 -d postgres -c 'REVOKE ALL ON DATABASE secpal_recovery FROM PUBLIC; GRANT CONNECT ON DATABASE secpal_recovery TO secpal_runtime'
+pg_restore -U secpal_migration -d secpal_recovery --exit-on-error \
+  --single-transaction --no-owner < "$scratch/old.dump"
+mv "$scratch/old-content" "$SECPAL_TEST_FIXTURE/restored"
+probe secpal_recovery restore
+dropdb secpal_recovery
+probe secpal current
+```
+
+Only two already accepted synthetic qualifications are copied, before purpose end. No register copies, rejected or pending submissions, document keys, control, sessions or immediate-erasure material in the snapshots. Conversion and OCR outcomes are synthetic. Each phase runs in a new process. After revocation and erasure, the restored database must contain the old view decisions but no live continuity or sessions. The probe checks denial, stale tree cleanup and failed restart with a missing page or mismatched source/OCR. Only the **current source database** supplies a fresh synthetic session for the last phase. Even with a valid assignment, the closed case must not reopen. The retained original, both pages and OCR are checked internally against the restored content; USER receives raster access only, not the revoked text, search or PDF permissions.
 
 ## Integration check
 
