@@ -40,6 +40,59 @@ class ContainerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     BUILD["recipe"](self.dockerfile.replace(old, new), self.bake, self.sdk)
 
+    def test_ocr_inventory_rejects_partial_and_foreign_payloads(self):
+        import tarfile
+        import tempfile
+        native = BUILD["NATIVE"]
+        shipped = dict.fromkeys(native["VALIDATOR_FILES"] | native["SECRETS"], "0" * 64)
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch) / "runtime.tar"
+            with tarfile.open(output, mode="w") as archive:
+                archive.addfile(tarfile.TarInfo("app/document-ocr-data/deu.traineddata"))
+            for payload in (None, {"app/document-ocr-data/deu.traineddata": "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "OCR"):
+                    native["inspect_runtime"](output, shipped, None, ocr_files=payload)
+
+    def test_ocr_layer_identity(self):
+        verify = BUILD["verify_ocr_layers"]
+        layers = ["sha256:" + digit * 64 for digit in "123456"]
+        reference = {"id": layers[0], "layers": layers[1:3]}
+        runtime = {"id": layers[4], "layers": layers[1:4]}
+        build = {"reference": reference, "runtime": {"image": runtime}, "stages": {
+            "guard-validator": {"image": {"layers": layers[:2]}},
+            "ocr-builder": {"image": {"layers": layers[:3]}},
+        }}
+        verify(build)
+        for wrong in (layers[:3], layers[1:3], layers[1:5]):
+            with self.assertRaises(ValueError):
+                verify(build | {"runtime": {"image": runtime | {"layers": wrong}}})
+        build["stages"]["ocr-builder"]["image"]["layers"].reverse()
+        with self.assertRaises(ValueError):
+            verify(build)
+        with self.assertRaises(ValueError):
+            BUILD["record"](None, "f" * 40, work=True, ocr=True)
+
+    def test_ocr_static_model_and_license_evidence(self):
+        import hashlib
+        native = BUILD["NATIVE"]
+        inputs = {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
+                  for path in (*native["OCR_INPUTS"], "LICENSES/Apache-2.0.txt")}
+        lock = native["OCR_LOCK"]
+        evidence = dict(inputs=inputs, archives={"tb/libtesseract.a": "a" * 64, "prefix/lib/libleptonica.a": "b" * 64},
+                        needed=native["OCR_NEEDED"], models={k: v for k, v in lock.items() if not k.endswith("leptonica")},
+                        sources=[[name, version, native["LICENSES"][name], sha, url]
+                                 for name, (version, sha, url) in native["OCR_SOURCES"].items()])
+        build = dict(inputs=inputs, revision="a" * 40, native=dict(ocr=evidence, files=lock))
+        sources = native["ocr_sources"](build)
+        self.assertEqual(set(sources), {"document-ocr", "tesseract", "leptonica", "tesseract-ocr-deu", "tesseract-ocr-eng"})
+        for key in evidence:
+            value = evidence[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                native["ocr_sources"](build | {"native": dict(ocr=evidence | {key: type(value)()}, files=lock)})
+        for path in lock:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                native["ocr_sources"](build | {"native": dict(ocr=evidence, files=lock | {path: "0" * 64})})
+
     def test_graph(self):
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         self.assertEqual(len(set(bases)), 4)
@@ -624,13 +677,22 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
                 package["filesAnalyzed"] = False
 
     def test_static_links_checked_against_vendor_lock(self):
+        self.check_static_links(ocr=False)
+        self.check_static_links(ocr=True)
+
+    def check_static_links(self, *, ocr):
         native = BUILD["NATIVE"]
-        files = native["OWNERS"]
+        files = native["OWNERS"] | (native["OCR_FILES"] if ocr else {})
         sources = {owner: ("1", "f" * 64, "archive") for owner in set(files.values())}
         sources.update(native["page_sources"]((ROOT / "scripts/build-guard-page").read_text()))
         build = {"revision": "1" * 40, "inputs": dict.fromkeys(BUILD["PAGE_INPUTS"] | BUILD["EXTRA_INPUTS"], "2" * 64),
                  "native": {"sha1": dict.fromkeys(files, "3" * 40), "files": dict.fromkeys(files, "4" * 64)},
                  "runtime": {"sbom": {"components": []}}}
+        if ocr:
+            build["qualification"] = "document-ocr"
+            build["inputs"].update(dict.fromkeys(native["OCR_INPUTS"], "5" * 64))
+            build["native"]["ocr"] = {"archives": dict.fromkeys(native["OCR_STATIC"].values(), "6" * 64)}
+            sources.update(native["OCR_SOURCES"])
         packages = []
         for name in (*native["JPEG"], "libsodium"):
             purl = f"pkg:nuget/{name}@1" if name == "libsodium" else f"pkg:deb/ubuntu/{name}@1"
@@ -642,6 +704,18 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
             doc = native["spdx_records"](build, {"packages": packages}, None)
             doc["packages"].extend(packages)
             native["verify"](build, doc, None)
+            if ocr:
+                worker = "SPDXRef-SourceBuild-document-ocr"
+                links = [row for row in doc["relationships"] if row["spdxElementId"] == worker]
+                self.assertEqual({row["relatedSpdxElement"] for row in links if row["relationshipType"] == "STATIC_LINK"},
+                                 {"SPDXRef-SourceBuild-leptonica", "SPDXRef-SourceBuild-tesseract"})
+                self.assertEqual(sum(row["relationshipType"] == "DEPENDS_ON" for row in links), 2)
+                for link in links:
+                    with self.assertRaises(ValueError):
+                        native["verify"](build, doc | {"relationships": [r for r in doc["relationships"] if r != link]}, None)
+                with self.assertRaises(ValueError):
+                    native["verify"](build, doc | {"relationships": doc["relationships"] + [
+                        dict(spdxElementId=worker, relationshipType="STATIC_LINK", relatedSpdxElement="unexpected")]}, None)
             for key, predicate in (
                     ("relationships", lambda row: row["relationshipType"] == "STATIC_LINK"),
                     ("relationships", lambda row: row["relatedSpdxElement"] == "SPDXRef-SourceBuild-zlib"
@@ -673,11 +747,16 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
         self.assertIn("NTP", native["FILE_LICENSES"]["usr/bin/djpeg"])
 
     def test_native_spdx_coverage_includes_source_builds_and_requires_package_scans(self):
+        self.check_native_inventory(ocr=False)
+        self.check_native_inventory(ocr=True)
+
+    def check_native_inventory(self, *, ocr):
         native = BUILD["NATIVE"]
         document = {"packages": [], "relationships": [], "files": []}
         packages = []
         scan = {"Results": packages}
-        for name in sorted(set(native["OWNERS"].values())):
+        files = native["OWNERS"] | (native["OCR_FILES"] if ocr else {})
+        for name in sorted(set(files.values())):
             purl = f"pkg:generic/{name}@1"
             if name in native["JPEG"]:
                 purl = f"pkg:deb/ubuntu/{name}@1?arch=amd64&distro=ubuntu-26.04"
@@ -688,12 +767,17 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
                                      Packages=[dict(Name=name, Version="1", Identifier=dict(PURL=purl))]))
             document["packages"].append(dict(name=name, SPDXID=name, versionInfo="1",
                                               externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
-        for index, (path, owner) in enumerate(native["OWNERS"].items()):
+        for index, (path, owner) in enumerate(files.items()):
             file_id = f"SPDXRef-File-{index}"
             document["files"].append(dict(SPDXID=file_id, fileName="./" + path,
                                           checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
             document["relationships"].append(native["file_relationship"](path, owner, file_id))
-        result = native["inventory"](document, scan)
+        result = native["inventory"](document, scan, ocr=ocr)
+        self.assertEqual(set(result), set(files.values()))
+        if ocr:
+            for path, name in native["OCR_FILES"].items():
+                self.assertIn(path, result[name]["files"])
+                self.assertFalse(result[name]["in_scanner_inventory"])
         self.assertIn("app/guard-page", result["guard-page"]["files"])
         for name in native["PAGE_LINKS"]:
             self.assertIn("app/guard-page-licenses/" + name, result[name]["files"])
@@ -712,4 +796,4 @@ COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/
             for index in range(len(document[key])):
                 short = document[key][:index] + document[key][index+1:]
                 with self.subTest(key=key, index=index), self.assertRaises(ValueError):
-                    native["inventory"](document | {key: short}, scan)
+                    native["inventory"](document | {key: short}, scan, ocr=ocr)
