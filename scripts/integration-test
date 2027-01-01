@@ -664,13 +664,29 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
-[[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
-  (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
-  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|5|5|1' ]]
-# The receipt exercise adds a new period without reopening the employee's earlier one.
-[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*), count(p.ends_before)
-  FROM secpal.employment_period p JOIN secpal.employee e ON (e.tenant_id,e.id)=(p.tenant_id,p.employee_id)
-  WHERE e.reference='SITE-STAFF'") == '2|1' ]]
+# Compare each employee's periods (total/ended), placements and qualifications (total/invalidated).
+# Intake adds a period to B-100; the receipt adds one to SITE-STAFF without reopening the first.
+restored_personnel=$(pg --dbname=secpal_recovery -Atc 'SELECT t.legal_name, e.reference,
+    count(DISTINCT p.id), count(DISTINCT p.id) FILTER (WHERE p.ends_before IS NOT NULL),
+    count(DISTINCT a.id), count(DISTINCT q.id), count(DISTINCT q.id) FILTER (WHERE q.invalidated_at IS NOT NULL)
+  FROM secpal.employee e JOIN secpal.tenant t ON t.id = e.tenant_id
+  LEFT JOIN secpal.employment_period p ON (p.tenant_id,p.employee_id) = (e.tenant_id,e.id)
+  LEFT JOIN secpal.employee_placement a ON (a.tenant_id,a.employee_id) = (e.tenant_id,e.id)
+  LEFT JOIN secpal.employee_qualification q ON (q.tenant_id,q.employee_id) = (e.tenant_id,e.id)
+  GROUP BY t.legal_name, e.tenant_id, e.id, e.reference ORDER BY e.reference COLLATE "C"')
+[[ $restored_personnel == 'Rhine Services GmbH|B-100|1|0|1|1|0
+Elbe Security GmbH|E-100|3|2|2|1|1
+Elbe Security GmbH|SITE-STAFF|2|1|1|0|0
+Elbe Security GmbH|W-200|0|0|1|0|0' ]]
+# Withdrawal and unlinking preserve the intake history, not access or a verified qualification.
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT e.reference, q.title,
+    r.withdrawn_at IS NOT NULL AND r.withdrawn_by = r.requested_by AND l.unlinked_at IS NOT NULL
+      AND NOT p.personal_access AND q.verified_at IS NULL AND q.evidence_version = r.evidence_version
+  FROM secpal.personal_document_request r
+  JOIN secpal.employee e ON (e.tenant_id,e.id) = (r.tenant_id,r.employee_id)
+  JOIN secpal.employment_period p ON (p.tenant_id,p.id) = (r.tenant_id,r.period_id)
+  JOIN secpal.employee_membership l ON (l.tenant_id,l.id) = (r.tenant_id,r.link_id)
+  JOIN secpal.employee_qualification q ON (q.tenant_id,q.id) = (r.tenant_id,r.qualification_id)') == 'B-100|Synthetic renewal|t' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
 0' ]]
 echo 'Logical restore retained personnel and employment history and denied contextless access.'
