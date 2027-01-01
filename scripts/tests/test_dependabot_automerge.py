@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
@@ -197,6 +197,14 @@ class QualificationTests(unittest.TestCase):
 
     def test_npm_qualifies_direct_patch_and_compatible_transitive_minor(self):
         self.qualify(npm_fixture(), "npm")
+
+    def test_unchanged_orval_override_still_requires_individual_qualification(self):
+        web = SCRIPT.parent.parent / "web"
+        data = (web / "pnpm-lock.yaml").read_bytes()
+        manifest = json.loads((web / "package.json").read_bytes())
+        self.assertIn(b"orval@8.54.0>js-yaml: 4.3.3", data)
+        with self.assertRaisesRegex(POLICY["ManualReview"], "Unexpected pnpm lockfile"):
+            POLICY["pnpm_updates"](data, data, manifest, manifest)
 
     def test_pnpm_registry_hooks_and_unsigned_tarball_sources_require_review(self):
         with self.assertRaisesRegex(POLICY["ManualReview"], "install hook"):
