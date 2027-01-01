@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package io.secpal.work
@@ -761,6 +761,46 @@ class WorkPlugin : Plugin() {
             discardStaleExport()
             val result = authorized("${WorkTransport.API}/tenants/$membership/select", "POST")
             session.confirmSelection(pending, membership)
+            result
+        }
+    }
+
+    @PluginMethod
+    fun qualificationRequests(call: PluginCall) {
+        // Capture the exact selection before queueing, including its generation.
+        val selection = runCatching {
+            session.exportAuthorization(call.getString("sessionId"), UUID.fromString(call.getString("membershipId")))
+        }.getOrNull()
+        if (selection == null) {
+            call.reject("Selection no longer active", "work_unavailable")
+            return
+        }
+        execute(call, sessionBound = true) {
+            val access = selection.access
+            val base = "${WorkTransport.API}/tenants/${access.membership}/qualification-requests"
+            val action = call.getString("action")
+            val result = if (action == "list") {
+                val offset = checkNotNull(call.getInt("offset"))
+                require(offset in 0..10_000)
+                check(session.allows(selection))
+                transport().request("$base?offset=$offset", token = access.token)
+            } else {
+                val employee = UUID.fromString(call.getString("employeeId"))
+                val qualification = UUID.fromString(call.getString("qualificationId"))
+                val body = JSONObject().put("revision", checkNotNull(call.getString("revision")))
+                val path = "$base/$employee/$qualification"
+                val target = when (action) {
+                    "issue" -> {
+                        body.put("deleteAt", checkNotNull(call.getString("deleteAt")))
+                        path
+                    }
+                    "withdraw" -> "$path/${UUID.fromString(call.getString("requestId"))}/withdraw"
+                    else -> error("Unknown qualification action")
+                }
+                check(session.allows(selection))
+                transport().request(target, "POST", body, access.token)
+            }
+            check(session.allows(selection))
             result
         }
     }

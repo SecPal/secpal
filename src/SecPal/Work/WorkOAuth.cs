@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION
@@ -150,11 +150,13 @@ internal static class WorkOAuth
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
+        var documentsEnabled = app.Services.GetService<Documents.PersonalDocuments>() is not null;
         api.MapGet("/status", async (HttpContext http, WorkEndpointStore endpoints, CancellationToken token) =>
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
             return Results.Ok(new AndroidEndpointStatus(current.Endpoint.Id, current.Endpoint.Evidence.PublicKeyHash,
-                await endpoints.ListAsync(current.Session, current.Endpoint.Id, token)));
+                await endpoints.ListAsync(current.Session, current.Endpoint.Id, token),
+                documentsEnabled && await endpoints.HasPersonalProofAsync(current.Session, token)));
         }).Produces<AndroidEndpointStatus>().ExcludeFromDescription();
         api.MapPost("/tenants/{membership:guid}/select", async (HttpContext http, TenantStore tenants,
             WorkEndpointStore endpoints, Guid membership, CancellationToken token) =>
@@ -170,6 +172,7 @@ internal static class WorkOAuth
                 work => work.SitesAsync("", null, null, "active", offset ?? 0))).Produces<SiteDirectory>().ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites/{site:guid}", (HttpContext http, TenantStore tenants, Guid membership, Guid site) =>
             RunWorkAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
+        AndroidQualifications.Map(api, documentsEnabled);
         var guard = api.MapGroup("/tenants/{membershipId:guid}");
         TenantEndpoints.MapGuardLog(guard, guard, RunWorkAsync, describe: false);
         api.MapPost("/logout", async (HttpContext http, SessionStore sessions, CancellationToken token) =>
@@ -244,6 +247,6 @@ internal static class WorkOAuth
         Guid.TryParse(principal.GetClaim(Subject), out var account) && principal.GetClaim(SessionClaim) is { Length: 64 } hash
         && hash.All(Uri.IsHexDigit) ? new ManagedSession(account, Convert.FromHexString(hash)) : null;
 
-    private sealed record AndroidWorkSession(ManagedSession Session, WorkEndpoint Endpoint);
+    internal sealed record AndroidWorkSession(ManagedSession Session, WorkEndpoint Endpoint);
 }
 #endif

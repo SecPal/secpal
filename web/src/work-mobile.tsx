@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import "@mantine/core/styles.css";
@@ -33,6 +33,11 @@ import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { DutyEntry, type DutyDraft } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
+import {
+  QualificationRequests,
+  type QualificationAction,
+  type QualificationPage,
+} from "./work-qualifications";
 import { GuardAttachmentDevice, offlineOriginal } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
 import {
@@ -169,7 +174,12 @@ const native = registerPlugin<{
     event: "offlineChanged",
     listener: () => void,
   ): Promise<PluginListenerHandle>;
-  status(input: Session): Promise<Endpoint & { tenants: Tenant[] }>;
+  status(
+    input: Session,
+  ): Promise<Endpoint & { tenants: Tenant[]; qualificationRequests: boolean }>;
+  qualificationRequests(
+    input: Session & { membershipId: string } & QualificationAction,
+  ): Promise<QualificationPage | { id?: string }>;
   selectTenant(input: Session & { membershipId: string }): Promise<void>;
   openGuardView(input: GuardScope): Promise<void>;
   closeGuardView(input: Session & { viewId: string }): Promise<void>;
@@ -364,6 +374,7 @@ function MobileWork() {
             key={session}
             endpoint={local.data}
             sessionId={session}
+            connected={!disconnected}
             onExpired={() => retire(session)}
             onLogout={() => {
               setRetired(session);
@@ -452,11 +463,13 @@ function MobileWork() {
 function MobileSession({
   endpoint,
   sessionId,
+  connected,
   onExpired,
   onLogout,
 }: {
   endpoint: LocalEndpoint;
   sessionId: string;
+  connected: boolean;
   onExpired: () => void;
   onLogout: () => void;
 }) {
@@ -574,8 +587,17 @@ function MobileSession({
     mutationFn: (next: string) =>
       run(() => native.selectTenant({ sessionId, membershipId: next })),
   });
+  // Personnel work is independent of permission to list operational sites.
+  const personnel =
+    connected &&
+    status.isSuccess &&
+    selected &&
+    !siteId &&
+    status.data.qualificationRequests;
+  const siteFailure =
+    personnel && guardDenied(sites.error) ? null : sites.error;
   const error =
-    selection.error ?? status.error ?? sites.error ?? site.error ?? siteError;
+    selection.error ?? status.error ?? siteFailure ?? site.error ?? siteError;
   const code = error && "code" in error ? error.code : null;
   const serverAvailable = !status.isError && !sites.isError && !site.isError;
   const revoked = guardDenied(status.error) || guardDenied(site.error);
@@ -665,6 +687,20 @@ function MobileSession({
               </Text>
             ))}
         </>
+      )}
+      {personnel && (
+        <QualificationRequests
+          key={membershipId}
+          send={(action) =>
+            run(() =>
+              native.qualificationRequests({
+                sessionId,
+                membershipId,
+                ...action,
+              }),
+            )
+          }
+        />
       )}
       {serverAvailable && selected && !siteId && sites.data && (
         <>

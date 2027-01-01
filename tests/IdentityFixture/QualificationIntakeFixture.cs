@@ -214,6 +214,7 @@ internal static partial class PersonalDocumentFixture
         async Task<QualificationSummary> Renewal() =>
             ((EmployeeDetails)((IValueHttpResult)await Run(w => w.EmployeeAsync(employee), false)).Value!).Qualifications!
                 .Single(q => q.Id == renewal.Id);
+        result = await AndroidIntakeAsync(tenants, runtime, db, process, documents, user, result);
         var current = (await Renewal()).Intake!;
         async Task AfterStop()
         {

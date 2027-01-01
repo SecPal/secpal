@@ -18,6 +18,9 @@ using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
 using SecPal.Tenants;
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+using SecPal.Work;
+#endif
 
 internal static partial class PersonalDocumentFixture
 {
@@ -74,6 +77,21 @@ internal static partial class PersonalDocumentFixture
         builder.Configuration["SECPAL_DOCUMENT_KEY_FILE"] = keyFile;
         var clock = probe == ReviewProbe.EarliestReceipt ? new Clock() : null;
         builder.AddPersonalDocuments(settings, samples is null ? converter : new DocumentConverter(), clock);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        if (probe is null && samples is null)
+        {
+            var password = Path.Combine(directory, "oauth-password");
+            File.WriteAllText(password, "");
+            var encryption = Path.Combine(directory, "oauth-encryption");
+            File.WriteAllBytes(encryption, RandomNumberGenerator.GetBytes(32));
+            builder.Configuration["SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE"] = certificate;
+            builder.Configuration["SECPAL_ANDROID_WORK_OAUTH_SIGNING_PASSWORD_FILE"] = password;
+            builder.Configuration["SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE"] = encryption;
+            builder.Services.AddSingleton<TenantHardware>();
+            builder.Services.AddWorkEndpoints(IntakePolicy);
+            builder.Services.AddWorkOAuth(IntakePolicy, builder.Configuration);
+        }
+#endif
         await using var app = builder.Build();
         app.Use(async (http, next) =>
         {
@@ -85,6 +103,13 @@ internal static partial class PersonalDocumentFixture
         app.UseRateLimiter();
         app.MapIdentityEndpoints(settings);
         await app.MapPersonalDocumentsAsync(settings);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        if (probe is null && samples is null)
+        {
+            app.MapWorkOAuth(IntakePolicy);
+            app.MapWorkSignIn(settings);
+        }
+#endif
         await app.StartAsync();
         using var client = new HttpClient(new SocketsHttpHandler
         {
@@ -111,6 +136,18 @@ internal static partial class PersonalDocumentFixture
         Func<Task>? afterStop = null;
         if (probe is null && samples is null)
         {
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+            var requests = $"/api/work/android/tenants/{Guid.NewGuid()}/qualification-requests";
+            Check((await client.GetAsync(requests)).StatusCode == HttpStatusCode.Unauthorized &&
+                (await Post($"{requests}/{Guid.NewGuid()}/{Guid.NewGuid()}",
+                    JsonSerializer.SerializeToUtf8Bytes(new { revision = new string('a', 64), deleteAt = target.DeleteAt }),
+                    media: "application/json")).StatusCode == HttpStatusCode.Unauthorized,
+                "Android request routes reject a live browser session even with CSRF");
+            Check((await Post("/api/identity/work-sign-in/hardware/options",
+                JsonSerializer.SerializeToUtf8Bytes(new { request = "?endpoint=" + Guid.NewGuid() }),
+                media: "application/json")).StatusCode == HttpStatusCode.Forbidden,
+                "browser session is not an Android sign-in continuation");
+#endif
             var work = new IdentityProcess();
             var tenants = ActivatorUtilities.CreateInstance<TenantStore>(app.Services, work);
             (target, afterStop) = await PersonnelRequestAsync(tenants, db, work,
