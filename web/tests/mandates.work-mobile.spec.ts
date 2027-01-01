@@ -42,6 +42,9 @@ async function mobile(page: Page, language = "en") {
     offline: false,
     sessionId: "work",
     statusError: "",
+    approval: "approved",
+    statusCalls: 0,
+    statusDelay: Promise.resolve(),
     siteError: "403",
     reply: "ok" as "ok" | "409" | "lost" | "id" | "fingerprint" | "empty",
     release: Promise.resolve(),
@@ -65,10 +68,13 @@ async function mobile(page: Page, language = "en") {
           sessionId: state.sessionId,
         };
       if (method === "status") {
+        state.statusCalls++;
+        const approval = state.approval;
+        await state.statusDelay;
         if (state.statusError) return { error: state.statusError };
         return {
           tenants: [
-            tenant,
+            { ...tenant, approval },
             { ...tenant, membershipId: next, legalName: "Other" },
           ],
           qualificationRequests: state.verified,
@@ -182,7 +188,19 @@ async function mobile(page: Page, language = "en") {
       window.dispatchEvent(new Event(offline ? "offline" : "online"));
     }, offline);
   };
-  return { calls, company, state, network };
+  const holdStatus = () => {
+    const before = state.statusCalls;
+    let release!: () => void;
+    state.statusDelay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      release,
+      started: () =>
+        expect.poll(() => state.statusCalls).toBeGreaterThan(before),
+    };
+  };
+  return { calls, company, state, network, holdStatus };
 }
 
 async function preview(page: Page) {
@@ -338,6 +356,50 @@ async function submit(page: Page, action: "request" | "revoke") {
     page,
     action === "request" ? "Submit request" : "Revoke mandate",
   ).click();
+}
+
+for (const approval of ["approved", "suspended"]) {
+  test(`receipt waits for fresh ${approval} status after reconnect`, async ({
+    page,
+  }) => {
+    const { state, network, calls, holdStatus } = await mobile(page);
+    await submit(page, "request");
+    const fingerprint = page.getByText(draft.fingerprint);
+    const id = page.getByText(draft.requestId);
+    const neutral = page.getByText(/Reconnect to check/);
+    await expect(fingerprint).toBeVisible();
+    await expect(button(page, "Manage qualification requests")).toHaveCount(0);
+
+    // A positive background response started before the loss is not fresh.
+    const old = holdStatus();
+    await button(page, "Refresh approval status").click();
+    await old.started();
+    await network(true);
+    await expect(neutral).toBeVisible();
+    state.approval = approval;
+    const fresh = holdStatus();
+    await network(false);
+    await expect(page.getByText(/access to the site list/)).toBeVisible();
+    await expect(id).toHaveCount(0);
+    await expect(fingerprint).toHaveCount(0);
+    await fresh.started();
+    old.release();
+    await expect(neutral).toBeVisible();
+    await expect(fingerprint).toHaveCount(0);
+    await expect(id).toHaveCount(0);
+
+    fresh.release();
+    if (approval === "approved") {
+      await expect(fingerprint).toBeVisible();
+      await expect(id).toBeVisible();
+    } else {
+      await expect(page.getByText("Example GmbH · Suspended")).toBeVisible();
+      await expect(fingerprint).toHaveCount(0);
+      await expect(id).toHaveCount(0);
+    }
+    await expect(neutral).toHaveCount(0);
+    expect(calls.filter((c) => c.operation === "verify")).toHaveLength(1);
+  });
 }
 
 for (const action of ["request", "revoke"] as const) {

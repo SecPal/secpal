@@ -545,11 +545,22 @@ function MobileSession({
       throw error;
     }
   }
+  // A cached success or a reply started before the outage cannot restore a
+  // mandate receipt. Tag each status with the connection it started on.
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
   const status = useQuery({
     queryKey: ["status", sessionId],
-    queryFn: () => run(() => native.status({ sessionId })),
+    queryFn: async () => ({
+      ...(await run(() => native.status({ sessionId }))),
+      connectionEpoch: connected ? connectionEpoch : null,
+    }),
     refetchInterval: 15000,
   });
+  const refreshStatus = status.refetch;
+  useEffect(() => {
+    if (!connected) setConnectionEpoch((prior) => prior + 1);
+    else void refreshStatus();
+  }, [connected, refreshStatus]);
   const approved =
     status.data?.tenants.filter((tenant) => tenant.approval === "approved") ??
     [];
@@ -639,7 +650,7 @@ function MobileSession({
           variant="default"
           disabled={selection.isPending}
           onClick={() => {
-            void status.refetch();
+            void refreshStatus();
           }}
         >
           {t("workRefresh")}
@@ -709,10 +720,14 @@ function MobileSession({
         <WorkMandates
           key={`${sessionId}/${membershipId}`}
           membershipId={membershipId}
-          online={connected && status.isSuccess}
+          online={
+            connected &&
+            status.isSuccess &&
+            status.data.connectionEpoch === connectionEpoch
+          }
           inSite={!!siteId}
           verified={status.data?.qualificationRequests === true}
-          refresh={status.refetch}
+          refresh={refreshStatus}
           send={(command) =>
             run(() =>
               native.qualificationMandates({
