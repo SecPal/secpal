@@ -173,30 +173,6 @@ jobs:
         id: cleanup
         if: always()
         run: rm -f "$DOCKER_CONFIG/config.json"
-      - name: Download the pinned pnpm release archive
-        id: archive
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_PROMPT_DISABLED: '1'
-        run: |
-          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
-          [[ "$pnpm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          patterns=(--pattern pnpm-linux-x64.tar.gz)
-          if [[ -e "$REPORT/inputs/effective-build.verified.json" ]]; then
-            patterns+=(--pattern pnpm-linux-x64-musl.tar.gz)
-          fi
-          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm "${patterns[@]}" --dir artifacts/pnpm-release
-          if [[ -e "$REPORT/inputs/effective-build.verified.json" ]]; then
-            sha256sum artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz | cut -d ' ' -f 1 > "$REPORT/inputs/effective-build-pnpm.sha256"
-          fi
-      - name: Test report completeness and failure detection
-        if: github.event_name == 'pull_request'
-        run: env -u GITHUB_STEP_SUMMARY /usr/bin/python3 -B -m unittest discover -s scripts/tests -p 'test_vulnerability_*.py'
-      - id: node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -231,6 +207,32 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *gradle-modules
+      - name: Download the pinned pnpm release archive
+        id: archive
+        if: "!cancelled() && steps.publication.outcome == 'success' && steps.cleanup.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          pnpm_version="$(jq -er '.packageManager | ltrimstr("pnpm@")' web/package.json)"
+          [[ "$pnpm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          patterns=(--pattern pnpm-linux-x64.tar.gz)
+          if [[ -e "$REPORT/inputs/effective-build.verified.json" ]]; then
+            patterns+=(--pattern pnpm-linux-x64-musl.tar.gz)
+          fi
+          timeout 90s gh release download "v$pnpm_version" --repo pnpm/pnpm "${patterns[@]}" --dir artifacts/pnpm-release
+          if [[ -e "$REPORT/inputs/effective-build.verified.json" ]]; then
+            sha256sum artifacts/pnpm-release/pnpm-linux-x64-musl.tar.gz | cut -d ' ' -f 1 > "$REPORT/inputs/effective-build-pnpm.sha256"
+          fi
+      - name: Test report completeness and failure detection
+        if: github.event_name == 'pull_request'
+        run: env -u GITHUB_STEP_SUMMARY /usr/bin/python3 -B -m unittest discover -s scripts/tests -p 'test_vulnerability_*.py'
+      - id: node
+        if: "!cancelled() && steps.archive.outcome == 'success'"
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - name: Verify published inventories and checkout inputs
         id: inventory
         if: "!cancelled() && steps.publication.outcome == 'success' && steps.cleanup.outcome == 'success'"
@@ -257,29 +259,30 @@ jobs:
           # Only the protected cache writer needs the external files on a miss.
           SECPAL_WARM_WORK_MODULES: ${{ steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
         run: |
-          sdkmanager 'platforms;android-37.0'
           init="$(dirname "$ASSESSMENT")/vulnerability-gradle.init.gradle"
           revision="$(git rev-parse HEAD)"
           export GITHUB_DEPENDENCY_GRAPH_SHA="$revision"
           resolve() {
-            local project="$1" attempt delay inventory_log snapshot
+            local project="$1" attempt delay inventory_log snapshot scratch
             local -a command
             local -x GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR="secpal-gradle-$project"
             local -x DEPENDENCY_GRAPH_RUNTIME_INCLUDE_CONFIGURATIONS="$2"
             snapshot="$GRADLE_INVENTORY/snapshots/$GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR.json"
             shift 2
             for attempt in 1 2 3; do
-              rm -f "$snapshot"
+              rm -f "$snapshot" || return 1
               command=("$@")
               if [[ "$project" == verifier ]]; then
-                command=("$1" "$(mktemp -d "$RUNNER_TEMP/key-attestation.XXXXXX")" "${@:2}")
+                scratch="$(mktemp -d "$RUNNER_TEMP/key-attestation.XXXXXX")" || return 1
+                command=("$1" "$scratch" "${@:2}")
               fi
               inventory_log="$RUNNER_TEMP/gradle-$project-attempt-$attempt.log"
               if "${command[@]}" > "$inventory_log" 2>&1; then
                 return 0
               fi
-              mkdir -p "$REPORT/inputs/gradle/diagnostics"
-              cp "$inventory_log" "$REPORT/inputs/gradle/diagnostics/"
+              rm -f "$snapshot" || return 1
+              mkdir -p "$REPORT/inputs/gradle/diagnostics" || return 1
+              cp "$inventory_log" "$REPORT/inputs/gradle/diagnostics/" || return 1
               if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|^Plugin .* was not found' "$inventory_log"; then
                 printf '::error title=Gradle dependency inventory::%s resolution failed on attempt %s. See %s in the assessment artifact.\n' \
                   "$project" "$attempt" "${inventory_log##*/}"
@@ -287,12 +290,15 @@ jobs:
               fi
               delay=$((30 * (2 * attempt - 1)))
               printf 'The %s dependency lookup failed. Retrying after %s seconds.\n' "$project" "$delay"
-              sleep "$delay"
+              sleep "$delay" || return 1
             done
           }
-          resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --console=plain --info --no-scan \
-            --init-script "$init" secpalVulnerabilityInventory
-          resolve verifier runtimeClasspath work/android/build-verifier --inventory "$init"
+          failed=0
+          sdkmanager 'platforms;android-37.0' &&
+            resolve app releaseRuntimeClasspath work/android/gradlew -p work/android --no-daemon --console=plain --info --no-scan \
+              --init-script "$init" secpalVulnerabilityInventory || failed=1
+          resolve verifier runtimeClasspath work/android/build-verifier --inventory "$init" || failed=1
+          exit "$failed"
       - name: Stage newly resolved Gradle graphs
         id: graphs
         if: "!cancelled() && (steps.resolve.outcome == 'success' || steps.resolve.outcome == 'failure')"
@@ -300,27 +306,9 @@ jobs:
           "$ASSESSMENT" "$REPORT" gradle "$GRADLE_INVENTORY"
       - name: Verify the Android and verifier dependency snapshots
         id: snapshots
-        if: "!cancelled() && steps.graphs.outcome == 'success'"
+        if: "!cancelled() && (steps.graphs.outcome == 'success' || steps.graphs.outcome == 'failure')"
         run: |
-          revision="$(git rev-parse HEAD)"
-          save_snapshot() {
-            local correlator="secpal-gradle-$1" manifest="$2" expected="$3" snapshot
-            snapshot="$GRADLE_INVENTORY/snapshots/$correlator.json"
-            jq -e --arg sha "$revision" --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" \
-              --arg correlator "$correlator" --arg manifest "$manifest" --arg expected "$expected" '
-              .sha == $sha and .ref == $ref and .job.id == $run and .job.correlator == $correlator and
-              any(.manifests[]; .file.source_location == $manifest and
-                any(.resolved[]; .package_url | test($expected)))
-            ' "$snapshot" >/dev/null
-            jq -r --arg manifest "$manifest" '
-              .manifests[] | select(.file.source_location == $manifest) |
-              "- \($manifest) resolved \(.resolved | length) packages."
-            ' "$snapshot" >> "$GITHUB_STEP_SUMMARY"
-            cp "$snapshot" "$REPORT/inputs/gradle/"
-          }
-          save_snapshot app work/android/settings.gradle '^pkg:/?maven/net\.openid/appauth@'
-          save_snapshot verifier work/android/verifier/settings.gradle.kts '^pkg:/?maven/co\.nstant\.in/cbor@'
-          python3 "$(dirname "$ASSESSMENT")/vulnerability-report.py" gradle-inventory "$REPORT"
+          python3 "$(dirname "$ASSESSMENT")/vulnerability-report.py" gradle-inventory "$REPORT" "$(git rev-parse HEAD)"
       # Resume the default success() condition. No assessment after any failed input check.
       - name: Prepare current assessment data
         id: intelligence

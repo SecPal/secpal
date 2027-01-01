@@ -461,8 +461,8 @@ def trivy_property(component, key):
     return value
 
 
-def web_go_inventory(sbom, row):
-    packages = tsc_packages(row, isolated=False)
+def signed_go_components(sbom):
+    occurrences = {}
     components = [c for c in sbom["components"] if c.get("purl", "").startswith("pkg:golang/")]
     if Counter(c["name"] for c in components) != Counter(TSC_GO.keys()):
         raise ValueError("Incomplete attested TypeScript inventory")
@@ -481,28 +481,75 @@ def web_go_inventory(sbom, row):
         raise ValueError("Ambiguous TypeScript application graph")
     for c in components:
         name = c["name"]
-        p = packages[name]
         ref = tsc_ref(name)
         children = [tsc_ref(key) for key in TSC_GO if key != TSC_ROOT] if name == TSC_ROOT else []
         if (c["type"] != "library" or c["purl"] != ref or c["bom-ref"] != ref
-                or ("version" in c) != ("Version" in p) or c.get("version") != TSC_GO[name]
-                or trivy_property(c, "PkgType") != "gobinary" or trivy_property(c, "PkgID") != p["ID"]
-                or trivy_property(c, "LayerDiffID") != p["Layer"]["DiffID"]
+                or ("version" in c) != (TSC_GO[name] is not None) or c.get("version") != TSC_GO[name]
+                or trivy_property(c, "PkgType") != "gobinary" or trivy_property(c, "PkgID") != tsc_id(name)
                 or sorted(graph[ref]) != sorted(children)):
             raise ValueError("Different attested TypeScript Go occurrence")
+        digest = None
         if name in (TSC_ROOT, "stdlib"):
-            if ("hashes" in c or "Digests" in p or "Digest" in p
-                    or any(prop["name"] == "aquasecurity:trivy:SourcedDigest" for prop in c["properties"])):
+            if ("hashes" in c or any(prop["name"] == "aquasecurity:trivy:SourcedDigest" for prop in c["properties"])):
                 raise ValueError("Unexpected TypeScript root or standard library digest")
         else:
-            digest = p["Digest"]
-            if (not re.fullmatch(DIGEST, digest)
-                    or p["Digests"] != [{"Source": "go-module-h1", "Digest": digest}]
-                    or c["hashes"] != [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}]
-                    or trivy_property(c, "SourcedDigest") != "go-module-h1:" + digest):
+            source, _, digest = trivy_property(c, "SourcedDigest").partition(":")
+            if (source != "go-module-h1" or not re.fullmatch(DIGEST, digest)
+                    or c["hashes"] != [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}]):
                 raise ValueError("Different attested Go module checksum")
+        occurrences[name] = trivy_property(c, "LayerDiffID"), digest
+    return occurrences
+
+
+def web_go_inventory(sbom, row):
+    packages = tsc_packages(row, isolated=False)
+    for name, (layer, digest) in signed_go_components(sbom).items():
+        package = packages[name]
+        if (package["Layer"]["DiffID"] != layer or
+                (digest is None and ("Digests" in package or "Digest" in package)) or
+                (digest is not None and (package["Digest"] != digest or
+                 package["Digests"] != [{"Source": "go-module-h1", "Digest": digest}]))):
+            raise ValueError("Different attested TypeScript Go occurrence")
     return Counter(("gobinary", p["Name"], p.get("Version"), p["Identifier"]["PURL"], p["Identifier"]["BOMRef"])
                    for p in packages.values())
+
+
+def verify_install_layer(web, layers_used):
+    # Four COPYs and the Vite build follow the frozen install.
+    layers = web["image"]["layers"]
+    image = web["sbom"]["metadata"]["component"]
+    reference = trivy_property(image, "Reference")
+    if (reference != "secpal-effective:web" or trivy_property(image, "RepoTag") != reference
+            or len(layers) < 6 or not re.fullmatch(DIGEST, layers[-6])
+            or layers.count(layers[-6]) != 1 or layers_used != {layers[-6]}):
+        raise ValueError("Unbound TypeScript compiler layer")
+    return reference
+
+
+def verify_signed_compiler(web, version):
+    sbom = web["sbom"]
+    has_go = any(c.get("purl", "").startswith("pkg:golang/") for c in sbom.get("components", []))
+    if version is not None and re.fullmatch(r"6\.0\.[0-9]+", version):
+        if has_go:
+            raise ValueError("Unexpected Go components for JavaScript compiler")
+    elif version is not None or has_go:
+        occurrences = signed_go_components(sbom)
+        verify_install_layer(web, {layer for layer, _ in occurrences.values()})
+
+
+def verify_compiler_input(compiler, version, lock):
+    if compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version):
+        if compiler["version"] != version:
+            raise ValueError("Different JavaScript compiler version")
+        return
+    if (set(compiler) != {"format", "package", "version", "typescript_version", "path", "integrity", "sha256", "lock_sha256"}
+            or compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
+            or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
+            or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
+                                    "node_modules/@typescript/typescript-linux-x64/lib/tsc")
+            or compiler["integrity"] != TSC_INTEGRITY or compiler["sha256"] != TSC_SHA256
+            or compiler["lock_sha256"] != hashlib.sha256(lock).hexdigest()):
+        raise ValueError("Unreviewed effective TypeScript compiler")
 
 
 def verify_web_compiler(web, member):
@@ -515,35 +562,22 @@ def verify_web_compiler(web, member):
         raise ValueError("Different TypeScript scan inputs")
     go = [row for row in scan["Results"] if row["Type"] == "gobinary"]
     version = json.loads(member("inputs/recipe/package.json"))["devDependencies"]["typescript"]
-    if (compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version)
-            and not go and not any(row["Type"] == "gobinary" for row in filesystem["Results"])):
+    verify_compiler_input(compiler, version, member("inputs/pnpm-lock.yaml"))
+    if compiler["format"] == "javascript":
+        if go or any(row["Type"] == "gobinary" for row in filesystem["Results"]):
+            raise ValueError("Unexpected TypeScript Go scan")
         return compiler
-    if (set(compiler) != {"format", "package", "version", "typescript_version", "path", "integrity", "sha256", "lock_sha256"}
-            or compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
-            or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
-            or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
-                                    "node_modules/@typescript/typescript-linux-x64/lib/tsc")
-            or compiler["integrity"] != TSC_INTEGRITY or compiler["sha256"] != TSC_SHA256
-            or compiler["lock_sha256"] != hashlib.sha256(member("inputs/pnpm-lock.yaml")).hexdigest()):
-        raise ValueError("Unreviewed effective TypeScript compiler")
     row, = go
     source, = filesystem["Results"]
     installed = tsc_packages(row, isolated=False)
     isolated = tsc_packages(source, isolated=True)
-    layer, = {p["Layer"]["DiffID"] for p in installed.values()}
-    # In the checked web recipe exactly four COPYs and the Vite build follow
-    # the frozen install. Bind to that layer, not merely to any image layer.
+    reference = verify_install_layer(web, {p["Layer"]["DiffID"] for p in installed.values()})
     layers = web["image"]["layers"]
     metadata = scan["Metadata"]
-    image = web["sbom"]["metadata"]["component"]
-    reference = trivy_property(image, "Reference")
     if (set(metadata) != {"OS", "ImageID", "Reference", "RepoTags", "DiffIDs"}
-            or reference != "secpal-effective:web" or trivy_property(image, "RepoTag") != reference
             or metadata["Reference"] != reference or metadata["RepoTags"] != [reference]
             or metadata["ImageID"] != web["image"]["id"]
-            or not isinstance(metadata["DiffIDs"], list) or Counter(metadata["DiffIDs"]) != Counter(layers)
-            or not re.fullmatch(DIGEST, layer) or layers.count(layer) != 1
-            or len(layers) < 6 or layers[-6] != layer):
+            or not isinstance(metadata["DiffIDs"], list) or Counter(metadata["DiffIDs"]) != Counter(layers)):
         raise ValueError("Unbound TypeScript compiler layer")
     for name in TSC_GO:
         if (("Digests" in installed[name]) != ("Digests" in isolated[name])

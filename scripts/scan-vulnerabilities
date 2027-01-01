@@ -239,21 +239,10 @@ source_dependencies() {
     --skip-dirs /inputs/gradle --skip-dirs /inputs/recipe --skip-dirs /inputs/typescript-rootfs \
     --file-patterns 'pip:guard-opentimestamps-requirements.txt' \
     --file-patterns 'nuget:packages\.work-qualification\.lock\.json$' /inputs
-  for lock in packages.lock.json packages.work-qualification.lock.json; do
-    if ! jq -e --arg lock "$lock" '
-      any(.Results[]?; .Target == $lock and .Type == "nuget" and
-        any(.Packages[]?; (.Name | ascii_downcase) == "npgsql"))
-    ' "$report/source.json" >/dev/null; then
-      printf 'Missing NuGet graph for %s in source inventory\n' "$lock" >&2
-      return 1
-    fi
-  done
+  python3 "$(dirname "$0")/vulnerability-report.py" source-coverage "$report"
   python3 "$(dirname "$0")/secpal_pnpm.py" "$report/inputs/pnpm-lock.yaml" "$report/source.json"
   package source react
   package source typescript
-  package source opentimestamps
-  package source python-bitcoinlib
-  package source pycryptodomex
 }
 
 typescript_compiler() {
@@ -282,7 +271,7 @@ gradle_dependencies() {
   for file in app.gradle.lockfile verifier.gradle.lockfile keyattestation.gradle.lockfile \
       app-build.gradle.lockfile verifier-build.gradle.lockfile keyattestation-build.gradle.lockfile \
       app-coverage.json verifier-coverage.json keyattestation-coverage.json \
-      keyattestation-source.txt; do
+      keyattestation-source.txt snapshots/secpal-gradle-app.json snapshots/secpal-gradle-verifier.json; do
     if [[ ! -s "$gradle/$file" ]]; then
       printf 'Missing Gradle input: %s\n' "$file" >&2
       missing=1
