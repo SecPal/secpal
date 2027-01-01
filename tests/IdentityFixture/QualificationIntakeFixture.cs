@@ -109,6 +109,13 @@ internal static partial class PersonalDocumentFixture
                 target.DeleteAt, null))) == 409, "past deadline or other qualification");
         var results = await Task.WhenAll(Request(option.Revision), Request(option.Revision));
         Check(results.Select(Code).Order().SequenceEqual(new int?[] { 201, 409 }), "one concurrent issuance only");
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        // Model statistics collected with just one request, before the
+        // directory grows. Clear earlier dead tuples so a later autovacuum
+        // need not refresh that estimate before the bulk-insert fixture.
+        await using (var snapshot = db.Command("VACUUM (ANALYZE) secpal.personal_document_request"))
+            await snapshot.ExecuteNonQueryAsync();
+#endif
         var issued = (await Claim()).Intake!;
         var first = (await documents.RequestsAsync(user, null, default)).Single();
         Check(issued.RequestId == first.Id && issued.DeleteAt == first.DeleteAt && first.Qualification == "First aid" &&

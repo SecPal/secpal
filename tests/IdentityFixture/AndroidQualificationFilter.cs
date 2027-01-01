@@ -57,10 +57,17 @@ internal static partial class PersonalDocumentFixture
         builder.Services.AddSingleton(services.GetRequiredService<IOptions<RateLimiterOptions>>());
         await using var app = builder.Build();
         var calls = 0;
-        app.Use((http, next) =>
+        app.Use(async (http, next) =>
         {
-            Interlocked.Increment(ref calls);
-            return next(http);
+            var call = Interlocked.Increment(ref calls);
+            try { await next(http); }
+            catch (Exception error)
+            {
+                // Kestrel returns 500. Identify the failure without logging
+                // routes, request data, SQL, exception messages or responses.
+                Console.WriteLine($"WORK call {call}: {error.GetType().Name} {error.InnerException?.GetType().Name}");
+                throw;
+            }
         });
         app.UseRateLimiter();
         var api = app.MapGroup("/api/work/android").RequireRateLimiting("identity-login");
@@ -86,9 +93,31 @@ internal static partial class PersonalDocumentFixture
         async Task<AndroidIntakes> List(string path, string reference, Guid? requestId = null, string? cursor = null)
         {
             using var response = await client.PostAsJsonAsync(path, new { reference, requestId, cursor });
-            Check(response.StatusCode == HttpStatusCode.OK, $"{path} selection: HTTP {(int)response.StatusCode}");
+            Check(response.StatusCode == HttpStatusCode.OK,
+                $"{path} selection (id={requestId.HasValue}, continuation={cursor is not null}): HTTP {(int)response.StatusCode}");
             return (await response.Content.ReadFromJsonAsync<AndroidIntakes>())!;
         }
+        static Guid Waiting(int number) => Guid.ParseExact(number.ToString("x32"), "N");
+        async Task<string> Page(string path, int start, string? cursor = null)
+        {
+            var page = await List(path, "DOC", cursor: cursor);
+            Check(page.Next is not null, "full candidate page");
+            if (path == intake)
+            {
+                Check(page.Choices.Length == 25, "full intake page");
+                for (var i = 0; i < page.Choices.Length; i++)
+                {
+                    var item = page.Choices[i];
+                    Check(item.QualificationId == Waiting(start + i) && item.RequestId == item.QualificationId &&
+                        item.EmployeeId == work.Employee, "ordered pending requests");
+                }
+            }
+            else
+                Check(page.Choices.Length == 0, "pending cases disclose no use choices");
+            return page.Next!;
+        }
+
+        List<string> continuations = [];
         foreach (var path in new[] { intake, use })
         {
             Check(await List(path, "DO") is { Choices.Length: 0, Next: null } &&
@@ -98,11 +127,11 @@ internal static partial class PersonalDocumentFixture
             Check(await List(path, "DOC", previousId) is { Choices.Length: 0, Next: null },
                 "previous employment cannot select the current case");
             await Select(path);
-            var first = await List(path, "DOC");
-            Check(first.Next is not null && (await List(path, "DOC", cursor: first.Next)).Next is not null,
-                "same filter continues");
-            foreach (var changed in new object[] { new { reference = "OTHER", cursor = first.Next },
-                new { reference = "DOC", requestId = target.Id, cursor = first.Next }, new { cursor = first.Next },
+            var next = await Page(path, 1);
+            var second = await Page(path, 26, next);
+            if (path == use) continuations.Add(second);
+            foreach (var changed in new object[] { new { reference = "OTHER", cursor = next },
+                new { reference = "DOC", requestId = target.Id, cursor = next }, new { cursor = next },
                 new { reference = "" }, new { reference = "DOC", requestId = Guid.Empty } })
             {
                 using var invalid = await client.PostAsJsonAsync(path, changed);
@@ -110,12 +139,12 @@ internal static partial class PersonalDocumentFixture
             }
         }
 
-        // Repeat both first pages with current statistics on the same backlog.
+        // Repeat both page pairs with current statistics on the same backlog.
         await statistics.CommitAsync();
         await using var analyze = db.Command("ANALYZE secpal.employee_qualification, secpal.personal_document_request");
         await analyze.ExecuteNonQueryAsync();
-        foreach (var path in new[] { intake, use })
-            Check((await List(path, "DOC")).Next is not null, "full first page after analyze");
+        await Page(intake, 26, await Page(intake, 1));
+        continuations.Add(await Page(use, 26, await Page(use, 1)));
 
         // All four required rights outside the employee's unit cannot confer access.
         async Task MoveAsync(bool other)
@@ -163,6 +192,42 @@ internal static partial class PersonalDocumentFixture
         }
         await Inspect(false);
         Check(calls - before == 9, "bounded selection, grant, withdrawal and read-back");
+
+        // The last pending request is well past the directory limit. Both
+        // personnel detail and withdrawal use the complete one-argument lookup.
+        var late = Waiting(14050);
+        var selected = await List(intake, "DOC", late);
+        var pending = selected.Choices.Single();
+        Check(selected.Next is null && pending.RequestId == late && pending.QualificationId == late &&
+            pending.EmployeeId == work.Employee, "late request selected by ID");
+        async Task<QualificationIntake> Detail()
+        {
+            var result = await AndroidQualifications.RunAsync(work.Tenants, fresh, work.Endpoint, work.Member,
+                scope => scope.EmployeeAsync(work.Employee), default);
+            return Value<EmployeeDetails>(result).Qualifications!.Single(q => q.Id == late).Intake!;
+        }
+        var detail = await Detail();
+        Check(detail.RequestId == late && detail.Revision == pending.Revision, "same late revision in personnel detail");
+        using var withdrawn = await client.PostAsJsonAsync($"{intake}/{work.Employee}/{late}/{late}/withdraw",
+            new QualificationWithdrawal(detail.Revision));
+        Check(withdrawn.StatusCode == HttpStatusCode.NoContent && await Detail() is { RequestId: null } &&
+            await List(intake, "DOC", late) is { Choices.Length: 0, Next: null }, "old ID cannot select a new offer");
+
+        // Leave exactly the first two pending pages before the accepted cases.
+        // Both second-page cursors must now reach them, not repeat page two.
+        await using var trim = db.Command("""
+            DELETE FROM secpal.personal_document_request
+            WHERE tenant_id = $1 AND employee_id = $2 AND id = qualification_id AND id > $3 AND id <= $4
+            """, target.Tenant, work.Employee, Waiting(50), late);
+        Check(await trim.ExecuteNonQueryAsync() == 14000, "remove later pending requests");
+        Check(continuations.Count == 2, "use continuations before and after analyze");
+        foreach (var cursor in continuations)
+        {
+            var accepted = await List(use, "DOC", cursor: cursor);
+            Check(accepted.Next is null && accepted.Choices.Any(item => item.RequestId == target.Id &&
+                item.QualificationId == work.Qualification), "accepted case on third page");
+        }
+
         // Exhaust the remaining budget with cheap invalid reads, not page scans.
         for (var i = calls + 1; i <= 91; i++)
         {

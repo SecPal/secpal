@@ -251,7 +251,7 @@ internal static partial class PersonalDocumentFixture
             DELETE FROM secpal.personal_document_request WHERE tenant_id = $1
                 AND qualification_id IN (SELECT id FROM secpal.employee_qualification WHERE tenant_id = $1 AND title = 'Waiting');
             """, target.Tenant);
-        Check(await cleanup.ExecuteNonQueryAsync() == 14050, "remove temporary requests");
+        Check(await cleanup.ExecuteNonQueryAsync() == 50, "remove remaining temporary requests");
         cleanup.CommandText = "DELETE FROM secpal.employee_qualification WHERE tenant_id = $1 AND title = 'Waiting'";
         Check(await cleanup.ExecuteNonQueryAsync() == 14050, "remove temporary claims");
         Console.WriteLine("Mapped Android selection, grant without intake permission, USER search, PDF and withdrawal passed.");
