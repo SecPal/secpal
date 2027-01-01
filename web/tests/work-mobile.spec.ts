@@ -55,6 +55,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let selected = "";
   let personnelOnly = true;
   let issued = false;
+  let released = false;
+  let stale = false;
   const changes: unknown[] = [];
   let activeView: string | undefined;
   let uploads = 0;
@@ -175,6 +177,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         if (failure) return { error: failure };
         return {
           qualificationRequests: personnelOnly,
+          qualificationUse: personnelOnly,
           tenants:
             sessionId === "different-employee" ? [other] : [tenant, other],
         };
@@ -215,7 +218,25 @@ test("native WORK discards tenant and site state when the session changes", asyn
       const name =
         selected === tenant.membershipId ? "First site" : "Second site";
       if (method === "qualificationRequests") {
-        if (input?.action !== "list") {
+        const revision = released ? "released" : "accepted";
+        if (input?.action === "inspect")
+          return {
+            requestId: "accepted-request",
+            revision,
+            viewId: "accepted-view",
+            pageCount: 2,
+            deleteAt: "2030-01-01T22:30:00Z",
+            released,
+            pdf: released,
+          };
+        const use = input?.action === "uses";
+        if (!use && input?.action !== "list") {
+          if (input?.action === "release" || input?.action === "revoke") {
+            if (stale) return { error: "409" };
+            released = input.action === "release";
+            changes.push(input);
+            return {};
+          }
           changes.push(input);
           issued = input?.action === "issue";
           return {};
@@ -231,8 +252,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
               qualificationId: "qualification",
               title: "First aid",
               issuer: "School",
-              revision: issued ? "active" : "fresh",
-              requestId: issued ? "request" : null,
+              revision: use ? revision : issued ? "active" : "fresh",
+              requestId: use ? "accepted-request" : issued ? "request" : null,
               deleteAt: issued ? "2030-01-01T22:30:00Z" : null,
             },
           ],
@@ -582,8 +603,64 @@ test("native WORK discards tenant and site state when the session changes", asyn
     },
     { ...target, action: "withdraw", revision: "active", requestId: "request" },
   ]);
-  await choice.selectOption("fresh");
+  await page.getByRole("button", { name: "Close requests" }).click();
+  await page.getByRole("button", { name: "Manage document use" }).click();
+  const accepted = page.getByLabel("Accepted qualification document");
+  await accepted.selectOption("accepted");
+  await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
+  await expect(page.getByText(/Pages: 2/)).toBeVisible();
+  const release = page.getByRole("button", {
+    name: "Grant use to the submitter",
+  });
+  const source = page.getByLabel(/I checked separately/);
+  const words = page.getByLabel("Allow text, search and copying");
+  const pdfUse = page.getByLabel("Also allow PDF export");
+  await expect(release).toBeDisabled();
+  await expect(pdfUse).toBeDisabled();
+  await words.check();
+  await source.check();
+  await pdfUse.check();
+  await expect(source).not.toBeChecked();
+  await expect(release).toBeDisabled();
+  await source.check();
+  await release.click();
+  await expect(page.getByText("Use granted.")).toBeVisible();
+  await accepted.selectOption("released");
+  await expect(source).toHaveCount(0);
+  await page.getByRole("button", { name: "Revoke use" }).click();
+  await expect(page.getByText("Use revoked.")).toBeVisible();
+  expect(changes.slice(2)).toEqual([
+    {
+      ...target,
+      action: "release",
+      revision: "accepted",
+      viewId: "accepted-view",
+      sourceChecked: true,
+      words: true,
+      pdf: true,
+    },
+    {
+      ...target,
+      action: "revoke",
+      revision: "released",
+      viewId: "accepted-view",
+      sourceChecked: false,
+      words: false,
+      pdf: false,
+    },
+  ]);
+  stale = true;
+  await accepted.selectOption("accepted");
+  await words.check();
+  await source.check();
+  await release.click();
+  await expect(page.getByText(/permission has changed/)).toBeVisible();
+  await expect(release).toHaveCount(0);
+  await page.getByRole("button", { name: "Reload documents" }).click();
+  await accepted.selectOption("accepted");
+  await expect(words).not.toBeChecked();
   await company.selectOption("");
+  await expect(source).toHaveCount(0);
   await expect(page.getByText("A-10 · Ada Test")).toHaveCount(0);
   personnelOnly = false;
   await company.selectOption("member-a");

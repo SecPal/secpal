@@ -150,13 +150,14 @@ internal static class WorkOAuth
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        var documentsEnabled = app.Services.GetService<Documents.PersonalDocuments>() is not null;
+        var documents = app.Services.GetService<Documents.PersonalDocuments>();
         api.MapGet("/status", async (HttpContext http, WorkEndpointStore endpoints, CancellationToken token) =>
         {
             var current = http.Features.Get<AndroidWorkSession>()!;
+            var verified = await endpoints.HasPersonalProofAsync(current.Session, token);
             return Results.Ok(new AndroidEndpointStatus(current.Endpoint.Id, current.Endpoint.Evidence.PublicKeyHash,
                 await endpoints.ListAsync(current.Session, current.Endpoint.Id, token),
-                documentsEnabled && await endpoints.HasPersonalProofAsync(current.Session, token)));
+                verified, verified && documents is not null));
         }).Produces<AndroidEndpointStatus>().ExcludeFromDescription();
         api.MapPost("/tenants/{membership:guid}/select", async (HttpContext http, TenantStore tenants,
             WorkEndpointStore endpoints, Guid membership, CancellationToken token) =>
@@ -172,7 +173,7 @@ internal static class WorkOAuth
                 work => work.SitesAsync("", null, null, "active", offset ?? 0))).Produces<SiteDirectory>().ExcludeFromDescription();
         api.MapGet("/tenants/{membership:guid}/sites/{site:guid}", (HttpContext http, TenantStore tenants, Guid membership, Guid site) =>
             RunWorkAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
-        AndroidQualifications.Map(api, documentsEnabled);
+        AndroidQualifications.Map(api, documents);
         var guard = api.MapGroup("/tenants/{membershipId:guid}");
         TenantEndpoints.MapGuardLog(guard, guard, RunWorkAsync, describe: false);
         api.MapPost("/logout", async (HttpContext http, SessionStore sessions, CancellationToken token) =>

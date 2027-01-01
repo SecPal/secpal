@@ -169,7 +169,9 @@ fi
 echo 'The qualification runtime advertises its fixed issuer and native redirect association, rejects external redirects and denies unbound requests.'
 
 # No browser or cookie fallback for the Android personnel path.
-[[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/tenants/00000000-0000-0000-0000-000000000001/qualification-requests") == 401 ]]
+for area in qualification-requests qualification-use; do
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/tenants/00000000-0000-0000-0000-000000000001/$area") == 401 ]]
+done
 callback="http://$host/work/android/callback"
 issuer="iss=https%3A%2F%2F$host%2F"
 callback_code=$(openssl rand -hex 16)

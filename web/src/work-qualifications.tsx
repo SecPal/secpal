@@ -4,6 +4,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Group,
   NativeSelect,
   Stack,
@@ -27,9 +28,29 @@ type Choice = Target & {
   requestId: string | null;
   deleteAt: string | null;
 };
-export type QualificationPage = { choices: Choice[]; hasMore: boolean };
+type UseOption = {
+  requestId: string;
+  viewId: string;
+  pageCount: number;
+  deleteAt: string;
+  revision: string;
+  released: boolean;
+  pdf: boolean;
+};
+type UseChange = Target & {
+  action: "release" | "revoke";
+  viewId: string;
+  sourceChecked: boolean;
+  words: boolean;
+  pdf: boolean;
+};
+type QualificationPage = { choices: Choice[]; hasMore: boolean };
+export type QualificationResponse =
+  QualificationPage | UseOption | { id?: string };
 export type QualificationAction =
-  | { action: "list"; offset: number }
+  | { action: "list" | "uses"; offset: number }
+  | (Target & { action: "inspect" })
+  | UseChange
   | (Target & { action: "issue"; deleteAt: string })
   | (Target & { action: "withdraw"; requestId: string });
 
@@ -38,6 +59,27 @@ const labels = {
     title: "Qualification documents",
     open: "Manage qualification requests",
     close: "Close requests",
+    manage: "Manage document use",
+    closeUse: "Close document use",
+    eligible: "Accepted qualification document",
+    select: "Choose an accepted document",
+    none: "No eligible accepted documents on this page.",
+    version: "Accepted version",
+    pages: "Pages",
+    expires: "Deletion deadline",
+    source: "I checked separately that the source permits the selected uses.",
+    words: "Allow text, search and copying",
+    pdf: "Also allow PDF export",
+    grant: "Grant use to the submitter",
+    revoke: "Revoke use",
+    released: "Use granted.",
+    revoked: "Use revoked.",
+    withPdf: "Allowed: text, search, copying and PDF export.",
+    withoutPdf: "Allowed: text, search and copying. No PDF export.",
+    scope:
+      "Only this complete version for the submitter. No original, qualification verification or duty clearance.",
+    reloadUse: "Reload documents",
+    stale: "The document or permission has changed. Reload and check again.",
     choose: "Employment and qualification",
     prompt: "Choose a request or a qualification",
     empty: "No requests or eligible qualifications in your area.",
@@ -60,6 +102,28 @@ const labels = {
     title: "Qualifikationsnachweise",
     open: "Qualifikationsnachweise anfordern",
     close: "Anforderungen schließen",
+    manage: "Dokumentennutzung verwalten",
+    closeUse: "Dokumentennutzung schließen",
+    eligible: "Angenommener Qualifikationsnachweis",
+    select: "Angenommenen Nachweis auswählen",
+    none: "Keine geeigneten angenommenen Nachweise auf dieser Seite.",
+    version: "Angenommene Fassung",
+    pages: "Seiten",
+    expires: "Löschfrist",
+    source:
+      "Ich habe gesondert geprüft, dass die Quelle die gewählte Nutzung erlaubt.",
+    words: "Text, Suche und Kopieren erlauben",
+    pdf: "Zusätzlich PDF-Ausgabe erlauben",
+    grant: "Nutzung freigeben",
+    revoke: "Nutzung entziehen",
+    released: "Nutzung freigegeben.",
+    revoked: "Nutzung entzogen.",
+    withPdf: "Freigegeben: Text, Suche, Kopieren und PDF-Ausgabe.",
+    withoutPdf: "Freigegeben: Text, Suche und Kopieren. Keine PDF-Ausgabe.",
+    scope:
+      "Nur diese vollständige Fassung für die einreichende Person. Kein Originalzugriff, keine Anerkennung oder Einsatzfreigabe.",
+    reloadUse: "Nachweise neu laden",
+    stale: "Nachweis oder Berechtigung geändert. Neu laden und erneut prüfen.",
     choose: "Beschäftigung und Qualifikation",
     prompt: "Anforderung oder Qualifikation auswählen",
     empty:
@@ -81,18 +145,23 @@ const labels = {
   },
 };
 
-type Send = (
-  action: QualificationAction,
-) => Promise<QualificationPage | { id?: string }>;
+type Send = (action: QualificationAction) => Promise<QualificationResponse>;
 
-export function QualificationRequests({ send }: { send: Send }) {
+export function QualificationRequests({
+  send,
+  allowUse,
+}: {
+  send: Send;
+  allowUse: boolean;
+}) {
   const { i18n } = useTranslation();
   const copy = labels[i18n.resolvedLanguage === "de" ? "de" : "en"];
+  const [use, setUse] = useState(false);
   const [offset, setOffset] = useState<number | null>(null);
   const [revision, setRevision] = useState("");
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState<
-    "issued" | "withdrawn" | "changed" | "failed"
+    "issued" | "withdrawn" | "released" | "revoked" | "changed" | "failed"
   >();
   const [saving, setSaving] = useState(false);
   // A new component is mounted for each native session/selection. No reuse on
@@ -100,10 +169,15 @@ export function QualificationRequests({ send }: { send: Send }) {
   const [view, setView] = useState(() => crypto.randomUUID());
   const failed = message === "changed" || message === "failed";
   const page = useQuery({
-    queryKey: ["qualification-requests", view, offset],
+    queryKey: ["qualification-requests", view, use, offset],
+    gcTime: 0,
+    retry: false,
     enabled: offset !== null && !saving && !failed,
     queryFn: async () => {
-      const result = await send({ action: "list", offset: offset! });
+      const result = await send({
+        action: use ? "uses" : "list",
+        offset: offset!,
+      });
       if (!("choices" in result)) throw new Error();
       return result;
     },
@@ -111,6 +185,28 @@ export function QualificationRequests({ send }: { send: Send }) {
   });
   const choices = page.isSuccess && !failed && !saving ? page.data.choices : [];
   const selected = choices.find((item) => item.revision === revision);
+  const option = useQuery({
+    queryKey: ["qualification-use", view, selected?.revision],
+    enabled: use && !!selected && !saving && !failed,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const { employeeId, qualificationId, revision, requestId } = selected!;
+      const result = await send({
+        action: "inspect",
+        employeeId,
+        qualificationId,
+        revision,
+      });
+      if (
+        !("viewId" in result) ||
+        result.revision !== revision ||
+        result.requestId !== requestId
+      )
+        throw new Error();
+      return result;
+    },
+  });
   function open(next: number | null) {
     setOffset(next);
     setRevision("");
@@ -134,7 +230,7 @@ export function QualificationRequests({ send }: { send: Send }) {
       window.removeEventListener("offline", hide);
     };
   }, []);
-  async function change(choice: Choice) {
+  async function change(choice: Choice, decision?: UseChange) {
     const { employeeId, qualificationId, revision, requestId } = choice;
     const target = { employeeId, qualificationId, revision };
     setSaving(true);
@@ -143,11 +239,20 @@ export function QualificationRequests({ send }: { send: Send }) {
     setMessage(undefined);
     try {
       await send(
-        requestId
-          ? { ...target, action: "withdraw", requestId }
-          : { ...target, action: "issue", deleteAt: deadline + ":00Z" },
+        decision ??
+          (requestId
+            ? { ...target, action: "withdraw", requestId }
+            : { ...target, action: "issue", deleteAt: deadline + ":00Z" }),
       );
-      setMessage(requestId ? "withdrawn" : "issued");
+      setMessage(
+        decision
+          ? decision.action === "release"
+            ? "released"
+            : "revoked"
+          : requestId
+            ? "withdrawn"
+            : "issued",
+      );
       setView(crypto.randomUUID());
     } catch (error) {
       setMessage(
@@ -161,38 +266,59 @@ export function QualificationRequests({ send }: { send: Send }) {
   }
   if (offset === null)
     return (
-      <Button disabled={saving} onClick={() => open(0)}>
-        {copy.open}
-      </Button>
+      <Stack>
+        <Button
+          disabled={saving}
+          onClick={() => {
+            setUse(false);
+            open(0);
+          }}
+        >
+          {copy.open}
+        </Button>
+        {allowUse && (
+          <Button
+            disabled={saving}
+            onClick={() => {
+              setUse(true);
+              open(0);
+            }}
+          >
+            {copy.manage}
+          </Button>
+        )}
+      </Stack>
     );
   return (
     <Stack>
       <Title order={2}>{copy.title}</Title>
       <Button variant="default" disabled={saving} onClick={() => open(null)}>
-        {copy.close}
+        {use ? copy.closeUse : copy.close}
       </Button>
       {message && (
         <Alert role="status" color={failed ? "red" : "green"}>
-          {copy[message]}
+          {use && message === "changed" ? copy.stale : copy[message]}
         </Alert>
       )}
-      {(failed || page.isError) && (
+      {(failed || page.isError || option.isError) && (
         <>
-          {page.isError && !failed && (
+          {(page.isError || option.isError) && !failed && (
             <Alert role="alert" color="red">
               {copy.failed}
             </Alert>
           )}
-          <Button onClick={() => open(offset)}>{copy.reload}</Button>
+          <Button onClick={() => open(offset)}>
+            {use ? copy.reloadUse : copy.reload}
+          </Button>
         </>
       )}
       {page.isSuccess && !failed && !saving && (
         <>
           {choices.length === 0 ? (
-            <Text>{copy.empty}</Text>
+            <Text>{use ? copy.none : copy.empty}</Text>
           ) : (
             <NativeSelect
-              label={copy.choose}
+              label={use ? copy.eligible : copy.choose}
               value={selected?.revision ?? ""}
               onChange={(event) => {
                 setRevision(event.currentTarget.value);
@@ -200,7 +326,7 @@ export function QualificationRequests({ send }: { send: Send }) {
                 setMessage(undefined);
               }}
               data={[
-                { value: "", label: copy.prompt },
+                { value: "", label: use ? copy.select : copy.prompt },
                 ...choices.map((item) => ({
                   value: item.revision,
                   label: [
@@ -209,7 +335,11 @@ export function QualificationRequests({ send }: { send: Send }) {
                     item.startsOn,
                     item.title,
                     item.issuer,
-                    item.requestId ? copy.withdraw : copy.issue,
+                    use
+                      ? item.requestId
+                      : item.requestId
+                        ? copy.withdraw
+                        : copy.issue,
                   ]
                     .filter(Boolean)
                     .join(" · "),
@@ -235,7 +365,7 @@ export function QualificationRequests({ send }: { send: Send }) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void change(selected);
+            if (!use) void change(selected);
           }}
         >
           <Stack style={{ overflowWrap: "anywhere" }}>
@@ -250,26 +380,121 @@ export function QualificationRequests({ send }: { send: Send }) {
               {selected.title} {selected.issuer}
             </Text>
             <Text size="sm">{selected.qualificationId}</Text>
-            <Text>{copy.info}</Text>
-            {selected.requestId ? (
-              <Text>
-                {copy.deadline}: {selected.deleteAt}
-              </Text>
+            {use ? (
+              option.isSuccess && (
+                <UseDecision
+                  key={option.data.revision}
+                  option={option.data}
+                  choice={selected}
+                  copy={copy}
+                  decide={(decision) => void change(selected, decision)}
+                />
+              )
             ) : (
-              <TextInput
-                type="datetime-local"
-                label={copy.deadline}
-                required
-                value={deadline}
-                onChange={(event) => setDeadline(event.currentTarget.value)}
-              />
+              <>
+                <Text>{copy.info}</Text>
+                {selected.requestId ? (
+                  <Text>
+                    {copy.deadline}: {selected.deleteAt}
+                  </Text>
+                ) : (
+                  <TextInput
+                    type="datetime-local"
+                    label={copy.deadline}
+                    required
+                    value={deadline}
+                    onChange={(event) => setDeadline(event.currentTarget.value)}
+                  />
+                )}
+                <Button
+                  type="submit"
+                  disabled={!selected.requestId && !deadline}
+                >
+                  {selected.requestId ? copy.withdraw : copy.issue}
+                </Button>
+              </>
             )}
-            <Button type="submit" disabled={!selected.requestId && !deadline}>
-              {selected.requestId ? copy.withdraw : copy.issue}
-            </Button>
           </Stack>
         </form>
       )}
+    </Stack>
+  );
+}
+
+function UseDecision({
+  option,
+  choice,
+  copy,
+  decide,
+}: {
+  option: UseOption;
+  choice: Choice;
+  copy: typeof labels.en;
+  decide: (decision: UseChange) => void;
+}) {
+  const [sourceChecked, setSource] = useState(false);
+  const [words, setWords] = useState(false);
+  const [pdf, setPdf] = useState(false);
+  const { released, viewId, revision } = option;
+  return (
+    <Stack>
+      <Text size="sm">{option.requestId}</Text>
+      <Text>
+        {copy.version}: {viewId}
+      </Text>
+      <Text>
+        {copy.pages}: {option.pageCount} · {copy.expires}: {option.deleteAt}
+      </Text>
+      <Text>{copy.scope}</Text>
+      {released ? (
+        <Text fw={600}>{option.pdf ? copy.withPdf : copy.withoutPdf}</Text>
+      ) : (
+        <>
+          <Checkbox
+            label={copy.words}
+            checked={words}
+            onChange={(event) => {
+              setWords(event.currentTarget.checked);
+              setPdf(false);
+              setSource(false);
+            }}
+          />
+          <Checkbox
+            label={copy.pdf}
+            checked={pdf}
+            disabled={!words}
+            onChange={(event) => {
+              setPdf(event.currentTarget.checked);
+              setSource(false);
+            }}
+          />
+          <Checkbox
+            label={copy.source}
+            checked={sourceChecked}
+            disabled={!words}
+            onChange={(event) => setSource(event.currentTarget.checked)}
+          />
+        </>
+      )}
+      <Button
+        type="button"
+        color={released ? "red" : undefined}
+        disabled={!released && (!words || !sourceChecked)}
+        onClick={() =>
+          decide({
+            action: released ? "revoke" : "release",
+            employeeId: choice.employeeId,
+            qualificationId: choice.qualificationId,
+            revision,
+            viewId,
+            sourceChecked,
+            words,
+            pdf,
+          })
+        }
+      >
+        {released ? copy.revoke : copy.grant}
+      </Button>
     </Stack>
   );
 }

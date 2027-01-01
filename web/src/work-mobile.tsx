@@ -36,7 +36,7 @@ import { GuardLogbook } from "./guard-logbook";
 import {
   QualificationRequests,
   type QualificationAction,
-  type QualificationPage,
+  type QualificationResponse,
 } from "./work-qualifications";
 import { GuardAttachmentDevice, offlineOriginal } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
@@ -174,12 +174,16 @@ const native = registerPlugin<{
     event: "offlineChanged",
     listener: () => void,
   ): Promise<PluginListenerHandle>;
-  status(
-    input: Session,
-  ): Promise<Endpoint & { tenants: Tenant[]; qualificationRequests: boolean }>;
+  status(input: Session): Promise<
+    Endpoint & {
+      tenants: Tenant[];
+      qualificationRequests: boolean;
+      qualificationUse: boolean;
+    }
+  >;
   qualificationRequests(
     input: Session & { membershipId: string } & QualificationAction,
-  ): Promise<QualificationPage | { id?: string }>;
+  ): Promise<QualificationResponse>;
   selectTenant(input: Session & { membershipId: string }): Promise<void>;
   openGuardView(input: GuardScope): Promise<void>;
   closeGuardView(input: Session & { viewId: string }): Promise<void>;
@@ -593,7 +597,7 @@ function MobileSession({
     status.isSuccess &&
     selected &&
     !siteId &&
-    status.data.qualificationRequests;
+    (status.data.qualificationRequests || status.data.qualificationUse);
   const siteFailure =
     personnel && guardDenied(sites.error) ? null : sites.error;
   const error =
@@ -690,7 +694,8 @@ function MobileSession({
       )}
       {personnel && (
         <QualificationRequests
-          key={membershipId}
+          key={`${membershipId}/${status.data.qualificationUse}`}
+          allowUse={status.data.qualificationUse}
           send={(action) =>
             run(() =>
               native.qualificationRequests({

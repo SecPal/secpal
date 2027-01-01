@@ -66,7 +66,7 @@ internal static partial class PersonalDocumentFixture
     }
 
     private static async Task UseAsync(WebApplication app, NpgsqlConnection db, HttpClient client, ManagedSession session,
-        DocumentCase target, Converter converter, string foreign, string alternate, Send post)
+        DocumentCase target, Converter converter, string foreign, string alternate, string confirmation, Send post)
     {
         var service = app.Services.GetRequiredService<PersonalDocuments>();
         var root = app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!;
@@ -81,8 +81,10 @@ internal static partial class PersonalDocumentFixture
             var assigned = (await service.RequestsAsync(session, id, default)).Single();
             Check(await service.SubmitAsync(session, assigned, "NEVER_NATIVE_TEXT"u8.ToArray()) == DocumentStatus.Queued &&
                 await service.ResumeAsync(session, assigned) == DocumentStatus.Accepted, "new synthetic document");
-            using var raster = await client.GetAsync($"{Documents}/{id}/pages/1");
-            var viewId = Guid.Parse(raster.EnsureSuccessStatusCode().Headers.GetValues("X-Document-View").Single());
+            // Synthetic side cases only. Reserve the HTTP budget for the
+            // actual request, the USER handler sequence and transport failures.
+            using var entry = app.Services.GetRequiredService<DocumentStorage>().Find(id)!;
+            var viewId = entry.ViewId;
             var request = await client.GetFromJsonAsync<JsonElement>($"{Documents}/{id}");
             return new(id, viewId, request.GetProperty("confirmation").GetString()!);
         }
@@ -106,8 +108,10 @@ internal static partial class PersonalDocumentFixture
                 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
             """))
             Check(await direct.ExecuteScalarAsync() is false, "runtime cannot issue or inspect grants");
+        var firstTarget = (await service.RequestsAsync(session, first.Id, default)).Single();
+        async Task<bool> NoUseAsync() => StatusCode(await service.UseAsync(session, firstTarget, new DefaultHttpContext())) == 404;
         await Allow(first with { ViewId = second.ViewId });
-        Check((await Get(first)).StatusCode == HttpStatusCode.NotFound, "grant for wrong view");
+        Check(await NoUseAsync(), "grant for wrong view");
         await Deny(first);
         await Allow(first);
         await using (var block = db.Command("""
@@ -115,13 +119,16 @@ internal static partial class PersonalDocumentFixture
             """, first.Id))
         {
             await block.ExecuteNonQueryAsync();
-            Check((await Recognize(first)).StatusCode == HttpStatusCode.NotFound, "no use without source permission");
+            Check(StatusCode(await service.TextAsync(session, new(firstTarget, first.ViewId), 1, true,
+                new DefaultHttpContext())) == 404, "no use without source permission");
             block.CommandText = "UPDATE secpal.personal_document_release SET source_permits_use = true, allow_copy = false WHERE request_id = $1";
             await block.ExecuteNonQueryAsync();
-            Check((await Get(first, 1)).StatusCode == HttpStatusCode.NotFound, "no copyable layer without copy right");
+            Check(StatusCode(await service.TextAsync(session, new(firstTarget, first.ViewId), 1, false,
+                new DefaultHttpContext())) == 404, "no copyable layer without copy right");
         }
         await Deny(first);
-        var work = await PrepareUseAsync(app.Services.GetRequiredService<TenantStore>(), service, db, second);
+        var work = await PrepareUseAsync(app.Services.GetRequiredService<TenantStore>(), service, db, second,
+            app.Services.GetRequiredService<IdentityProcess>(), app.Services.GetRequiredService<NpgsqlDataSource>());
         var issued = await work.ForAsync(db, target.Id);
         var accepted = Value<QualificationUseOption>(await issued.ReadAsync());
         Check(accepted.RequestId == target.Id && accepted.PeriodId == target.Period, "real intake selected");
@@ -175,6 +182,10 @@ internal static partial class PersonalDocumentFixture
                 set -eu
                 set -- $(/usr/bin/od -An -v -tu1)
                 page=$5
+                if test "$*" = "3 0 2 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18"; then
+                    printf '\003\000\002\000\004\000\000\000\000\000\002\000\001\000Case\000\000\001\000'
+                    exit
+                fi
                 test "$*" = "4 0 2 0 $page 0 0 255 255 255 0 0 0 255 255 255 0 0 0 0 0 0 0 0 0 0 0 0"
                 if test -f "$0.wait"; then
                     touch "$0.busy"
@@ -206,6 +217,13 @@ internal static partial class PersonalDocumentFixture
         try
         {
             File.SetUnixFileMode(worker, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+            using (var issuedEntry = vault.Find(target.Id)!)
+            {
+                var page = Path.Combine(root, "content", issuedEntry.SlotId.ToString("N"), "view", "2");
+                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, confirmation, post, page);
+            }
+#endif
             var text = await Read(await Recognize(first));
             var words = text.GetProperty("words");
             Check(text.GetProperty("status").GetString() == "uncertain" && words.GetArrayLength() == 2 &&

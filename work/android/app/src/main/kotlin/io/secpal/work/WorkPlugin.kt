@@ -777,9 +777,14 @@ class WorkPlugin : Plugin() {
         }
         execute(call, sessionBound = true) {
             val access = selection.access
-            val base = "${WorkTransport.API}/tenants/${access.membership}/qualification-requests"
             val action = call.getString("action")
-            val result = if (action == "list") {
+            val resource = when (action) {
+                "list", "issue", "withdraw" -> "qualification-requests"
+                "uses", "inspect", "release", "revoke" -> "qualification-use"
+                else -> error("Unknown qualification action")
+            }
+            val base = "${WorkTransport.API}/tenants/${access.membership}/$resource"
+            val result = if (action == "list" || action == "uses") {
                 val offset = checkNotNull(call.getInt("offset"))
                 require(offset in 0..10_000)
                 check(session.allows(selection))
@@ -795,10 +800,20 @@ class WorkPlugin : Plugin() {
                         path
                     }
                     "withdraw" -> "$path/${UUID.fromString(call.getString("requestId"))}/withdraw"
+                    "inspect" -> path
+                    "release", "revoke" -> {
+                        body.put("viewId", UUID.fromString(call.getString("viewId")).toString())
+                        body.put("withdraw", action == "revoke")
+                        for (flag in listOf("sourceChecked", "words", "pdf")) {
+                            body.put(flag, checkNotNull(call.getBoolean(flag)))
+                        }
+                        path
+                    }
                     else -> error("Unknown qualification action")
                 }
                 check(session.allows(selection))
-                transport().request(target, "POST", body, access.token)
+                if (action == "inspect") transport().request(target, token = access.token)
+                else transport().request(target, "POST", body, access.token)
             }
             check(session.allows(selection))
             result

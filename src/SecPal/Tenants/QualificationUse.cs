@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
 
@@ -13,6 +14,51 @@ internal sealed record QualificationUseDecision(Guid ViewId, string Revision, bo
 internal sealed partial class TenantWork
 {
     private sealed record Candidate(DocumentCase Target, string Revision, bool CanReceive, Guid? ReleasedView, bool Pdf);
+
+    private static Candidate ReadCandidate(NpgsqlDataReader row) => new(
+        new(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), row.GetGuid(4),
+            DocumentPurpose.Qualification, row.GetDateTime(5), row.GetString(6), row.GetString(7)),
+        row.GetString(8), row.GetBoolean(9), row.IsDBNull(10) ? null : row.GetGuid(10), row.GetBoolean(11));
+
+    // The intake directory is intentionally not used here. Both discovery and
+    // decision require the candidate's live, scoped use authority in 079.
+    internal async Task<IResult> ListQualificationUseAsync(int offset,
+        Func<DocumentCase, bool, (Guid View, int Count)?> manifest)
+    {
+        if (WorkEndpoint is null || !hardware || Scopes(TenantPermission.ManageQualificationUse) is { Length: 0 })
+            return TargetUnavailable();
+
+        await using var find = connection.Command("""
+            SELECT i.request_id, i.tenant_id, i.link_id, i.period_id, i.account_id, i.delete_at, i.employer,
+                i.title, i.revision, i.can_receive IS TRUE, i.released_view, i.allow_pdf,
+                e.id, e.reference, e.given_name, e.family_name, p.starts_on, p.ends_before, q.id, q.issuer
+            FROM secpal.employee e
+            JOIN secpal.employee_qualification q ON (q.tenant_id, q.employee_id) = (e.tenant_id, e.id)
+            CROSS JOIN LATERAL secpal.qualification_use_candidate(e.id, q.id) i
+            JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (e.tenant_id, e.id, i.period_id)
+            WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id AND (i.can_receive OR i.released_view IS NOT NULL)
+            ORDER BY e.family_name, e.given_name, e.id, p.starts_on, q.title, q.id, i.request_id
+            LIMIT 26 OFFSET $2
+            """, tenant, offset);
+        Task<(Candidate Case, AndroidIntake Choice)[]> ReadAsync() => TenantStore.ReadAsync(find, row =>
+        {
+            var c = ReadCandidate(row);
+            return (c, new AndroidIntake(row.GetGuid(12), row.GetString(13), row.GetString(14), row.GetString(15),
+                row.GetFieldValue<DateOnly>(16), Date(row, 17), row.GetGuid(18), c.Target.Qualification, Text(row, 19),
+                c.Revision, c.Target.Id, c.Target.DeleteAt.UtcDateTime));
+        }, cancellationToken);
+        var rows = await ReadAsync();
+        List<AndroidIntake> choices = [];
+        foreach (var (candidate, choice) in rows.Take(25))
+        {
+            if (candidate.Target.Account != actor &&
+                manifest(candidate.Target, candidate.ReleasedView.HasValue) is { } view &&
+                (candidate.ReleasedView is null || candidate.ReleasedView == view.View))
+                choices.Add(choice);
+        }
+        if (!(await ReadAsync()).SequenceEqual(rows)) return Changed();
+        return Results.Ok(new AndroidIntakes(choices.ToArray(), rows.Length > 25));
+    }
 
     // Called only inside the document gate and the selected WORK transaction.
     internal async Task<IResult> DecideQualificationUseAsync(Guid employee, Guid qualification,
@@ -29,10 +75,7 @@ internal sealed partial class TenantWork
                 revision, can_receive IS TRUE, released_view, allow_pdf
             FROM secpal.qualification_use_candidate($1,$2)
             """, employee, qualification);
-        Task<Candidate[]> ReadAsync() => TenantStore.ReadAsync(find, row => new Candidate(
-            new(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), row.GetGuid(4),
-                DocumentPurpose.Qualification, row.GetDateTime(5), row.GetString(6), row.GetString(7)),
-            row.GetString(8), row.GetBoolean(9), row.IsDBNull(10) ? null : row.GetGuid(10), row.GetBoolean(11)), cancellationToken);
+        Task<Candidate[]> ReadAsync() => TenantStore.ReadAsync(find, ReadCandidate, cancellationToken);
         if (await ReadAsync() is not [var candidate] || candidate.Target.Tenant != tenant || candidate.Target.Account == actor)
             return Results.NotFound();
         var released = candidate.ReleasedView.HasValue;

@@ -7,6 +7,7 @@ using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
 using SecPal.Tenants;
+using SecPal.Work;
 
 internal static partial class PersonalDocumentFixture
 {
@@ -45,7 +46,7 @@ internal static partial class PersonalDocumentFixture
     // Synthetic identity, endpoint and initial delegation authority only. All
     // assignment, grant and withdrawal operations use the runtime connection.
     private static async Task<UseWork> PrepareUseAsync(TenantStore tenants, PersonalDocuments service, NpgsqlConnection db,
-        Selection selection)
+        Selection selection, IdentityProcess process, NpgsqlDataSource runtime)
     {
         await using var find = db.Command("""
             SELECT r.tenant_id, r.employee_id, r.qualification_id, r.requested_by, m.account_id, p.session_hash,
@@ -62,7 +63,7 @@ internal static partial class PersonalDocumentFixture
             (await TenantStore.ReadAsync(find, r => (r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4),
                 r.GetFieldValue<byte[]>(5), r.GetGuid(6), r.GetGuid(7), r.GetGuid(8), r.GetFieldValue<byte[]>(9)), default)).Single();
         var admin = new ManagedSession(adminAccount, login);
-        var staff = new ManagedSession(account, RandomNumberGenerator.GetBytes(32));
+        var personal = new ManagedSession(account, RandomNumberGenerator.GetBytes(32));
         var endpoint = Guid.NewGuid();
         var wrong = Guid.NewGuid();
         await using (var seed = db.Command("""
@@ -88,19 +89,21 @@ internal static partial class PersonalDocumentFixture
                 SELECT installation_id, tenant_id, id, $5, 'approved', $1 FROM secpal.tenant_membership WHERE id = $6
             ), copied AS (
                 INSERT INTO secpal.identity_session (hash, credential_id, account_id, process_id, expires_at, generation)
-                SELECT $7, credential_id, account_id, process_id, expires_at, generation FROM secpal.identity_session WHERE hash = $8
+                SELECT $7, credential_id, account_id, $11, expires_at, generation FROM secpal.identity_session WHERE hash = $8
                 RETURNING hash
-            ), work_login AS (
-                INSERT INTO secpal.work_session SELECT hash,$8,$5 FROM copied
             ), proof AS (
                 INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, expires_at, set_id)
                 SELECT $7, credential_id, expires_at, set_id FROM secpal.tenant_hardware_proof WHERE session_hash = $8
             )
-            INSERT INTO secpal.establishment (tenant_id, id, name) VALUES ($9,$10,'Elsewhere');
+            INSERT INTO secpal.establishment (tenant_id, id, name) VALUES ($9,$10,'Other use area');
             """, adminAccount, RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), login, endpoint,
-                member, staff.Hash, source, tenant, wrong))
+                member, personal.Hash, source, tenant, wrong, process.Id))
             await seed.ExecuteNonQueryAsync();
-        Check(await tenants.SelectAsync(admin, adminId, default) && await tenants.SelectAsync(staff, member, default),
+        using var http = new HttpClient();
+        var endpoints = new WorkEndpointStore(runtime, process, IntakePolicy, new AndroidAttestationStatus(http));
+        var staff = (await endpoints.RedeemAsync(Guid.NewGuid(), personal, endpoint, default))!;
+        Check(await tenants.SelectAsync(admin, adminId, default) && await tenants.SelectAsync(personal, member, default) &&
+            await tenants.SelectAsync(staff, member, default),
             "selected independent staff and role administrator");
         var work = new UseWork(tenants, service, staff, endpoint, member, employee, qualification);
         Task<IResult> Manage(Func<TenantWork, Task<IResult>> action) => tenants.WorkAsync(admin, adminId, null, true, action, default);
@@ -139,7 +142,7 @@ internal static partial class PersonalDocumentFixture
             "no self assignment or site scope");
         Check(StatusCode(await Assign(member, wrong)) == 204 && StatusCode(await work.ReadAsync()) == 403, "wrong unit");
         Check(StatusCode(await Assign(member, unit)) == 204, "scoped delegation");
-        Check(StatusCode(await (work with { Staff = new(account, source) }).ReadAsync()) == 401 &&
+        Check(StatusCode(await (work with { Staff = personal }).ReadAsync()) == 401 &&
             StatusCode(await (work with { Endpoint = Guid.NewGuid() }).ReadAsync()) == 401 &&
             StatusCode(await (work with { Member = adminId }).ReadAsync()) == 403,
             "no ordinary session, other endpoint or membership");
@@ -159,6 +162,13 @@ internal static partial class PersonalDocumentFixture
         var option = Value<QualificationUseOption>(await work.ReadAsync());
         Check(option.RequestId == selection.Id && option.ViewId == selection.ViewId && !option.Released, "no implied release");
         var words = new QualificationUseDecision(option.ViewId, option.Revision, true, true, false, false);
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        var unverified = (await endpoints.RedeemAsync(Guid.NewGuid(), personal, endpoint, default))!;
+        Check(await tenants.SelectAsync(unverified, member, default), "select approved device without second proof");
+        await using var routes = new QualificationRoutes(tenants, service);
+        await routes.SendAsync(unverified, endpoint, member, "qualification-use", 403);
+        await routes.SendAsync(unverified, endpoint, member, "qualification-use", 403, words, employee, qualification);
+#endif
         Check(StatusCode(await work.ChangeAsync(words with { SourceChecked = false })) == 400 &&
             StatusCode(await work.ChangeAsync(words with { Words = false, Pdf = true })) == 400 &&
             StatusCode(await work.ChangeAsync(words with { ViewId = Guid.NewGuid() })) == 409 &&
@@ -167,6 +177,10 @@ internal static partial class PersonalDocumentFixture
         {
             await approval.ExecuteNonQueryAsync();
             Check(StatusCode(await work.ChangeAsync(words)) == 403, "current device approval required");
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+            await routes.SendAsync(staff, endpoint, member, "qualification-use", 403);
+            await routes.SendAsync(staff, endpoint, member, "qualification-use", 403, words, employee, qualification);
+#endif
             approval.CommandText = "UPDATE secpal.work_endpoint_approval SET state = 'approved' WHERE endpoint_id = $1";
             await approval.ExecuteNonQueryAsync();
         }

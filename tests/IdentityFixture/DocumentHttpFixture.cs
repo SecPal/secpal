@@ -143,6 +143,12 @@ internal static partial class PersonalDocumentFixture
                     JsonSerializer.SerializeToUtf8Bytes(new { revision = new string('a', 64), deleteAt = target.DeleteAt }),
                     media: "application/json")).StatusCode == HttpStatusCode.Unauthorized,
                 "Android request routes reject a live browser session even with CSRF");
+            var usePath = $"/api/work/android/tenants/{Guid.NewGuid()}/qualification-use";
+            Check((await client.GetAsync(usePath)).StatusCode == HttpStatusCode.Unauthorized &&
+                (await Post($"{usePath}/{Guid.NewGuid()}/{Guid.NewGuid()}",
+                    JsonSerializer.SerializeToUtf8Bytes(new QualificationUseDecision(Guid.NewGuid(), new string('a', 64),
+                        true, true, true, false)), media: "application/json")).StatusCode == HttpStatusCode.Unauthorized,
+                "no browser release even with CSRF");
             Check((await Post("/api/identity/work-sign-in/hardware/options",
                 JsonSerializer.SerializeToUtf8Bytes(new { request = "?endpoint=" + Guid.NewGuid() }),
                 media: "application/json")).StatusCode == HttpStatusCode.Forbidden,
@@ -308,7 +314,7 @@ internal static partial class PersonalDocumentFixture
         converter.Convert = convert;
         var owner = app.Services.GetRequiredService<PersonalDocuments>();
         Check(await owner.EraseAsync((await owner.RequestsAsync(session, reviewCase.Id, default)).Single()), "review cleanup");
-        await UseAsync(app, db, client, session, target, converter, foreign, alternate, Post);
+        await UseAsync(app, db, client, session, target, converter, foreign, alternate, confirmation, Post);
         await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
         await access.ExecuteNonQueryAsync();
         Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: access revoked");

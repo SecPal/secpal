@@ -103,12 +103,26 @@ internal static partial class PersonalDocumentFixture
                 """;
             Check(await move.ExecuteNonQueryAsync() == 1, "restore staff");
         }
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        await using var separate = new QualificationRoutes(tenants, null);
+        const string requests = "qualification-requests";
+        await separate.SendAsync(native, endpoint, member, "qualification-use", 503);
+        await separate.SendAsync(native, endpoint, member, requests, 200);
+        await separate.SendAsync(native, endpoint, member, requests, 204, new QualificationWithdrawal(active.Revision),
+            active.EmployeeId, active.QualificationId, target.Id);
+        Check((await documents.RequestsAsync(user, null, default)).Length == 0, "mapped withdrawal closes USER access");
+        var fresh = (await Choices()).Single(item => item.QualificationId == active.QualificationId);
+        Check(fresh.RequestId is null, "withdrawn");
+        await separate.SendAsync(native, endpoint, member, requests, 201,
+            new QualificationRequest(fresh.Revision, target.DeleteAt.UtcDateTime), fresh.EmployeeId, fresh.QualificationId);
+#else
         Check(Code(await Run(native, endpoint, Withdraw)) == 204 &&
             (await documents.RequestsAsync(user, null, default)).Length == 0, "native withdrawal closes USER access");
         var fresh = (await Choices()).Single(item => item.QualificationId == active.QualificationId);
         Check(fresh.RequestId is null && Code(await Run(native, endpoint, work =>
             work.ChangeQualificationIntakeAsync(fresh.EmployeeId, fresh.QualificationId, fresh.Revision,
                 target.DeleteAt, null))) == 201, "native issuance");
+#endif
         var result = (await documents.RequestsAsync(user, null, default)).Single();
         Check(result.Id != target.Id && result.Period == target.Period && result.Link == target.Link, "new USER case");
         var current = (await Choices()).Single(item => item.RequestId == result.Id);

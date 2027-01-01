@@ -58,9 +58,8 @@ internal static class WorkSignIn
     private static async Task<IResult> VerifyAsync(HttpContext http, WorkLogin request, SessionStore sessions,
         Passkeys passkeys, CancellationToken token)
     {
-        if (request.Personnel && http.RequestServices.GetService<Documents.PersonalDocuments>() is null)
-            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-
+        // A separate WORK host also needs the personal assertion for requests
+        // and withdrawals. Only use decisions require a local document owner.
         var secret = http.Request.Cookies[Cookie];
         if (Key(secret, request.Request, "assertion") is not { } key
             || await sessions.TakeLoginAsync(key, token) is not { } options
