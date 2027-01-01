@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using SecPal.Identity;
 
 namespace SecPal.Tenants;
@@ -8,11 +10,33 @@ namespace SecPal.Tenants;
 internal sealed record AndroidIntake(Guid EmployeeId, string Reference, string GivenName, string FamilyName,
     DateOnly StartsOn, DateOnly? EndsBefore, Guid QualificationId, string Title, string? Issuer,
     string Revision, Guid? RequestId, DateTime? DeleteAt);
-internal sealed record AndroidIntakes(AndroidIntake[] Choices, bool HasMore);
+internal sealed record AndroidIntakes(AndroidIntake[] Choices, string? Next);
+
+// A page can end on a request with no eligible manifest. Never publish its
+// identifiers, or use a mutable decision revision as a continuation key.
+internal sealed record QualificationPage(IDataProtector Protector, Guid AfterId)
+{
+    internal static QualificationPage? Open(IDataProtectionProvider keys, ManagedSession session,
+        Guid endpoint, Guid membership, bool use, string? cursor)
+    {
+        var protector = keys.CreateProtector("SecPal.Work.QualificationPage.v1",
+            Convert.ToHexString(SHA256.HashData(session.Hash)), endpoint.ToString(), membership.ToString(),
+            use ? "use" : "intake");
+        if (cursor is null) return new(protector, Guid.Empty);
+        if (cursor.Length is 0 or > 256) return null;
+        try
+        {
+            return Guid.TryParseExact(protector.Unprotect(cursor), "N", out var id) ? new(protector, id) : null;
+        }
+        catch (CryptographicException) { return null; }
+    }
+
+    internal string After(Guid last) => Protector.Protect(last.ToString("N"));
+}
 
 internal sealed partial class TenantWork
 {
-    internal async Task<IResult> AndroidIntakesAsync(int offset)
+    internal async Task<IResult> AndroidIntakesAsync(QualificationPage page)
     {
         if (WorkEndpoint is null || !hardware) return TargetUnavailable();
 
@@ -25,14 +49,16 @@ internal sealed partial class TenantWork
             CROSS JOIN LATERAL secpal.qualification_intakes(e.id) i
             JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (e.tenant_id, e.id, i.period_id)
             JOIN secpal.employee_qualification q ON (q.tenant_id, q.employee_id, q.id) = (e.tenant_id, e.id, i.qualification_id)
-            WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id
-            ORDER BY e.family_name, e.given_name, e.id, p.starts_on, q.title, q.id
-            LIMIT 26 OFFSET $2
-            """, tenant, offset);
+            -- One current period and link per employee. An issue/withdrawal
+            -- does not move its qualification to another page.
+            WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id AND q.id > $2
+            ORDER BY q.id
+            LIMIT 26
+            """, tenant, page.AfterId);
         var rows = await TenantStore.ReadAsync(query, row => new AndroidIntake(row.GetGuid(0), row.GetString(1),
             row.GetString(2), row.GetString(3), row.GetFieldValue<DateOnly>(4), Date(row, 5), row.GetGuid(6),
             row.GetString(7), Text(row, 8), row.GetString(9), row.IsDBNull(10) ? null : row.GetGuid(10),
             Timestamp(row, 11)), cancellationToken);
-        return Results.Ok(new AndroidIntakes(rows.Take(25).ToArray(), rows.Length > 25));
+        return Results.Ok(new AndroidIntakes(rows.Take(25).ToArray(), rows.Length > 25 ? page.After(rows[24].QualificationId) : null));
     }
 }

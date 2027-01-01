@@ -785,10 +785,12 @@ class WorkPlugin : Plugin() {
             }
             val base = "${WorkTransport.API}/tenants/${access.membership}/$resource"
             val result = if (action == "list" || action == "uses") {
-                val offset = checkNotNull(call.getInt("offset"))
-                require(offset in 0..10_000)
+                val query = call.getString("cursor")?.let {
+                    require(it.matches(Regex("[A-Za-z0-9_-]{1,256}")))
+                    "?cursor=$it"
+                }.orEmpty()
                 check(session.allows(selection))
-                transport().request("$base?offset=$offset", token = access.token)
+                transport().request(base + query, token = access.token)
             } else {
                 val employee = UUID.fromString(call.getString("employeeId"))
                 val qualification = UUID.fromString(call.getString("qualificationId"))
@@ -800,14 +802,14 @@ class WorkPlugin : Plugin() {
                         path
                     }
                     "withdraw" -> "$path/${UUID.fromString(call.getString("requestId"))}/withdraw"
-                    "inspect" -> path
+                    "inspect" -> "$path/${UUID.fromString(call.getString("requestId"))}"
                     "release", "revoke" -> {
                         body.put("viewId", UUID.fromString(call.getString("viewId")).toString())
                         body.put("withdraw", action == "revoke")
                         for (flag in listOf("sourceChecked", "words", "pdf")) {
                             body.put(flag, checkNotNull(call.getBoolean(flag)))
                         }
-                        path
+                        "$path/${UUID.fromString(call.getString("requestId"))}"
                     }
                     else -> error("Unknown qualification action")
                 }

@@ -128,6 +128,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
         endpoint?: string;
         membershipId?: string;
         offset?: number;
+        cursor?: string;
+        requestId?: string;
         action?: string;
         operation?: string;
         body?: Receipt;
@@ -219,9 +221,20 @@ test("native WORK discards tenant and site state when the session changes", asyn
         selected === tenant.membershipId ? "First site" : "Second site";
       if (method === "qualificationRequests") {
         const revision = released ? "released" : "accepted";
-        if (input?.action === "inspect")
+        if (input?.action === "inspect") {
+          if (input.requestId === "previous-request")
+            return {
+              requestId: input.requestId,
+              revision: "previous",
+              viewId: "previous-view",
+              pageCount: 3,
+              deleteAt: "2030-01-01T22:30:00Z",
+              released: true,
+              pdf: false,
+            };
+          if (input.requestId !== "accepted-request") return { error: "404" };
           return {
-            requestId: "accepted-request",
+            requestId: input.requestId,
             revision,
             viewId: "accepted-view",
             pageCount: 2,
@@ -229,6 +242,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
             released,
             pdf: released,
           };
+        }
         const use = input?.action === "uses";
         if (!use && input?.action !== "list") {
           if (input?.action === "release" || input?.action === "revoke") {
@@ -241,6 +255,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
           issued = input?.action === "issue";
           return {};
         }
+        if (use && input?.cursor === "empty")
+          return { choices: [], next: "current" };
+        const previous = use && !input?.cursor;
         return {
           choices: [
             {
@@ -248,16 +265,29 @@ test("native WORK discards tenant and site state when the session changes", asyn
               reference: "A-10",
               givenName: "Ada",
               familyName: "Test",
-              startsOn: "2026-01-01",
+              startsOn: previous ? "2025-01-01" : "2026-01-01",
+              endsBefore: previous ? "2026-01-01" : null,
               qualificationId: "qualification",
               title: "First aid",
               issuer: "School",
-              revision: use ? revision : issued ? "active" : "fresh",
-              requestId: use ? "accepted-request" : issued ? "request" : null,
+              revision: previous
+                ? "previous"
+                : use
+                  ? revision
+                  : issued
+                    ? "active"
+                    : "fresh",
+              requestId: previous
+                ? "previous-request"
+                : use
+                  ? "accepted-request"
+                  : issued
+                    ? "request"
+                    : null,
               deleteAt: issued ? "2030-01-01T22:30:00Z" : null,
             },
           ],
-          hasMore: false,
+          next: previous ? "empty" : null,
         };
       }
       if (method === "sites" && personnelOnly) return { error: "403" };
@@ -606,6 +636,19 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await page.getByRole("button", { name: "Close requests" }).click();
   await page.getByRole("button", { name: "Manage document use" }).click();
   const accepted = page.getByLabel("Accepted qualification document");
+  await accepted.selectOption("previous");
+  await expect(page.getByText("Accepted version: previous-view")).toBeVisible();
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  const empty = page.getByText("No eligible accepted documents on this page.");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await expect(page.getByText(/previous-view/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Revoke use" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(accepted).toHaveValue("");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
   await accepted.selectOption("accepted");
   await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
   await expect(page.getByText(/Pages: 2/)).toBeVisible();
@@ -633,6 +676,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     {
       ...target,
       action: "release",
+      requestId: "accepted-request",
       revision: "accepted",
       viewId: "accepted-view",
       sourceChecked: true,
@@ -642,6 +686,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     {
       ...target,
       action: "revoke",
+      requestId: "accepted-request",
       revision: "released",
       viewId: "accepted-view",
       sourceChecked: false,
@@ -657,6 +702,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await expect(page.getByText(/permission has changed/)).toBeVisible();
   await expect(release).toHaveCount(0);
   await page.getByRole("button", { name: "Reload documents" }).click();
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
   await accepted.selectOption("accepted");
   await expect(words).not.toBeChecked();
   await company.selectOption("");

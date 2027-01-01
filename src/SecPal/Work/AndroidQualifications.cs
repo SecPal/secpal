@@ -3,6 +3,7 @@
 
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using SecPal.Documents;
 using SecPal.Identity;
 using SecPal.Tenants;
@@ -26,9 +27,10 @@ internal static class AndroidQualifications
             return next(invocation);
         });
         var group = personnel.MapGroup("/qualification-requests");
-        group.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, int? offset) =>
-            offset is < 0 or > 10000 ? Task.FromResult(Results.BadRequest()) :
-                Run(http, tenants, membership, work => work.AndroidIntakesAsync(offset ?? 0)));
+        group.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, string? cursor) =>
+            Page(http, membership, false, cursor) is { } page
+                ? Run(http, tenants, membership, work => work.AndroidIntakesAsync(page))
+                : Task.FromResult(Results.BadRequest()));
 
         const string target = "/{employee:guid}/{qualification:guid}";
         group.MapPost(target, (HttpContext http, TenantStore tenants, Guid membership, Guid employee,
@@ -57,28 +59,38 @@ internal static class AndroidQualifications
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        use.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, int? offset) =>
+        use.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, string? cursor) =>
         {
             var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
-            return offset is < 0 or > 10000 ? Task.FromResult(Results.BadRequest()) :
-                documents!.QualificationUsesAsync(tenants, current.Session, current.Endpoint.Id, membership,
-                    offset ?? 0, http.RequestAborted);
+            return Page(http, membership, true, cursor) is { } page
+                ? documents!.QualificationUsesAsync(tenants, current.Session, current.Endpoint.Id, membership,
+                    page, http.RequestAborted)
+                : Task.FromResult(Results.BadRequest());
         });
-        use.MapGet(target, (HttpContext http, TenantStore tenants, Guid membership, Guid employee, Guid qualification) =>
+        const string requestTarget = target + "/{requestId:guid}";
+        use.MapGet(requestTarget, (HttpContext http, TenantStore tenants, Guid membership, Guid employee,
+            Guid qualification, Guid requestId) =>
         {
             var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
             return documents!.QualificationUseAsync(tenants, current.Session, current.Endpoint.Id, membership,
-                employee, qualification, http.RequestAborted);
+                employee, qualification, requestId, http.RequestAborted);
         });
-        use.MapPost(target, (HttpContext http, TenantStore tenants, Guid membership, Guid employee, Guid qualification,
-            QualificationUseDecision decision) =>
+        use.MapPost(requestTarget, (HttpContext http, TenantStore tenants, Guid membership, Guid employee,
+            Guid qualification, Guid requestId, QualificationUseDecision decision) =>
         {
             var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
             return decision.Revision is { Length: 64 } && decision.ViewId != Guid.Empty
                 ? documents!.ChangeQualificationUseAsync(tenants, current.Session, current.Endpoint.Id, membership,
-                    employee, qualification, decision, http.RequestAborted)
+                    employee, qualification, requestId, decision, http.RequestAborted)
                 : Task.FromResult(Results.BadRequest());
         });
+
+        static QualificationPage? Page(HttpContext http, Guid membership, bool use, string? cursor)
+        {
+            var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
+            return QualificationPage.Open(http.RequestServices.GetRequiredService<IDataProtectionProvider>(),
+                current.Session, current.Endpoint.Id, membership, use, cursor);
+        }
 
         static Task<IResult> Run(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> operation)
         {

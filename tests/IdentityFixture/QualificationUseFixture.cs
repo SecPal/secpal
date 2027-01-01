@@ -15,17 +15,17 @@ internal static partial class PersonalDocumentFixture
     private static T Value<T>(IResult result) => (T)((IValueHttpResult)result).Value!;
 
     private sealed record UseWork(TenantStore Tenants, PersonalDocuments Documents, ManagedSession Staff, Guid Endpoint,
-        Guid Member, Guid Employee, Guid Qualification)
+        Guid Member, Guid Employee, Guid Qualification, Guid RequestId)
     {
         internal async Task<UseWork> ForAsync(NpgsqlConnection db, Guid id)
         {
             await using var find = db.Command("SELECT qualification_id FROM secpal.personal_document_request WHERE id = $1", id);
-            return this with { Qualification = (Guid)(await find.ExecuteScalarAsync())! };
+            return this with { RequestId = id, Qualification = (Guid)(await find.ExecuteScalarAsync())! };
         }
 
-        internal Task<IResult> ReadAsync() => Documents.QualificationUseAsync(Tenants, Staff, Endpoint, Member, Employee, Qualification, default);
+        internal Task<IResult> ReadAsync() => Documents.QualificationUseAsync(Tenants, Staff, Endpoint, Member, Employee, Qualification, RequestId, default);
         internal Task<IResult> ChangeAsync(QualificationUseDecision decision) =>
-            Documents.ChangeQualificationUseAsync(Tenants, Staff, Endpoint, Member, Employee, Qualification, decision, default);
+            Documents.ChangeQualificationUseAsync(Tenants, Staff, Endpoint, Member, Employee, Qualification, RequestId, decision, default);
 
         internal async Task GrantAsync(Guid view, bool pdf = true)
         {
@@ -105,7 +105,7 @@ internal static partial class PersonalDocumentFixture
         Check(await tenants.SelectAsync(admin, adminId, default) && await tenants.SelectAsync(personal, member, default) &&
             await tenants.SelectAsync(staff, member, default),
             "selected independent staff and role administrator");
-        var work = new UseWork(tenants, service, staff, endpoint, member, employee, qualification);
+        var work = new UseWork(tenants, service, staff, endpoint, member, employee, qualification, selection.Id);
         Task<IResult> Manage(Func<TenantWork, Task<IResult>> action) => tenants.WorkAsync(admin, adminId, null, true, action, default);
         async Task Bootstrap(string name, long mask, int actions)
         {
@@ -167,7 +167,7 @@ internal static partial class PersonalDocumentFixture
         Check(await tenants.SelectAsync(unverified, member, default), "select approved device without second proof");
         await using var routes = new QualificationRoutes(tenants, service);
         await routes.SendAsync(unverified, endpoint, member, "qualification-use", 403);
-        await routes.SendAsync(unverified, endpoint, member, "qualification-use", 403, words, employee, qualification);
+        await routes.SendAsync(unverified, endpoint, member, "qualification-use", 403, words, employee, qualification, selection.Id);
 #endif
         Check(StatusCode(await work.ChangeAsync(words with { SourceChecked = false })) == 400 &&
             StatusCode(await work.ChangeAsync(words with { Words = false, Pdf = true })) == 400 &&
@@ -179,7 +179,7 @@ internal static partial class PersonalDocumentFixture
             Check(StatusCode(await work.ChangeAsync(words)) == 403, "current device approval required");
 #if SECPAL_ANDROID_WORK_QUALIFICATION
             await routes.SendAsync(staff, endpoint, member, "qualification-use", 403);
-            await routes.SendAsync(staff, endpoint, member, "qualification-use", 403, words, employee, qualification);
+            await routes.SendAsync(staff, endpoint, member, "qualification-use", 403, words, employee, qualification, selection.Id);
 #endif
             approval.CommandText = "UPDATE secpal.work_endpoint_approval SET state = 'approved' WHERE endpoint_id = $1";
             await approval.ExecuteNonQueryAsync();
