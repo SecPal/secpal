@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Bind effective-stage inventories to a protected product build."""
@@ -348,7 +348,7 @@ def verify_recipe(revision, build, member):
         raise ValueError("Unexpected effective build inputs")
     for source, name in files.items():
         if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
-            raise ValueError("Effective-stage inputs differ from the assessed source")
+            raise ValueError(f"Effective-stage inputs differ from the assessed source: {source}")
     if revision not in THREE_BASES:
         if recipe(*(member("inputs/" + files[path]).decode() for path in
                     ("Dockerfile", "docker-bake.hcl", "global.json")), revision=revision) != build["bases"]:
@@ -698,14 +698,20 @@ def record(directory, revision):
     return build
 
 
-def coverage(directory, revision, publication, targets, inventory):
-    evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
-    published = publication["revision"]
+def validate_build(evidence, published):
     validate_bases(published, evidence["bases"])
     if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
-            or evidence["revision"] != publication["revision"]):
+            or evidence["revision"] != published):
         raise ValueError("Invalid attested effective-stage inputs")
+    if published not in THREE_BASES:
+        verify_images(evidence, revision=published)
+
+
+def coverage(directory, revision, publication, targets, inventory):
+    evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
+    published = publication["revision"]
+    validate_build(evidence, published)
     if (len(set(targets)) != len(targets)
             or {t for t in targets if t.startswith("effective-")} != set(TARGETS)
             or {t for t in targets if t.startswith("base-image-")} !=
@@ -728,7 +734,6 @@ def coverage(directory, revision, publication, targets, inventory):
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
-        verify_images(evidence, revision=published)
         if not matched:
             verify_compiler_inventory(evidence["stages"]["web"], lambda path: (directory / path).read_bytes(), inventory)
         final = evidence["runtime"]
@@ -775,6 +780,22 @@ def linux_x64(deps, paths):
         raise ValueError("Unexpected native runtime asset")
 
 
+def external_bases(revision, dockerfile):
+    if revision in THREE_BASES:
+        sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
+                   if line.startswith("FROM ")]
+        if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
+                                            ["AS", "guard-validator"], []]
+                or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
+            raise ValueError("Unexpected historical graph")
+        bases = [row[0] for row in sources[:3]]
+        validate_bases(revision, bases)
+    else:
+        bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
+                       dockerfile.with_name("global.json").read_text(), revision=revision)
+    return bases
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--linux-x64":
         for directory in map(Path, sys.argv[2:]):
@@ -783,27 +804,8 @@ if __name__ == "__main__":
             for name, checksum in NATIVE["SODIUM_FILES"].items():
                 if digest(directory / name.removeprefix("app/")) != checksum:
                     raise ValueError(f"Different NuGet asset {name}")
-    elif sys.argv[1] == "--archive":
-        from shutil import copyfile
-        directory = Path(sys.argv[2])
-        for source, name in checked_inputs(sys.argv[3]).items():
-            (directory / name).parent.mkdir(exist_ok=True, parents=True)
-            copyfile(source, directory / name)
     elif sys.argv[1] == "--bases":
-        dockerfile = Path(sys.argv[3])
-        if sys.argv[2] in THREE_BASES:
-            sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
-                       if line.startswith("FROM ")]
-            if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
-                                                ["AS", "guard-validator"], []]
-                    or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
-                raise ValueError("Unexpected historical graph")
-            bases = [row[0] for row in sources[:3]]
-            validate_bases(sys.argv[2], bases)
-        else:
-            bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
-                           dockerfile.with_name("global.json").read_text(), revision=sys.argv[2])
-        print(*bases, sep="\n")
+        print(*external_bases(sys.argv[2], Path(sys.argv[3])), sep="\n")
     elif sys.argv[1] == "--check":
         fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
         print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
