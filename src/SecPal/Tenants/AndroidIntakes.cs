@@ -51,19 +51,24 @@ internal sealed partial class TenantWork
         // Only actionable employment/qualification pairs. The same database function
         // as the change path resolves the link, actor, four scoped rights and revision.
         await using var query = connection.Command("""
-            SELECT e.id, e.reference, e.given_name, e.family_name, p.starts_on, p.ends_before,
+            -- Page before joining the display fields. Otherwise a cold plan can
+            -- rescan the entire intake function for every qualification.
+            WITH choices AS MATERIALIZED (
+                SELECT e.tenant_id, e.id, e.reference, e.given_name, e.family_name,
+                    i.period_id, i.qualification_id, i.revision, i.request_id, i.delete_at
+                FROM secpal.employee e
+                CROSS JOIN LATERAL secpal.qualification_intakes(e.id, $2, $4::uuid) i
+                WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id
+                    AND ($3::text IS NULL OR lower(e.reference) = lower($3))
+                ORDER BY i.qualification_id
+                LIMIT 26
+            )
+            SELECT i.id, i.reference, i.given_name, i.family_name, p.starts_on, p.ends_before,
                 q.id, q.title, q.issuer, i.revision, i.request_id, i.delete_at
-            FROM secpal.employee e
-            CROSS JOIN LATERAL secpal.qualification_intakes(e.id) i
-            JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (e.tenant_id, e.id, i.period_id)
-            JOIN secpal.employee_qualification q ON (q.tenant_id, q.employee_id, q.id) = (e.tenant_id, e.id, i.qualification_id)
-            -- One current period and link per employee. An issue/withdrawal
-            -- does not move its qualification to another page.
-            WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id AND q.id > $2
-                AND ($3::text IS NULL OR lower(e.reference) = lower($3))
-                AND ($4::uuid IS NULL OR i.request_id = $4)
-            ORDER BY q.id
-            LIMIT 26
+            FROM choices i
+            JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (i.tenant_id, i.id, i.period_id)
+            JOIN secpal.employee_qualification q ON (q.tenant_id, q.employee_id, q.id) = (i.tenant_id, i.id, i.qualification_id)
+            ORDER BY i.qualification_id
             """, tenant, page.AfterId, PersonnelInput.Db(page.Reference), PersonnelInput.Db(page.RequestId));
         var rows = await TenantStore.ReadAsync(query, row => new AndroidIntake(row.GetGuid(0), row.GetString(1),
             row.GetString(2), row.GetString(3), row.GetFieldValue<DateOnly>(4), Date(row, 5), row.GetGuid(6),

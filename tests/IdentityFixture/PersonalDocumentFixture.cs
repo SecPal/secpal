@@ -33,7 +33,14 @@ internal static partial class PersonalDocumentFixture
     internal static async Task ExerciseAsync(string directory, string? samples = null)
     {
         await using var owner = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
-        await using var runtime = NpgsqlDataSource.Create(File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!));
+        // Exercise the same database time bounds as the application, not Npgsql's 30 s default.
+        var settings = new NpgsqlConnectionStringBuilder(
+            File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_RUNTIME_CONNECTION_FILE")!).Trim())
+        {
+            Timeout = 3,
+            CommandTimeout = 5
+        };
+        await using var runtime = NpgsqlDataSource.Create(settings.ConnectionString);
         var process = new IdentityProcess();
         var secret = IdentitySecrets.Create();
         var session = new ManagedSession(Guid.NewGuid(), IdentitySecrets.Hash(secret)!);

@@ -22,7 +22,7 @@ using SecPal.Work;
 internal static partial class PersonalDocumentFixture
 {
     private static async Task FilteredSelectionAsync(IServiceProvider services, NpgsqlConnection db, UseWork work,
-        DocumentCase target, Guid view)
+        DocumentCase target, Guid view, Guid previousId, NpgsqlTransaction statistics)
     {
         // The entire backlog exists before login, even for this one employee.
         await using var earlier = db.Command("""
@@ -86,13 +86,18 @@ internal static partial class PersonalDocumentFixture
         async Task<AndroidIntakes> List(string path, string reference, Guid? requestId = null, string? cursor = null)
         {
             using var response = await client.PostAsJsonAsync(path, new { reference, requestId, cursor });
-            response.EnsureSuccessStatusCode();
+            Check(response.StatusCode == HttpStatusCode.OK, $"{path} selection: HTTP {(int)response.StatusCode}");
             return (await response.Content.ReadFromJsonAsync<AndroidIntakes>())!;
         }
         foreach (var path in new[] { intake, use })
         {
             Check(await List(path, "DO") is { Choices.Length: 0, Next: null } &&
                 await List(path, "DO%", target.Id) is { Choices.Length: 0, Next: null }, "exact reference, no wildcard");
+            Check(await List(path, "SELF", target.Id) is { Choices.Length: 0, Next: null },
+                "another existing personnel reference cannot select this request");
+            Check(await List(path, "DOC", previousId) is { Choices.Length: 0, Next: null },
+                "previous employment cannot select the current case");
+            await Select(path);
             var first = await List(path, "DOC");
             Check(first.Next is not null && (await List(path, "DOC", cursor: first.Next)).Next is not null,
                 "same filter continues");
@@ -104,6 +109,13 @@ internal static partial class PersonalDocumentFixture
                 Check(invalid.StatusCode == HttpStatusCode.BadRequest, "invalid or changed selection");
             }
         }
+
+        // Repeat both first pages with current statistics on the same backlog.
+        await statistics.CommitAsync();
+        await using var analyze = db.Command("ANALYZE secpal.employee_qualification, secpal.personal_document_request");
+        await analyze.ExecuteNonQueryAsync();
+        foreach (var path in new[] { intake, use })
+            Check((await List(path, "DOC")).Next is not null, "full first page after analyze");
 
         // All four required rights outside the employee's unit cannot confer access.
         async Task MoveAsync(bool other)
@@ -124,10 +136,11 @@ internal static partial class PersonalDocumentFixture
 
         async Task<AndroidIntake> Select(string path)
         {
-            var result = await List(path, "DOC", target.Id);
+            var result = await List(path, "doc", target.Id);
             var choice = result.Choices.Single();
-            Check(result.Next is null && choice.RequestId == target.Id && choice.EmployeeId == work.Employee &&
-                choice.QualificationId == work.Qualification, "one targeted choice, no traversal");
+            Check(result.Next is null && choice.Reference == "DOC" && choice.RequestId == target.Id &&
+                choice.EmployeeId == work.Employee && choice.QualificationId == work.Qualification,
+                "one targeted choice, no traversal");
             return choice;
         }
         var before = calls;

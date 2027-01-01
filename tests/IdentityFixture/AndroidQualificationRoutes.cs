@@ -121,6 +121,17 @@ internal static partial class PersonalDocumentFixture
                 "qualification-requests", 200, cursor: position);
             return JsonSerializer.Deserialize<AndroidIntakes>(bytes, JsonSerializerOptions.Web)!;
         }
+        // Hold off autoanalyze during the bulk insert and first HTTP reads.
+        // This separate fixture transaction allows ordinary reads and writes.
+        await using var owner = new NpgsqlConnection(
+            File.ReadAllText(Environment.GetEnvironmentVariable("SECPAL_MIGRATION_CONNECTION_FILE")!));
+        await owner.OpenAsync();
+        await using var statistics = await owner.BeginTransactionAsync();
+        await using (var hold = owner.Command("""
+            LOCK TABLE secpal.employee_qualification, secpal.personal_document_request IN SHARE UPDATE EXCLUSIVE MODE
+            """))
+            await hold.ExecuteNonQueryAsync();
+
         // Start with two full pages of authorized requests with no manifest.
         // Their IDs sort before every generated v4 request.
         await using var waiting = db.Command("""
@@ -235,7 +246,7 @@ internal static partial class PersonalDocumentFixture
             !following.Choices.Intersect(firstRequests.Choices).Any(), "intake continuation after 560 earlier pages");
         var beyond = await RequestsAsync(following.Next);
         Check(beyond.Choices.Length > 0 && beyond.Choices.All(c => c.Title != "Waiting"), "past the intake cutoff");
-        await FilteredSelectionAsync(services, db, work, target, view);
+        await FilteredSelectionAsync(services, db, work, target, view, previousId, statistics);
         await using var cleanup = db.Command("""
             DELETE FROM secpal.personal_document_request WHERE tenant_id = $1
                 AND qualification_id IN (SELECT id FROM secpal.employee_qualification WHERE tenant_id = $1 AND title = 'Waiting');
