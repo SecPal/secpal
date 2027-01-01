@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Read the registry-only, single-importer pnpm v9 lock owned by this project."""
@@ -64,14 +64,16 @@ def integrity_bytes(value):
 
 
 class Lock:
-    def __init__(self, data):
+    def __init__(self, data, *, inventory=False):
         document = parse_yaml(data)
-        require(isinstance(document, dict) and set(document) - {"overrides"} == {"lockfileVersion", "settings", "importers", "packages", "snapshots"}
+        # Automatic qualification uses the strict default, even for an unchanged override.
+        self.overrides = {}
+        if inventory and isinstance(document, dict) and "overrides" in document:
+            self.overrides = document.pop("overrides")
+            require(self.overrides == {"orval@8.54.0>js-yaml": "4.3.3"}, "Unexpected pnpm override")
+        require(isinstance(document, dict) and set(document) == {"lockfileVersion", "settings", "importers", "packages", "snapshots"}
                 and document["lockfileVersion"] == "9.0" and document["importers"].keys() == {"."},
                 "Unexpected pnpm lockfile format, importer or config")
-        self.overrides = document.get("overrides", {})
-        if "overrides" in document:
-            require(self.overrides == {"orval@8.54.0>js-yaml": "4.3.3"}, "Unexpected pnpm override")
         self.settings = document["settings"]
         self.root = document["importers"]["."]
         self.snapshots = document["snapshots"]
@@ -88,13 +90,11 @@ class Lock:
         require(self.packages and {package_pair(key) for key in self.snapshots} == self.packages.keys(),
                 "pnpm package and snapshot inventories disagree")
         require(self.reachable(DEPENDENCIES) == self.packages.keys(), "pnpm inventory contains unreachable packages")
-
         if self.overrides:
-            self.check_orval_patch()
+            self._check_orval_patch()
 
-    def check_orval_patch(self):
-        # GHSA-2xrw-5p2q-h55j: remove with the first qualified Orval that
-        # no longer pins the affected parser. Never generalize the exception.
+    def _check_orval_patch(self):
+        # GHSA-2xrw-5p2q-h55j: temporary development-only patch, not a general override facility.
         expected = {
             ("orval", "8.54.0"): "sha512-urw6E3jjcQnLggt4/ayD1opSILQobpVKrNrB09lvzIU/RoFoHHmGYNAZc5PD7dr9VLUrEo9umct6rdg0R7g/Fw==",
             ("js-yaml", "4.3.3"): "sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==",
@@ -105,9 +105,10 @@ class Lock:
         parent = self.root.get("devDependencies", {}).get("orval", {})
         edges = [(key, field, entry[field]["js-yaml"]) for key, entry in self.snapshots.items()
                  for field in EDGES if "js-yaml" in entry.get(field, {})]
-        require(parent.get("specifier") == "8.54.0" and edges == [(f"orval@{parent.get('version')}", "dependencies", "4.3.3")]
+        require(parent.get("specifier") == "8.54.0"
+                and edges == [(f"orval@{parent.get('version')}", "dependencies", "4.3.3")]
                 and all("js-yaml" not in entries for entries in self.root.values())
-                and ("js-yaml", "4.3.3") not in self.reachable(EDGES), "Unexpected Orval patch edge")
+                and not self.reachable(EDGES).intersection(expected), "Unexpected Orval patch edge")
 
     def importer_matches(self, manifest):
         return all({name: entry["specifier"] for name, entry in self.root.get(scope, {}).items()} == manifest.get(scope, {})
@@ -148,7 +149,7 @@ class Lock:
                 field: {name: reference(name, value) for name, value in contents.items()} if field in EDGES else contents
                 for field, contents in snapshot.items()
             }
-        return imports, snapshots, self.overrides
+        return imports, snapshots
 
     def versions(self):
         versions = defaultdict(set)
@@ -157,8 +158,16 @@ class Lock:
         return versions
 
 
+def web_inventory(web, lock_data):
+    lock = Lock(lock_data, inventory=True)
+    workspace = parse_yaml((web / "pnpm-workspace.yaml").read_bytes())
+    require(isinstance(workspace, dict) and workspace.get("overrides", {}) == lock.overrides,
+            "pnpm workspace overrides differ from the lockfile")
+    return lock
+
+
 def validate_trivy(lock_path, report):
-    lock = Lock(lock_path.read_bytes())
+    lock = Lock(lock_path.read_bytes(), inventory=True)
     rows = [row for row in report["Results"] if row.get("Type") == "pnpm" and row.get("Target") == lock_path.name]
     require(len(rows) == 1, "Missing pnpm lockfile inventory in Trivy")
     actual = {(item["Name"], item["Version"]) for item in rows[0]["Packages"]}
@@ -208,7 +217,7 @@ def compiler_sha256(rootfs, format_):
 def stage_typescript_compiler(web, inputs, resolved):
     web = web.resolve()
     lock_data = (web / "pnpm-lock.yaml").read_bytes()
-    evidence = typescript_package(Lock(lock_data))
+    evidence = typescript_package(web_inventory(web, lock_data))
 
     def installed_package(path, name, version):
         path = Path(path).resolve(strict=True)
@@ -260,7 +269,7 @@ def stage_typescript_compiler(web, inputs, resolved):
 def validate_typescript_compiler(inputs, results):
     evidence = json.loads((inputs / "typescript-compiler.json").read_bytes())
     lock_data = (inputs / "pnpm-lock.yaml").read_bytes()
-    expected = typescript_package(Lock(lock_data))
+    expected = typescript_package(Lock(lock_data, inventory=True))
     require(all(evidence.get(key) == value for key, value in expected.items()),
             "TypeScript compiler package differs from the assessed lock")
     format_ = expected["format"]

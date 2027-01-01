@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Exercise the Dependabot qualification and App decisions without GitHub writes."""
@@ -198,33 +198,13 @@ class QualificationTests(unittest.TestCase):
     def test_npm_qualifies_direct_patch_and_compatible_transitive_minor(self):
         self.qualify(npm_fixture(), "npm")
 
-    def test_pnpm_only_accepts_the_reviewed_orval_yaml_patch(self):
-        from secpal_pnpm import Lock, parse_yaml
-
+    def test_unchanged_orval_override_still_requires_individual_qualification(self):
         web = SCRIPT.parent.parent / "web"
         data = (web / "pnpm-lock.yaml").read_bytes()
-        lock = Lock(data)
-        current = parse_yaml(data)
-        expected = {"orval@8.54.0>js-yaml": "4.3.3"}
-        self.assertEqual(parse_yaml((web / "pnpm-workspace.yaml").read_bytes())["overrides"], expected)
-        self.assertEqual(current["overrides"], expected)
-        self.assertNotIn(("js-yaml", "4.3.3"), lock.reachable(("dependencies", "optionalDependencies")))
-        parent = lock.root["devDependencies"]["orval"]["version"]
-        self.assertEqual(lock.snapshots[f"orval@{parent}"]["dependencies"]["js-yaml"], "4.3.3")
-        for overrides in ({}, {"js-yaml": "4.3.3"}, {"orval@8.54.0>js-yaml": "4.3.4"},
-                          {**expected, "other": "4.3.3"}):
-            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
-                Lock(json.dumps({**current, "overrides": overrides}).encode())
-        for package in ("js-yaml@4.3.3", "orval@8.54.0"):
-            digest = current["packages"][package]["resolution"]["integrity"].encode()
-            with self.subTest(package=package), self.assertRaises(ValueError):
-                Lock(data.replace(digest, b"sha512-" + b"A" * 86 + b"=="))
-        for changed in (data.replace(b"orval@8.54.0", b"orval@8.54.1").replace(b"8.54.1>", b"8.54.0>"),
-                        data.replace(b"js-yaml: 4.3.3\n      json5", b"js-yaml: 4.3.2\n      json5"),
-                        data.replace(b"js-yaml@4.3.3", b"js-yaml@4.3.2").replace(b"      js-yaml: 4.3.3", b"      js-yaml: 4.3.2")):
-            self.assertNotEqual(data, changed)
-            with self.assertRaises(ValueError):
-                Lock(changed)
+        manifest = json.loads((web / "package.json").read_bytes())
+        self.assertIn(b"orval@8.54.0>js-yaml: 4.3.3", data)
+        with self.assertRaisesRegex(POLICY["ManualReview"], "Unexpected pnpm lockfile"):
+            POLICY["pnpm_updates"](data, data, manifest, manifest)
 
     def test_pnpm_registry_hooks_and_unsigned_tarball_sources_require_review(self):
         with self.assertRaisesRegex(POLICY["ManualReview"], "install hook"):

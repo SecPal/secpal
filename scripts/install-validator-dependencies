@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-snapshot=20261228T200000Z
+snapshot=20270101T120000Z
 declare -A releases=(
   [resolute]=45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c
-  [resolute-updates]=054fdc12dfeb9d2b51450c7a6db20c0a1903463adbc14e8e7a93195586f990c1
-  [resolute-security]=7d883a9243aec4b9d872ffc7ae46f7a2e6a1eddc56d724edcee726b56b11a916
+  [resolute-updates]=14456a7c452690bdca65cda46f8c0a200b94874c8a3ce900e54e7ff0f8c24633
+  [resolute-security]=bc680b874953c0e5c98d31b221863850036a75e5585ccb3cd29cb01a818eef77
 )
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 26.04 && $VERSION_CODENAME == resolute ]]
