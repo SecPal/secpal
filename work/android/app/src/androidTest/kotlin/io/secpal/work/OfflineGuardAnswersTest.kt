@@ -44,6 +44,10 @@ class OfflineGuardAnswersTest {
             assertSame(delta, guardSupplement(form, prior, "M", delta))
             assertEquals(10, answers.length())
         }
+        for (blank in listOf("\u0085", " \u0085 ")) {
+            assertThrows(IllegalStateException::class.java) { add(blank) }
+        }
+        add("x\u0085")
         assertThrows(IllegalArgumentException::class.java) { add("x".repeat(4000)) }
         // 40,129 before the last value (includes the escaped joining newline).
         add("x".repeat(830))
@@ -86,6 +90,9 @@ class OfflineGuardAnswersTest {
         }
         verify("short", "a".repeat(160), " ", "a".repeat(161), "a\u0000b")
         verify("long", "a".repeat(4000), "a".repeat(4001))
+        for (kind in listOf("short", "long")) {
+            verify(kind, "x\u0085", "\u0085", " \u0085 ", "\t\u0085\u00a0\u2028")
+        }
         verify("number", "-12345678901234567890.12345678", "01", "1.123456789", "1e2", "1".repeat(21))
         verify("date", "2024-02-29", "2025-02-29", "0000-01-01", "2026-2-01")
         verify("time", "23:59:59", "24:00", "12:60", "00:00:60")

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { Movement } from "../src/api.schema";
@@ -622,6 +622,132 @@ for (const language of ["en", "de"]) {
     await expect(signIn).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText(unexpected);
     expect(attempts).toBe(2);
+  });
+
+  test(`rejected offline supplement keeps the draft, photo and version (${language})`, async ({
+    context,
+    page,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    const photo = await importedPhoto(page);
+    const fields = Array.from({ length: 11 }, (_, i) => ({
+      key: `f${i}`,
+      label: { original: `Field ${i}` },
+      kind: "long",
+      required: false,
+      choices: [],
+    }));
+    const answers = Object.fromEntries(
+      fields.slice(0, 10).map(({ key }) => [key, "x".repeat(4000)]),
+    );
+    let imports = 0;
+    const attempts: { answers: { f10: string } }[] = [];
+    let saved = 0;
+    let session = "";
+    await page.exposeFunction(
+      "offlineFixture",
+      (method: string, input: { record: (typeof attempts)[number] }) => {
+        if (method === "localStatus")
+          return {
+            id: "qualified",
+            offline: session ? { sessionId: session } : { ready: true },
+          };
+        if (method === "signInOffline")
+          return { sessionId: (session = "worker") };
+        if (method === "importOfflineGuardOriginal") {
+          imports++;
+          return photo;
+        }
+        if (method === "recordOfflineGuardEntry") {
+          attempts.push(input.record);
+          // Simulate native rejection of blank text and 40,961 merged bytes.
+          const value = input.record.answers.f10;
+          if (value === " \u0085 " || value.length > 831)
+            throw new Error("Invalid draft");
+          saved++;
+        }
+        if (method === "offlineLogbook")
+          return {
+            siteName: "Gate",
+            timeZone: "Europe/Berlin",
+            books: [],
+            templates: [],
+            attachmentFormats: ["image/jpeg"],
+            entries: [
+              {
+                id: "old",
+                version: "base-version",
+                ownChangePending: saved > 0,
+                bookId: "gate",
+                templateVersion: "template",
+                form: { fields },
+                occurredAt: "2024-01-02T03:04:05Z",
+                content: { title: "A", notes: "N", answers },
+                actions: ["supplemented"],
+              },
+            ],
+            pending: [],
+          };
+        return {};
+      },
+    );
+    await openWorkPage(page);
+    await context.setOffline(true);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await button(de ? "Offline anmelden" : "Sign in offline").click();
+    const supplement = button(de ? "Ergänzung" : "Supplement");
+    await supplement.click();
+    const notes = page.getByLabel(
+      de ? "Ergänzende Angaben" : "Additional details",
+    );
+    const field = page.getByLabel("Field 10");
+    const submit = button(
+      de ? "Änderung auf diesem Gerät speichern" : "Save change on this device",
+    );
+    await notes.fill("M");
+    await button(de ? "Dateien auswählen" : "Choose files").click();
+    const original = page.getByText(
+      de ? "Importiertes Fotooriginal" : "Imported photo original",
+    );
+    await expect(original).toBeVisible();
+    for (const value of [" \u0085 ", "x".repeat(832)]) {
+      await field.fill(value);
+      await submit.click();
+      await expect.poll(() => attempts.at(-1)?.answers.f10).toBe(value);
+      await expect(
+        page.getByText(de ? /Kürze bei Bedarf/ : /Shorten long answers/),
+      ).toBeVisible();
+      await expect(submit).toBeEnabled();
+      await expect(field).toHaveValue(value);
+      await expect(notes).toHaveValue("M");
+      await expect(page.getByText("N", { exact: true })).toBeVisible();
+      await expect(original).toBeVisible();
+      expect(saved).toBe(0);
+    }
+    await field.fill("x".repeat(831));
+    await submit.click();
+    await expect(field).toHaveCount(0);
+    await expect(supplement).toHaveCount(0);
+    expect(imports).toBe(1);
+    expect(saved).toBe(1);
+    expect(attempts).toHaveLength(3);
+    for (const attempt of attempts)
+      expect(attempt).toMatchObject({
+        title: "A",
+        notes: "M",
+        amendment: {
+          entryId: "old",
+          expectedVersion: "base-version",
+          kind: "supplemented",
+        },
+        attachments: [{ bytes: photo.bytes, source: "imported" }],
+      });
+    expect(attempts[2]!.answers).toEqual({ f10: "x".repeat(831) });
   });
 
   test(`oversized site snapshot prevents stale offline work until reconnect (${language})`, async ({

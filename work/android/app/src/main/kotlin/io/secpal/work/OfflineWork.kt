@@ -1032,7 +1032,7 @@ internal class OfflineWork(
         val prior = target?.getJSONObject("content")
         val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()
         val notes = if (transition || kind == "flagged" || kind == "cancelled") "" else request.optString("notes").trim()
-        require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
+        require(title.hasGuardText() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
         val answers = when {
             target == null || kind == "corrected" -> guardAnswers(form, request.optJSONObject("answers") ?: JSONObject())
             kind == "supplemented" -> guardSupplement(form, checkNotNull(prior), notes, request.optJSONObject("answers") ?: JSONObject())
@@ -1044,7 +1044,7 @@ internal class OfflineWork(
         check(!hasFiles || grant.photos)
         check(target != null || hasFiles || !form.optBoolean("attachmentsRequired"))
         check(!hasFiles || target == null || kind == "supplemented")
-        if (kind == "supplemented") require(hasFiles || answers.length() > 0 || notes.isNotBlank())
+        if (kind == "supplemented") require(hasFiles || answers.length() > 0 || notes.hasGuardText())
         val captured = OffsetDateTime.now()
         val occurs = request.optString("occurredAt").takeIf { it.isNotBlank() && !transition && (kind == null || kind == "corrected") }
             ?.let(OffsetDateTime::parse) ?: target?.getString("occurredAt")?.let(OffsetDateTime::parse) ?: captured
@@ -1093,7 +1093,7 @@ internal class OfflineWork(
             }
         } else if (target != null) {
             val reason = checkNotNull(change).optString("reason").trim()
-            require(reason.length <= 2000 && '\u0000' !in reason && (kind == "supplemented" || reason.isNotBlank()))
+            require(reason.length <= 2000 && '\u0000' !in reason && (kind == "supplemented" || reason.hasGuardText()))
             val amendment = JSONObject().put("entryId", target.getString("id"))
                 .put("expectedVersion", target.getString("version")).put("kind", kind)
             if (target.has("root")) amendment.put("matterId", target.getString("root"))

@@ -2134,13 +2134,34 @@ class OfflineStartupTest {
                 .put("amendment", JSONObject().put("kind", "supplemented").put("entryId", entry.toString())
                     .put("expectedVersion", version))
             fun save(value: String) = work.record(session, draft.put("answers", JSONObject().put("f10", value))) { it() }
-            for (oversize in listOf("x".repeat(4000), "x".repeat(832), "ä".repeat(139))) {
-                assertThrows(IllegalArgumentException::class.java) { save(oversize) }
+            val selected = files.toString()
+            fun unchanged() {
+                assertEquals(selected, files.toString())
                 assertEquals(listOf(other), store.pendingRequests())
                 assertArrayEquals(original, store.readPending(other))
                 assertFalse(work.snapshot(session).getJSONArray("entries").getJSONObject(0).optBoolean("ownChangePending"))
             }
-            val value = "ä".repeat(138) + if (png) "///" else "//"
+            val amendment = draft.getJSONObject("amendment")
+            for (blank in listOf("\u0085", " \u0085 ")) {
+                assertThrows(IllegalStateException::class.java) { save(blank) }
+                unchanged()
+                fun reject(input: JSONObject) {
+                    assertThrows(IllegalArgumentException::class.java) {
+                        work.record(session, input) { error("Invalid draft reached persistence") }
+                    }
+                    unchanged()
+                }
+                reject(JSONObject().put("amendment", amendment).put("notes", blank))
+                val correction = JSONObject(amendment.toString()).put("kind", "corrected")
+                val edit = JSONObject().put("amendment", correction).put("answers", answers)
+                reject(edit.put("title", blank).put("amendment", correction.put("reason", "R")))
+                reject(edit.put("title", "A").put("amendment", correction.put("reason", blank)))
+            }
+            for (oversize in listOf("x".repeat(4000), "x".repeat(832), "ä".repeat(139))) {
+                assertThrows(IllegalArgumentException::class.java) { save(oversize) }
+                unchanged()
+            }
+            val value = "x\u0085" + "ä".repeat(137) + if (png) "//" else "/"
             val request = save(value).getString("requestId")
             assertThrows(IllegalStateException::class.java) { save(value) }
             assertArrayEquals(original, store.readPending(other))

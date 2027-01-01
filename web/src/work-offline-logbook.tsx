@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
@@ -220,7 +220,7 @@ export const offlineMessages = {
     offlinePngUnsupported:
       "This PNG was not added. Offline import requires a valid static PNG with at most 25 million pixels and 64 MiB of raw image data, without compressed metadata such as an embedded ICC profile. Choose another original.",
     offlineRecordFailed:
-      "The entry could not be saved on this device. Check the original files and available storage, then try again.",
+      "The entry could not be saved on this device. Check the text, original files and available storage. Shorten long answers if needed and try again.",
     offlineUncertain:
       "Transfer interrupted. The original remains sealed until the server confirms receipt. Receipt does not establish recipient access.",
     offlineConfidential: "Confidential report",
@@ -294,7 +294,7 @@ export const offlineMessages = {
     offlinePngUnsupported:
       "Diese PNG-Datei wurde nicht hinzugefügt. Offline ist nur ein gültiges statisches PNG mit höchstens 25 Millionen Pixeln und 64 MiB Bildrohdaten ohne komprimierte Metadaten wie ein eingebettetes ICC-Profil möglich. Wählen Sie ein anderes Original.",
     offlineRecordFailed:
-      "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
+      "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe den Text, die Originale und den verfügbaren Speicher. Kürze bei Bedarf lange Antworten und versuche es erneut.",
     offlineUncertain:
       "Übertragung unbestätigt. Das Original bleibt bis zur Serverbestätigung versiegelt. Diese belegt keinen Zugriff durch den Empfänger.",
     offlineConfidential: "Vertrauliche Meldung",
