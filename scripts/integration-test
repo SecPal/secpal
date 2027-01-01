@@ -374,6 +374,8 @@ done
   (SELECT count(*) FROM secpal.employment_period) + (SELECT count(*) FROM secpal.employee_qualification)') == $'SET
 0' ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
+pg < tests/qualification-mandates.sql
+echo 'Qualification mandate authority, approval and withdrawal passed.'
 pg < tests/personnel-civil-dates.sql
 echo 'German winter and summer midnight boundaries passed for employment, transfers, personal access and qualification validity.'
 
