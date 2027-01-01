@@ -10,11 +10,27 @@ using SecPal.Tenants;
 
 internal static partial class PersonalDocumentFixture
 {
+    // Only the hosted sweep touches the vault while WORK checks readiness.
+    // Block inside that sweep without altering the timer or PostgreSQL clock.
+    private sealed class SweepClock : TimeProvider
+    {
+        internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal volatile bool Stall;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (Stall && Entered.TrySetResult() && !Release.Task.Wait(TimeSpan.FromSeconds(60)))
+                throw new TimeoutException("Stalled sweep was not released.");
+            return DateTimeOffset.UtcNow;
+        }
+    }
+
     // Exercise the real scoped personnel actions with a synthetic WORK authority.
     // Return the new assignment to the ordinary USER HTTP submission tests.
     private static async Task<(DocumentCase, Func<Task>)> PersonnelRequestAsync(TenantStore tenants, NpgsqlConnection db,
         IdentityProcess process, PersonalDocuments documents, ManagedSession user, DocumentCase target,
-        Converter converter, NpgsqlDataSource runtime)
+        Converter converter, NpgsqlDataSource runtime, SweepClock clock)
     {
         const long rights = (long)(TenantPermission.ReadPersonnel | TenantPermission.ReadEmployment |
             TenantPermission.ReadQualifications | TenantPermission.ManageQualifications);
@@ -159,6 +175,26 @@ internal static partial class PersonalDocumentFixture
             !await documents.WritePageAsync(user, first, 1, new DefaultHttpContext(), view, proof) &&
             await documents.DecideAsync(user, first, view, true, proof, 2) == DocumentStatus.Unavailable &&
             Code(await documents.UseAsync(user, first, new DefaultHttpContext())) == 404, "no resurrection");
+        var beforeStall = (await Claim()).Intake!;
+        async Task WaitForListener(bool ready, int seconds)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+            while (((await Claim()).Intake is not null) != ready)
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token);
+        }
+        try
+        {
+            clock.Stall = true;
+            await clock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            Check((await Claim()).Intake == beforeStall, "listener initially announced");
+            await WaitForListener(false, 52);
+            Check(Code(await Request(beforeStall.Revision)) == 409, "stalled cleanup lost its idle database lease");
+        }
+        finally { clock.Release.TrySetResult(); }
+        await WaitForListener(true, 25);
+        Check((await Claim()).Intake == beforeStall, "recovered listener, unchanged request option");
+        Console.WriteLine("Stalled hosted sweep: PostgreSQL lease expired, WORK denied, readiness restored.");
+
         await using var deadline = db.Command("""
             SELECT withdrawn_by = $2 AND delete_at = $3 FROM secpal.personal_document_request WHERE id = $1
             """, first.Id, member, first.DeleteAt);

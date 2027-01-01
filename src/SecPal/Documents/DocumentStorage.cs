@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace SecPal.Documents;
 
 internal enum DocumentPurpose { Qualification, RegisterCopy }
-internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear, AwaitingReplacement, Replacing }
+internal enum DocumentStatus { Unavailable, Queued, Retry, Rejected, Accepted, Busy, LegibilityUnclear, AwaitingReplacement, Replacing, Receiving }
 
 // Resolved by the owning server workflow, never bound from a client DTO.
 internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period, Guid Account,
@@ -41,9 +41,11 @@ internal sealed class DocumentStorage : IDisposable
     private readonly byte[] wrappingKey;
     private readonly FileStream lease;
     // The pre-provisioned exclusive lease doubles as a write-ahead list of
-    // opaque case IDs. No new directory entry or writable slot is needed.
+    // opaque erasure intents. No new directory entry or writable slot is needed.
     // Even an intent not yet flushed (false) denies access in this process.
     private readonly Dictionary<Guid, bool> pendingErasure = [];
+    // Only an authenticated retry record can advance an erased slot.
+    private readonly Dictionary<Guid, Guid> pendingRetry = [];
     private const int IntentLength = 32;
 
     internal DocumentStorage(string control, string content, byte[] wrappingKey)
@@ -57,10 +59,20 @@ internal sealed class DocumentStorage : IDisposable
         try
         {
             Span<byte> record = stackalloc byte[IntentLength];
+            var retry = new byte[2 * IntentLength];
             while (lease.Position < lease.Length)
             {
                 lease.ReadExactly(record);
-                if (!Guid.TryParseExact(Encoding.ASCII.GetString(record), "N", out var id) || id == Guid.Empty)
+                Guid id;
+                if (record.StartsWith("next"u8))
+                {
+                    record.CopyTo(retry);
+                    lease.ReadExactly(retry.AsSpan(IntentLength));
+                    var ids = Decrypt(retry.AsSpan(4), wrappingKey, "receipt-retirement");
+                    id = new Guid(ids.AsSpan(0, 16));
+                    pendingRetry[id] = new Guid(ids.AsSpan(16));
+                }
+                else if (!Guid.TryParseExact(Encoding.ASCII.GetString(record), "N", out id) || id == Guid.Empty)
                     throw new InvalidDataException("Invalid document erasure intent.");
                 pendingErasure[id] = true;
             }
@@ -99,19 +111,33 @@ internal sealed class DocumentStorage : IDisposable
         return (next, next);
     }
 
-    // Only definitive conversion failure or pending expiry may roll forward.
-    // The sealed intent contains two opaque IDs, no key, content or outcome.
-    // An interruption before the old tombstone is durable needs cleanup first.
     internal void RetireReceipt(DocumentEntry entry)
     {
-        var path = Pointer(entry.Case.Id);
-        try
+        pendingRetry.Add(entry.SlotId, entry.Case.Id);
+        Erase(entry.SlotId);
+    }
+
+    private void AdvanceReceipt(Guid request, Guid old)
+    {
+        var path = Pointer(request);
+        // A crash after publication, or a settled record retained alongside
+        // another failed erasure, must not advance a newer destination.
+        if (File.Exists(path))
         {
-            Seal(path + ".tmp", wrappingKey, $"next:{entry.Case.Id:N}",
-                [.. entry.SlotId.ToByteArray(), .. Guid.NewGuid().ToByteArray()]);
-            File.Move(path + ".tmp", path, overwrite: true);
+            if (ReadPointer(request).Next != old) return;
         }
-        finally { Erase(entry.SlotId); }
+        else if (old != request)
+            throw new IOException("Missing receipt destination.");
+        File.Delete(path + ".tmp");
+        Seal(path + ".tmp", wrappingKey, $"next:{request:N}",
+            [.. old.ToByteArray(), .. Guid.NewGuid().ToByteArray()]);
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+
+    internal void FinishRetirements(Guid request)
+    {
+        foreach (var (id, owner) in pendingRetry.ToArray())
+            if (owner == request) Erase(id);
     }
 
     internal DocumentEntry? Find(Guid request) => FindSlot(Destination(request).Slot);
@@ -136,12 +162,28 @@ internal sealed class DocumentStorage : IDisposable
     internal void Enqueue(DocumentEntry entry, byte[] original, bool create = true)
     {
         var id = entry.SlotId;
-        CreateDirectory(Folder(id));
+        StageOriginal(entry, original, create);
         try
         {
-            Seal(Source(id), entry.Key, $"original:{id:N}", original);
-            WriteSlot(entry, create);
+            WriteSlot(entry, create && entry.Case.Purpose != DocumentPurpose.Qualification);
         }
+        catch
+        {
+            RemoveContent(id);
+            throw;
+        }
+    }
+
+    internal void StageOriginal(DocumentEntry entry, byte[] original, bool create = true)
+    {
+        var id = entry.SlotId;
+        // A replacement already has a durable keyless slot. Reserve a new
+        // qualification before any content, never infer intent from a folder.
+        if (create && entry.Case.Purpose == DocumentPurpose.Qualification)
+            WriteSlot(new(entry.Case, entry.Received, DocumentStatus.Receiving, [], [], Attempt: entry.Attempt)
+            { SlotId = id }, create: true);
+        CreateDirectory(Folder(id));
+        try { Seal(Source(id), entry.Key, $"original:{id:N}", original); }
         catch
         {
             RemoveContent(id);
@@ -285,7 +327,14 @@ internal sealed class DocumentStorage : IDisposable
         var offset = lease.Seek(0, SeekOrigin.End);
         if (offset % IntentLength != 0)
             throw new IOException("Incomplete document erasure intent.");
-        lease.Write(Encoding.ASCII.GetBytes(id.ToString("N")));
+        if (pendingRetry.TryGetValue(id, out var request))
+        {
+            // Two fixed-size blocks: distinct tag and sealed old slot + request.
+            var ids = Encrypt(wrappingKey, "receipt-retirement", [.. id.ToByteArray(), .. request.ToByteArray()]);
+            lease.Write([.. "next"u8, .. ids]);
+        }
+        else
+            lease.Write(Encoding.ASCII.GetBytes(id.ToString("N")));
         lease.Flush(flushToDisk: true);
         pendingErasure[id] = true;
         return offset;
@@ -327,9 +376,14 @@ internal sealed class DocumentStorage : IDisposable
             // Propagate either failure; do not acknowledge partial cleanup.
             using var marker = CreateFile(Slot(id), FileMode.Create);
             marker.Flush(flushToDisk: true);
+            try { File.Delete(Slot(id) + ".tmp"); }
+            finally { RemoveContent(id); }
+
+            // Even if the lease append failed, try publishing after freeing
+            // space. A failed append still propagates; no partial success.
+            if (pendingRetry.TryGetValue(id, out var request))
+                AdvanceReceipt(request, id);
         }
-        File.Delete(Slot(id) + ".tmp");
-        RemoveContent(id);
 
         // Only trim our own append or a completely settled batch. Never
         // rewrite another outstanding intent. Replaying closed IDs is safe.
@@ -339,6 +393,7 @@ internal sealed class DocumentStorage : IDisposable
             lease.SetLength(length);
             lease.Flush(flushToDisk: true);
         }
+        pendingRetry.Remove(id);
         pendingErasure.Remove(id);
     }
 
@@ -411,15 +466,21 @@ internal sealed class DocumentStorage : IDisposable
 
     private static void Seal(string path, byte[] key, string binding, ReadOnlySpan<byte> bytes)
     {
+        var encrypted = Encrypt(key, binding, bytes);
+        using var output = CreateFile(path, FileMode.CreateNew);
+        output.Write(encrypted);
+        output.Flush(flushToDisk: true);
+    }
+
+    private static byte[] Encrypt(byte[] key, string binding, ReadOnlySpan<byte> bytes)
+    {
         // v1: random 96-bit nonce, 128-bit tag, ciphertext. Never stage plaintext.
         var encrypted = new byte[28 + bytes.Length];
         RandomNumberGenerator.Fill(encrypted.AsSpan(0, 12));
         using var aes = new AesGcm(key, 16);
         aes.Encrypt(encrypted.AsSpan(0, 12), bytes, encrypted.AsSpan(28), encrypted.AsSpan(12, 16),
             Encoding.UTF8.GetBytes("SecPal.Documents:v1:" + binding));
-        using var output = CreateFile(path, FileMode.CreateNew);
-        output.Write(encrypted);
-        output.Flush(flushToDisk: true);
+        return encrypted;
     }
 
     private static byte[] Open(string path, byte[] key, string binding, int limit)
@@ -429,9 +490,14 @@ internal sealed class DocumentStorage : IDisposable
             throw new InvalidDataException();
         var encrypted = new byte[input.Length];
         input.ReadExactly(encrypted);
+        return Decrypt(encrypted, key, binding);
+    }
+
+    private static byte[] Decrypt(ReadOnlySpan<byte> encrypted, byte[] key, string binding)
+    {
         var bytes = new byte[encrypted.Length - 28];
         using var aes = new AesGcm(key, 16);
-        aes.Decrypt(encrypted.AsSpan(0, 12), encrypted.AsSpan(28), encrypted.AsSpan(12, 16), bytes,
+        aes.Decrypt(encrypted[..12], encrypted[28..], encrypted[12..28], bytes,
             Encoding.UTF8.GetBytes("SecPal.Documents:v1:" + binding));
         return bytes;
     }

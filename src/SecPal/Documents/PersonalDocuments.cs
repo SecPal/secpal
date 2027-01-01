@@ -247,6 +247,8 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         await gate.WaitAsync();
         try
         {
+            // Never acknowledge purpose end on a predecessor awaiting roll-forward.
+            store.FinishRetirements(target.Id);
             var destination = store.Destination(target.Id);
             using var entry = store.FindSlot(destination.Slot);
             // A trusted purpose end also closes a fresh, as yet unused attempt.
@@ -363,6 +365,11 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
 
     private DocumentStatus Current(DocumentEntry entry, DateTimeOffset now)
     {
+        if (entry.Status == Receiving)
+        {
+            Retire(entry, now);
+            return Unavailable;
+        }
         if (now < entry.Received)
             return Unavailable;
         if (now < entry.Expires)
@@ -376,7 +383,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     private void Retire(DocumentEntry entry, DateTimeOffset now)
     {
         if (entry.Case.Purpose == DocumentPurpose.Qualification && now < entry.Case.DeleteAt &&
-            entry.Status is Queued or Retry or LegibilityUnclear)
+            entry.Status is Receiving or Queued or Retry or LegibilityUnclear)
             store.RetireReceipt(entry);
         else
             store.Erase(entry.SlotId);

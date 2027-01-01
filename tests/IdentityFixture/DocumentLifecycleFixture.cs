@@ -113,6 +113,7 @@ internal static partial class PersonalDocumentFixture
         var request = new DocumentCase(Guid.NewGuid(), tenant, link, period, session.AccountId,
             DocumentPurpose.Qualification, clock.Now.AddHours(1), "Synthetic", "First aid");
         await IssueAsync(db, request);
+        await ReceiptRecoveryAsync(Path.Combine(directory, "receipt"), runtime, db, process, session, request);
         await ReplacementRecoveryAsync(Path.Combine(directory, "replacement"), runtime, db, process, session, request);
         await RestartErasureAsync(Path.Combine(directory, "early"), runtime, db, process, session,
             request with { Id = Guid.NewGuid() });
