@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Button, Group, Text } from "@mantine/core";
@@ -269,7 +269,8 @@ export function PersonalCamera({
         tabIndex={-1}
         aria-label={t("personalDocumentsCamera")}
         style={{ maxWidth: "100%", maxHeight: "45dvh" }}
-        onLoadedData={() => setReady(true)}
+        // At loadeddata Chromium can still draw a black placeholder for a stream.
+        onPlaying={() => setReady(true)}
       />
       {error && <Text role="alert">{t("guardAttachmentCameraError")}</Text>}
       <Group>

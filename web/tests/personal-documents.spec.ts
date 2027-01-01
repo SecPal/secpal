@@ -602,6 +602,36 @@ test("camera pages: a late second frame cannot restore the draft after leaving",
   expect(state.writes).toHaveLength(0);
 });
 
+test("camera pages: loaded video data does not enable capture before playback", async ({
+  page,
+}) => {
+  const state = await syntheticCamera(page);
+  // Hold autoplay so the gap between loadeddata and playing cannot depend on
+  // how quickly Playwright reaches the shutter.
+  await page.evaluate(() => {
+    document.addEventListener(
+      "loadstart",
+      (event) => (event.target as HTMLVideoElement).pause(),
+      { capture: true, once: true },
+    );
+  });
+  await button(page, "Open camera").press("Enter");
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video");
+    return video && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  });
+  const video = page.locator("video");
+  const shutter = button(page, "Take photo");
+  await expect(video).toHaveJSProperty("paused", true);
+  await expect(shutter).toBeDisabled();
+  await video.evaluate((element: HTMLVideoElement) => element.play());
+  await expect(shutter).toBeEnabled();
+  await shutter.press("Enter");
+  await expect(page.getByRole("checkbox")).toBeVisible();
+  expect(await originals(page)).toHaveLength(1);
+  expect(state.writes).toHaveLength(0);
+});
+
 test("camera pages: keyboard review, reorder, retake, remove and submit unchanged JPEGs once", async ({
   page,
 }) => {
