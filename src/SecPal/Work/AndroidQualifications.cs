@@ -28,9 +28,15 @@ internal static class AndroidQualifications
         });
         var group = personnel.MapGroup("/qualification-requests");
         group.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, string? cursor) =>
-            Page(http, membership, false, cursor) is { } page
+            Intakes(http, tenants, membership, cursor));
+        group.MapPost("", (HttpContext http, TenantStore tenants, Guid membership, QualificationFilter filter) =>
+            Intakes(http, tenants, membership, filter.Cursor, filter));
+
+        static Task<IResult> Intakes(HttpContext http, TenantStore tenants, Guid membership, string? cursor,
+            QualificationFilter? filter = null) =>
+            Page(http, membership, false, cursor, filter) is { } page
                 ? Run(http, tenants, membership, work => work.AndroidIntakesAsync(page))
-                : Task.FromResult(Results.BadRequest()));
+                : Task.FromResult(Results.BadRequest());
 
         const string target = "/{employee:guid}/{qualification:guid}";
         group.MapPost(target, (HttpContext http, TenantStore tenants, Guid membership, Guid employee,
@@ -60,13 +66,20 @@ internal static class AndroidQualifications
             }
         });
         use.MapGet("", (HttpContext http, TenantStore tenants, Guid membership, string? cursor) =>
+            Uses(http, tenants, membership, cursor));
+        use.MapPost("", (HttpContext http, TenantStore tenants, Guid membership, QualificationFilter filter) =>
+            Uses(http, tenants, membership, filter.Cursor, filter));
+
+        Task<IResult> Uses(HttpContext http, TenantStore tenants, Guid membership, string? cursor,
+            QualificationFilter? filter = null)
         {
             var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
-            return Page(http, membership, true, cursor) is { } page
+            return Page(http, membership, true, cursor, filter) is { } page
                 ? documents!.QualificationUsesAsync(tenants, current.Session, current.Endpoint.Id, membership,
                     page, http.RequestAborted)
                 : Task.FromResult(Results.BadRequest());
-        });
+        }
+
         const string requestTarget = target + "/{requestId:guid}";
         use.MapGet(requestTarget, (HttpContext http, TenantStore tenants, Guid membership, Guid employee,
             Guid qualification, Guid requestId) =>
@@ -85,11 +98,11 @@ internal static class AndroidQualifications
                 : Task.FromResult(Results.BadRequest());
         });
 
-        static QualificationPage? Page(HttpContext http, Guid membership, bool use, string? cursor)
+        static QualificationPage? Page(HttpContext http, Guid membership, bool use, string? cursor, QualificationFilter? filter)
         {
             var current = http.Features.Get<WorkOAuth.AndroidWorkSession>()!;
             return QualificationPage.Open(http.RequestServices.GetRequiredService<IDataProtectionProvider>(),
-                current.Session, current.Endpoint.Id, membership, use, cursor);
+                current.Session, current.Endpoint.Id, membership, use, cursor, filter);
         }
 
         static Task<IResult> Run(HttpContext http, TenantStore tenants, Guid membership, Func<TenantWork, Task<IResult>> operation)

@@ -45,11 +45,12 @@ type UseChange = Target & {
   words: boolean;
   pdf: boolean;
 };
+type Filter = { reference: string; requestId?: string };
 type QualificationPage = { choices: Choice[]; next: string | null };
 export type QualificationResponse =
   QualificationPage | UseOption | { id?: string };
 export type QualificationAction =
-  | { action: "list" | "uses"; cursor?: string }
+  | ({ action: "list" | "uses"; cursor?: string } & Partial<Filter>)
   | (Target & { action: "inspect"; requestId: string })
   | UseChange
   | (Target & { action: "issue"; deleteAt: string })
@@ -58,6 +59,13 @@ export type QualificationAction =
 const labels = {
   en: {
     title: "Qualification documents",
+    reference: "Exact personnel reference",
+    request: "Request ID (optional)",
+    filter: "Apply filter",
+    reset: "Show all",
+    invalid:
+      "Enter the personnel reference and, if known, the full request ID.",
+    noMatch: "No matching choices on this page.",
     open: "Manage qualification requests",
     close: "Close requests",
     manage: "Manage document use",
@@ -101,6 +109,13 @@ const labels = {
   },
   de: {
     title: "Qualifikationsnachweise",
+    reference: "Genaue Personalreferenz",
+    request: "Anforderungs-ID (optional)",
+    filter: "Filter anwenden",
+    reset: "Alle anzeigen",
+    invalid:
+      "Personalreferenz und, falls bekannt, die vollständige Anforderungs-ID eingeben.",
+    noMatch: "Keine passenden Einträge auf dieser Seite.",
     open: "Qualifikationsnachweise anfordern",
     close: "Anforderungen schließen",
     manage: "Dokumentennutzung verwalten",
@@ -160,6 +175,11 @@ export function QualificationRequests({
   const [use, setUse] = useState(false);
   const [cursors, setCursors] = useState<string[] | null>(null);
   const cursor = cursors?.at(-1);
+  const [reference, setReference] = useState("");
+  const [requestId, setRequestId] = useState("");
+  const [filter, setFilter] = useState<Filter>();
+  const [editing, setEditing] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   const [revision, setRevision] = useState("");
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState<
@@ -174,11 +194,12 @@ export function QualificationRequests({
     queryKey: ["qualification-requests", view, use, cursor],
     gcTime: 0,
     retry: false,
-    enabled: cursors !== null && !saving && !failed,
+    enabled: cursors !== null && !editing && !saving && !failed,
     queryFn: async () => {
       const result = await send({
         action: use ? "uses" : "list",
         cursor,
+        ...filter,
       });
       if (!("choices" in result)) throw new Error();
       return result;
@@ -216,7 +237,36 @@ export function QualificationRequests({
       return result;
     },
   });
+  function resetFilter() {
+    setReference("");
+    setRequestId("");
+    setFilter(undefined);
+    setEditing(false);
+    setInvalid(false);
+  }
+  function editFilter() {
+    if (!editing) open([]);
+    setEditing(true);
+    setInvalid(false);
+  }
+  function applyFilter() {
+    const id = requestId.trim();
+    const ref = reference.trim();
+    if (
+      !ref ||
+      ref.length > 40 ||
+      (id && !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id))
+    ) {
+      setInvalid(true);
+      return;
+    }
+    setFilter({ reference: ref, requestId: id || undefined });
+    setInvalid(false);
+    setEditing(false);
+    open([]);
+  }
   function open(next: string[] | null) {
+    if (next === null) resetFilter();
     setCursors(next);
     setRevision("");
     setDeadline("");
@@ -226,6 +276,7 @@ export function QualificationRequests({
   useEffect(() => {
     function hide() {
       if (!document.hidden && navigator.onLine) return;
+      resetFilter();
       setCursors(null);
       setView(crypto.randomUUID());
       setRevision("");
@@ -304,6 +355,57 @@ export function QualificationRequests({
       <Button variant="default" disabled={saving} onClick={() => open(null)}>
         {use ? copy.closeUse : copy.close}
       </Button>
+      <form
+        autoComplete="off"
+        onSubmit={(event) => {
+          event.preventDefault();
+          applyFilter();
+        }}
+      >
+        <Stack>
+          <TextInput
+            label={copy.reference}
+            disabled={saving}
+            value={reference}
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            onChange={(event) => {
+              editFilter();
+              setReference(event.currentTarget.value);
+            }}
+          />
+          <TextInput
+            label={copy.request}
+            disabled={saving}
+            value={requestId}
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            onChange={(event) => {
+              editFilter();
+              setRequestId(event.currentTarget.value);
+            }}
+          />
+          {invalid && <Alert role="alert">{copy.invalid}</Alert>}
+          <Group>
+            <Button type="submit" disabled={saving}>
+              {copy.filter}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              disabled={saving}
+              onClick={() => {
+                resetFilter();
+                open([]);
+              }}
+            >
+              {copy.reset}
+            </Button>
+          </Group>
+        </Stack>
+      </form>
       {message && (
         <Alert role="status" color={failed ? "red" : "green"}>
           {use && message === "changed" ? copy.stale : copy[message]}
@@ -324,7 +426,7 @@ export function QualificationRequests({
       {page.isSuccess && !failed && !saving && (
         <>
           {choices.length === 0 ? (
-            <Text>{use ? copy.none : copy.empty}</Text>
+            <Text>{filter ? copy.noMatch : use ? copy.none : copy.empty}</Text>
           ) : (
             <NativeSelect
               label={use ? copy.eligible : copy.choose}
@@ -395,6 +497,9 @@ export function QualificationRequests({
               {selected.title} {selected.issuer}
             </Text>
             <Text size="sm">{selected.qualificationId}</Text>
+            {!use && selected.requestId && (
+              <Text size="sm">{selected.requestId}</Text>
+            )}
             {use ? (
               option.isSuccess && (
                 <UseDecision

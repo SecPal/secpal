@@ -32,13 +32,14 @@ internal sealed partial class TenantWork
             SELECT i.request_id, i.tenant_id, i.link_id, i.period_id, i.account_id, i.delete_at, i.employer,
                 i.title, i.revision, i.can_receive IS TRUE, i.released_view, i.allow_pdf,
                 e.id, e.reference, e.given_name, e.family_name, p.starts_on, p.ends_before, q.id, q.issuer
-            FROM secpal.qualification_use_cases(NULL, $2) i
+            FROM secpal.qualification_use_cases($2, $3, $4) i
             JOIN secpal.employee e ON (e.tenant_id, e.id) = (i.tenant_id, i.employee_id)
             JOIN secpal.employee_qualification q ON (q.tenant_id, q.id) = (i.tenant_id, i.qualification_id)
             JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (e.tenant_id, e.id, i.period_id)
             WHERE i.tenant_id = $1
             ORDER BY i.request_id
-            """, tenant, page.AfterId);
+            """, tenant, PersonnelInput.Db(page.RequestId), PersonnelInput.Db(page.RequestId is null ? page.AfterId : null),
+            PersonnelInput.Db(page.Reference));
         Task<(Candidate Case, AndroidIntake Choice)[]> ReadAsync() => TenantStore.ReadAsync(find, row =>
         {
             var c = ReadCandidate(row);

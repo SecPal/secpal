@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using SecPal.Identity;
 
@@ -12,21 +13,28 @@ internal sealed record AndroidIntake(Guid EmployeeId, string Reference, string G
     string Revision, Guid? RequestId, DateTime? DeleteAt);
 internal sealed record AndroidIntakes(AndroidIntake[] Choices, string? Next);
 
+internal sealed record QualificationFilter(string Reference, Guid? RequestId, string? Cursor);
+
 // A page can end on a request with no eligible manifest. Never publish its
 // identifiers, or use a mutable decision revision as a continuation key.
-internal sealed record QualificationPage(IDataProtector Protector, Guid AfterId)
+internal sealed record QualificationPage(IDataProtector Protector, Guid AfterId, string? Reference, Guid? RequestId)
 {
     internal static QualificationPage? Open(IDataProtectionProvider keys, ManagedSession session,
-        Guid endpoint, Guid membership, bool use, string? cursor)
+        Guid endpoint, Guid membership, bool use, string? cursor, QualificationFilter? filter = null)
     {
-        var protector = keys.CreateProtector("SecPal.Work.QualificationPage.v1",
+        var reference = TenantProfile.Label(filter?.Reference, 40);
+        if (filter is not null && (reference is null || filter.RequestId == Guid.Empty)) return null;
+        // Keep personnel references out of data-protection diagnostics.
+        var selection = SHA256.HashData(Encoding.UTF8.GetBytes($"{filter?.RequestId:N}:{reference}"));
+        var protector = keys.CreateProtector("SecPal.Work.QualificationPage.v2",
             Convert.ToHexString(SHA256.HashData(session.Hash)), endpoint.ToString(), membership.ToString(),
-            use ? "use" : "intake");
-        if (cursor is null) return new(protector, Guid.Empty);
+            use ? "use" : "intake", Convert.ToHexString(selection));
+        if (cursor is null) return new(protector, Guid.Empty, reference, filter?.RequestId);
         if (cursor.Length is 0 or > 256) return null;
         try
         {
-            return Guid.TryParseExact(protector.Unprotect(cursor), "N", out var id) ? new(protector, id) : null;
+            return Guid.TryParseExact(protector.Unprotect(cursor), "N", out var id)
+                ? new(protector, id, reference, filter?.RequestId) : null;
         }
         catch (CryptographicException) { return null; }
     }
@@ -52,9 +60,11 @@ internal sealed partial class TenantWork
             -- One current period and link per employee. An issue/withdrawal
             -- does not move its qualification to another page.
             WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id AND q.id > $2
+                AND ($3::text IS NULL OR lower(e.reference) = lower($3))
+                AND ($4::uuid IS NULL OR i.request_id = $4)
             ORDER BY q.id
             LIMIT 26
-            """, tenant, page.AfterId);
+            """, tenant, page.AfterId, PersonnelInput.Db(page.Reference), PersonnelInput.Db(page.RequestId));
         var rows = await TenantStore.ReadAsync(query, row => new AndroidIntake(row.GetGuid(0), row.GetString(1),
             row.GetString(2), row.GetString(3), row.GetFieldValue<DateOnly>(4), Date(row, 5), row.GetGuid(6),
             row.GetString(7), Text(row, 8), row.GetString(9), row.IsDBNull(10) ? null : row.GetGuid(10),
