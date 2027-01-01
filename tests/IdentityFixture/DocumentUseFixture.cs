@@ -3,7 +3,6 @@
 
 using System.IO.Compression;
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -16,10 +15,11 @@ using SecPal.Tenants;
 internal static partial class PersonalDocumentFixture
 {
     private delegate Task<HttpResponseMessage> Send(string url, byte[]? body = null, string? proof = null,
-        string origin = Origin, string media = "application/octet-stream", string? cookie = null);
+        string origin = Origin, string media = "application/octet-stream", string? cookie = null, string? binding = null);
 
     private sealed record Selection(Guid Id, Guid ViewId, string Confirmation)
     {
+        internal string? Binding { get; init; }
         internal string Path => $"{Documents}/{Id}/use";
         internal string Page(int page) => $"{Path}/{ViewId}/pages/{page}";
         internal string Pdf => $"{Path}/{ViewId}/pdf";
@@ -45,13 +45,114 @@ internal static partial class PersonalDocumentFixture
     {
         using var message = new HttpRequestMessage(HttpMethod.Get, page is null ? item.Path : item.Page(page.Value));
         message.Headers.Add("X-Document-Confirmation", item.Confirmation);
+        if (page is not null && item.Binding is not null) message.Headers.Add("X-Document-Use", item.Binding);
         if (cookie is not null) message.Headers.Add("Cookie", cookie);
         return await client.SendAsync(message);
     }
 
     private static Task<HttpResponseMessage> SearchAsync(Send post, string query, params Selection[] documents) =>
         post(Documents + "/search", JsonSerializer.SerializeToUtf8Bytes(new { query, documents }, JsonSerializerOptions.Web),
-            media: "application/json");
+            media: "application/json", binding: string.Join('.', documents.Select(item => item.Binding)));
+
+    private static async Task<Selection> OpenAsync(HttpClient client, Selection item)
+    {
+        var use = await Read(await GetUseAsync(client, item));
+        Check(use.GetProperty("viewId").GetGuid() == item.ViewId, "same accepted rendition");
+        return item with { Binding = use.GetProperty("binding").GetString()! };
+    }
+
+    private static async Task<Selection> ReopenAsync(HttpClient client, Selection item)
+    {
+        var description = await Read(await client.GetAsync($"{Documents}/{item.Id}"));
+        return await OpenAsync(client, item with { Confirmation = description.GetProperty("confirmation").GetString()! });
+    }
+
+    private static async Task OutputAsync(HttpClient client, NpgsqlConnection db, Send post, string path,
+        DocumentCase target, string original, byte[] source, string alternate)
+    {
+        await Read(await post(path + "/submit", [0], original));
+        Check((await post(path + "/resume", proof: original)).StatusCode == HttpStatusCode.UnprocessableEntity,
+            "refused first attempt");
+        async Task<Selection> Accept(Guid id)
+        {
+            var url = $"{Documents}/{id}";
+            var fresh = await Read(await client.GetAsync(url));
+            var proof = fresh.GetProperty("confirmation").GetString()!;
+            await Read(await post(url + "/submit", source, proof));
+            Check(Status(await Read(await post(url + "/resume", proof: proof))) == "accepted", "accepted for output");
+            using var page = await client.GetAsync(url + "/pages/1");
+            var view = Guid.Parse(page.Headers.GetValues("X-Document-View").Single());
+            var selected = new Selection(id, view, proof);
+            await AllowAsync(db, selected, true);
+            return await OpenAsync(client, selected);
+        }
+
+        var item = await Accept(target.Id);
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("Cookie", alternate);
+        var detail = await Read(await client.SendAsync(request));
+        var switched = item with { Confirmation = detail.GetProperty("confirmation").GetString()! };
+        var discovered = await Read(await GetUseAsync(client, switched, cookie: alternate));
+        Check(discovered.GetProperty("binding").GetString() != item.Binding &&
+            (await GetUseAsync(client, switched, 1, alternate)).StatusCode == HttpStatusCode.Conflict,
+            "a fresh confirmation in another session cannot inherit the original selection");
+        Check((await client.PostAsync(Documents + "/search/check", null)).StatusCode == HttpStatusCode.Forbidden,
+            "search check requires CSRF");
+        var other = target with { Id = Guid.NewGuid() };
+        await IssueAsync(db, other);
+        var second = await Accept(other.Id);
+        Task<HttpResponseMessage> CheckBatch(Selection first) => post(Documents + "/search/check",
+            JsonSerializer.SerializeToUtf8Bytes(new { documents = new[] { first, second } }, JsonSerializerOptions.Web),
+            media: "application/json", binding: $"{first.Binding}.{second.Binding}");
+        var verified = await Read(await CheckBatch(item));
+        Check(verified.GetProperty("binding").GetString() == $"{item.Binding}.{second.Binding}",
+            "check the entire search selection in order");
+
+        async Task Denied(Selection stale, string reason)
+        {
+            Check((await GetUseAsync(client, stale, 1)).StatusCode == HttpStatusCode.Conflict &&
+                (await post(stale.Page(1), proof: stale.Confirmation, binding: stale.Binding)).StatusCode == HttpStatusCode.Conflict &&
+                (await post(stale.Pdf, proof: stale.Confirmation, binding: stale.Binding)).StatusCode == HttpStatusCode.Conflict &&
+                (await SearchAsync(post, "Haus", stale, second)).StatusCode == HttpStatusCode.Conflict &&
+                (await CheckBatch(stale)).StatusCode == HttpStatusCode.Conflict, reason);
+        }
+
+        Check((await GetUseAsync(client, item with { Confirmation = original })).StatusCode == HttpStatusCode.Conflict,
+            "no discovery from a refused attempt");
+        await Denied(item with { Confirmation = original }, "old attempt despite current use binding");
+        await Denied(item with { Binding = null }, "no use by known view alone");
+        Check((await GetUseAsync(client, item with { ViewId = second.ViewId }, 1)).StatusCode == HttpStatusCode.NotFound,
+            "changed view");
+        Check((await GetUseAsync(client, item, 3)).StatusCode == HttpStatusCode.NotFound, "unknown text page");
+        Check((await SearchAsync(post, "  ", item)).StatusCode == HttpStatusCode.BadRequest, "blank query");
+        Check((await SearchAsync(post, "word", item, item)).StatusCode == HttpStatusCode.BadRequest, "duplicate selection");
+        Check(item == await OpenAsync(client, item), "stable while unchanged");
+        await DenyAsync(db, item);
+        await AllowAsync(db, item, true);
+        var renewed = await OpenAsync(client, item);
+        Check(renewed.Binding != item.Binding, "same view and rights but a new decision");
+        await Denied(item, "late use after identical regrant");
+
+        await using var change = db.Command("""
+            UPDATE secpal.tenant_membership SET state = CASE WHEN state = 'active' THEN 'suspended' ELSE 'active' END
+            WHERE tenant_id = $1 AND account_id = $2
+            """, target.Tenant, target.Account);
+        Check(await change.ExecuteNonQueryAsync() == 1 && await change.ExecuteNonQueryAsync() == 1, "brief suspension");
+        Check((await GetUseAsync(client, renewed)).StatusCode == HttpStatusCode.Conflict, "stale USER confirmation");
+        second = await ReopenAsync(client, second);
+        var current = await ReopenAsync(client, renewed);
+        Check(current.Binding != renewed.Binding, "same release, different generation");
+        await Denied(renewed with { Binding = current.Binding }, "old generation despite current use binding");
+        await Denied(current with { Binding = renewed.Binding }, "new confirmation cannot revive an old operation");
+        await Read(await GetUseAsync(client, current, 1));
+        await Read(await SearchAsync(post, "Haus", current));
+        using var pdf = await post(current.Pdf, proof: current.Confirmation, binding: current.Binding);
+        Check(pdf.IsSuccessStatusCode, "fresh USER selection restores authorized output");
+        await Read(await CheckBatch(current));
+        await DenyAsync(db, current);
+        await DenyAsync(db, second);
+        Console.WriteLine("Kestrel USER output: attempt, identical regrant, brief suspension and fresh selection passed.");
+    }
 
     private static DocumentConversion UsePages()
     {
@@ -66,7 +167,7 @@ internal static partial class PersonalDocumentFixture
     }
 
     private static async Task UseAsync(WebApplication app, NpgsqlConnection db, HttpClient client, ManagedSession session,
-        DocumentCase target, Converter converter, string foreign, string alternate, string confirmation, Send post)
+        DocumentCase target, Converter converter, string foreign, string alternate, Send post)
     {
         var service = app.Services.GetRequiredService<PersonalDocuments>();
         var root = app.Configuration["SECPAL_DOCUMENT_DIRECTORY"]!;
@@ -84,15 +185,13 @@ internal static partial class PersonalDocumentFixture
             // Synthetic side cases only. Reserve the HTTP budget for the
             // actual request, the USER handler sequence and transport failures.
             using var entry = app.Services.GetRequiredService<DocumentStorage>().Find(id)!;
-            var viewId = entry.ViewId;
-            var request = await client.GetFromJsonAsync<JsonElement>($"{Documents}/{id}");
-            return new(id, viewId, request.GetProperty("confirmation").GetString()!);
+            return new(id, entry.ViewId, string.Empty);
         }
         Task<HttpResponseMessage> Get(Selection item, int? page = null, string? cookie = null) =>
             GetUseAsync(client, item, page, cookie);
-        Task<HttpResponseMessage> Recognize(Selection item, int page = 1) => post(item.Page(page), proof: item.Confirmation);
+        Task<HttpResponseMessage> Recognize(Selection item, int page = 1) => post(item.Page(page), proof: item.Confirmation, binding: item.Binding);
         Task<HttpResponseMessage> Search(string query, params Selection[] documents) => SearchAsync(post, query, documents);
-        Task<HttpResponseMessage> Pdf(Selection item) => post(item.Pdf, proof: item.Confirmation);
+        Task<HttpResponseMessage> Pdf(Selection item) => post(item.Pdf, proof: item.Confirmation, binding: item.Binding);
         string Folder(Selection item) => Path.Combine(root, "content", item.Id.ToString("N"));
         async Task Erase(Selection item)
         {
@@ -129,6 +228,13 @@ internal static partial class PersonalDocumentFixture
         await Deny(first);
         var work = await PrepareUseAsync(app.Services.GetRequiredService<TenantStore>(), service, db, second,
             app.Services.GetRequiredService<IdentityProcess>(), app.Services.GetRequiredService<NpgsqlDataSource>());
+        // PrepareUseAsync suspends and restores personal access. Select
+        // afresh after that change, even for an unchanged accepted case.
+        var list = await Read(await client.GetAsync(Documents));
+        string Proof(Guid id) => list.EnumerateArray().Single(row => row.GetProperty("id").GetGuid() == id)
+            .GetProperty("confirmation").GetString()!;
+        first = first with { Confirmation = Proof(first.Id) };
+        second = second with { Confirmation = Proof(second.Id) };
         var issued = await work.ForAsync(db, target.Id);
         var accepted = Value<QualificationUseOption>(await issued.ReadAsync());
         Check(accepted.RequestId == target.Id && accepted.PeriodId == target.Period, "real intake selected");
@@ -153,20 +259,18 @@ internal static partial class PersonalDocumentFixture
         }
         await firstWork.GrantAsync(first.ViewId, pdf: false);
         var use = await Read(await Get(first));
+        first = first with { Binding = use.GetProperty("binding").GetString()! };
         Check(use.GetProperty("viewId").GetGuid() == first.ViewId && !use.GetProperty("export").GetBoolean(), "use grant");
         Check((await Pdf(first)).StatusCode == HttpStatusCode.NotFound, "copy is not export");
         Check((await Get(first, 1, foreign)).StatusCode == HttpStatusCode.NotFound, "another account");
         Check((await Get(first, 1, alternate)).StatusCode == HttpStatusCode.Conflict, "changed session");
-        Check((await Get(first with { ViewId = second.ViewId }, 1)).StatusCode == HttpStatusCode.NotFound, "changed view");
-        Check((await Get(first, 3)).StatusCode == HttpStatusCode.NotFound, "unknown text page");
         Check((await Recognize(second)).StatusCode == HttpStatusCode.NotFound, "no OCR by view");
         Check((await Search("word", first, second)).StatusCode == HttpStatusCode.NotFound, "no partial result");
         Check((await Search("word", first with { Confirmation = second.Confirmation })).StatusCode == HttpStatusCode.Conflict,
             "no transferable search binding");
-        Check((await Search("  ", first)).StatusCode == HttpStatusCode.BadRequest, "blank query");
-        Check((await Search("word", first, first)).StatusCode == HttpStatusCode.BadRequest, "duplicate selection");
         Check((await Read(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing OCR");
         await work.GrantAsync(second.ViewId);
+        second = await OpenAsync(client, second);
 
         // This fixture owns an isolated output directory. Never replace a real
         // worker. The peer checks the complete RGB input and speaks T23 framing.
@@ -221,7 +325,16 @@ internal static partial class PersonalDocumentFixture
             using (var issuedEntry = vault.Find(target.Id)!)
             {
                 var page = Path.Combine(root, "content", issuedEntry.SlotId.ToString("N"), "view", "2");
-                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, confirmation, post, page);
+                // The USER peer opens once after the WORK grant and pins the
+                // same decision through OCR, search, PDF and withdrawal.
+                var confirmation = Proof(target.Id);
+                Selection? selected = null;
+                Send user = async (url, body, proof, origin, media, cookie, _) =>
+                {
+                    selected ??= await OpenAsync(client, new(target.Id, accepted.ViewId, confirmation));
+                    return await post(url, body, proof, origin, media, cookie, selected.Binding);
+                };
+                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, confirmation, user, page);
             }
 #endif
             var text = await Read(await Recognize(first));
@@ -274,6 +387,7 @@ internal static partial class PersonalDocumentFixture
             File.Delete(wait);
             Check(StatusCode(await replaced) == 404 && !File.Exists(Path.Combine(Folder(second), "view", "ocr-2")),
                 "same view and rights but a new decision during OCR: no publication");
+            second = await OpenAsync(client, second);
             var late = await StartPaused();
             await work.RevokeAsync();
             File.Delete(wait);
@@ -284,6 +398,7 @@ internal static partial class PersonalDocumentFixture
                 (await Search("Grün", first, second)).StatusCode == HttpStatusCode.NotFound,
                 "revoked: no export, cached text or aggregate");
             await work.GrantAsync(second.ViewId);
+            second = await OpenAsync(client, second);
             var employment = await StartPaused();
             await using (var block = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", target.Tenant))
             {
@@ -305,6 +420,9 @@ internal static partial class PersonalDocumentFixture
             }
             File.Delete(wait);
             Check(StatusCode(await transient) == 404, "no late result after brief suspension and regrant");
+            list = await Read(await client.GetAsync(Documents));
+            second = await OpenAsync(client, second with { Confirmation = Proof(second.Id) });
+            first = await OpenAsync(client, first with { Confirmation = Proof(first.Id) });
             var concurrent = await StartPaused();
             await Erase(second);
             Check((await concurrent).StatusCode == HttpStatusCode.NotFound && !Directory.Exists(Folder(second)),

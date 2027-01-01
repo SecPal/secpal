@@ -166,14 +166,15 @@ internal static partial class PersonalDocumentFixture
             Check(entry.Case == assigned && entry.ViewId == revision && vault.ReadOriginal(entry).SequenceEqual(source),
                 "sealed original and revision match USER submission");
         }
-        Task<HttpResponseMessage> Recognize(int page) => post(selection.Page(page), proof: confirmation);
+        Task<HttpResponseMessage> Recognize(int page) => post(selection.Page(page), proof: confirmation, binding: selection.Binding);
         Task<HttpResponseMessage> Search() => SearchAsync(post, "training record", selection);
-        Task<HttpResponseMessage> Export() => post(selection.Pdf, proof: confirmation);
+        Task<HttpResponseMessage> Export() => post(selection.Pdf, proof: confirmation, binding: selection.Binding);
         Check((await GetUseAsync(client, selection)).StatusCode == HttpStatusCode.NotFound &&
             (await Recognize(2)).StatusCode == HttpStatusCode.NotFound && (await Search()).StatusCode == HttpStatusCode.NotFound &&
             (await Export()).StatusCode == HttpStatusCode.NotFound, "acceptance alone grants no use");
         await AllowAsync(db, selection, pdf: false);
         var use = await Read(await GetUseAsync(client, selection));
+        selection = selection with { Binding = use.GetProperty("binding").GetString()! };
         Check(use.GetProperty("viewId").GetGuid() == revision && !use.GetProperty("export").GetBoolean(), "text grant only");
         var missing = await Read(await Search());
         Check(missing.GetProperty("hits").GetArrayLength() == 0 && missing.GetProperty("missing").GetArrayLength() == 2 &&
@@ -212,6 +213,7 @@ internal static partial class PersonalDocumentFixture
         await DenyAsync(db, selection);
         Check((await Search()).StatusCode == HttpStatusCode.NotFound, "no cached hit after revocation");
         await AllowAsync(db, selection, pdf: true);
+        selection = await OpenAsync(client, selection);
         // A separate raster-only consumer must not inherit the USER text grant.
         var rasterOnly = await service.ExportAsync(session, assigned, revision,
             (_, _, _, use) => use is DocumentUse.Export or DocumentUse.CopyText);

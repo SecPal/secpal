@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
@@ -27,6 +27,7 @@ import {
   searchDocuments,
   searchLimit,
   verify,
+  verifySearch,
   type Grant,
   type Location,
 } from "./personal-document-use";
@@ -290,7 +291,7 @@ export function DocumentSearch({
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     async function revalidate(data: Results) {
       try {
-        for (const grant of data.grants.values()) await verify(grant, signal);
+        await verifySearch(data.selected, signal);
         if (signal.aborted) return;
         clearTimeout(timer);
         timer = window.setTimeout(() => {

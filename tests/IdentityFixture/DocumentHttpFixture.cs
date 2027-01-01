@@ -26,7 +26,7 @@ internal static partial class PersonalDocumentFixture
 {
     private const string Documents = "/api/identity/documents";
 
-    private enum ReviewProbe { PersonalAccess, Membership, EarliestReceipt }
+    private enum ReviewProbe { PersonalAccess, Membership, EarliestReceipt, Output }
 
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null,
@@ -191,6 +191,14 @@ internal static partial class PersonalDocumentFixture
             == HttpStatusCode.UnsupportedMediaType, "no multipart spooling");
         Check((await Post(path + "/submit", source, confirmation, media: "text/plain")).StatusCode
             == HttpStatusCode.UnsupportedMediaType, "no arbitrary content type");
+        if (probe == ReviewProbe.Output)
+        {
+            converter.Convert = bytes => Task.FromResult(bytes[0] == 0
+                ? new DocumentConversion(DocumentConversionStatus.Rejected, null, []) : UsePages());
+            await OutputAsync(client, db, Post, path, target, confirmation, source, await SecondSessionAsync());
+            await app.StopAsync();
+            return;
+        }
         if (probe is not null)
         {
             converter.Convert = _ => Task.FromResult(Unclear());
@@ -231,13 +239,7 @@ internal static partial class PersonalDocumentFixture
             (await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.Conflict,
             "HTTP: fresh confirmation after joint erasure, same case and retention");
         confirmation = fresh.GetProperty("confirmation").GetString()!;
-        var second = IdentitySecrets.Create();
-        await using (var session2 = db.Command("""
-            INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
-            SELECT $2, account_id, process_id, expires_at, credential_id, generation FROM secpal.identity_session WHERE hash = $1
-            """, session.Hash, IdentitySecrets.Hash(second)!))
-            Check(await session2.ExecuteNonQueryAsync() == 1, "second session");
-        var alternate = await SessionCookieAsync(app, session.AccountId, second);
+        var alternate = await SecondSessionAsync();
         using var detail = new HttpRequestMessage(HttpMethod.Get, path);
         detail.Headers.Add("X-Document-Confirmation", confirmation);
         Check(Status(await Read(await client.SendAsync(detail))) == "open", "HTTP: original session confirmed");
@@ -314,7 +316,7 @@ internal static partial class PersonalDocumentFixture
         converter.Convert = convert;
         var owner = app.Services.GetRequiredService<PersonalDocuments>();
         Check(await owner.EraseAsync((await owner.RequestsAsync(session, reviewCase.Id, default)).Single()), "review cleanup");
-        await UseAsync(app, db, client, session, target, converter, foreign, alternate, confirmation, Post);
+        await UseAsync(app, db, client, session, target, converter, foreign, alternate, Post);
         await using var access = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", tenant);
         await access.ExecuteNonQueryAsync();
         Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: access revoked");
@@ -336,8 +338,19 @@ internal static partial class PersonalDocumentFixture
         await afterStop!();
         Console.WriteLine("Kestrel USER document routes, sessions, CSRF, confirmation, retry, pages, revocation and erasure passed.");
 
+        async Task<string> SecondSessionAsync()
+        {
+            var second = IdentitySecrets.Create();
+            await using (var session2 = db.Command("""
+                INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
+                SELECT $2, account_id, process_id, expires_at, credential_id, generation FROM secpal.identity_session WHERE hash = $1
+                """, session.Hash, IdentitySecrets.Hash(second)!))
+                Check(await session2.ExecuteNonQueryAsync() == 1, "second session");
+            return await SessionCookieAsync(app, session.AccountId, second);
+        }
+
         async Task<HttpResponseMessage> Post(string url, byte[]? body = null, string? proof = null,
-            string origin = Origin, string media = "application/octet-stream", string? cookie = null)
+            string origin = Origin, string media = "application/octet-stream", string? cookie = null, string? binding = null)
         {
             client.DefaultRequestHeaders.Remove("Cookie");
             client.DefaultRequestHeaders.Add("Cookie", cookie ?? login);
@@ -350,6 +363,8 @@ internal static partial class PersonalDocumentFixture
             post.Headers.Add("Cookie", (cookie ?? login) + "; " + csrf.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
             if (proof is not null)
                 post.Headers.Add("X-Document-Confirmation", proof);
+            if (binding is not null)
+                post.Headers.Add("X-Document-Use", binding);
             if (body is not null)
             {
                 post.Content = new ByteArrayContent(body);

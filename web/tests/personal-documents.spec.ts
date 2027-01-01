@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import AxeBuilder from "@axe-core/playwright";
@@ -1160,6 +1160,7 @@ async function released(page: Page, language = "en", pages = 2) {
     retry: false,
     revoke: "",
     change: false,
+    binding: "A".repeat(64),
     wrongRaster: false,
     pdfStatus: 200,
     pdfText: "incomplete",
@@ -1192,10 +1193,13 @@ async function released(page: Page, language = "en", pages = 2) {
       use.posts.push(path);
       expect(req.headers()["x-csrf-token"]).toBe(`fresh-${use.posts.length}`);
     }
-    if (path === "/search") {
+    if (path === "/search" || path === "/search/check") {
+      const binding = use.single
+        ? use.binding
+        : [use.binding, "B".repeat(64)].join(".");
       expect(req.headers()["content-type"]).toBe("application/json");
       expect(req.postDataJSON()).toEqual({
-        query: use.query,
+        ...(path === "/search" ? { query: use.query } : {}),
         documents: (use.single ? [items[0]!] : items).map(
           ({ id, confirmation }, i) => ({
             id,
@@ -1204,6 +1208,11 @@ async function released(page: Page, language = "en", pages = 2) {
           }),
         ),
       });
+      if (path === "/search/check") {
+        if (use.revoke) return route.fulfill({ status: 404 });
+        return route.fulfill({ json: { binding } });
+      }
+      expect(req.headers()["x-document-use"]).toBe(binding);
       use.afterSearch();
       return route.fulfill({ json: { hits: use.hits, missing: use.missing } });
     }
@@ -1233,9 +1242,13 @@ async function released(page: Page, language = "en", pages = 2) {
         json: {
           viewId: use.change ? otherView : versionId,
           export: use.export,
+          binding: key === id ? use.binding : "B".repeat(64),
         },
       });
     expect(version).toBe(versionId);
+    expect(req.headers()["x-document-use"]).toBe(
+      key === id ? use.binding : "B".repeat(64),
+    );
     expect(req.postDataBuffer()).toBeNull();
     if (kind === "pdf") {
       expect(req.method()).toBe("POST");
@@ -1323,7 +1336,7 @@ test("search names every missing page and highlights the first hit on its author
   await searchAll(page);
   await expect(page.getByText(/Missing text.*1/)).toBeVisible();
   await expect(page.getByText(/unverified/i).first()).toBeVisible();
-  expect(use.posts).toEqual(["/search"]);
+  expect(use.posts).toEqual(["/search", "/search/check"]);
   await page.getByRole("button", { name: /Match.*2/ }).click();
   await expect(page.getByText("Page 2 of 2")).toBeVisible();
   await expect(page.getByText(/Match highlighted/)).toBeVisible();
@@ -1538,6 +1551,68 @@ test("a visible search is discarded on withdrawal, even for a document without h
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
   await expect(page.getByRole("searchbox")).toHaveCount(0);
+});
+
+for (const action of ["PDF", "clipboard", "search"] as const) {
+  test(`new use binding alone blocks late ${action} until deliberate reselection`, async ({
+    page,
+  }) => {
+    const use = await released(page);
+    use.recognized = true;
+    const replace = () => {
+      use.binding = "C".repeat(64);
+    };
+    const downloads: string[] = [];
+    page.on("download", (file) => downloads.push(file.suggestedFilename()));
+    const copies: string[] = [];
+    await page.exposeFunction("recordCopy", (text: string) =>
+      copies.push(text),
+    );
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (window as Window & { recordCopy?: unknown }).recordCopy,
+        },
+      }),
+    );
+    async function perform() {
+      if (action === "search") return searchAll(page);
+      await button(page, "Open preview").first().click();
+      if (action === "PDF") return button(page, "Download PDF copy").click();
+      await button(page, "Show text").click();
+      await page
+        .getByRole("textbox", { name: "Recognized text" })
+        .evaluate((field: HTMLTextAreaElement) => field.select());
+      replace();
+      await button(page, "Copy selection").click();
+    }
+    use.afterPdf = use.afterSearch = replace;
+    await perform();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.locator("dialog, textarea")).toHaveCount(0);
+    await expect(page.getByText(/Missing text|Match.*2/)).toHaveCount(0);
+    expect(downloads).toEqual([]);
+    expect(copies).toEqual([]);
+
+    await button(page, "Refresh status").click();
+    await perform();
+    if (action === "search")
+      await expect(
+        page.getByRole("button", { name: /Match.*2/ }),
+      ).toBeVisible();
+    else if (action === "PDF")
+      await expect.poll(() => downloads).toEqual(["document.pdf"]);
+    else await expect.poll(() => copies).toEqual(["Blue Orchid"]);
+  });
+}
+
+test("an absent use binding cannot open a released view", async ({ page }) => {
+  const use = await released(page);
+  use.binding = "";
+  await button(page, "Open preview").first().click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(use.requests.some((path) => path.includes("/pages/"))).toBe(false);
 });
 
 test("a rendition change during copy erases the view and never writes to the clipboard", async ({
