@@ -33,7 +33,7 @@ import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { DutyEntry, type DutyDraft } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
-import { GuardAttachmentDevice } from "./guard-attachments";
+import { GuardAttachmentDevice, offlineOriginal } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
 import {
   guardCan,
@@ -381,17 +381,8 @@ function MobileWork() {
                 sessionId: offlineSession,
               });
               if (!original?.bytes) return;
-              if (
-                !original.type ||
-                !["image/jpeg", "application/pdf"].includes(original.type)
-              )
-                throw new Error("Unsupported original");
-              const bytes = Uint8Array.from(atob(original.bytes), (byte) =>
-                byte.charCodeAt(0),
-              );
-              const file = new Blob([bytes], { type: original.type });
-              bytes.fill(0);
-              return file;
+              if (!original.type) throw new Error("Missing original type");
+              return offlineOriginal(original.type, original.bytes);
             }}
             record={(record) =>
               native.recordOfflineGuardEntry({

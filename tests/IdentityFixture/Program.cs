@@ -92,6 +92,12 @@ if (args is ["exercise-reviewed-duty" or "exercise-reviewed-photo", var original
     return 0;
 }
 
+if (args is ["exercise-guard-pages"])
+{
+    await GuardPageFixture.ExerciseAsync();
+    return 0;
+}
+
 if (args is ["exercise-offline-uploads"])
 {
     await OfflineUploadFixture.ExerciseAsync();

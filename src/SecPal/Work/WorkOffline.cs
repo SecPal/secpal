@@ -28,21 +28,8 @@ internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, 
     internal string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Credential));
 }
 
-internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy,
-    Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
-    long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
-    OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null,
-    DateTime? Sample = null, ChangeAuthority? Equipment = null, Guid? SealPolicy = null, bool StockEnabled = false, OfflineDutyAuthority? Duty = null);
-internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template,
     Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false, Guid? BoundMatter = null);
-
-internal sealed record OfflineConfidentialAuthority(Guid Revision, string AuthorRevision, long ExpiresAt, Guid? Primary, Guid? Alternate)
-{
-    internal bool Allows(OfflineGuardRoute route) => route.Revision == Revision
-        && (route.Route == "primary" && route.Recipient == Primary
-            || route.Route == "alternate" && route.Recipient == Alternate);
-}
 
 internal sealed record OfflineConfidentialOptions(Guid Revision, long ExpiresAt, GuardRouteChoice[] Routes, string Authority);
 internal sealed record OfflineRouteOption(Guid Revision, GuardRouteChoice Choice);
@@ -52,8 +39,8 @@ internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] C
     ChangeAuthority? Changes, ChangeAuthority? PrivateChanges, ChangeAuthority? Matters, ChangeAuthority? PrivateMatters, Dictionary<Guid, string>? OpeningTargets, ChangeAuthority? Equipment = null, Guid[]? Blocked = null, long? DutyUntil = null, long? ShareUntil = null, bool DutyUnavailable = false, long? DutyStockUntil = null, long? NoticeUntil = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OfflineDutyHistory? DutyHistory = null);
 internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
-    long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool Attachments, OfflineGuardEntry[] PrivateEntries,
-    OfflineMatter[] Matters, bool MattersTruncated, Dictionary<Guid, MatterView> PrivateMatters, Guid TimeChallenge, EquipmentView? Equipment = null, OfflineDutyArea[]? Duty = null, DutyInventory? DutyStock = null);
+    long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool PhotoAttachments, OfflineGuardEntry[] PrivateEntries,
+    OfflineMatter[] Matters, bool MattersTruncated, Dictionary<Guid, MatterView> PrivateMatters, Guid TimeChallenge, EquipmentView? Equipment = null, OfflineDutyArea[]? Duty = null, DutyInventory? DutyStock = null, bool PngAttachments = false);
 
 internal sealed record MatterView(OfflineMatter[] Entries, bool Truncated);
 
@@ -68,7 +55,7 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
     Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null, Guid? OriginalMember = null, Guid? MatterAfter = null,
     OfflineTiming? Timing = null, Movement? Movement = null, OfflineDutyInput? Duty = null);
-internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null);
+internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null, bool RetirePdf = false);
 internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
 internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
@@ -99,8 +86,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
         });
-        group.MapGet("/grant", (HttpContext http, WorkOffline offline, Guid timeChallenge, bool attachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false, bool matterChanges = false, bool equipment = false, bool keySets = false, bool seals = false, bool stock = false, bool duty = false, bool dutyPlans = false, bool dutyStock = false, bool dutyFunctions = false, bool dutyJournal = false, bool dutyReports = false, bool dutyBookings = false, bool dutyHistory = false) =>
-            offline.GrantAsync(http.Connection.ClientCertificate, timeChallenge, attachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, matters && matterChanges, equipment, keySets, seals, stock && seals && keySets, duty, dutyPlans, dutyStock && stock && seals && keySets && dutyPlans, dutyStock && dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, http.RequestAborted)).ExcludeFromDescription();
+        group.MapGet("/grant", (HttpContext http, WorkOffline offline, Guid timeChallenge, bool photoAttachments = false, bool pngAttachments = false, bool confidential = false, bool privateChanges = false, bool matters = false, bool privateMatters = false, bool matterChanges = false, bool equipment = false, bool keySets = false, bool seals = false, bool stock = false, bool duty = false, bool dutyPlans = false, bool dutyStock = false, bool dutyFunctions = false, bool dutyJournal = false, bool dutyReports = false, bool dutyBookings = false, bool dutyHistory = false) =>
+            offline.GrantAsync(http.Connection.ClientCertificate, timeChallenge, photoAttachments, pngAttachments, confidential, confidential && privateChanges, matters, confidential && matters && privateMatters, matters && matterChanges, equipment, keySets, seals, stock && seals && keySets, duty, dutyPlans, dutyStock && stock && seals && keySets && dutyPlans, dutyStock && dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, http.RequestAborted)).ExcludeFromDescription();
         group.MapPost("/receipt", (HttpContext http, WorkOffline offline, PrivateProbe probe) =>
             offline.ProbeAsync(http.Connection.ClientCertificate, probe, http.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(8192)).ExcludeFromDescription();
@@ -128,7 +115,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         return new(qualification.Known, await recovery.ExecuteScalarAsync(token) as Guid?);
     }
 
-    private async Task<IResult> GrantAsync(X509Certificate2? certificate, Guid timeChallenge, bool attachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, bool matterChanges, bool equipment, bool keySets, bool seals, bool stockEnabled, bool duty, bool dutyPlans, bool dutyStock, bool dutyFunctions, bool dutyJournal, bool dutyReports, bool dutyBookings, bool dutyHistory, CancellationToken token)
+    private async Task<IResult> GrantAsync(X509Certificate2? certificate, Guid timeChallenge, bool attachments, bool pngAttachments, bool confidential, bool privateChanges, bool matters, bool privateMatters, bool matterChanges, bool equipment, bool keySets, bool seals, bool stockEnabled, bool duty, bool dutyPlans, bool dutyStock, bool dutyFunctions, bool dutyJournal, bool dutyReports, bool dutyBookings, bool dutyHistory, CancellationToken token)
     {
         if (certificate is null || timeChallenge == Guid.Empty)
         {
@@ -146,6 +133,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             return TenantStore.Denied("offline_endpoint");
         }
 
+        attachments = attachments && storage.Available && GuardAttachmentValidation.Available.JpegReady;
+        pngAttachments = attachments && pngAttachments && await GuardPageProcessor.PngAvailableAsync(token);
         await using var connection = await dataSource.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
         await connection.LockLifecycleAsync(token, shared: true);
@@ -170,31 +159,30 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             return Results.Conflict(new TenantDenial("offline_roster_limit"));
         }
 
-        attachments = attachments && storage.Available && GuardAttachmentValidation.Available;
         await SetContextAsync(connection, hash, site, null, token);
         var confidentialPeople = confidential
             ? await PeopleAsync(connection, hash, null, null, token, confidential: true) : [];
         var routes = confidentialPeople.Any(CanWriteConfidential) ? await ConfidentialRoutesAsync(connection, token) : [];
         const int limit = 524_000;
-        var encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, operators, recipients, readers, confidentialPeople, routes, attachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token);
+        var encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, operators, recipients, readers, confidentialPeople, routes, attachments, pngAttachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token);
         if (encoded.Length > limit && duty)
         {
             // An oversized optional briefing must not invalidate prior domains.
             encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, operators, recipients, readers,
-                confidentialPeople, routes, attachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token, omitAreas: true);
+                confidentialPeople, routes, attachments, pngAttachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token, omitAreas: true);
         }
         if (encoded.Length > limit && routes.Length > 0)
         {
             // Reissue ordinary tickets in the same locked context. Dropping only
             // the catalog would leave private authority inside protected tickets.
-            encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, operators, recipients, readers, [], [], attachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token, omitAreas: true);
+            encoded = await EncodeGrantAsync(connection, hash, site, timeChallenge, people, operators, recipients, readers, [], [], attachments, pngAttachments, matters, privateMatters, matterChanges, keySets, seals, stockEnabled, duty, dutyPlans, dutyStock, dutyFunctions, dutyJournal, dutyReports, dutyBookings, dutyHistory, token, omitAreas: true);
         }
-        return encoded.Length <= limit ? Results.Bytes(encoded, "application/json")
+        return encoded.Length is > 0 and <= limit ? Results.Bytes(encoded, "application/json")
             : Results.Conflict(new TenantDenial("offline_snapshot_limit"));
     }
 
     private async Task<byte[]> EncodeGrantAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid timeChallenge, OfflineMember[] people,
-        OfflineMember[] operators, OfflineMember[] recipients, OfflineMember[] readers, OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, bool matters, bool privateMatters, bool matterChanges, bool keySets, bool seals, bool stockEnabled, bool duty, bool dutyPlans, bool dutyStock, bool dutyFunctions, bool dutyJournal, bool dutyReports, bool dutyBookings, bool dutyHistory, CancellationToken token, bool omitAreas = false)
+        OfflineMember[] operators, OfflineMember[] recipients, OfflineMember[] readers, OfflineMember[] confidentialPeople, OfflineRouteOption[] routes, bool attachments, bool pngAttachments, bool matters, bool privateMatters, bool matterChanges, bool keySets, bool seals, bool stockEnabled, bool duty, bool dutyPlans, bool dutyStock, bool dutyFunctions, bool dutyJournal, bool dutyReports, bool dutyBookings, bool dutyHistory, CancellationToken token, bool omitAreas = false)
     {
         var work = new TenantWork(connection, site.Tenant, Guid.Empty, Guid.Empty, site.IssuedAt, default, false, [], token);
         var inventory = operators.Length == 0 ? null : await work.EquipmentSnapshot(site.Site,
@@ -332,8 +320,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 };
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
-                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt, equipment,
-                seals && equipment != null && inventory?.Policy != null ? inventory.Revision : null, stockEnabled, dutyAuthority);
+                Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, false, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt, equipment,
+                seals && equipment != null && inventory?.Policy != null ? inventory.Revision : null, stockEnabled, dutyAuthority, pngAttachments, PhotoAttachments: attachments);
             var encodedTicket = TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json));
             var unavailable = dutyAuthority != null && encodedTicket.Length > 4096;
             if (unavailable)
@@ -342,6 +330,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 // No unusable duty original may be confirmed on the device.
                 encodedTicket = TicketProtector.Protect(JsonSerializer.Serialize(ticket with { Duty = null }, GuardInput.Json));
             }
+            if (encodedTicket.Length > 4096) return [];
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
                 member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
                 encodedTicket, options, changes, privateAuthority, management, addressed, openingTargets, equipment, equipment == null ? null : await work.OwnExceptions(site.Site, member.Membership), dutyAuthority?.ExpiresAt > 0 ? dutyAuthority.ExpiresAt : null, dutyAuthority?.ShareUntil, unavailable, dutyAuthority?.Stock?.ExpiresAt, dutyAuthority?.NoticeUntil));
@@ -355,7 +344,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             attachments, credentials.Any(c => c.Confidential is not null || c.PrivateMatters is { } a && MayManage(a.Permissions, "linked", true)), Protect, matters);
         var grant = new OfflineGrantResponse(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site, site.Policy, site.Name, site.TimeZone, settings.RpId,
             Epoch(site.IssuedAt), Epoch(site.ExpiresAt), credentials.ToArray(), snapshot, attachments, [], [], false, [], timeChallenge, inventory is { Items.Length: > 0 } ? inventory : null,
-            credentials.Any(c => c.DutyUntil.HasValue || c.NoticeUntil.HasValue) ? areas : null, credentials.Any(c => c.DutyStockUntil.HasValue) ? catalog : null);
+            credentials.Any(c => c.DutyUntil.HasValue || c.NoticeUntil.HasValue) ? areas : null, credentials.Any(c => c.DutyStockUntil.HasValue) ? catalog : null, pngAttachments);
         // Preserve the bounded envelope and the credential/route roster first.
         var baseline = JsonSerializer.SerializeToUtf8Bytes(grant with { Logbook = snapshot with { Entries = [] } }, GuardInput.Json);
         var eligible = credentials.Where(c => c.PrivateChanges is not null).Select(c => c.Membership).ToHashSet();
@@ -462,7 +451,9 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         {
             return Results.Unauthorized();
         }
-        if (probe.Recipient == Guid.Empty && ticket is not null && (ticket.Changes is not null || ticket.Matters is not null))
+        if (probe.RetirePdf && (probe.Register || ticket is not { Attachments: true, PhotoAttachments: false }))
+            return Results.Unauthorized();
+        if (!probe.RetirePdf && probe.Recipient == Guid.Empty && ticket is not null && (ticket.Changes is not null || ticket.Matters is not null))
         {
             await using var lookup = await dataSource.OpenConnectionAsync(token);
             await using var tx = await lookup.BeginTransactionAsync(token);
@@ -488,8 +479,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 return Results.Unauthorized();
             }
         }
-        else if (ticket.Confidential is not { } allowed || probe.Recipient == Guid.Empty
-            || probe.Recipient != allowed.Primary && probe.Recipient != allowed.Alternate)
+        else if (!(probe.RetirePdf && probe.Recipient == Guid.Empty) && (ticket.Confidential is not { } allowed || probe.Recipient == Guid.Empty
+            || probe.Recipient != allowed.Primary && probe.Recipient != allowed.Alternate))
         {
             return Results.Unauthorized();
         }
@@ -498,6 +489,19 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         await using var transaction = await connection.BeginTransactionAsync(token);
         await connection.LockLifecycleAsync(token, shared: true);
         await TenantStore.LockAsync(connection, "tenant", ticket.Tenant.ToByteArray(bigEndian: true), token);
+        if (probe.RetirePdf)
+        {
+            // No registration, archive lease or upload fallback. Old peers never
+            // return these terminal states, even if they ignore the new flag.
+            await using var command = connection.Command("""
+                SELECT secpal.guard_pdf_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid,$12::uuid)
+                """, settings.Origin, certificate.GetCertHash(HashAlgorithmName.SHA256), ticket.Tenant, ticket.Site,
+                ticket.Endpoint, ticket.Membership, probe.Request, ticket.Id, Convert.ToHexStringLower(probe.Digest),
+                Convert.ToBase64String(probe.Signature), PersonnelInput.Db(probe.Recipient == Guid.Empty ? (Guid?)null : probe.Recipient),
+                PersonnelInput.Db(originalMember));
+            var state = await command.ExecuteScalarAsync(token) as string;
+            return state is null ? Results.Unauthorized() : Results.Ok(new { state, probe.Request, probe.Digest });
+        }
         var receipt = await ReceiptAsync(connection, certificate.GetCertHash(HashAlgorithmName.SHA256), ticket,
             probe.Request, probe.Recipient, probe.Digest, probe.Signature, probe.Register, token, originalMember);
         if (receipt is null)
@@ -535,7 +539,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         return new(row.GetString(0), decision?.Approval, decision);
     }
 
-    private async Task<OfflineUploadPermit?> AuthorizeEnvelopeAsync(X509Certificate2 certificate, OfflineAdmission admission,
+    internal async Task<OfflineUploadPermit?> AuthorizeEnvelopeAsync(X509Certificate2 certificate, OfflineAdmission admission,
         OfflineSubmission header, CancellationToken token)
     {
         var digest = SHA256.HashData(header.Payload);
@@ -562,13 +566,14 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         var total = 0;
         if (capture.Originals is { Length: > 0 } originals)
         {
-            if (!ticket.Attachments || originals.Length > GuardAttachmentLimits.Count)
+            if (originals.Length > GuardAttachmentLimits.Count)
             {
                 return null;
             }
             foreach (var original in originals)
             {
-                if (original is null || original.Type is not ("image/jpeg" or "application/pdf") || original.Sha256 is not { Length: 64 }
+                if (original is null || !ticket.AllowsOriginal(original)
+                    || original.Sha256 is not { Length: 64 }
                     || !int.TryParse(original.Length, out var length) || length is <= 0 or > GuardAttachmentLimits.FileBytes
                     || (total += length) > GuardAttachmentLimits.TotalBytes)
                 {
@@ -580,7 +585,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 return null;
             }
         }
-        return new OfflineUploadPermit(total, submission => SubmitAsync(certificate, submission, ticket, capture, digest, admission.Live, token));
+        return new OfflineUploadPermit(total, submission => TenantWork.WithGuardValidationAsync(
+            check => SubmitAsync(certificate, submission, ticket, capture, digest, admission.Live, check, token)));
     }
 
     private async Task<bool> MayReceiveOriginalsAsync(X509Certificate2 certificate, OfflineGrantTicket ticket, OfflineCapture capture,
@@ -618,7 +624,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         ? JsonSerializer.Deserialize<ConfirmedTarget>(TargetProtector.Unprotect(value), GuardInput.Json) : null;
 
     private async Task<IResult> SubmitAsync(X509Certificate2 certificate, OfflineSubmission submission, OfflineGrantTicket ticket,
-        OfflineCapture capture, byte[] payloadHash, bool admittedLive, CancellationToken token)
+        OfflineCapture capture, byte[] payloadHash, bool admittedLive, TenantWork.GuardUploadCheck? check, CancellationToken token)
     {
         ConfirmedTarget? target = null;
         try
@@ -902,7 +908,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             var work = new TenantWork(connection, ticket.Tenant, ticket.Membership, ticket.Account, stamp, default, false, [], token)
             {
                 WorkEndpoint = ticket.Endpoint,
-            };
+            }.WithUploads(check);
             if (capture.Duty is { } declaration)
             {
                 var dutyResult = await work.StoreOfflineDuty(ticket.Site, declaration, keys, protection, storage,
@@ -1043,7 +1049,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             ? ticket.Sample != null && ticket.Duty is { } duty
                 && capture.Record.Confidential == false && capture.Movement == null && capture.Amendment == null
                 && (capture.Originals == null || capture.Originals is { Length: > 0 } photos
-                    && !declaration.IsNotice && declaration.Change == null && ticket.Attachments && photos.All(p => p is { Source: "captured", Type: "image/jpeg" }))
+                    && !declaration.IsNotice && declaration.Change == null && photos.All(p => p is { Source: "captured", Type: "image/jpeg" }))
                 && capture.RouteRevision == null && capture.MatterAfter == null
                 && capture.Target == null && capture.OriginalMember == null
                 && declaration.Valid(duty, capture.Record.RequestId, capture.CaptureLatest)

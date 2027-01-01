@@ -2,16 +2,9 @@
 # SPDX-FileCopyrightText: 2026 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
-prefix=/opt/secpal/qpdf
-bash /usr/local/src/build-guard-pdf-validator "$prefix" /usr/local/src/qpdf.tar.gz
-mkdir -p /ship/{app,secrets}
+mkdir /ship/secrets
 touch /ship/secrets/{runtime,migration}
-cc -std=c17 -O2 -Wall -Wextra -Werror /usr/local/src/guard-validator.c -o /ship/app/guard-validator
-install -D "$prefix/bin/qpdf" "/ship$prefix/bin/qpdf"
-install -Dm644 "$prefix/lib/libqpdf.so.30" "/ship$prefix/lib/libqpdf.so.30"
-for notice in COPYING NOTICE.md; do
-  install -Dm644 "$prefix/share/qpdf/$notice" "/ship$prefix/share/qpdf/$notice"
-done
+sha256sum /usr/lib/x86_64-linux-gnu/libz.a > /evidence/static.sha256
 install -D /usr/bin/djpeg /ship/usr/bin/djpeg
 library=/usr/lib/x86_64-linux-gnu/libjpeg.so.8
 install -Dm644 "$library" "/ship$library"
@@ -21,5 +14,8 @@ for package in libjpeg-turbo-progs libjpeg-turbo8; do
   install -Dm644 "/usr/share/doc/$package/copyright" "/ship/usr/share/doc/$package/copyright"
 done
 echo 'This software is based in part on the work of the Independent JPEG Group.' > /ship/app/JPEG-NOTICE
+# Normalize the complete COPY trees, including their implicit parents.
+# Leave the acquisition and verification records in /evidence alone.
+find /ship /license /licenses -exec touch -h -d @946684800 {} +
 cd /ship
 find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > /evidence/shipped.sha256

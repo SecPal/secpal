@@ -64,7 +64,12 @@ type Matter = MatterEvent & {
   confirmedVersion?: string;
   events: MatterEvent[];
 };
-export type OfflineSnapshot = {
+type PdfStatus = {
+  pdfCheck?: boolean;
+  pdfAborted?: boolean;
+};
+
+export type OfflineSnapshot = PdfStatus & {
   duty?: DutySnapshot;
   personalDuty?: PersonalDuty;
   equipment?: View;
@@ -75,6 +80,7 @@ export type OfflineSnapshot = {
   siteName: string;
   timeZone: string;
   attachments?: boolean;
+  pngAttachments?: boolean;
   books: ApiModels.GuardBook[];
   templates: ApiModels.GuardTemplate[];
   entries: (Pick<
@@ -98,18 +104,21 @@ export type OfflineSnapshot = {
       | "held"
       | "withheld"
       | "clarification"
+      | "pdf-check"
+      | "pdf-aborted"
       | "rejected";
   }[];
-  privateChanges?: {
+  privateChanges?: PdfStatus & {
     validForMillis: number;
     attachments: boolean;
+    pngAttachments?: boolean;
     entries: OfflineSnapshot["entries"];
     pending: {
       kind: ChangeKind;
       state: OfflineSnapshot["pending"][number]["state"];
     }[];
   };
-  privateMatters?: {
+  privateMatters?: PdfStatus & {
     validForMillis: number;
     matters: Matter[];
     mattersTruncated: boolean;
@@ -120,7 +129,7 @@ export type OfflineSnapshot = {
       state: OfflineSnapshot["pending"][number]["state"];
     }[];
   };
-  confidential?: {
+  confidential?: PdfStatus & {
     canOpenMatter?: boolean;
     validForMillis: number;
     templates: ApiModels.GuardTemplate[];
@@ -194,6 +203,11 @@ export const offlineMessages = {
     offlineHeld: "Your protected entries awaiting transfer for review",
     offlineWithheld: "Your entries received for authorized review",
     offlineClarification: "Your entries requiring clarification",
+    offlinePdfSender: "Your confidential submission",
+    offlinePdfCheck:
+      "PDF transfer permanently cancelled. It is not yet clear whether this submission was already recorded. Only the status will be checked. No content will be sent.",
+    offlinePdfAborted:
+      "PDF submission cancelled. No part of this submission will be posted.",
     offlineAttachmentRejected:
       "The server rejected missing or invalid originals. Your entries stay protected on this device and need clarification.",
     offlineEnded: "Offline access ended. Sign in again to continue.",
@@ -204,7 +218,9 @@ export const offlineMessages = {
     offlineCategory: "Category",
     offlineWhichBook: "Logbook",
     offlineAttachmentImportFailed:
-      "The original could not be read as a supported JPEG or PDF.",
+      "This file could not be read in an allowed format.",
+    offlinePngUnsupported:
+      "This PNG was not added. Offline import requires a valid static PNG with at most 25 million pixels and 64 MiB of raw image data, without compressed metadata such as an embedded ICC profile. Choose another original.",
     offlineRecordFailed:
       "The entry could not be saved on this device. Check the original files and available storage, then try again.",
     offlineUncertain:
@@ -261,6 +277,11 @@ export const offlineMessages = {
     offlineWithheld:
       "Deine Einträge sind zur autorisierten Prüfung eingegangen",
     offlineClarification: "Zu deinen Einträgen ist eine Klärung erforderlich",
+    offlinePdfSender: "Deine vertrauliche Meldung",
+    offlinePdfCheck:
+      "PDF-Versand endgültig abgebrochen. Ob der Vorgang bereits gebucht wurde, ist noch unklar. SecPal prüft nur den Status und sendet keine Inhalte.",
+    offlinePdfAborted:
+      "PDF-Vorgang abgebrochen. Kein Teil dieses Vorgangs wird gebucht.",
     offlineAttachmentRejected:
       "Der Server hat fehlende oder ungültige Originale abgelehnt. Deine Einträge bleiben geschützt auf diesem Gerät und müssen geklärt werden.",
     offlineEnded: "Der Offline-Zugriff ist beendet. Melde dich erneut an.",
@@ -271,7 +292,9 @@ export const offlineMessages = {
     offlineCategory: "Kategorie",
     offlineWhichBook: "Wachbuch",
     offlineAttachmentImportFailed:
-      "Das Original konnte nicht als unterstütztes JPEG oder PDF gelesen werden.",
+      "Die Datei konnte nicht in einem erlaubten Format gelesen werden.",
+    offlinePngUnsupported:
+      "Diese PNG-Datei wurde nicht hinzugefügt. Offline ist nur ein gültiges statisches PNG mit höchstens 25 Millionen Pixeln und 64 MiB Bildrohdaten ohne komprimierte Metadaten wie ein eingebettetes ICC-Profil möglich. Wählen Sie ein anderes Original.",
     offlineRecordFailed:
       "Der Eintrag konnte nicht auf diesem Gerät gespeichert werden. Prüfe die Originale und den verfügbaren Speicher und versuche es erneut.",
     offlineUncertain:
@@ -291,6 +314,23 @@ export const offlineMessages = {
       "Für vertrauliche Meldungen muss die Freigabe des Empfängerwegs aktualisiert werden.",
   },
 };
+
+function PdfStatusAlerts({
+  status,
+  label,
+}: {
+  status?: PdfStatus;
+  label?: string;
+}) {
+  const { t } = useTranslation();
+  if (!status?.pdfCheck && !status?.pdfAborted) return null;
+  return (
+    <Alert role="status" title={label}>
+      {status.pdfCheck && <Text>{t("offlinePdfCheck")}</Text>}
+      {status.pdfAborted && <Text>{t("offlinePdfAborted")}</Text>}
+    </Alert>
+  );
+}
 
 export function OfflineLogbook({
   nfc,
@@ -316,6 +356,11 @@ export function OfflineLogbook({
       const started = performance.now();
       const current = await read();
       signal.throwIfAborted();
+      function live<T extends { validForMillis: number }>(scope?: T) {
+        if (!scope) return;
+        const until = started + scope.validForMillis;
+        return until > performance.now() ? { ...scope, until } : undefined;
+      }
       const stock = current.equipment;
       const stockUntil = stock ? started + (stock.validForMillis ?? 0) : 0;
       // Refresh at the next rule boundary or due date using a fresh native
@@ -355,6 +400,9 @@ export function OfflineLogbook({
           : started + current.changesForMillis;
       return {
         ...current,
+        confidential: live(current.confidential),
+        privateChanges: live(current.privateChanges),
+        privateMatters: live(current.privateMatters),
         personalUntil: current.personalDuty
           ? started + current.personalDuty.validForMillis
           : 0,
@@ -470,6 +518,7 @@ export function OfflineLogbook({
   const addressed = snapshot.data?.privateMatters;
   useEffect(() => {
     if (!addressed) return;
+    const delay = Math.max(0, addressed.until - performance.now());
     const timer = window.setTimeout(() => {
       client.setQueryData<OfflineSnapshot>(
         ["offline-logbook", sessionId],
@@ -487,12 +536,13 @@ export function OfflineLogbook({
           ?.privateChanges
       )
         setPersonal(false);
-    }, addressed.validForMillis);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [client, addressed, sessionId]);
   const inbox = snapshot.data?.privateChanges;
   useEffect(() => {
     if (!inbox) return;
+    const delay = Math.max(0, inbox.until - performance.now());
     const timer = window.setTimeout(() => {
       client.setQueryData<OfflineSnapshot>(
         ["offline-logbook", sessionId],
@@ -508,7 +558,7 @@ export function OfflineLogbook({
           ?.privateMatters
       )
         setPersonal(false);
-    }, inbox.validForMillis);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [client, inbox, sessionId]);
   const options = snapshot.data?.confidential;
@@ -516,6 +566,7 @@ export function OfflineLogbook({
   // Remove the private draft and choices even without a network event.
   useEffect(() => {
     if (!options) return;
+    const delay = Math.max(0, options.until - performance.now());
     const timer = window.setTimeout(() => {
       client.setQueryData<OfflineSnapshot>(
         ["offline-logbook", sessionId],
@@ -525,7 +576,7 @@ export function OfflineLogbook({
           return ordinary;
         },
       );
-    }, options.validForMillis);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [client, options, sessionId]);
   const pending =
@@ -539,6 +590,22 @@ export function OfflineLogbook({
   const clarification =
     snapshot.data?.pending.filter((item) => item.state === "clarification")
       .length ?? 0;
+  function privateStatus(state: OfflineSnapshot["pending"][number]["state"]) {
+    switch (state) {
+      case "pending":
+        return "offlineEntryPending";
+      case "uncertain":
+        return "offlineChangeUncertain";
+      case "rejected":
+        return "offlineAttachmentRejected";
+      case "pdf-check":
+        return "offlinePdfCheck";
+      case "pdf-aborted":
+        return "offlinePdfAborted";
+      default:
+        return "offlinePrivateHeld";
+    }
+  }
   const rejected =
     snapshot.data?.pending.filter((item) => item.state === "rejected").length ??
     0;
@@ -606,6 +673,13 @@ export function OfflineLogbook({
       {snapshot.isSuccess && (
         <>
           <Text>{snapshot.data.siteName}</Text>
+          <PdfStatusAlerts status={snapshot.data} />
+          <PdfStatusAlerts status={options} label={t("offlinePdfSender")} />
+          <PdfStatusAlerts status={inbox} label={t("offlineInbox")} />
+          <PdfStatusAlerts
+            status={addressed}
+            label={t("offlinePrivateMatters")}
+          />
           {snapshot.data.duty && (
             <div hidden={!!(personal || confidential || edit)}>
               <OfflineDuty
@@ -716,16 +790,7 @@ export function OfflineLogbook({
               <Alert>{t("offlineInboxLimit")}</Alert>
               {inbox?.pending.map((item, index) => (
                 <Text key={index} role="status">
-                  {t(actions[item.kind])} ·{" "}
-                  {t(
-                    item.state === "pending"
-                      ? "offlineEntryPending"
-                      : item.state === "uncertain"
-                        ? "offlineChangeUncertain"
-                        : item.state === "rejected"
-                          ? "offlineAttachmentRejected"
-                          : "offlinePrivateHeld",
-                  )}
+                  {t(actions[item.kind])} · {t(privateStatus(item.state))}
                 </Text>
               ))}
             </>
@@ -738,15 +803,7 @@ export function OfflineLogbook({
               )}
               {addressed.pending.map((item, index) => (
                 <Text key={index} role="status">
-                  {t(
-                    item.state === "pending"
-                      ? "offlineEntryPending"
-                      : item.state === "uncertain"
-                        ? "offlineChangeUncertain"
-                        : item.state === "rejected"
-                          ? "offlineAttachmentRejected"
-                          : "offlinePrivateHeld",
-                  )}
+                  {t(privateStatus(item.state))}
                 </Text>
               ))}
               {addressed.matters.map((row) => (
@@ -778,6 +835,14 @@ export function OfflineLogbook({
           )}
           {!personal && (
             <>
+              {snapshot.data.pending
+                .filter((item) => item.state.startsWith("pdf-"))
+                .map((item) => (
+                  <Alert role="status" key={item.requestId}>
+                    {t(privateStatus(item.state))} ·{" "}
+                    {item.requestId.slice(0, 8)}
+                  </Alert>
+                ))}
               {held > 0 && (
                 <Alert color="orange">
                   {t("offlineHeld")} ({held})
@@ -840,6 +905,8 @@ export function OfflineLogbook({
                     withheld: "offlineWithheld",
                     clarification: "offlineClarification",
                     rejected: "offlineAttachmentRejected",
+                    "pdf-check": "offlinePdfCheck",
+                    "pdf-aborted": "offlinePdfAborted",
                   };
                   return (
                     <Text role="status" key={item.requestId}>
@@ -899,6 +966,9 @@ export function OfflineLogbook({
                         setEdit(undefined);
                       }}
                       offline={{
+                        pngAttachments: personal
+                          ? inbox?.pngAttachments
+                          : snapshot.data.pngAttachments,
                         importOriginal: (
                           personal
                             ? inbox?.attachments
@@ -1409,6 +1479,7 @@ function OfflineDraft({
             }}
             required={required}
             offlineImport={importOriginal}
+            offlinePng={snapshot.pngAttachments}
             disabled={save.isPending}
           />
         )}

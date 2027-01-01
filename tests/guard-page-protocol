@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Test-only pipe peer. Never interpret input or return it as image data.
+set -eu
+[ "$#" = 2 ] && [ -z "${SECPAL_TEST_FIXTURE-}" ] || exit 125
+case "$1:$2" in
+    pdf:14) exec sleep 30 ;;
+esac
+cat >/dev/null
+case "$1:$2" in
+    png:1|jpeg:1) printf '\001\001\001\003\000\001\000\001RGB' ;;
+    pdf:1) printf '\001\001\002\003\000\001\000\001RGB' ;;
+    pdf:2) printf '\001\002\002\003\000\002\000\001abcdef' ;;
+    pdf:3) printf '\001\003\003\003\000\001\000\001RGB'; exit 125 ;;
+    pdf:4) printf '\001\004\004\003\000\001\000\001RGB'; exit 1 ;;
+    pdf:5) exit 2 ;;
+    pdf:6) printf '\001\006\006\003\000\001\000\001RG' ;;
+    pdf:7) printf '\001\007\007\003\000\001\000\001RGB!' ;;
+    pdf:8) printf '\001\007\010\003\000\001\000\001RGB' ;;
+    pdf:9) printf '\001\011\010\003\000\001\000\001RGB' ;;
+    pdf:10) printf '\001\012\145\003\000\001\000\001RGB' ;;
+    pdf:11) printf '\001\013\013\004\000\001\000\001RGB' ;;
+    pdf:12) printf '\002\014\014\003\000\001\000\001RGB' ;;
+    pdf:13) printf '\001\015\015\003\000\000\000\001' ;;
+    pdf:15) printf '\001\017\017\003\006\101\000\001'; head -c 4803 /dev/zero ;;
+    pdf:100) printf '\001\144\144\003\006\100\006\100'; head -c 7680000 /dev/zero ;;
+    *) exit 125 ;;
+esac

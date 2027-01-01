@@ -317,7 +317,7 @@ def attachment_manifest(document):
         seen.add(identifier)
         total += length
         digest(file["sha256"])
-        if file["type"] not in {"image/jpeg", "application/pdf"} or file["source"] not in {"imported", "captured"}:
+        if file["type"] not in {"image/jpeg", "application/pdf", "image/png"} or file["source"] not in {"imported", "captured"}:
             raise ValueError("Invalid attachment format or source")
         if file["source"] == "captured" and (file["type"] != "image/jpeg"
                 or document[11] not in {"android-work", "android-work-offline"} or document[10] is None):

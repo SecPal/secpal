@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+import io
 import json
 import runpy
+import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -34,20 +38,24 @@ class ContainerTests(unittest.TestCase):
         BUILD["recipe"](changed, self.bake, self.sdk.replace(version, other))
         for old, new in (
                 ("AS guard-validator", "AS other"),
-                ("FROM scratch AS runtime", "FROM dotnet AS runtime"),
+                ("FROM scratch AS document-tools", "FROM dotnet AS document-tools"),
+                ("FROM sdk AS backend", "FROM web AS backend"),
+                ("FROM document-tools AS runtime", "FROM backend AS runtime"),
                 ("--mount=from=dotnet,target=/mcr", "--mount=from=backend,target=/mcr"),
                 ("--from=guard-validator /runtime/ /", "--from=dotnet / /"),
-                ("--from=dotnet /usr/share/dotnet/", "--from=dotnet /"),
+                ("--from=guard-validator /managed/", "--from=guard-validator /runtime/"),
+                ("--from=guard-validator /licenses/", "--from=guard-validator /license/"),
                 ("DOTNET_VERSION=11.0.", "DOTNET_VERSION=11.1."),
                 ("RUN bash /usr/local/src/install-validator-dependencies", "RUN true"),
                 ("RUN --network=none bash /usr/local/src/stage-validator", "RUN bash /usr/local/src/stage-validator"),
+                ("RUN --network=none bash /usr/local/src/build-guard-page", "RUN bash /usr/local/src/build-guard-page"),
                 ("ADD --checksum=sha256:", "ADD --checksum=sha256:0"),
-                ("https://codeload.github.com/qpdf/", "https://example.invalid/"),
-                ("qpdf.tar.gz", "other.tar.gz"),
+                ("https://codeload.github.com/ArtifexSoftware/", "https://example.invalid/"),
+                ("mupdf.tgz", "other.tar.gz"),
                 ("--network=none ", ""),
                 ("USER node\nWORKDIR /src/web", "WORKDIR /src/web\nUSER node"),
                 ("FROM docker.io/library/ubuntu:26.04", "FROM runtime"),
-                ("--from=backend /etc", "--from=runtime /etc"),
+                ("--from=sdk /etc", "--from=runtime /etc"),
                 ("--from=guard-validator /ship/", "--from=web /ship/"),
                 ("--from=web /src/web/dist", "--from=web /src/web"),
                 ("--from=backend /out", "--from=0 /out"),
@@ -88,48 +96,111 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["recipe"](dockerfile, bake, self.sdk, revision=revision)
 
-    def test_qpdf_source_and_offline_stage(self):
-        script = (ROOT / "scripts/build-guard-pdf-validator").read_text().splitlines()
-        version, = (line.split("=")[1] for line in script if line.startswith("version="))
-        digest, = (line.split("=")[1] for line in script if line.startswith("digest="))
-        add = (f"ADD --checksum=sha256:{digest} https://codeload.github.com/qpdf/qpdf/tar.gz/"
-               f"refs/tags/v{version} /usr/local/src/qpdf.tar.gz\n")
-        self.assertIn(add, self.dockerfile)
-        online = self.dockerfile.replace(add, "").replace("RUN --network=none bash", "RUN bash")
-        for revision in (None, "f" * 40):
+    def test_archived_recipes_are_not_current(self):
+        for revision in BUILD["BEFORE_PAGE"]:
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile, self.bake, self.sdk, revision=revision)
+        for marker in ("COPY scripts/guard-validator.c", "RUN --network=none bash /usr/local/src/stage-validator"):
             with self.assertRaises(ValueError):
-                BUILD["recipe"](online, self.bake, self.sdk, revision=revision)
-        previous = "1a8e095a47ebe8669cab62a93d74e8b62cbd120c"
-        online = self.inherited(online)
-        # Replay the web FROM of that revision, not today's Node update.
-        web = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)[0]
-        previous_web = "docker.io/library/node:26.15.0-alpine3.25@" + BUILD["NODE_26_15_0_ROOTFS"][0]
-        with self.assertRaisesRegex(ValueError, "Unexpected pre-ADD Dockerfile"):
-            BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
-        online = online.replace(web, previous_web, 1)
-        BUILD["recipe"](online, self.bake, self.sdk, revision=previous)
-        with self.assertRaises(ValueError):
-            BUILD["recipe"](online + "# edited\n", self.bake, self.sdk, revision=previous)
+                BUILD["recipe"](self.dockerfile.replace(marker, "RUN true\n" + marker), self.bake, self.sdk)
 
-    def inherited(self, dockerfile):
-        # Reconstruct the prior recipe, including its original external base order.
-        start, tail = dockerfile.split("# Use only the layout", 1)
-        dotnet, tail = tail.split("\n", 1)[1].split("\n\n", 1)
-        guard, runtime = tail.split("FROM scratch AS runtime\n")
-        guard = "".join(line for line in guard.splitlines(keepends=True) if "stage-runtime" not in line)
-        return start + guard + dotnet.replace(" AS dotnet", " AS runtime") + "\n" + runtime.split("\n", 3)[3]
+    def test_archived_four_base_recipes(self):
+        # Stage metadata only. No historical commands, source retrieval or
+        # executable fixture. Check the real pins before substituting the
+        # checksum of each synthetic graph for its own profile only.
+        web = "docker.io/library/node:26.15.1-alpine3.25@sha256:" + "1" * 64
+        sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.25@sha256:" + "2" * 64
+        validator = "docker.io/library/ubuntu:26.04@sha256:" + "3" * 64
+        runtime = "mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:" + "4" * 64
+        common = [(web, "web"), (sdk, "backend")]
+        for revision, profile, expected, stages in (
+                ("269941eb4b4adb2e573a68d8e4f58ddf11e409a5", "INHERITED",
+                 "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374",
+                 [(validator, "guard-validator"), (runtime, "runtime")]),
+                ("98cc5800830e0812699905da81742a46c0b62c6d", "SCRATCH",
+                 "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5",
+                 [(runtime, "dotnet"), (validator, "guard-validator"), ("scratch", "runtime")])):
+            with self.subTest(revision=revision):
+                pin = f"PRE_RENDERER_{profile}_SHA256"
+                self.assertEqual(expected, BUILD[pin])
+                graph = "".join(f"FROM {base} AS {name}\n" for base, name in common + stages)
+                with self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
+                    BUILD["recipe"](graph, self.bake, self.sdk, revision=revision)
+                with patch.dict(BUILD["recipe"].__globals__, {pin: sha256(graph.encode()).hexdigest()}):
+                    self.check_archived_recipe(revision, graph)
+
+    def check_archived_recipe(self, revision, dockerfile):
+        # Exercise byte binding with inert data, not a copy of the retired builder.
+        extra = "scripts/build-guard-pdf-validator"
+        paths = BUILD["checked_inputs"](revision) | {extra: "recipe/build-guard-pdf-validator"}
+        contents = {"inputs/" + name: source.encode() for source, name in paths.items()}
+        sdk = {"sdk": {"version": "11.0.101", "rollForward": "disable", "allowPrerelease": False}}
+        contents.update({"inputs/Dockerfile": dockerfile.encode(), "inputs/docker-bake.hcl": self.bake.encode(),
+                         "inputs/recipe/global.json": json.dumps(sdk).encode(),
+                         "inputs/effective-build-pnpm.sha256": b"a" * 64})
+        inputs = {source: sha256(contents["inputs/" + name]).hexdigest() for source, name in paths.items()}
+        inputs[BUILD["PNPM_ARCHIVE"]] = "a" * 64
+        bases = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ") and "@" in line]
+
+        def verify():
+            BUILD["verify_recipe"](revision, {"inputs": inputs, "bases": bases}, contents.__getitem__)
+
+        verify()
+        with self.assertRaisesRegex(ValueError, "Unexpected stage or unpinned base"):
+            BUILD["recipe"](dockerfile, self.bake, json.dumps(sdk), revision="f" * 40)
+        with patch.dict(inputs), self.assertRaisesRegex(ValueError, "Unexpected archived recipe member"):
+            inputs["other/" + Path(extra).name] = inputs.pop(extra)
+            verify()
+        with patch.dict(contents), self.assertRaisesRegex(ValueError, "Effective-stage inputs differ"):
+            contents["inputs/" + paths[extra]] += b"!"
+            verify()
+        with patch.dict(inputs, {"scripts/guard-page.c": "b" * 64}), self.assertRaisesRegex(
+                ValueError, "Unexpected archived recipe member"):
+            verify()
+        with patch.dict(contents), patch.dict(inputs), self.assertRaisesRegex(ValueError, "Unexpected pre-renderer Dockerfile"):
+            contents["inputs/Dockerfile"] += b"# changed\n"
+            inputs["Dockerfile"] = sha256(contents["inputs/Dockerfile"]).hexdigest()
+            verify()
+
+    def test_renderer_pins(self):
+        native = BUILD["NATIVE"]
+        script = (ROOT / "scripts/build-guard-page").read_text()
+        sources = native["page_sources"](script)
+        self.assertEqual(len(sources), 6)
+        self.assertNotIn("zlib", sources)
+        self.assertNotIn("thirdparty-zlib", self.dockerfile)
+        self.assertIn("USE_SYSTEM_ZLIB=yes", script)
+        for name, (_, digest, url) in sources.items():
+            add = f"ADD --checksum=sha256:{digest} {url} /usr/local/src/{name}.tgz"
+            self.assertIn(add, self.dockerfile)
+            with self.assertRaises(ValueError):
+                BUILD["recipe"](self.dockerfile.replace(add, ""), self.bake, self.sdk)
+            with self.assertRaises(ValueError):
+                native["page_sources"](script.replace(digest, "0" * 64))
 
     def test_only_archived_revisions_inherit_the_mcr_os(self):
         previous = "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"
-        inherited = self.inherited(self.dockerfile)
-        legacy = BUILD["recipe"](inherited, self.bake, self.sdk, revision=previous)
-        current = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
-        self.assertEqual(legacy, current[:2] + current[2:][::-1])
+        self.assertIn(previous, BUILD["INHERITED_RUNTIME"])
         self.assertNotIn("scripts/stage-runtime", BUILD["checked_inputs"](previous))
-        self.assertIn("scripts/stage-runtime", BUILD["checked_inputs"]("a" * 40))
-        for dockerfile, revision in ((inherited, None), (inherited, "a" * 40), (self.dockerfile, previous)):
+        first_scratch = "98cc5800830e0812699905da81742a46c0b62c6d"
+        self.assertNotIn(first_scratch, BUILD["INHERITED_RUNTIME"])
+        inputs = BUILD["checked_inputs"](first_scratch)
+        self.assertEqual(inputs, BUILD["checked_inputs"](previous) | {"scripts/stage-runtime": "recipe/stage-runtime"})
+        self.assertFalse(inputs.keys() & BUILD["PAGE_INPUTS"].keys())
+        self.assertEqual(BUILD["checked_inputs"]("a" * 40), inputs | BUILD["PAGE_INPUTS"])
+
+    def test_attested_recipe_profiles_are_disjoint(self):
+        current = "a" * 40
+        previous = "98cc5800830e0812699905da81742a46c0b62c6d"
+        inputs = BUILD["checked_inputs"](current)
+        checked = BUILD["attested_inputs"]
+        names = {*inputs, BUILD["PNPM_ARCHIVE"]}
+        self.assertEqual(inputs, checked(current, names))
+        archived = {*BUILD["checked_inputs"](previous), BUILD["PNPM_ARCHIVE"]}
+        for revision, invalid in ((current, names | {"extra"}), (previous, archived),
+                                  (previous, archived | {"scripts/unknown"}), (previous, names)):
             with self.assertRaises(ValueError):
-                BUILD["recipe"](dockerfile, self.bake, self.sdk, revision=revision)
+                checked(revision, invalid)
 
     def test_runtime_packages_match_the_signed_archives(self):
         native = BUILD["NATIVE"]
@@ -146,6 +217,8 @@ class ContainerTests(unittest.TestCase):
         proof = dict(runtime_debs=debs, runtime_libraries=libraries,
                      archives={"/var/cache/apt/archives/libc6_2.43-2ubuntu2.9_amd64.deb": "1" * 64})
         verify(proof, dict(components=components))
+        with self.assertRaisesRegex(ValueError, "Different Chiseled package set"):
+            verify(proof, dict(components=components), vendor=True)
         for wrong in (components[1:], components * 2,
                       [c | {"version": "2.43-2ubuntu2.8"} if c["name"] == "libc6" else c for c in components]):
             with self.assertRaises(ValueError):
@@ -189,7 +262,8 @@ class ContainerTests(unittest.TestCase):
             for base, layers in ((bases[0], None), (old_web, None), (bases[0], old_layers)):
                 with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
                     verify(packages, base=base, layers=layers, revision=revision)
-        for revision in (None, "f" * 40):
+        for revision in (None, "f" * 40, "269941eb4b4adb2e573a68d8e4f58ddf11e409a5"):
+            self.assertEqual(verify(packages, revision=revision), "1.38.0-r13")
             for base, layers in ((old_web, old_layers), (old_web, None), (bases[0], old_layers)):
                 with self.assertRaisesRegex(ValueError, "Unverified web root filesystem"):
                     verify(packages, base=base, layers=layers, revision=revision)
@@ -362,12 +436,96 @@ class ContainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["fresh_snapshot"]("snapshot=" + stamp, now)
 
+    def test_snapshot_binds_both_installed_packages_and_archives(self):
+        installed = "base-files\t1\tamd64\nlibc6\t2\tamd64\n"
+        archive = "/var/cache/apt/archives/libc6_2_amd64.deb"
+        digest = "a" * 64
+        line = f"{digest}  {archive}\n"
+        recipe = (f"installed_sha256={sha256(installed.encode()).hexdigest()}\n"
+                  f"archives_sha256={sha256(line.encode()).hexdigest()}\n")
+        verify = BUILD["NATIVE"]["verify_snapshot"]
+        evidence = {"installed": installed, "archives": {archive: digest}}
+        verify(evidence, recipe)
+        for change in ({"installed": installed.splitlines(keepends=True)[1]},
+                       {"archives": {}}, {"archives": {archive: "b" * 64}}):
+            with self.assertRaises(ValueError):
+                verify(evidence | change, recipe)
+
+    def test_work_server_requires_head_and_qualification_payload(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        revision = "a" * 40
+        check = BUILD["NATIVE"]["verify_work_server"]
+        files = {"app/source-revision.txt": (revision + "\n").encode()}
+        image = Mock()
+        image.extractfile.side_effect = BytesIO
+        with self.assertRaises(ValueError):
+            check(image, files, revision)
+        files["app/OpenIddict.Server.AspNetCore.dll"] = b"work"
+        check(image, files, revision)
+        with self.assertRaises(ValueError):
+            check(image, files, "b" * 40)
+
     def test_reject_omitted_validator_file(self):
         native = BUILD["NATIVE"]
         files = native["VALIDATOR_FILES"] | native["SECRETS"]
         for path in files:
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
                 native["inspect_runtime"](None, dict.fromkeys(files - {path}, "0" * 64), None)
+
+    def test_reject_surplus_staging_and_export_files(self):
+        native = BUILD["NATIVE"]
+        retired = "opt/secpal/retired/bin/tool"
+        payload = {name: b"binary" for name in native["VALIDATOR_FILES"]}
+        payload[native["PAGE"]] = b"Copyright Artifex Software; Thomas G. Lane"
+        payload.update(dict.fromkeys(native["SECRETS"], b""))
+        shipped = {name: sha256(data).hexdigest() for name, data in payload.items()}
+        inspect = native["inspect_runtime"]
+        with self.assertRaisesRegex(ValueError, "Incomplete validator payload"):
+            inspect(None, shipped | {"app/extra": "0" * 64}, None)
+
+        # Use synthetic sodium files too; only the extra export entry changes.
+        sodium = dict.fromkeys(native["SODIUM_FILES"], sha256(b"binary").hexdigest())
+        payload.update(dict.fromkeys(sodium, b"binary"))
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "runtime.tar"
+            with tarfile.open(archive, "w") as image:
+                for name, data in (payload | {"app/SecPal.deps.json": b"{}"}).items():
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    if name in (native["PAGE"], "app/guard-validator", "usr/bin/djpeg"):
+                        entry.mode = 0o755
+                    image.addfile(entry, io.BytesIO(data))
+            with patch.dict(inspect.__globals__, SODIUM_FILES=sodium):
+                inspect(archive, shipped, lambda *_: None)
+                with tarfile.open(archive, "a") as image:
+                    image.addfile(tarfile.TarInfo(retired))
+                with self.assertRaisesRegex(ValueError, "Unexpected runtime file " + retired):
+                    inspect(archive, shipped, lambda *_: None)
+
+    def test_static_zlib_matches_the_snapshot_and_shared_library(self):
+        native = BUILD["NATIVE"]
+        version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+        installed = dict.fromkeys(("zlib1g-dev", "zlib1g"), version)
+        runtime = {"components": [{"name": "zlib1g", "version": version}]}
+        archive = "/var/cache/apt/archives/zlib1g-dev_1%3a1.3.dfsg+really1.3.1-1ubuntu3.2_amd64.deb"
+        evidence = {"archives": {archive: "a" * 64}, "static_archives": {native["LIBZ"]: native["LIBZ_SHA256"]}}
+        recipe = "snapshot=20261224T200000Z"
+        check = native["static_zlib"]
+        self.assertEqual(check(evidence, installed, runtime, recipe), (version, "a" * 64,
+            "https://snapshot.ubuntu.com/ubuntu/20261224T200000Z/pool/main/z/zlib/"
+            "zlib1g-dev_1.3.dfsg+really1.3.1-1ubuntu3.2_amd64.deb"))
+        self.assertEqual(native["source_purl"]("zlib", version),
+                         "pkg:generic/zlib@1%3A1.3.dfsg%2Breally1.3.1-1ubuntu3.2")
+        for change in ({}, {native["LIBZ"]: "b" * 64}, {"/tmp/libz.a": native["LIBZ_SHA256"]}):
+            with self.assertRaises(ValueError):
+                check(evidence | {"static_archives": change}, installed, runtime, recipe)
+        with self.assertRaises(ValueError):
+            check(evidence, installed | {"zlib1g": "other"}, runtime, recipe)
+        with self.assertRaises(ValueError):
+            check(evidence, installed, {"components": [{"name": "zlib1g", "version": "other"}]}, recipe)
+        with self.assertRaises(KeyError):
+            check(evidence | {"archives": {}}, installed, runtime, recipe)
 
     def test_headers_require_the_exact_archive_and_measured_payload(self):
         native = BUILD["NATIVE"]
@@ -384,7 +542,6 @@ class ContainerTests(unittest.TestCase):
                     verify({path: digest}, headers | {"payload_sha256": other})
 
     def test_current_contract_never_uses_archived_stage_count(self):
-        from hashlib import sha256
         revision = "f" * 40
         bases = BUILD["recipe"](self.dockerfile, self.bake, self.sdk)
         paths = BUILD["checked_inputs"](revision)
@@ -394,6 +551,9 @@ class ContainerTests(unittest.TestCase):
         contents["inputs/effective-build-pnpm.sha256"] = b"a" * 64
         evidence = {"bases": bases, "inputs": inputs}
         BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
+        with patch.dict(inputs, {"scripts/build-guard-pdf-validator": "b" * 64}), \
+                self.assertRaisesRegex(ValueError, "Unexpected effective build inputs"):
+            BUILD["verify_recipe"](revision, evidence, contents.__getitem__)
         for key in inputs:
             reduced = {name: value for name, value in inputs.items() if name != key}
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -440,6 +600,7 @@ class ContainerTests(unittest.TestCase):
         sha1 = {path: hashlib.sha1(path.encode(), usedforsecurity=False).hexdigest() for path in files}
         build = {"revision": "1" * 40, "inputs": {"scripts/stage-validator": "2" * 64},
                  "native": {"sha1": sha1, "files": dict.fromkeys(files, "3" * 64)}}
+        build["inputs"]["scripts/build-guard-page"] = "4" * 64
         packages = [dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False)
                     for name in (*native["JPEG"], "libsodium")]
         records = native["spdx_records"]
@@ -447,16 +608,11 @@ class ContainerTests(unittest.TestCase):
             result = records(build, {"packages": packages}, None)
             info = {item["fileName"]: item["licenseInfoInFiles"] for item in result["files"]}
             self.assertEqual(info["./app/guard-validator"], ["NONE"])
-            self.assertEqual(info["./opt/secpal/qpdf/bin/qpdf"], ["NONE"])
-            self.assertEqual(info["./opt/secpal/qpdf/lib/libqpdf.so.30"], ["Apache-2.0", "Artistic-2.0"])
-            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/COPYING"], ["Apache-2.0"])
-            self.assertEqual(info["./opt/secpal/qpdf/share/qpdf/NOTICE.md"], ["Apache-2.0", "Artistic-2.0", "MIT"])
             self.assertEqual(info["./app/libsodium.LICENSE"], ["ISC"])
             for package in result["packages"]:
                 self.assertTrue(package["filesAnalyzed"])
-                if package["name"] == "qpdf":
-                    self.assertEqual(package["licenseConcluded"], "Apache-2.0")
-                    self.assertEqual(package["licenseInfoFromFiles"], ["Apache-2.0", "Artistic-2.0", "MIT"])
+                if package["name"] in native["PAGE_FILES"].values():
+                    self.assertEqual(package["licenseConcluded"], native["LICENSES"][package["name"]])
                 else:
                     self.assertEqual(package["licenseConcluded"], "AGPL-3.0-or-later")
                     self.assertEqual(package["licenseInfoFromFiles"], ["NONE"])
@@ -464,7 +620,12 @@ class ContainerTests(unittest.TestCase):
                 code = hashlib.sha1("".join(digests).encode(), usedforsecurity=False).hexdigest()
                 self.assertEqual(package["packageVerificationCode"]["packageVerificationCodeValue"], code)
             contains = [link for link in result["relationships"] if link["relationshipType"] == "CONTAINS"]
-            self.assertEqual(len(contains), 5)
+            self.assertEqual(len(contains), 1 + len(native["PAGE_FILES"]))
+            linked = {link["relatedSpdxElement"] for link in result["relationships"]
+                      if link["relationshipType"] == "STATIC_LINK" and link["spdxElementId"] == "SPDXRef-SourceBuild-guard-page"}
+            self.assertEqual(linked, {"SPDXRef-SourceBuild-" + name for name in (*native["PAGE_SOURCES"], "zlib")})
+            zlib, = [pkg for pkg in result["packages"] if pkg["name"] == "zlib"]
+            self.assertIn(native["LIBZ_SHA256"], zlib["sourceInfo"])
             self.assertTrue(all(link["spdxElementId"].startswith("SPDXRef-SourceBuild-") for link in contains))
             for package in packages:
                 package["filesAnalyzed"] = True
@@ -472,14 +633,46 @@ class ContainerTests(unittest.TestCase):
                     records(build, {"packages": packages}, None)
                 package["filesAnalyzed"] = False
 
+    def test_static_links_checked_against_vendor_lock(self):
+        native = BUILD["NATIVE"]
+        files = native["OWNERS"]
+        sources = {owner: ("1", "f" * 64, "archive") for owner in set(files.values())}
+        sources.update(native["page_sources"]((ROOT / "scripts/build-guard-page").read_text()))
+        build = {"revision": "1" * 40, "inputs": dict.fromkeys(BUILD["PAGE_INPUTS"] | BUILD["EXTRA_INPUTS"], "2" * 64),
+                 "native": {"sha1": dict.fromkeys(files, "3" * 40), "files": dict.fromkeys(files, "4" * 64)},
+                 "runtime": {"sbom": {"components": []}}}
+        packages = []
+        for name in (*native["JPEG"], "libsodium"):
+            purl = f"pkg:nuget/{name}@1" if name == "libsodium" else f"pkg:deb/ubuntu/{name}@1"
+            packages.append(dict(name=name, SPDXID=name, versionInfo="1", filesAnalyzed=False,
+                                 externalRefs=[dict(referenceType="purl", referenceLocator=purl)]))
+            build["runtime"]["sbom"]["components"].append(dict(name=name, version="1", purl=purl,
+                properties=[dict(name="aquasecurity:trivy:PkgType", value="ubuntu")]))
+        with patch.dict(native["spdx_records"].__globals__, bindings=lambda *_: sources):
+            doc = native["spdx_records"](build, {"packages": packages}, None)
+            doc["packages"].extend(packages)
+            native["verify"](build, doc, None)
+            extra = dict(name="retired", versionInfo="1", SPDXID="SPDXRef-SourceBuild-retired",
+                         externalRefs=[dict(referenceType="purl", referenceLocator="pkg:generic/retired@1")])
+            with self.assertRaisesRegex(ValueError, "Runtime and SPDX package inventories differ"):
+                native["verify"](build, doc | {"packages": [*doc["packages"], extra]}, None)
+            for key, predicate in (
+                    ("relationships", lambda row: row["relationshipType"] == "STATIC_LINK"),
+                    ("relationships", lambda row: row["relatedSpdxElement"] == "SPDXRef-SourceBuild-zlib"
+                     and row["relationshipType"] == "STATIC_LINK"),
+                    ("packages", lambda row: row["name"] == "mupdf"),
+                    ("files", lambda row: row["fileName"] == "./app/guard-page")):
+                missing = [row for row in doc[key] if not predicate(row)]
+                with self.assertRaises(ValueError):
+                    native["verify"](build, doc | {key: missing}, None)
+
     def test_changed_binary_notices_require_review(self):
         check = BUILD["NATIVE"]["check_binary_notices"]
-        for path in ("app/guard-validator", "opt/secpal/qpdf/bin/qpdf"):
-            check(path, b"binary")
-            with self.assertRaises(ValueError):
-                check(path, b"new license")
+        check("app/guard-validator", b"binary")
         with self.assertRaises(ValueError):
-            check("opt/secpal/qpdf/lib/libqpdf.so.30", b"Apache License, Version 2.0")
+            check("app/guard-validator", b"new license")
+        with self.assertRaises(ValueError):
+            check("app/guard-page", b"missing renderer credits")
 
     def test_jpeg_file_origin_and_license(self):
         native = BUILD["NATIVE"]
@@ -514,8 +707,13 @@ class ContainerTests(unittest.TestCase):
                                           checksums=[dict(algorithm="SHA256", checksumValue="f" * 64)]))
             document["relationships"].append(native["file_relationship"](path, owner, file_id))
         result = native["inventory"](document, scan)
-        self.assertIn("opt/secpal/qpdf/lib/libqpdf.so.30", result["qpdf"]["files"])
-        self.assertFalse(result["qpdf"]["in_scanner_inventory"])
+        self.assertIn("app/guard-page", result["guard-page"]["files"])
+        for name in native["PAGE_LINKS"]:
+            self.assertIn("app/guard-page-licenses/" + name, result[name]["files"])
+            self.assertFalse(result[name]["in_scanner_inventory"])
+        with self.assertRaises(ValueError):
+            native["inventory"](document, scan, page=False)
+        self.assertFalse(result["guard-validator"]["in_scanner_inventory"])
         self.assertTrue(result["libjpeg-turbo8"]["in_scanner_inventory"])
         for index in range(len(packages)):
             with self.assertRaises(ValueError):

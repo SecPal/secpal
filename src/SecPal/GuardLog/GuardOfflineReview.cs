@@ -24,6 +24,15 @@ internal sealed partial class TenantWork
             ? Results.Ok(new GuardOfflineRecoveryApproval(approval)) : GuardUnavailable();
     }
 
+    // The remaining decision concerns the sealed evidence, not whether the
+    // PDF submission can still be booked. Preserve pre-cutover decisions.
+    private const string ReviewState = """
+        CASE WHEN e.pdf_aborted THEN 'pdf-declined'
+             WHEN e.offline_review IN ('withheld','clarification')
+                AND first.document->25 @> '[{"type":"application/pdf"}]' THEN 'pdf-aborted'
+             ELSE e.offline_review END
+        """;
+
     internal async Task<IResult> ListOfflineGuardReviewsAsync(Guid site, bool resolved, int offset)
     {
         if (!await BeginOfflineGuardReviewAsync(site))
@@ -35,8 +44,8 @@ internal sealed partial class TenantWork
             return Results.BadRequest();
         }
 
-        await using var query = connection.Command("""
-            SELECT e.id, e.offline_review, e.occurred_at, first.received_at,
+        await using var query = connection.Command($"""
+            SELECT e.id, {ReviewState}, e.occurred_at, first.received_at,
                 first.document->21->>'title', coalesce(u.display_name, '')
             FROM secpal.guard_entry e
             JOIN secpal.guard_evidence first ON (first.tenant_id, first.site_id, first.entry_id, first.position) = (e.tenant_id, e.site_id, e.id, 1)
@@ -71,7 +80,7 @@ internal sealed partial class TenantWork
             evidence.Grant, evidence.Policy, evidence.CaptureEarliest, evidence.CaptureLatest, evidence.PersonalProofAt,
             evidence.CredentialFingerprint, evidence.Authority, evidence.Custody, document[21].Deserialize<GuardContent>(GuardInput.Json)!,
             document[22].Deserialize<GuardForm>(GuardInput.Json)!, decisions,
-            (state is "withheld" or "clarification") && document[8].GetGuid() != actor, GuardAttachmentViews(document), evidence.Amendment));
+            (state is "withheld" or "clarification" or "pdf-aborted") && document[8].GetGuid() != actor, GuardAttachmentViews(document), evidence.Amendment));
     }
 
     internal async Task<IResult> DecideOfflineGuardReviewAsync(Guid site, Guid entry, GuardOfflineReviewInput input,
@@ -99,7 +108,8 @@ internal sealed partial class TenantWork
         {
             return GuardUnavailable();
         }
-        if (state is not ("withheld" or "clarification") || state == input.Outcome || history[^1].Id != input.ExpectedVersion)
+        if (state is not ("withheld" or "clarification" or "pdf-aborted") || state == input.Outcome
+            || state == "pdf-aborted" && input.Outcome != "declined" || history[^1].Id != input.ExpectedVersion)
         {
             return Changed();
         }
@@ -109,6 +119,9 @@ internal sealed partial class TenantWork
         {
             return GuardUnavailable();
         }
+        var files = ReadGuardManifest(history[0].Document);
+        if (input.Outcome != "declined" && files.Any(file => file.Type == "application/pdf"))
+            return Changed();
         if (input.Outcome == "accepted")
         {
             var original = history[0];
@@ -118,7 +131,6 @@ internal sealed partial class TenantWork
             {
                 return Changed();
             }
-            var files = ReadGuardManifest(original.Document);
             if (!await CanPublishReviewedOfflineEntryAsync(site, stream, files.Length != 0))
             {
                 return Results.Conflict(new TenantDenial("offline_review_logbook"));
@@ -158,9 +170,10 @@ internal sealed partial class TenantWork
 
     private async Task<string?> OfflineGuardReviewStateAsync(Guid site, Guid entry)
     {
-        await using var query = connection.Command("""
-            SELECT offline_review FROM secpal.guard_entry
-            WHERE tenant_id = $1 AND site_id = $2 AND id = $3 AND recipient_membership IS NULL AND offline_review IS NOT NULL
+        await using var query = connection.Command($"""
+            SELECT {ReviewState} FROM secpal.guard_entry e
+            JOIN secpal.guard_evidence first ON (first.tenant_id, first.site_id, first.entry_id, first.position) = (e.tenant_id, e.site_id, e.id, 1)
+            WHERE e.tenant_id = $1 AND e.site_id = $2 AND e.id = $3 AND e.recipient_membership IS NULL AND e.offline_review IS NOT NULL
             """, tenant, site, entry);
         return await query.ExecuteScalarAsync(cancellationToken) as string;
     }

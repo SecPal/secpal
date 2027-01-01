@@ -332,7 +332,11 @@ export function ContentView({
 }
 
 function retryable(error: Error | null) {
-  return !!error && (guardStatus(error) === 0 || guardStatus(error) >= 500);
+  if (!error) return false;
+  // A DOM AbortError has legacy code 20, not an HTTP status.
+  if (error.name === "AbortError") return true;
+  const status = guardStatus(error);
+  return status === 0 || status === 429 || status >= 500;
 }
 
 function RecordEntry({
@@ -434,7 +438,13 @@ function RecordEntry({
           (visibility === "confidential" && !choice)
         )
           return;
-        if (attachmentDenial || (files.length && !authority)) return;
+        if (
+          write.isPending ||
+          retry ||
+          attachmentDenial ||
+          (files.length && !authority)
+        )
+          return;
         write.mutate({
           files,
           authority,
@@ -458,6 +468,7 @@ function RecordEntry({
       <Title order={2}>{t(related ? "guardContribute" : "guardNew")}</Title>
       <GuardFeedback
         error={attachmentDenial ?? write.error ?? routes.error}
+        uploading={!!write.error && files.length > 0}
         writing
       />
       {write.isPending && files.length > 0 && (
@@ -594,6 +605,7 @@ function RecordEntry({
               files={files}
               onChange={setFiles}
               required={template.form.attachmentsRequired}
+              onlineFormats={setup.attachmentFormats}
             />
           )}
           <Button
@@ -625,14 +637,17 @@ function RecordEntry({
 
 export function EditEntry({
   entry,
+  onlineFormats,
   kind,
   request,
   offline,
   onSaved,
   onSending,
+  onUploadVersion,
 }: {
   entry: Pick<Entry, "id" | "version" | "form" | "content">;
   kind: keyof typeof actions;
+  onlineFormats?: string[];
   request?: GuardRequest;
   offline?: {
     save: (
@@ -641,9 +656,11 @@ export function EditEntry({
       authority: AbortSignal,
     ) => Promise<void>;
     importOriginal?: () => Promise<Blob | undefined>;
+    pngAttachments?: boolean;
   };
   onSaved: () => void;
   onSending: () => void;
+  onUploadVersion?: (version?: string) => void;
 }) {
   const { t } = useTranslation();
   const correction = kind === "corrected";
@@ -696,6 +713,17 @@ export function EditEntry({
     onMutate: onSending,
   });
   const retry = !offline && retryable(write.error);
+  // A foreground refresh can see the committed supplement before its
+  // receipt. Keep the mutation mounted, never rebase it on that version.
+  const uploadVersion =
+    write.variables?.files.length && (write.isPending || retry)
+      ? write.variables.value.change.expectedVersion
+      : undefined;
+  useLayoutEffect(() => {
+    if (!uploadVersion || !onUploadVersion) return;
+    onUploadVersion(uploadVersion);
+    return () => onUploadVersion(undefined);
+  }, [uploadVersion, onUploadVersion]);
   const blocked =
     !!attachmentDenial ||
     ((!!offline || files.length > 0) && !authority) ||
@@ -708,7 +736,7 @@ export function EditEntry({
       renderRoot={(props) => <form {...props} autoComplete="off" />}
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked || write.isPending) return;
+        if (blocked || write.isPending || retry) return;
         write.mutate({
           files,
           authority,
@@ -733,7 +761,11 @@ export function EditEntry({
       {offline && write.isError ? (
         <Alert role="alert">{t("offlineRecordFailed")}</Alert>
       ) : (
-        <GuardFeedback error={attachmentDenial ?? write.error} writing />
+        <GuardFeedback
+          error={attachmentDenial ?? write.error}
+          uploading={files.length > 0}
+          writing
+        />
       )}
       {!offline && write.isPending && files.length > 0 && (
         <Text role="status">{t("guardAttachmentUploading")}</Text>
@@ -799,6 +831,8 @@ export function EditEntry({
                 files={files}
                 onChange={setFiles}
                 offlineImport={offline?.importOriginal}
+                offlinePng={offline?.pngAttachments}
+                onlineFormats={onlineFormats}
                 disabled={write.isPending}
               />
             )}
@@ -914,7 +948,7 @@ function History({
               )}
               {item.attachments?.map((original) => (
                 <GuardOriginalView
-                  key={original.id}
+                  key={`${entry.id}:${item.version}:${original.id}`}
                   original={original}
                   entryId={entry.id}
                   version={item.version}
@@ -986,6 +1020,7 @@ function Chronology({
     id: string;
     kind: keyof typeof actions | "history";
   } | null>(null);
+  const [uploadVersion, setUploadVersion] = useState<string>();
   const page = useQuery({
     gcTime: 0,
     networkMode: "always",
@@ -1198,6 +1233,8 @@ function Chronology({
                   )}
                 </Group>
                 {selected?.id === entry.id &&
+                  (selected.kind !== "history" ||
+                    guardCan(setup.permissions, 35)) &&
                   (selected.kind === "history" ? (
                     <History
                       entry={entry}
@@ -1208,9 +1245,11 @@ function Chronology({
                     />
                   ) : (
                     <EditEntry
-                      key={`${entry.version}:${selected.kind}`}
+                      key={`${uploadVersion ?? entry.version}:${selected.kind}`}
+                      onUploadVersion={setUploadVersion}
                       entry={entry}
                       kind={selected.kind}
+                      onlineFormats={setup.attachmentFormats}
                       request={request}
                       onSending={onSending}
                       onSaved={() => {
@@ -1499,6 +1538,10 @@ function OfflineReview({
           <Stack>
             <Title order={3}>{entry.content.title}</Title>
             <Badge>{t(`guardOffline_${entry.state}`)}</Badge>
+            {(entry.state === "pdf-aborted" ||
+              entry.state === "pdf-declined") && (
+              <Alert color="orange">{t("guardReviewPdf")}</Alert>
+            )}
             {entry.amendment && (
               <Alert color="orange">
                 <strong>
@@ -1536,7 +1579,7 @@ function OfflineReview({
             <ContentView form={entry.form} content={entry.content} />
             {entry.attachments.map((original) => (
               <GuardOriginalView
-                key={original.id}
+                key={`${entry.entryId}:${entry.originalVersion}:${original.id}`}
                 original={original}
                 entryId={entry.entryId}
                 version={entry.originalVersion}
@@ -1617,6 +1660,9 @@ function OfflineDecision({
   saved: () => void;
 }) {
   const { t } = useTranslation();
+  const photoOnly = entry.attachments.every(
+    (file) => file.type !== "application/pdf",
+  );
   const [outcome, setOutcome] = useState("");
   const [reason, setReason] = useState("");
   const last = useRef<{ outcome: string; reason: string; id: string }>(null);
@@ -1651,10 +1697,10 @@ function OfflineDecision({
         disabled={decide.isPending}
         data={[
           { value: "", label: t("guardOfflineChoose") },
-          ...(entry.state === "withheld"
+          ...(photoOnly && entry.state === "withheld"
             ? [{ value: "clarification", label: t("guardOfflineAsk") }]
             : []),
-          ...(entry.amendment
+          ...(!photoOnly || entry.amendment
             ? []
             : [{ value: "accepted", label: t("guardOfflineAccept") }]),
           { value: "declined", label: t("guardOfflineDecline") },

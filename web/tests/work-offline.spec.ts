@@ -8,6 +8,15 @@ import { prepareZXingModule, writeBarcode } from "zxing-wasm/writer";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { checkDutyAlerts } from "./duty-accessibility";
+import { webViewConnection } from "./work-connection";
+
+async function importedPhoto(page: Page) {
+  const bytes = await page.evaluate(
+    () =>
+      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1]!,
+  );
+  return { type: "image/jpeg", bytes };
+}
 
 test("offline guard submits a required original and isolates a late import at handover", async ({
   context,
@@ -15,12 +24,7 @@ test("offline guard submits a required original and isolates a late import at ha
 }) => {
   let session: string | undefined;
   let signIns = 0;
-  const original = {
-    type: "application/pdf",
-    bytes: Buffer.from("%PDF-1.4 Synthetic offline original\n%%EOF").toString(
-      "base64",
-    ),
-  };
+  const original = await importedPhoto(page);
   let releaseImport = () => {};
   const lateImport = new Promise<typeof original>((resolve) => {
     releaseImport = () => resolve(original);
@@ -54,8 +58,14 @@ test("offline guard submits a required original and isolates a late import at ha
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "signOutOffline") session = undefined;
-      if (method === "importOfflineGuardOriginal")
-        return ++imports === 1 ? original : lateImport;
+      if (method === "importOfflineGuardOriginal") {
+        if (++imports === 1)
+          return {
+            type: "application/pdf",
+            bytes: Buffer.from("%PDF-1.4").toString("base64"),
+          };
+        return imports === 2 ? original : lateImport;
+      }
       if (method === "recordOfflineGuardEntry") submitted = input.record;
       if (method === "offlineLogbook")
         return {
@@ -74,7 +84,11 @@ test("offline guard submits a required original and isolates a late import at ha
           ],
           pending:
             submitted && signIns === 1
-              ? [{ requestId: "pending", state: "pending" }]
+              ? [
+                  { requestId: "pending", state: "pending" },
+                  { requestId: "stopped", state: "pdf-check" },
+                  { requestId: "cancelled", state: "pdf-aborted" },
+                ]
               : [],
           entries: submitted
             ? [
@@ -109,7 +123,12 @@ test("offline guard submits a required original and isolates a late import at ha
   }
   const save = page.getByRole("button", { name: "Save on this device" });
   const choose = page.getByRole("button", { name: "Choose files" });
-  const draftOriginal = page.getByText("Imported PDF original");
+  const draftOriginal = page.getByText("Imported photo original");
+  await expect(save).toBeDisabled();
+  await choose.click();
+  await expect(
+    page.getByText(/could not be read in an allowed format/),
+  ).toBeVisible();
   await expect(save).toBeDisabled();
   await choose.click();
   await expect(draftOriginal).toBeVisible();
@@ -117,16 +136,26 @@ test("offline guard submits a required original and isolates a late import at ha
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toBeVisible();
+  await expect(
+    page.getByText(
+      /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(/PDF submission cancelled/)).toBeVisible();
   await event.fill("Private unsubmitted draft");
   await expect(
     page.getByText("Saved on this device. Waiting for server confirmation."),
   ).toHaveCount(0);
   await choose.click();
-  await expect.poll(() => imports).toBe(2);
+  await expect.poll(() => imports).toBe(3);
   await page.getByRole("button", { name: "Sign out" }).click();
   await signIn.click();
   await expect(event).toHaveValue("");
   releaseImport();
+  await expect(
+    page.getByText(/PDF transfer permanently cancelled/),
+  ).toHaveCount(0);
+  await expect(page.getByText(/PDF submission cancelled/)).toHaveCount(0);
   await expect(page.getByText("Submitted ordinary entry")).toBeVisible();
   await expect(draftOriginal).toHaveCount(0);
   await expect(save).toBeDisabled();
@@ -141,6 +170,94 @@ test("offline guard submits a required original and isolates a late import at ha
   );
 });
 
+test("offline PNG requires an explicit grant and is never displayed as a draft image", async ({
+  page,
+}) => {
+  const png = {
+    type: "image/png",
+    bytes:
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+  let sessionId: string | undefined;
+  let pngAttachments: boolean | undefined;
+  let unsupported = true;
+  let saved: unknown;
+  await page.exposeFunction(
+    "offlineFixture",
+    (method: string, input: { record?: unknown }) => {
+      if (method === "localStatus")
+        return {
+          id: "qualified",
+          noDefaultNetwork: true,
+          offline: sessionId ? { sessionId } : { ready: true },
+        };
+      if (method === "signInOffline") {
+        sessionId = pngAttachments ? "current" : "legacy";
+        return { sessionId };
+      }
+      if (method === "signOutOffline") sessionId = undefined;
+      if (method === "importOfflineGuardOriginal")
+        return pngAttachments && unsupported
+          ? { error: { code: "offline_png_profile" } }
+          : png;
+      if (method === "recordOfflineGuardEntry") saved = input.record;
+      if (method === "offlineLogbook")
+        return {
+          siteName: "Approved site",
+          timeZone: "Europe/Berlin",
+          attachments: true,
+          pngAttachments,
+          books: [{ id: "general", name: "General" }],
+          templates: [
+            {
+              version: "information",
+              form: {
+                label: { original: "Information" },
+                attachmentsRequired: true,
+              },
+            },
+          ],
+          entries: [],
+          pending: [],
+        };
+      return {};
+    },
+  );
+  await openWorkPage(page);
+  const button = (name: string) => page.getByRole("button", { name });
+  await button("Sign in offline").click();
+  await button("Choose files").click();
+  await expect(
+    page.getByText(/could not be read in an allowed format/),
+  ).toBeVisible();
+  await expect(button("Save on this device")).toBeDisabled();
+  await expect(page.getByText(/static PNG/)).toHaveCount(0);
+  await button("Sign out").click();
+  pngAttachments = true;
+  await button("Sign in offline").click();
+  await expect(page.getByText(/static PNG/)).toBeVisible();
+  await page.getByRole("textbox", { name: "Event", exact: true }).fill("PNG");
+  await button("Choose files").click();
+  await expect(page.getByRole("alert")).toContainText("ICC profile");
+  await expect(button("Save on this device")).toBeDisabled();
+  unsupported = false;
+  await button("Choose files").click();
+  await expect(page.getByText(/ICC profile/)).toHaveCount(0);
+  await expect(page.getByText("Imported PNG original")).toBeVisible();
+  await expect(
+    page.locator("img[src^='blob:'], canvas, embed, object"),
+  ).toHaveCount(0);
+  await button("Remove attachment 1").click();
+  await expect(button("Save on this device")).toBeDisabled();
+  await button("Choose files").click();
+  await button("Save on this device").click();
+  await expect
+    .poll(() => saved)
+    .toMatchObject({
+      attachments: [{ source: "imported", bytes: png.bytes }],
+    });
+});
+
 test("WORK shows unavailable offline authority when Android reports no default network", async ({
   page,
 }) => {
@@ -153,6 +270,8 @@ test("WORK shows unavailable offline authority when Android reports no default n
       };
     return {};
   });
+  const connection = await webViewConnection(page);
+  await connection(false);
   await openWorkPage(page);
   expect(await page.evaluate(() => navigator.onLine)).toBe(true);
   await expect(
@@ -205,7 +324,9 @@ async function openWorkPage(page: Page) {
         // Capacitor turns the Android error payload into an Error in the
         // WebView. A rejection across Playwright's binding loses custom fields.
         if (
-          (method === "signInOffline" || method === "signIn") &&
+          (method === "signInOffline" ||
+            method === "signIn" ||
+            method === "importOfflineGuardOriginal") &&
           result &&
           typeof result === "object" &&
           "error" in result
@@ -226,6 +347,90 @@ async function openWorkPage(page: Page) {
 }
 
 for (const language of ["en", "de"]) {
+  test(`only the sender sees confidential PDF status without a usable form (${language})`, async ({
+    page,
+  }) => {
+    const de = language === "de";
+    await page.addInitScript(
+      (lang) => localStorage.setItem("secpal-language", lang),
+      language,
+    );
+    let session: string | undefined;
+    let signIns = 0;
+    await page.exposeFunction(
+      "offlineFixture",
+      (method: string, input: { sessionId?: string }) => {
+        if (method === "localStatus")
+          return {
+            id: "qualified",
+            noDefaultNetwork: true,
+            offline: session ? { sessionId: session } : { ready: true },
+          };
+        if (method === "signInOffline") {
+          session = `offline-${++signIns}`;
+          return { sessionId: session };
+        }
+        if (!session || input.sessionId !== session) return {};
+        if (method === "signOutOffline") session = undefined;
+        if (method === "offlineLogbook")
+          return {
+            siteName: `Site ${signIns}`,
+            timeZone: "UTC",
+            entries: [],
+            books: [],
+            templates: [],
+            pending: [],
+            confidential: {
+              validForMillis: 10000,
+              routes: [],
+              templates: [],
+              pending: false,
+              held: false,
+              pdfCheck: signIns === 1,
+              pdfAborted: signIns === 3,
+            },
+          };
+        return {};
+      },
+    );
+    await page.clock.install();
+    await openWorkPage(page);
+    const check = page.getByText(
+      de
+        ? /PDF-Versand endgültig abgebrochen.*bereits gebucht.*keine Inhalte/
+        : /PDF transfer permanently cancelled.*already recorded.*No content will be sent/,
+    );
+    const aborted = page.getByText(
+      de ? /PDF-Vorgang abgebrochen/ : /PDF submission cancelled/,
+    );
+    const sender = page.getByText(
+      de ? "Deine vertrauliche Meldung" : "Your confidential submission",
+    );
+    for (const n of [1, 2, 3]) {
+      await page
+        .getByRole("button", {
+          name: de ? "Offline anmelden" : "Sign in offline",
+        })
+        .click();
+      await expect(page.getByText(`Site ${n}`)).toBeVisible();
+      if (n !== 2) await expect(sender).toBeVisible();
+      else await expect(sender).toHaveCount(0);
+      if (n === 1) await expect(check).toBeVisible();
+      else await expect(check).toHaveCount(0);
+      if (n === 3) {
+        await expect(aborted).toBeVisible();
+        await page.clock.fastForward(10001);
+      }
+      await expect(aborted).toHaveCount(0);
+      if (n === 3) await expect(sender).toHaveCount(0);
+      await page
+        .getByRole("button", { name: de ? "Abmelden" : "Sign out" })
+        .click();
+      await expect(check).toHaveCount(0);
+      await expect(sender).toHaveCount(0);
+    }
+  });
+
   test(`native network status offers only usable sign-in actions (${language})`, async ({
     page,
   }, testInfo) => {
@@ -269,6 +474,8 @@ for (const language of ["en", "de"]) {
       return {};
     });
     await page.clock.install();
+    const connection = await webViewConnection(page);
+    await connection(false);
     await openWorkPage(page);
     const poll = async () => {
       const before = reads;
@@ -462,12 +669,7 @@ test("confidential capture binds the selected person and keeps private state out
   let privateVersion = "restricted";
   let rejectFirstLink: (() => void) | undefined;
   const submissions: unknown[] = [];
-  const original = {
-    type: "application/pdf",
-    bytes: Buffer.from("%PDF-1.4 Synthetic medical incident\n%%EOF").toString(
-      "base64",
-    ),
-  };
+  const original = await importedPhoto(page);
   let release = () => {};
   const late = new Promise<typeof original>((resolve) => {
     release = () => resolve(original);
@@ -660,7 +862,7 @@ test("confidential capture binds the selected person and keeps private state out
   release();
   await expect(confidential).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText(
-    /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported PDF original|Your entries awaiting/,
+    /Synthetic primary|Synthetic alternate|Medical assistance|Workplace misconduct|Unsubmitted observation|confidential report awaiting|Imported photo original|Your entries awaiting/,
   );
   const inbox = page.getByRole("button", {
     name: "Confidential entries addressed to me",
@@ -774,7 +976,7 @@ test("confidential capture binds the selected person and keeps private state out
   await save.click();
   await expect(sealed).toBeVisible();
   await choose.click();
-  await expect(page.getByText("Imported PDF original")).toBeVisible();
+  await expect(page.getByText("Imported photo original")).toBeVisible();
   await expect(sealed).toHaveCount(0);
   await expect(save).toBeDisabled();
   await page.clock.fastForward(61000);
@@ -802,9 +1004,7 @@ test("amend an older confirmed version offline without rewriting the shared text
     title: string;
     attachments?: { bytes: string }[];
   }[] = [];
-  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
-    "base64",
-  );
+  const { bytes } = await importedPhoto(page);
   let session = "";
   let confirmed = false;
   await page.exposeFunction(
@@ -825,7 +1025,7 @@ test("amend an older confirmed version offline without rewriting the shared text
         throw new Error("Old session");
       if (method === "signOutOffline") session = "";
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {
@@ -922,9 +1122,7 @@ test("only the recipient can open private versions, amend and see their pending 
   let session = "";
   let employee = 0;
   const changes: unknown[] = [];
-  const bytes = Buffer.from(
-    "%PDF-1.4 Synthetic incident report\n%%EOF",
-  ).toString("base64");
+  const { bytes } = await importedPhoto(page);
   await page.exposeFunction(
     "offlineFixture",
     (method: string, input: { sessionId?: string; record?: unknown }) => {
@@ -940,7 +1138,7 @@ test("only the recipient can open private versions, amend and see their pending 
         throw new Error("Old session");
       if (method === "signOutOffline") session = "";
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {
@@ -1286,9 +1484,7 @@ test("amend the selected confirmed matter stream independently of management", a
 }) => {
   await page.clock.install();
   const changes: unknown[] = [];
-  const bytes = Buffer.from("%PDF-1.4 Synthetic supplement\n%%EOF").toString(
-    "base64",
-  );
+  const { bytes } = await importedPhoto(page);
   const entry = (id: string, actions: string[]) => ({
     id,
     version: id + "-version",
@@ -1332,7 +1528,7 @@ test("amend the selected confirmed matter stream independently of management", a
       if (!session || input.sessionId !== session)
         throw new Error("Old session");
       if (method === "importOfflineGuardOriginal")
-        return { type: "application/pdf", bytes };
+        return { type: "image/jpeg", bytes };
       if (method === "recordOfflineGuardEntry") changes.push(input.record);
       if (method === "offlineLogbook")
         return {
@@ -4200,6 +4396,7 @@ for (const language of ["de", "en"]) {
       page.getByRole("button", { name, exact: true });
     const signIn = button(de ? "Offline anmelden" : "Sign in offline");
     const start = button(de ? "Dienst übernehmen" : "Take over duty");
+    const connection = await webViewConnection(page);
     async function prepareAgain() {
       await button(de ? "Abmelden" : "Sign out").click();
       await expect(signIn).toBeVisible();
@@ -4208,6 +4405,7 @@ for (const language of ["de", "en"]) {
       await expect(page.getByText(custody, { exact: false })).toHaveCount(0);
       const before = preparations;
       await context.setOffline(false);
+      await connection(false);
       await expect.poll(() => preparations).toBeGreaterThan(before);
       await context.setOffline(true);
       await signIn.click();

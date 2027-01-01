@@ -35,6 +35,7 @@ import {
   guardDenied,
   guardLabel,
   guardStatus,
+  guardUploadIssue,
   offlineSignInIssue,
   requestId,
   type GuardRequest,
@@ -209,6 +210,7 @@ function DutyPanel({
           books={setup.books}
           templates={setup.templates}
           rights={Number(setup.dutyPermissions)}
+          onlineFormats={setup.attachmentFormats}
           proofControl={proofControl}
           verified={setup.criticalHardwareVerified}
         />
@@ -702,6 +704,7 @@ function DutyForm({
   book,
   request,
   rights,
+  onlineFormats,
   books,
   templates,
   proofControl,
@@ -711,6 +714,7 @@ function DutyForm({
   book: string | null;
   request: GuardRequest;
   rights: number;
+  onlineFormats: string[];
   books: GuardSetup["books"];
   templates: GuardSetup["templates"];
   proofControl?: ReactNode;
@@ -1478,7 +1482,7 @@ function DutyForm({
               {t(
                 [400, 422].includes(guardStatus(error))
                   ? "dutyPhotoInvalid"
-                  : "dutyRetry",
+                  : (files.length && guardUploadIssue(error)) || "dutyRetry",
               )}
             </Alert>
           )}
@@ -1671,6 +1675,7 @@ function DutyForm({
                 <DutyPhotoPicker
                   key={pickerEpoch}
                   photoMode={mobile ? "android" : "browser"}
+                  onlineFormats={onlineFormats}
                   files={files}
                   onChange={(next) => {
                     setChecks(remapPhotos(checks, files, next));

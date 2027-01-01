@@ -9,7 +9,13 @@ import {
   randomUUID,
   X509Certificate,
 } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
@@ -5503,6 +5509,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const originals = await browser.newPage();
     await originals.setContent("<p>Synthetic Android guard attachment</p>");
     const pdf = (await originals.pdf()).toString("base64");
+    const png = (await originals.screenshot()).toString("base64");
     const photo = await originals.evaluate(() => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 24;
@@ -5512,11 +5519,16 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       return canvas.toDataURL("image/jpeg").split(",")[1]!;
     });
     await originals.close();
+    const deniedPdf = await work(`${guard}/entries-with-attachments`, {
+      record: event,
+      attachments: [{ source: "imported", bytes: pdf }],
+    });
+    expect(deniedPdf.status, deniedPdf.body).toBe(422);
     const accepted = await work(`${guard}/entries-with-attachments`, {
       record: event,
       attachments: [
         { source: "captured", capturedAt: event.occurredAt, bytes: photo },
-        { source: "imported", bytes: pdf },
+        { source: "imported", bytes: png },
       ],
     });
     expect(accepted.status, accepted.body).toBe(201);
@@ -5547,14 +5559,14 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const version = JSON.parse(accepted.body).version as string;
     const history = await work(`${guard}/history`, { entryId });
     expect(history.status).toBe(200);
-    const [imageOriginal, pdfOriginal] = (
+    const [imageOriginal, pngOriginal] = (
       JSON.parse(history.body) as ApiModels.GuardHistoryPage
     ).changes[0]!.attachments!;
     expect(imageOriginal?.source).toBe("captured");
-    expect(pdfOriginal?.source).toBe("imported");
+    expect(pngOriginal?.source).toBe("imported");
     for (const [original, bytes] of [
       [imageOriginal!, photo],
-      [pdfOriginal!, pdf],
+      [pngOriginal!, png],
     ] as const) {
       const download = await work(`${guard}/attachment`, {
         entryId,
@@ -10247,15 +10259,9 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   });
   const pdfPage = await staff.context.newPage();
   await pdfPage.setContent("<p>Synthetic guard attachment</p>");
-  const pdfPath = join(fixtureDirectory, "guard-import.pdf");
-  const pdf = (await pdfPage.pdf({ path: pdfPath })).toString("base64");
+  const pdf = (await pdfPage.pdf()).toString("base64");
+  const png = (await pdfPage.screenshot()).toString("base64");
   await pdfPage.close();
-  const pdfCheck = run("/opt/secpal/qpdf/bin/qpdf", [
-    "--suppress-recovery",
-    "--check",
-    pdfPath,
-  ]);
-  expect(pdfCheck.status, pdfCheck.stderr).toBe(0);
 
   // The byte fixture exercises transport and authorization. The independent
   // OTS test exercises real proof serialization and the Bitcoin trust policy.
@@ -10375,6 +10381,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   )) as ApiModels.GuardSetup;
   const first = setup.books.find((item) => item.general)!.id;
   const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  expect(setup.attachmentFormats.sort()).toEqual(["image/jpeg", "image/png"]);
   // Exercise the real validators, scoped encrypted original and stable replay.
   const dutyRole = randomUUID();
   sql(`SET ROLE secpal_migration;
@@ -10670,6 +10677,16 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     }),
     attachments: [{ source: "imported", bytes: picture }],
   };
+  await post(
+    staff.page,
+    staffWork,
+    "supplement-with-attachments",
+    {
+      ...protectedSupplement,
+      attachments: [{ source: "imported", bytes: pdf }],
+    },
+    422,
+  );
   const supplemented = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
@@ -10772,12 +10789,57 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...confidential, expectedRecipient: primaryMember },
     409,
   );
+  const privateSubmission = {
+    record: confidential,
+    attachments: [{ source: "imported", bytes: picture }],
+  };
+  // Sample the isolated integration server, including reaped children. The
+  // request includes CSRF and database work; no payload or IDs in the report.
+  const pid = process.env.SECPAL_TEST_GUARD_PID;
+  function usage() {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ticks = fields.slice(11, 15).reduce((n, v) => n + Number(v), 0);
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    return { ticks, rss: Number(/VmRSS:\s+(\d+)/.exec(status)![1]) };
+  }
+  const initial = pid && usage();
+  const started = performance.now();
   const secret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries-with-attachments",
-    { record: confidential, attachments: [{ source: "imported", bytes: pdf }] },
+    privateSubmission,
     201,
+  );
+  // A lost response must not require recipient access or publish a second entry.
+  expect(
+    await post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      privateSubmission,
+    ),
+  ).toEqual(secret);
+  if (initial) {
+    const elapsed = performance.now() - started;
+    const final = usage();
+    const hz = Number(run("getconf", ["CLK_TCK"]).stdout);
+    expect(hz).toBeGreaterThan(0);
+    writeFileSync(
+      join(fixtureDirectory, "guard-cost"),
+      `JPEG + replay: ${elapsed.toFixed(1)} ms wall, ${((final.ticks - initial.ticks) * 1000) / hz} ms CPU, RSS ${initial.rss} to ${final.rss} KiB`,
+    );
+  }
+  await post(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    {
+      ...privateSubmission,
+      record: { ...confidential, expectedRecipient: primaryMember },
+    },
+    409,
   );
   publishProofFixture(secret.entryId);
   await post(
@@ -10817,12 +10879,17 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   };
   expect(
     await post(alternate.page, alternateWork, "attachment", privateTarget),
-  ).toEqual({ type: "application/pdf", bytes: pdf });
+  ).toEqual({ type: "image/jpeg", bytes: picture });
+  const privatePage = { ...privateTarget, page: 1 };
+  expect(
+    await post(alternate.page, alternateWork, "attachment-page", privatePage),
+  ).toMatchObject({ page: 1, bytes: expect.any(String) });
   for (const [page, work] of [
     [a.page, aWork],
     [primary.page, primaryWork],
     [staff.page, staffWork],
   ] as const) {
+    await post(page, work, "attachment-page", privatePage, 404);
     await post(page, work, "attachment", privateTarget, 404);
     await post(page, work, "attachment-access", privateTarget, 404);
   }
@@ -11022,16 +11089,30 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.waitForEvent("filechooser"),
     staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
   ]);
-  await originalChooser.setFiles({
-    name: "synthetic-camera-detail.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(picture, "base64"),
-  });
+  // A file provider may return no media type. Set it in the browser so
+  // Playwright cannot infer it from the extension.
+  await originalChooser.element().evaluate((element, jpeg) => {
+    const input = element as HTMLInputElement;
+    const transfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob(jpeg), (c) => c.charCodeAt(0));
+    transfer.items.add(new File([bytes], "synthetic-camera-detail.jpg"));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, picture);
+  await expect(
+    staff.page.getByText("synthetic-camera-detail.jpg"),
+  ).toBeVisible();
   const entryRoute = `**${root(staffWork)}/entries-with-attachments`;
-  await staff.page.route(entryRoute, (route) => route.abort());
-  await staff.page
-    .getByRole("button", { name: "Speichern", exact: true })
-    .click();
+  const saveUpload = staff.page.getByRole("button", {
+    name: "Speichern",
+    exact: true,
+  });
+  let retryBody: string | null = null;
+  await staff.page.route(entryRoute, (route) => {
+    retryBody = route.request().postData();
+    return route.abort();
+  });
+  await saveUpload.click();
   await expect(
     staff.page.getByText(/Speicherung ist unbestätigt/),
   ).toBeVisible();
@@ -11039,12 +11120,117 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toHaveCount(0);
   await staff.page.unroute(entryRoute);
-  await staff.page
-    .getByRole("button", { name: "Denselben Vorgang erneut senden" })
-    .click();
-  await expect(
-    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
-  ).toBeVisible();
+  const retryUpload = staff.page.getByRole("button", {
+    name: "Denselben Vorgang erneut senden",
+  });
+  for (const [status, message] of [
+    [429, "Die Anhangsprüfung ist ausgelastet"],
+    [503, "Die Anhangsprüfung ist nicht verfügbar"],
+  ] as const) {
+    await staff.page.route(entryRoute, (route) => {
+      const body = route.request().postData();
+      expect(body).toBeTruthy();
+      expect(body === retryBody).toBe(true);
+      return route.fulfill({ status, json: {} });
+    });
+    await retryUpload.click();
+    await expect(staff.page.getByText(message, { exact: false })).toBeVisible();
+    await staff.page.unroute(entryRoute);
+  }
+  const detail = "Schaltschrank geprüft";
+  async function interruptedUpload(
+    operation: "entries-with-attachments" | "supplement-with-attachments",
+  ) {
+    const entry = operation === "entries-with-attachments";
+    const path = `**${root(staffWork)}/${operation}`;
+    const saved = staff.page.getByText(
+      "Der Server hat die Speicherung bestätigt.",
+    );
+    let sends = 0;
+    await staff.page.route(path, async (route) => {
+      if (++sends !== 1) return route.continue();
+      // Commit on the real server, then leave the foreground before the
+      // browser gets the receipt. The application aborts its own signal.
+      const response = await route.fetch();
+      await staff.page.evaluate(() => {
+        Object.defineProperties(document, {
+          hidden: { configurable: true, value: true },
+          visibilityState: { configurable: true, value: "hidden" },
+        });
+        // The form listens on document and the query focus manager on window.
+        document.dispatchEvent(
+          new Event("visibilitychange", { bubbles: true }),
+        );
+      });
+      await route.fulfill({ response });
+    });
+    const [committed] = await Promise.all([
+      staff.page.waitForResponse(path),
+      (entry ? retryUpload : saveUpload).click(),
+    ]);
+    expect(committed.status()).toBe(entry ? 201 : 200);
+    const receipt = (await committed.json()) as ApiModels.GuardReceipt;
+    const submission = committed.request().postDataJSON();
+    const id = (entry ? submission.record : submission.change).requestId;
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(submission.attachments[0].bytes === (entry ? picture : png)).toBe(
+      true,
+    );
+    if (entry) expect(committed.request().postData() === retryBody).toBe(true);
+    await expect(staff.page.getByText(/Übertragung abgebrochen/)).toBeVisible();
+    await expect(saved).toHaveCount(0);
+    await expect(saveUpload).toBeDisabled();
+    await expect(retryUpload).toBeDisabled();
+    await staff.page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    if (!entry) {
+      // The refreshed chronology already contains the new version.
+      await expect(
+        staff.page.locator("p").filter({ hasText: detail }),
+      ).toBeVisible();
+    }
+    await expect(retryUpload).toBeEnabled();
+    await expect(saveUpload).toBeDisabled();
+    await expect(saved).toHaveCount(0);
+    expect(sends).toBe(1);
+    const [replay] = await Promise.all([
+      staff.page.waitForResponse(path),
+      retryUpload.click(),
+    ]);
+    expect(replay.status()).toBe(200);
+    expect(replay.request().postData() === committed.request().postData()).toBe(
+      true,
+    );
+    expect(await replay.json()).toEqual(receipt);
+    await expect(saved).toBeVisible();
+    expect(sends).toBe(2);
+    await staff.page.unroute(path);
+
+    // A changed original is a conflict, not a replay. No write permission
+    // is a separate denial even with the exact original submission.
+    await post(
+      staff.page,
+      staffWork,
+      operation,
+      {
+        ...submission,
+        attachments: [{ source: "imported", bytes: entry ? png : picture }],
+      },
+      409,
+    );
+    await post(primary.page, primaryWork, operation, submission, 404);
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_request
+        JOIN secpal.guard_attachment USING (tenant_id, site_id, entry_id, event_id)
+        WHERE request_id='${id}' AND membership_id='${staffMember}'
+          AND entry_id='${receipt.entryId}' AND event_id='${receipt.version}'`),
+    ).toBe("1");
+    return receipt;
+  }
+  const recorded = await interruptedUpload("entries-with-attachments");
   await staff.page.getByRole("tab", { name: "Chronologie" }).click();
   await expect(
     staff.page.getByRole("heading", { name: "Mobile Teststörung" }),
@@ -11052,6 +11238,36 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await expect(
     staff.page.getByText(/Besteht die Störung fort\?.*Nein/),
   ).toBeVisible();
+
+  await staff.page
+    .getByRole("heading", { name: "Mobile Teststörung" })
+    .locator("..")
+    .getByLabel("Aktionen", { exact: true })
+    .selectOption("supplemented");
+  await staff.page.getByLabel("Ergänzende Angaben").fill(detail);
+  const [detailChooser] = await Promise.all([
+    staff.page.waitForEvent("filechooser"),
+    staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
+  ]);
+  expect(await detailChooser.element().getAttribute("accept")).not.toContain(
+    "pdf",
+  );
+  await detailChooser.setFiles({
+    name: "detail.png",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await expect(
+    staff.page.getByText("detail.png", { exact: true }),
+  ).toBeVisible();
+  const added = await interruptedUpload("supplement-with-attachments");
+  expect(added.entryId).toBe(recorded.entryId);
+  expect(added.version).not.toBe(recorded.version);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_evidence WHERE entry_id='${recorded.entryId}'`,
+    ),
+  ).toBe("2");
 
   await post(a.page, aWork, "retention", { categoryId: null, days: 20 }, 204);
   await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
@@ -11462,7 +11678,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       ...allVisible.map((id) => ({ site, id })),
       ...warehouse.entries.map((id) => ({ site: warehouse.site, id })),
     ],
-    2,
+    3, // Earlier supplement, mobile entry and mobile supplement.
   );
 
   await post(
@@ -11499,6 +11715,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   };
   await post(staff.page, staffWork, "entries", attempted, 422);
   for (const attachment of [
+    { source: "imported", bytes: pdf },
     {
       source: "imported",
       bytes: Buffer.from("%PDF-1.4 Synthetic invalid PDF").toString("base64"),
@@ -11522,6 +11739,78 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     );
   }
   const duplicate = { source: "imported", bytes: picture };
+  const mixed = {
+    record: attempted,
+    attachments: [
+      duplicate,
+      { source: "imported", bytes: png },
+      { source: "imported", bytes: "iVBORw0KGgo=" },
+    ],
+  };
+  // Two valid files cannot commit if the final PNG is incomplete.
+  await post(staff.page, staffWork, "entries-with-attachments", mixed, 422);
+  const tool = join(fixtureDirectory, "guard-app", "guard-validator");
+  if (pid) {
+    for (const [name, formats] of [
+      ["guard-page", ["image/jpeg"]],
+      ["guard-validator", ["image/png"]],
+    ] as const) {
+      const file = join(fixtureDirectory, "guard-app", name);
+      renameSync(file, file + ".off");
+      try {
+        const current = (await readOperations(
+          staff.page,
+          `${root(staffWork)}/setup`,
+        )) as ApiModels.GuardSetup;
+        expect(current.attachmentFormats.sort()).toEqual(formats);
+        // A different installed format still reaches its decoder.
+        const jpeg = Buffer.from(picture, "base64");
+        const scan = jpeg.indexOf(Buffer.from([0xff, 0xda]));
+        expect(scan).toBeGreaterThan(0);
+        const bad = Buffer.concat([
+          jpeg.subarray(0, scan + 2 + jpeg.readUInt16BE(scan + 2)),
+          Buffer.from([0xff, 0xd9]),
+        ]);
+        await post(
+          staff.page,
+          staffWork,
+          "entries-with-attachments",
+          {
+            record: attempted,
+            attachments: [
+              {
+                source: "imported",
+                bytes:
+                  name === "guard-page"
+                    ? bad.toString("base64")
+                    : "iVBORw0KGgo=",
+              },
+            ],
+          },
+          422,
+        );
+        const failure = await tenantPost(
+          staff.page.request,
+          `${root(staffWork)}/entries-with-attachments`,
+          mixed,
+          503,
+        );
+        expect(await failure.json()).toEqual({
+          reason: "guard_attachment_unavailable",
+        });
+        expect(
+          await post(
+            staff.page,
+            staffWork,
+            "entries-with-attachments",
+            privateSubmission,
+          ),
+        ).toEqual(secret);
+      } finally {
+        renameSync(file + ".off", file);
+      }
+    }
+  }
   await post(
     staff.page,
     staffWork,
@@ -11590,10 +11879,39 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     (item) =>
       item.membershipId === alternateMember && item.roleId === receiverRole,
   )!;
-  await tenantPost(
-    a.page.request,
-    `${aWork}/assignments/${receiver.id}/revoke`,
-  );
+  const revoke = () =>
+    tenantPost(a.page.request, `${aWork}/assignments/${receiver.id}/revoke`);
+  if (pid) {
+    // Hold the real JPEG check at launch. Revocation needs the same tenant
+    // lock and the only pooled connection. It must complete before release.
+    renameSync(tool, tool + ".real");
+    writeFileSync(
+      tool,
+      '#!/bin/sh\nset -eu\n: > "$0.ready"\nwhile [ ! -f "$0.go" ]; do sleep 0.02; done\nexec "$0.real" "$@"\n',
+      { mode: 0o700 },
+    );
+    const during = { ...confidential, requestId: requestId() };
+    const pending = post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      { ...privateSubmission, record: during },
+      409,
+    );
+    try {
+      await expect.poll(() => existsSync(tool + ".ready")).toBe(true);
+      await revoke();
+    } finally {
+      writeFileSync(tool + ".go", "");
+      await pending;
+      renameSync(tool + ".real", tool);
+    }
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_request WHERE request_id = '${during.requestId}'`,
+      ),
+    ).toBe("0");
+  } else await revoke();
   await post(
     alternate.page,
     alternateWork,

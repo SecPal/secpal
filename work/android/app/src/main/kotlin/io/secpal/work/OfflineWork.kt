@@ -11,6 +11,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.Signature
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -79,6 +80,29 @@ internal fun JSONArray.markOwnChanges(bases: Set<PendingBase>, personal: Boolean
     return this
 }
 
+// Only the state and the required current authority survive projection.
+// A confidential opening is a submission, not an addressed follow-up.
+@ConsistentCopyVisibility
+internal data class PdfNotice private constructor(val scope: String?, val state: String) {
+    companion object {
+        fun from(item: JSONObject, source: UUID, grant: JSONObject, member: String): PdfNotice? {
+            val state = item.field("state")
+            if (state != "pdf-check" && state != "pdf-aborted") return null
+            if (member.isBlank() || item.field("membership") != member || item.field("endpoint") != source.toString() ||
+                listOf("installation", "tenant", "site").any {
+                    grant.field(it).isNullOrBlank() || item.field(it) != grant.field(it)
+                }) return null
+            val scope = when {
+                !item.optBoolean("confidential") -> null
+                !item.has("amendment") || item.getJSONObject("amendment").getString("kind") == "opened" -> "confidential"
+                item.has("matterGrant") -> "privateMatters"
+                else -> "privateChanges"
+            }
+            return PdfNotice(scope, state)
+        }
+    }
+}
+
 internal class OfflineWork(
     private val context: Context,
     private val endpoint: UUID,
@@ -101,6 +125,8 @@ internal class OfflineWork(
         val id: UUID = UUID.fromString(response.getString("id"))
         val window = deadline(response.getLong("expiresAt"))
         val credentials: JSONArray = response.getJSONArray("credentials")
+        val photos get() = OfflineGuardFiles.photosGranted(response)
+        val pngAttachments get() = OfflineGuardFiles.pngGranted(response)
 
         fun privateTargets(credential: JSONObject, now: WorkBootTime): List<JSONObject> {
             val authority = credential.optJSONObject("privateChanges") ?: return emptyList()
@@ -116,8 +142,8 @@ internal class OfflineWork(
         }
 
         fun transportAvailable(item: JSONObject, now: WorkBootTime): Boolean =
-            window.at(now) != null &&
-                (!item.getJSONObject("submission").has("attachments") || response.optBoolean("attachments"))
+            window.at(now) != null && (!item.optBoolean("requiresPng") || pngAttachments) &&
+                (!item.getJSONObject("submission").has("attachments") || photos)
 
         // A fresh device/site approval permits transport of this sealed
         // original. No credential, inbox or session is recreated for its author.
@@ -125,7 +151,7 @@ internal class OfflineWork(
             if (!item.optBoolean("confidential") || item.optString("state") == "held" ||
                 !item.has("installation")) return false
             val time = window.at(now) ?: return false
-            if (item.getJSONObject("submission").has("attachments") && !response.optBoolean("attachments")) return false
+            if (!transportAvailable(item, now)) return false
             return item.optLong("expiresAt") in 1L..time.latestEpochMillis &&
                 listOf("installation", "endpoint", "tenant", "site", "policy").all {
                     item.getString(it) == response.getString(it)
@@ -228,7 +254,7 @@ internal class OfflineWork(
         val started = now()
         try {
             val challenge = UUID.randomUUID().toString()
-            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&attachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
+            val response = sendRequest("${WorkTransport.API}/offline/grant?timeChallenge=$challenge&photoAttachments=true&pngAttachments=true&confidential=true&privateChanges=true&matters=true&privateMatters=true&matterChanges=true&equipment=true&keySets=true&seals=true&stock=true&duty=true&dutyPlans=true&dutyStock=true&dutyFunctions=true&dutyJournal=true&dutyReports=true&dutyBookings=true&dutyHistory=true", "GET", null)
             val received = now()
             checkResponse(response)
             if (response.optString("timeChallenge") != challenge || started.bootCount != received.bootCount ||
@@ -327,9 +353,24 @@ internal class OfflineWork(
             current.attempt.grant.deadline(authority.getLong("expiresAt")).at(now()) != null
     }
 
-    fun snapshot(id: String): JSONObject = snapshot(active(id))
+    fun snapshot(id: String, history: List<EndpointBinding> = emptyList()): JSONObject {
+        val current = active(id)
+        val grant = current.attempt.grant.response
+        val member = current.credential.getString("membership")
+        val notices = mutableSetOf<PdfNotice>()
+        for (binding in history) {
+            if (binding.id == endpoint) continue
+            try {
+                notices.addAll(OfflineWorkStore.historicalPdfNotices(context, binding, grant, member))
+            } catch (_: Exception) {
+                // Inaccessible history is not a verdict. Leave it for recovery.
+            }
+        }
+        return snapshot(active(id), notices = notices).also { active(id) }
+    }
 
-    private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null): JSONObject {
+    private fun snapshot(current: PersonalSession, requiredBase: PendingBase? = null,
+        notices: MutableSet<PdfNotice> = mutableSetOf()): JSONObject {
         val snapshot = current.attempt.grant.response.getJSONObject("logbook")
         val read = current.credential.getBoolean("canRead")
         val write = current.credential.getBoolean("canWrite")
@@ -384,6 +425,18 @@ internal class OfflineWork(
             val item = runCatching { readPending(request) }.getOrNull() ?: continue
             if (item.getString("site") != site) continue
             if (item.has("movement")) continue
+            val pdf = item.field("state")
+            if (pdf == "pdf-check" || pdf == "pdf-aborted") {
+                val notice = PdfNotice.from(item, endpoint, grant.response, memberId) ?: continue
+                val status = JSONObject().put("state", notice.state)
+                when (notice.scope) {
+                    null -> if (read || write) pending.put(status.put("requestId", request.toString()))
+                    "privateMatters" -> matterPending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                    "privateChanges" -> privatePending.put(status.put("kind", item.getJSONObject("amendment").getString("kind")))
+                    else -> notices.add(notice)
+                }
+                continue
+            }
             if (item.has("duty")) {
                 if (item.getJSONObject("duty").field("decision") in dutyChanges) {
                     if (item.field("membership") == memberId) personalPending.add(request to item)
@@ -479,7 +532,7 @@ internal class OfflineWork(
                             if (it.field("decision") in setOf("notice", "withdrawn")) canWrite else canDeclare
                         })
                         .put("canDeclare", canDeclare).put("canWriteNotice", canWrite)
-                        .put("share", share).put("photos", canDeclare && grant.response.optBoolean("attachments"))
+                        .put("share", share).put("photos", canDeclare && grant.photos)
                         .also { projection ->
                             if (current.credential.optBoolean("dutyUnavailable")) projection.put("areas", JSONArray())
                             if (inspecting) {
@@ -497,7 +550,8 @@ internal class OfflineWork(
                 }
             })
             .put("timeZone", current.attempt.grant.response.getString("timeZone"))
-            .put("attachments", (write || supplement) && current.attempt.grant.response.optBoolean("attachments"))
+            .put("attachments", (write || supplement) && grant.photos)
+            .put("pngAttachments", (write || supplement) && grant.pngAttachments)
             .put("books", if (write) snapshot.getJSONArray("books") else JSONArray())
             .put("templates", if (write) snapshot.getJSONArray("templates") else JSONArray())
             .put("entries", entries.markOwnChanges(bases, false))
@@ -512,7 +566,8 @@ internal class OfflineWork(
                     val remaining = current.attempt.grant.deadline(authority.getLong("expiresAt")).remainingMillis(now())
                     if (remaining > 0) result.put("privateChanges", JSONObject()
                         .put("entries", privateEntries.markOwnChanges(bases, true)).put("pending", privatePending).put("validForMillis", remaining)
-                        .put("attachments", current.attempt.grant.response.optBoolean("attachments")))
+                        .put("attachments", grant.photos)
+                        .put("pngAttachments", grant.pngAttachments))
                 }
                 if (privateScope != null && addressed != null) {
                     val remaining = grant.deadline(privateScope.getLong("expiresAt")).remainingMillis(now())
@@ -525,8 +580,7 @@ internal class OfflineWork(
                 }
                 if (confidential != null) {
                     val remaining = current.attempt.grant.deadline(confidential.getLong("expiresAt")).remainingMillis(now())
-                    if (remaining == 0L) return@also
-                    result.put("confidential", JSONObject()
+                    if (remaining > 0) result.put("confidential", JSONObject()
                         .put("validForMillis", remaining)
                         .put("routes", confidential.getJSONArray("routes"))
                         .put("canOpenMatter", canManage(current) && current.credential.has("openingTargets"))
@@ -535,16 +589,24 @@ internal class OfflineWork(
                         .put("uncertain", uncertain)
                         .put("held", confidentialHeld))
                 }
+                // Never create a scope, expose a historical identifier or
+                // count, or borrow the current operator's recipient rights.
+                for (notice in notices) {
+                    val target = if (notice.scope == null) result.takeIf { read || write }
+                        else result.optJSONObject(notice.scope)
+                    target?.put(if (notice.state == "pdf-check") "pdfCheck" else "pdfAborted", true)
+                }
             }
     }
 
-    fun checkAttachmentSession(id: String) {
+    fun checkAttachmentSession(id: String): Boolean {
         val current = active(id)
         val response = current.attempt.grant.response
-        check(response.optBoolean("attachments"))
+        check(current.attempt.grant.photos)
         check(current.credential.getBoolean("canWrite") ||
             current.attempt.grant.privateTargets(current.credential, now()).any { "supplemented" in actions(current, it) } ||
             (objects(response.getJSONObject("logbook"), "entries") + matterTargets(response)).any { "supplemented" in actions(current, it) })
+        return current.attempt.grant.pngAttachments
     }
 
     private fun envelope(current: PersonalSession, capture: OfflineCaptureWindow, record: JSONObject): JSONObject {
@@ -755,7 +817,7 @@ internal class OfflineWork(
         require(draft.getString("note").length <= 2000 && draft.getString("decision") in setOf("", "accepted", "refused"))
         val files = OfflineGuardFiles.prepare(draft.optJSONArray("attachments") ?: JSONArray())
         if (files.originals.length() > 0) {
-            check(grant.optBoolean("attachments"))
+            check(current.attempt.grant.photos)
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
         }
         val survey = draft.optJSONObject("survey")?.takeIf { it.length() > 0 }
@@ -863,7 +925,7 @@ internal class OfflineWork(
         val photos = files.originals.length() > 0
         val payload = envelope(current, capture, record).put("duty", duty)
         if (photos) {
-            check(grant.optBoolean("attachments"))
+            check(current.attempt.grant.photos)
             for (i in 0 until files.originals.length()) check(files.originals.getJSONObject(i).getString("source") == "captured")
             payload.put("originals", files.originals)
         }
@@ -983,9 +1045,9 @@ internal class OfflineWork(
             }
             else -> JSONObject()
         }
-        val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray())
+        val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray(), grant.pngAttachments)
         val hasFiles = files.uploads.length() != 0
-        check(!hasFiles || grant.response.optBoolean("attachments"))
+        check(!hasFiles || grant.photos)
         check(target != null || hasFiles || !form.optBoolean("attachmentsRequired"))
         check(!hasFiles || target == null || kind == "supplemented")
         val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()
@@ -1064,6 +1126,8 @@ internal class OfflineWork(
             .put("policy", grant.response.getString("policy"))
             .put("membership", credential.getString("membership")).put("submission", submission)
             .apply {
+                if ((0 until files.originals.length()).any { files.originals.getJSONObject(it).getString("type") == "image/png" })
+                    put("requiresPng", true)
                 if (matter != null) {
                     put("matterGrant", grant.id.toString())
                     if (privateMatter) {
@@ -1136,7 +1200,6 @@ internal class OfflineWork(
 
     private fun reconcile(refreshed: Grant?, withdrawn: Boolean, acknowledged: MutableMap<UUID, List<String>>? = null,
         selected: Map<UUID, List<UUID>>? = null, stopped: () -> Boolean = { false }, historical: Boolean = false): Boolean {
-        if (noDefaultNetwork()) return false
         var changed = false
         val requests = (selected?.keys ?: store.pendingRequests()).sorted()
         val after = lastSubmission?.let { last -> requests.indexOfFirst { it > last } } ?: 0
@@ -1146,8 +1209,9 @@ internal class OfflineWork(
         val owners = mutableMapOf<UUID, UUID>()
         val dependencies = mutableMapOf<UUID, List<UUID>>()
         if (selected == null) for (id in requests) {
-            val item = runCatching { readPending(id) }.getOrNull() ?: continue
-            if (item.has("dutyReceipt")) {
+            // Local cancellation does not require connectivity or a new grant.
+            val item = runCatching { store.pendingItem(id, key.certificate.publicKey, settleUnsent = true) }.getOrNull() ?: continue
+            if (item.has("dutyReceipt") || item.optString("state") == "pdf-aborted") {
                 received.add(id)
                 continue
             }
@@ -1159,6 +1223,7 @@ internal class OfflineWork(
             val links = item.ids("movementAfter") ?: listOfNotNull(item.field("matterAfter"), item.field("sealAfter"))
             if (links.isNotEmpty()) dependencies[id] = links.map(UUID::fromString)
         }
+        if (noDefaultNetwork()) return false
         // A later return or inspection references its own line ID, but the
         // earlier group can only be transferred under its first request ID.
         val predecessors = selected ?: dependencies.mapValues { (_, ids) -> ids.map { owners[it] ?: it }.distinct() }
@@ -1168,7 +1233,19 @@ internal class OfflineWork(
             if (stopped() || noDefaultNetwork()) break
             lastSubmission = request
             val item = runCatching { readPending(request) }.getOrNull()
-            if (item == null || item.optString("state") == "rejected" ||
+            if (item?.field("state") == "pdf-check") {
+                // Even a rejected, hidden or previously authorized envelope may
+                // have committed before a lost reply. Never post it again.
+                try {
+                    retirePdf(request, item)
+                } catch (_: IOException) {
+                    // A legacy peer, interruption or mismatched reply is not a
+                    // verdict. Retry only the probe; independent photos proceed.
+                }
+                if (request in store.pendingRequests()) blocked.add(request) else changed = true
+                continue
+            }
+            if (item == null || item.optString("state") in setOf("rejected", "pdf-aborted") ||
                 predecessors[request].orEmpty().any { it in blocked }) {
                 blocked.add(request)
                 continue
@@ -1182,6 +1259,10 @@ internal class OfflineWork(
                         else if (item.has("matterGrant") && item.optString("state") !in setOf("withheld", "clarification"))
                             blocked.add(request)
                     }
+                    continue
+                }
+                if (!ordinaryTransferAvailable(item, refreshed)) {
+                    blocked.add(request)
                     continue
                 }
                 // A lost response or process death can follow a committed
@@ -1242,6 +1323,9 @@ internal class OfflineWork(
             } catch (failure: WorkRequestException) {
                 blocked.add(request)
                 if (failure.status !in setOf(400, 401, 403, 404, 409, 422)) break
+                // Without a positive PNG negotiation, an older peer's 422
+                // cannot establish that the sealed original is invalid.
+                if (failure.status == 422 && item.optBoolean("requiresPng") && refreshed?.pngAttachments != true) continue
                 if (item.optBoolean("confidential") && failure.status in setOf(403, 409)) {
                     saveDisposition(request, item, "held")
                 } else if (failure.status == 422) saveDisposition(request, item, "rejected")
@@ -1252,6 +1336,25 @@ internal class OfflineWork(
         }
         return changed
     }
+
+    private fun retirePdf(request: UUID, item: JSONObject) {
+        val probe = runCatching { privateProbe(request, item, register = false, retirePdf = true) }.getOrNull() ?: return
+        val bound = item.field("endpoint") == endpoint.toString()
+        if (bound) store.hidePending(request)
+        val reply = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
+        if (!bound) return // Neither a receipt nor the current login repairs a contradictory local binding.
+        when (privateReceiptState(probe, reply)) {
+            "pdf-closed" -> store.removeAccepted(request)
+            "pdf-aborted" -> saveDisposition(request, pdfCancellation(item), "pdf-aborted")
+        }
+    }
+
+    // A current negative capability defers only the upload, never a receipt.
+    // Grantless reconnects (including custody-only recovery) send evidence
+    // under the sealed ticket. The server checks admission and original proof;
+    // no grant is loaded, renewed or inferred from a transfer.
+    private fun ordinaryTransferAvailable(item: JSONObject, refreshed: Grant?): Boolean =
+        !item.optBoolean("requiresPng") || refreshed == null || refreshed.transportAvailable(item, now())
 
     private fun reconcilePrivate(request: UUID, item: JSONObject, refreshed: Grant?, withdrawn: Boolean) {
         val submission = item.getJSONObject("submission")
@@ -1274,7 +1377,7 @@ internal class OfflineWork(
         val receipt = sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe)
         if (item.has("amendment") && !item.optBoolean("confidential")) {
             var status = privateReceiptState(probe, receipt)
-            if (status == "unconfirmed") {
+            if (status == "unconfirmed" && ordinaryTransferAvailable(item, refreshed)) {
                 saveDisposition(request, item, "uncertain")
                 sendRequest("${WorkTransport.API}/offline/submit", "POST", submission.put("reviewReceipt", true))
                 status = privateReceiptState(probe, sendRequest("${WorkTransport.API}/offline/receipt", "POST", probe))
@@ -1351,14 +1454,7 @@ internal class OfflineWork(
         }
     }
 
-    private fun readPending(id: UUID): JSONObject {
-        val encoded = store.readPending(id)
-        return try {
-            JSONObject(encoded.toString(Charsets.UTF_8))
-        } finally {
-            encoded.fill(0)
-        }
-    }
+    private fun readPending(id: UUID): JSONObject = store.pendingItem(id, key.certificate.publicKey)
 
     private fun active(id: String): PersonalSession {
         val current = checkNotNull(session)
@@ -1449,7 +1545,71 @@ internal fun privateMatterPermission(authority: JSONObject, link: Boolean): Bool
 
 private const val NO_RECIPIENT = "00000000-0000-0000-0000-000000000000"
 
-internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): JSONObject {
+internal fun pdfCancellation(item: JSONObject): JSONObject = JSONObject().apply {
+    for (field in listOf("installation", "endpoint", "tenant", "site", "membership", "confidential"))
+        put(field, item.opt(field))
+    if (item.optBoolean("confidential") && item.has("amendment")) {
+        put("amendment", JSONObject().put("kind", item.getJSONObject("amendment").getString("kind")))
+        if (item.has("matterGrant")) put("matterGrant", true)
+    }
+}
+
+// The file is authenticated for this endpoint and request. Older writers
+// duplicated only site, policy and membership outside the signed capture.
+// Complete the in-memory projection only; never borrow a current grant or
+// alter the original submission. A discrepancy cannot prove non-delivery.
+internal fun bindGuardPdf(request: UUID, endpoint: UUID, signer: PublicKey, item: JSONObject): Boolean = runCatching {
+    val submission = item.getJSONObject("submission")
+    val payload = Base64.getDecoder().decode(submission.getString("payload"))
+    try {
+        check(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(signer)
+            update(payload)
+            verify(Base64.getDecoder().decode(submission.getString("signature")))
+        })
+        val capture = JSONObject(payload.toString(Charsets.UTF_8))
+        val record = capture.getJSONObject("record")
+        check(record.getString("requestId") == request.toString() && capture.getString("endpoint") == endpoint.toString())
+        for (field in listOf("site", "policy", "membership")) {
+            check(!capture.field(field).isNullOrBlank() && capture.field(field) == item.field(field))
+        }
+        val scope = listOf("installation", "endpoint", "tenant")
+        for (field in scope) {
+            check(!capture.field(field).isNullOrBlank() && (!item.has(field) || item.field(field) == capture.field(field)))
+        }
+        check(record.getBoolean("confidential") == item.optBoolean("confidential"))
+        check(record.field("expectedRecipient") == item.field("recipient"))
+        check(!item.has("route") || item.field("route") == record.field("route"))
+        check(!item.has("visibleRecord") || item.getJSONObject("visibleRecord").toString() == record.toString())
+        check(item.opt("amendment")?.toString() == capture.opt("amendment")?.toString())
+        check(item.field("matterAfter") == capture.field("matterAfter"))
+        if (item.has("matterGrant")) check(item.getString("matterGrant") == capture.getString("grant"))
+        for (field in scope) item.put(field, capture.getString(field))
+        true
+    } finally { payload.fill(0) }
+}.getOrDefault(false)
+
+internal fun hasGuardPdf(item: JSONObject): Boolean {
+    if (item.has("duty") || item.has("movement")) return false
+    val submission = item.optJSONObject("submission") ?: return false
+    if (!submission.has("attachments") && !submission.has("payload")) return false
+    val payload = Base64.getDecoder().decode(submission.getString("payload"))
+    try {
+        val claims = JSONObject(payload.toString(Charsets.UTF_8)).optJSONArray("originals")
+        if (claims != null && (0 until claims.length()).any { claims.getJSONObject(it).field("type") == "application/pdf" })
+            return true
+        // Also stop on disagreeing local bytes. A mismatch cannot authorize deletion.
+        val files = submission.optJSONArray("attachments") ?: return false
+        return (0 until files.length()).any { index ->
+            val start = Base64.getDecoder().decode(files.getJSONObject(index).getString("bytes").take(8))
+            try { start.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray()) } finally { start.fill(0) }
+        }
+    } finally {
+        payload.fill(0)
+    }
+}
+
+internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean, retirePdf: Boolean = false): JSONObject {
     val submission = item.getJSONObject("submission")
     val payload = Base64.getDecoder().decode(submission.getString("payload"))
     try {
@@ -1464,7 +1624,7 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             })
         }
         val opening = item.optJSONObject("amendment")?.optString("kind") == "opened"
-        val recipient = if (item.has("amendment") && !item.optBoolean("confidential")) {
+        val recipient = if ((retirePdf || item.has("amendment")) && !item.optBoolean("confidential")) {
             check(!register && !record.getBoolean("confidential") && !record.has("expectedRecipient"))
             NO_RECIPIENT
         } else {
@@ -1480,16 +1640,20 @@ internal fun privateProbe(request: UUID, item: JSONObject, register: Boolean): J
             item.getString("recipient")
         }
         val claims = capture.optJSONArray("originals") ?: JSONArray()
-        val actual = OfflineGuardFiles.prepare(submission.optJSONArray("attachments") ?: JSONArray()).originals
+        val actual = OfflineGuardFiles.sealedOriginals(submission.optJSONArray("attachments") ?: JSONArray(),
+            item.optBoolean("requiresPng"))
         check(actual.length() == claims.length())
         for (index in 0 until actual.length()) {
             val file = actual.getJSONObject(index)
             val claim = claims.getJSONObject(index)
             check(listOf("sha256", "type", "length", "source", "capturedAt").all { file.opt(it) == claim.opt(it) })
         }
+        check(retirePdf == (0 until claims.length()).any { claims.getJSONObject(it).field("type") == "application/pdf" })
+        check(!retirePdf || !register)
         return JSONObject().put("request", request.toString()).put("recipient", recipient)
             .apply {
                 if (!opening && item.has("amendment") && recipient != NO_RECIPIENT) put("target", capture.getString("target"))
+                if (retirePdf) put("retirePdf", true)
             }
             .put("ticket", submission.getString("ticket")).put("signature", submission.getString("signature"))
             .put("digest", Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload)))
@@ -1503,7 +1667,8 @@ internal fun privateReceiptState(probe: JSONObject, response: JSONObject): Strin
     if (response.optString("request") != probe.getString("request") ||
         response.optString("digest") != probe.getString("digest")) throw IOException("Unconfirmed receipt")
     val state = response.optString("state")
-    val valid = if (probe.optString("recipient") == NO_RECIPIENT)
+    val valid = if (probe.optBoolean("retirePdf")) setOf("pdf-closed", "pdf-aborted")
+    else if (probe.optString("recipient") == NO_RECIPIENT)
         setOf("accepted", "withheld", "clarification", "declined", "unconfirmed", "purged")
     else setOf("accepted", "archived", "authorized", "unconfirmed", "purged")
     if (state !in valid) throw IOException("Unknown receipt")

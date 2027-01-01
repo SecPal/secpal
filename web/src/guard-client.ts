@@ -6,6 +6,7 @@ import type * as ApiModels from "./api.schema";
 export type GuardRequest = <T>(
   operation: string,
   value?: unknown,
+  signal?: AbortSignal,
 ) => Promise<T>;
 export type GuardExport = (
   entryId: string,
@@ -114,6 +115,12 @@ export function offlineSignInIssue(error: unknown) {
   if (!error || typeof error !== "object" || !("code" in error)) return;
   if (error.code === "offline_authorization") return "offlineSignInIncomplete";
   if (error.code === "offline_authority") return "offlineSignInUnavailable";
+}
+
+export function guardUploadIssue(error: Error) {
+  if (error.name === "AbortError") return "guardUploadInterrupted";
+  if (guardStatus(error) === 429) return "guardUploadBusy";
+  if (guardStatus(error) === 503) return "guardUploadUnavailable";
 }
 
 export function guardRetentionMissing(error: Error) {
