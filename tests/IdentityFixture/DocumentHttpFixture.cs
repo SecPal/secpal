@@ -81,6 +81,8 @@ internal static partial class PersonalDocumentFixture
         builder.AddPersonalDocuments(settings, samples is null ? converter : new DocumentConverter(),
             (TimeProvider?)sweepClock ?? clock);
 #if SECPAL_ANDROID_WORK_QUALIFICATION
+        var restrictions = new MandateRestrictions();
+        using var statusClient = new HttpClient(restrictions);
         if (probe is null && samples is null)
         {
             var password = Path.Combine(directory, "oauth-password");
@@ -92,6 +94,11 @@ internal static partial class PersonalDocumentFixture
             builder.Configuration["SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE"] = encryption;
             builder.Services.AddSingleton<TenantHardware>();
             builder.Services.AddWorkEndpoints(IntakePolicy);
+            // Give each verification a cold status cache, without network I/O
+            // or altering the production provider's freshness/backoff rules.
+            builder.Services.AddSingleton(restrictions);
+            builder.Services.AddTransient(_ => new AndroidAttestationStatus(statusClient));
+            builder.Services.AddTransient<WorkEndpointStore>();
             builder.Services.AddWorkOAuth(IntakePolicy, builder.Configuration);
         }
 #endif

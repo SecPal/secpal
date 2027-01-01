@@ -94,17 +94,22 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
         return await ReadEligibleAsync(command, cancellationToken);
     }
 
-    private async Task<WorkEndpoint?> ReadEligibleAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    internal async Task<bool> RefreshStatusAsync(CancellationToken token) => await status.ReadAsync(token) is not null;
+
+    private async Task<WorkEndpoint?> ReadEligibleAsync(NpgsqlCommand command, CancellationToken cancellationToken) =>
+        await RefreshStatusAsync(cancellationToken) ? await ReadCurrentAsync(command, cancellationToken) : null;
+
+    // May run under the lifecycle lock. Never refresh remotely here, and
+    // reject a snapshot that expired while waiting for the lock or evidence.
+    internal async Task<WorkEndpoint?> ReadCurrentAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
-        var restricted = await status.ReadAsync(cancellationToken);
-        if (restricted is null)
-        {
-            return null;
-        }
         var endpoint = await ReadEvidenceAsync(command, cancellationToken);
-        return endpoint is not null && policy.Accepts(endpoint.Evidence, DateTimeOffset.UtcNow)
-            && !endpoint.Evidence.AttestationSerials.Any(restricted.Contains) ? endpoint : null;
+        return endpoint is not null && IsCurrent(endpoint) ? endpoint : null;
     }
+
+    internal bool IsCurrent(WorkEndpoint endpoint) =>
+        status.Current is { } restricted && policy.Accepts(endpoint.Evidence, DateTimeOffset.UtcNow)
+            && !endpoint.Evidence.AttestationSerials.Any(restricted.Contains);
 
     private static async Task<WorkEndpoint?> ReadEvidenceAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {

@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using Fido2NetLib;
 using Npgsql;
 using SecPal.Identity;
+using SecPal.Work;
 
 namespace SecPal.Tenants;
 
@@ -143,13 +144,23 @@ internal sealed partial class TenantHardware
         }, token, m.Fingerprint);
     }
 
-    internal Task<MandateReview?> ApproveMandateAsync(ManagedSession session, MandateReview review,
-        AuthenticatorAssertionRawResponse? assertion, CancellationToken token) =>
-        CompleteAuthorityAsync(session, ApproveMandate, review, true, assertion, async connection =>
+    internal async Task<MandateReview?> ApproveMandateAsync(ManagedSession session, MandateReview review,
+        WorkEndpointStore endpoints, AuthenticatorAssertionRawResponse? assertion, CancellationToken token)
+    {
+        // Refresh outside the exclusive lock. Even on failure consume the
+        // challenge; the transaction must not commit without current evidence.
+        var known = await endpoints.RefreshStatusAsync(token);
+        return await CompleteAuthorityAsync(session, ApproveMandate, review, true, assertion, async connection =>
         {
-            await using var command = connection.Command("SELECT secpal.approve_qualification_mandate($1,$2,$3,$4,$5)",
-                session.Hash, process.Id, settings.Origin, review.RequestId, review.Fingerprint);
-            return await command.ExecuteScalarAsync(token) is true ? review : null;
+            object[] args = [session.Hash, process.Id, settings.Origin, review.RequestId, review.Fingerprint];
+            await using var device = connection.Command("SELECT * FROM secpal.qualification_mandate_endpoint($1,$2,$3,$4,$5)", args);
+            if (!known || await endpoints.ReadCurrentAsync(device, token) is not { } endpoint) return null;
+
+            await using var command = connection.Command("SELECT secpal.approve_qualification_mandate($1,$2,$3,$4,$5)", args);
+            // Roll back if the status or evidence expired while SQL acquired
+            // the tenant lock and repeated its own live authorization checks.
+            return await command.ExecuteScalarAsync(token) is true && endpoints.IsCurrent(endpoint) ? review : null;
         }, token, review.Fingerprint);
+    }
 }
 #endif

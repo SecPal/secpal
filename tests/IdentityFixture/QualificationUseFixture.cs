@@ -84,8 +84,10 @@ internal static partial class PersonalDocumentFixture
                 SELECT $4, $2, now() + interval '5 minutes', id FROM approved
             ), device AS (
                 INSERT INTO secpal.work_endpoint (id, installation_id, public_key_hash, certificate_hash, application_signer,
-                    application_version, boot_key, os_version, os_patch, vendor_patch, boot_patch, attestation_serials, evidence_expires_at)
-                SELECT $5, id, $2, $3, $2, 1, $2, 1, 1, 1, 1, ARRAY['1','2'], now() + interval '1 hour' FROM secpal.installation
+                    application_version, boot_key, os_version, os_patch, vendor_patch, boot_patch, attestation_serials, evidence_expires_at,
+                    application_id, attestation_security_level, keymint_security_level, key_origin, verified_boot_state, device_locked)
+                SELECT $5, id, $2, $3, $12, 1, $13, 170000, 202611, 20261105, 20261105, ARRAY['a1','b2'], now() + interval '1 hour',
+                    'io.secpal', 'TRUSTED_ENVIRONMENT', 'TRUSTED_ENVIRONMENT', 'GENERATED', 'VERIFIED', true FROM secpal.installation
                 RETURNING id
             ), live AS (
                 INSERT INTO secpal.work_endpoint_live SELECT id FROM device
@@ -102,7 +104,8 @@ internal static partial class PersonalDocumentFixture
             )
             INSERT INTO secpal.establishment (tenant_id, id, name) VALUES ($9,$10,'Other use area');
             """, adminAccount, RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), login, endpoint,
-                member, personal.Hash, source, tenant, wrong, process.Id))
+                member, personal.Hash, source, tenant, wrong, process.Id,
+                Convert.FromHexString(IntakePolicy.AppSigner), Convert.FromHexString(IntakePolicy.Profile.BootKey)))
             await seed.ExecuteNonQueryAsync();
         using var http = new HttpClient();
         var endpoints = new WorkEndpointStore(runtime, process, IntakePolicy, new AndroidAttestationStatus(http));
@@ -125,14 +128,15 @@ internal static partial class PersonalDocumentFixture
                 """, tenant, name, mask, actions, adminId);
             Check(await seed.ExecuteNonQueryAsync() == 1, "synthetic covering assignment");
         }
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        await Bootstrap("Personnel", 65535, 0);
+        await MandateCycleAsync(app, db, post, work, endpoints, admin, adminId, unit, wrong);
+#endif
         await Bootstrap("Previous", (1L << 62) - 1, 63);
         var request = new DefineTenantRole("Use", 0, QualificationUse: true);
         Task<IResult> Define() => Manage(w => w.DefineRoleAsync(request.Name, request.Combined, request.Actions));
         Check(StatusCode(await Define()) == 403 && StatusCode(await work.ReadAsync()) == 403,
             "neither previous full role nor intake grants use authority");
-#if SECPAL_ANDROID_WORK_QUALIFICATION
-        await MandateCycleAsync(app, db, post, work, endpoints, admin, adminId, unit);
-#endif
         await Bootstrap("Delegation", (long)(TenantPermission.ManageRoles | TenantPermission.ManageAssignments |
             TenantPermission.ManageQualificationUse), 0);
         Check(StatusCode(await Define()) == 204, "role editor can define the separate permission");

@@ -110,9 +110,9 @@ internal static class WorkMandates
             await hardware.BeginAuthorityAsync(session, TenantHardware.ApproveMandate, request, true, token) is { } options
                 ? JsonOptions(options) : TenantStore.Denied("mandate"));
         installation.MapPost("/verify", async (HttpContext http, Approval proof, TenantHardware hardware,
-            CancellationToken token) =>
+            WorkEndpointStore endpoints, CancellationToken token) =>
             proof.Request is { Checked: true } request && request.Valid() && ReadManagedSession(http) is { } session &&
-            await hardware.ApproveMandateAsync(session, request,
+            await hardware.ApproveMandateAsync(session, request, endpoints,
                 ReadCredential<AuthenticatorAssertionRawResponse>(proof.Assertion), token) is not null
                 ? Results.NoContent() : TenantStore.Denied("mandate"));
     }

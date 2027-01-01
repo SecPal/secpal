@@ -123,6 +123,8 @@ BEGIN
     SET LOCAL ROLE secpal_runtime;
     ASSERT NOT has_table_privilege(current_user, 'secpal.qualification_mandate', 'SELECT,INSERT,UPDATE,DELETE');
     ASSERT NOT has_function_privilege('secpal_backup', 'secpal.active_qualification_mandates()', 'EXECUTE');
+    ASSERT NOT has_function_privilege('secpal_backup',
+        'secpal.qualification_mandate_endpoint(bytea,uuid,text,uuid,text)', 'EXECUTE');
     ASSERT NOT has_function_privilege(current_user, 'secpal.mandate_personnel(bytea,uuid,text,uuid,uuid,boolean)', 'EXECUTE');
     ASSERT NOT has_table_privilege(current_user, 'secpal.open_qualification_mandate', 'SELECT');
     ASSERT NOT has_table_privilege(current_user, 'secpal.current_qualification_worker', 'SELECT');
@@ -181,9 +183,21 @@ BEGIN
     UPDATE secpal.identity_session SET expires_at = now() WHERE hash = work;
     ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
     UPDATE secpal.identity_session SET expires_at = until_time WHERE hash = work;
-    UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = target;
+    -- A membership interruption is final even after reactivation. Roll back
+    -- this branch to exercise the other pending-state denials independently.
+    BEGIN
+        UPDATE secpal.tenant_membership SET state = 'suspended' WHERE id = target;
+        ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
+        UPDATE secpal.tenant_membership SET state = 'active' WHERE id = target;
+        ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
+        ASSERT EXISTS (SELECT FROM secpal.qualification_mandate WHERE request_id = draft.request_id
+            AND ended_at IS NOT NULL AND approved_at IS NULL);
+        RAISE SQLSTATE 'Z0001';
+    EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
+    END;
+    UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = recipient;
     ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
-    UPDATE secpal.tenant_membership SET state = 'active' WHERE id = target;
+    UPDATE secpal.user_identity SET state = 'active' WHERE account_id = recipient;
     UPDATE secpal.work_endpoint_approval SET state = 'suspended' WHERE membership_id = actor;
     ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
     UPDATE secpal.work_endpoint_approval SET state = 'approved' WHERE membership_id = actor;
@@ -202,7 +216,11 @@ BEGIN
     SET LOCAL ROLE secpal_runtime;
     ASSERT EXISTS (SELECT FROM secpal.review_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint)
         WHERE state = 'pending' AND approve_until <= clock_timestamp() + interval '15 minutes');
+    ASSERT (SELECT id = endpoint FROM secpal.qualification_mandate_endpoint(setup, process, origin, draft.request_id, draft.fingerprint));
+    ASSERT NOT EXISTS (SELECT FROM secpal.qualification_mandate_endpoint(work, process, origin, draft.request_id, draft.fingerprint));
+    ASSERT NOT EXISTS (SELECT FROM secpal.qualification_mandate_endpoint(setup, process, origin, draft.request_id, repeat('0',64)));
     ASSERT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
+    ASSERT NOT EXISTS (SELECT FROM secpal.qualification_mandate_endpoint(setup, process, origin, draft.request_id, draft.fingerprint));
     ASSERT NOT EXISTS (SELECT FROM secpal.tenant_hardware_proof WHERE session_hash = setup);
     ASSERT NOT secpal.approve_qualification_mandate(setup, process, origin, draft.request_id, draft.fingerprint);
     ASSERT NOT EXISTS (SELECT FROM secpal.active_qualification_mandates());
@@ -256,6 +274,19 @@ BEGIN
     ASSERT NOT secpal.change_qualification_use(employee, qualification, document, revision_after, accepted, false, false, false, true);
     ASSERT (SELECT revision <> revision_after FROM secpal.qualification_use_cases(document, NULL));
     RESET ROLE;
+    -- Pausing the account blocks use without removing the assignment.
+    UPDATE secpal.user_identity SET state = 'suspended' WHERE account_id = recipient;
+    ASSERT NOT EXISTS (SELECT FROM secpal.active_qualification_mandates());
+    UPDATE secpal.user_identity SET state = 'active' WHERE account_id = recipient;
+    ASSERT EXISTS (SELECT FROM secpal.active_qualification_mandates());
+    BEGIN
+        UPDATE secpal.tenant_membership SET state = 'revoked' WHERE id = target;
+        ASSERT EXISTS (SELECT FROM secpal.qualification_mandate WHERE request_id = second.request_id
+            AND ended_at IS NOT NULL AND approved_at IS NOT NULL);
+        ASSERT EXISTS (SELECT FROM secpal.personal_document_release WHERE request_id = document AND view_id = accepted);
+        RAISE SQLSTATE 'Z0001';
+    EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
+    END;
     -- Recovery must change the revision even if an independent explicit
     -- role would still allow the action. A mandate never becomes that role.
     UPDATE secpal.tenant_role SET permissions = permissions | (1::bigint << 62) WHERE id = reader_role;
