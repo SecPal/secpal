@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
@@ -176,7 +176,7 @@ start_document_image() {
     -v "$scratch/docs:/test/docs:rw" -e SECPAL_DOCUMENT_DIRECTORY=/test/docs \
     -e SECPAL_IDENTITY_ORIGIN -e SECPAL_IDENTITY_RP_ID "$document_image" --urls https://+:8080
   "$engine" inspect "$reference" | jq -e --arg image "$document_image" '
-    .[0] | .Image == $image and .Path == "dotnet" and .Args[0] == "SecPal.dll"
+    .[0] | .Image == $image and .Path == "dotnet" and .Args == ["SecPal.dll", "--urls", "https://+:8080"]
       and .Config.WorkingDir == "/app" and .HostConfig.ReadonlyRootfs
       and all(.Mounts[]; .Destination == "/tmp" or (.Destination | startswith("/test/")))
   ' >/dev/null

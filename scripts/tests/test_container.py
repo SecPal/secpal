@@ -1,12 +1,16 @@
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import gzip
 import io
 import json
+import os
 import runpy
+import shlex
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -51,6 +55,7 @@ class ContainerTests(unittest.TestCase):
         browser = commands.index('scripts/integration-test --document-browser "$id"')
         for command in (
             'docker load -i "$out/image.tar"',
+            'python3 -B tests/DocumentOutput/saved_image.py "${reference%/*}/image.tar" "$out/image.tar"',
             'jq -e --arg id "$id" \'.runtime.image.id == $id\' "$out/effective-build.json"',
             '/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$(jq -er .runtime.image.id "$reference")" --without-ocr',
             '/usr/bin/python3 -s -P tests/DocumentOutput/check.py --image "$id"',
@@ -59,12 +64,156 @@ class ContainerTests(unittest.TestCase):
         integration = (ROOT / "scripts/integration-test").read_text()
         self.assertIn('for source in text image camera review; do', integration)
         self.assertIn('document_test browser "$source"', integration)
-        server = integration.split("start_document_image() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn('"$document_image" --urls https://+:8080', server)
-        self.assertNotIn(":/app", server)
-        self.assertNotIn("--entrypoint", server)
         self.assertNotRegex(integration, r"(?m)^\s*dotnet publish ")
         self.assertNotIn("SecPalSyntheticDocuments", (ROOT / "src/SecPal/SecPal.csproj").read_text())
+
+    def test_document_browser_launches_the_saved_image(self):
+        # Exercise the real loop, both launchers and the shared container helper.
+        # Stop at the first successful inspect, before HTTP or a browser can run.
+        image = "sha256:" + "a" * 64
+        container = "1" * 64
+        harness = r"""
+            engine() {
+              case $1 in
+                run)
+                  printf '%q ' "$@" >> "$log"
+                  echo >> "$log"
+                  if [[ -n ${SECPAL_TEST_FIXTURE:-} ]]; then
+                    local role=migration
+                    if [[ $2 == -d ]]; then role=runtime; fi
+                    grep -Fq ";Port=5432;Database=secpal_documents;Username=secpal_$role;" \
+                      "$SECPAL_TEST_FIXTURE/container-$role" || return 2
+                  fi
+                  if [[ $2 == -d ]]; then echo "$cid"; fi ;;
+                port) echo 127.0.0.1:12345 ;;
+                exec)
+                  case ${!#} in
+                    'SHOW server_version_num') echo 190000 ;;
+                    *password*) cat >/dev/null ;;
+                  esac ;;
+                inspect) echo "$inspection" ;;
+                ps) ;;
+                *) return 2 ;;
+              esac
+            }
+            openssl() { if [[ $1 == rand && $2 == -hex ]]; then printf '%032d\n' 1; fi; }
+            python3() { :; }  # No browser samples needed.
+            jq() { command jq "$@" || return $?; return 77; }
+            source "$0"
+        """
+        inspect = dict(Image=image, Path="dotnet", Args=["SecPal.dll", "--urls", "https://+:8080"],
+                       Config=dict(WorkingDir="/app"), HostConfig=dict(ReadonlyRootfs=True),
+                       Mounts=[dict(Destination="/tmp"), dict(Destination="/test/runtime")])
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "runs"
+
+            def launch(**changes):
+                log.write_text("")
+                return subprocess.run(
+                    ["bash", "-c", harness, "scripts/integration-test", "--document-browser", image],
+                    cwd=ROOT, timeout=10, stdout=subprocess.DEVNULL,
+                    env=dict(PATH=os.environ["PATH"], CONTAINER_ENGINE="engine", log=str(log), cid=container,
+                             SECPAL_TEST_TMPDIR=directory, inspection=json.dumps([inspect | changes]))).returncode
+
+            self.assertEqual(launch(), 77)
+            db, first, second, server = map(shlex.split, log.read_text().splitlines())
+            self.assertIn("POSTGRES_DB=secpal", db)
+            flags = ["--network", "container:" + container, "--read-only", "--cap-drop=ALL",
+                     "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--cpus=2",
+                     "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m", "--user", f"{os.getuid()}:{os.getgid()}"]
+            root = Path(first[first.index("-v") + 1].split(":")[0]).parent
+            self.assertEqual(root.parent.parent, Path(directory))
+            self.assertEqual(root.name, "documents-browser-text")
+            migration = ["run", "--rm", *flags, "-v", f"{root}/container-migration:/test/migration:ro",
+                         "-e", "SECPAL_MIGRATION_CONNECTION_FILE=/test/migration", image, "--migrate"]
+            self.assertEqual(first, migration)
+            self.assertEqual(second, migration)
+            expected = ["run", "-d", "--label", "app.secpal.integration=reference-" + "0" * 31 + "1", *flags]
+            for source, target, mode, setting in (
+                (root / "container-runtime", "runtime", "ro", "SECPAL_RUNTIME_CONNECTION_FILE"),
+                (root.parent / "tls.pfx", "tls.pfx", "ro", "ASPNETCORE_Kestrel__Certificates__Default__Path"),
+                (root.parent / "protection.pfx", "protection.pfx", "ro", "SECPAL_IDENTITY_KEY_CERTIFICATE_FILE"),
+                (root / "wrapping-key", "wrapping-key", "ro", "SECPAL_DOCUMENT_KEY_FILE"),
+                (root / "key-ring", "key-ring", "rw", "SECPAL_IDENTITY_KEY_DIRECTORY"),
+                (root / "guard", "guard", "rw", "SECPAL_GUARD_ATTACHMENT_DIRECTORY"),
+                (root / "docs", "docs", "rw", "SECPAL_DOCUMENT_DIRECTORY"),
+            ):
+                expected.extend(["-v", f"{source}:/test/{target}:{mode}", "-e", f"{setting}=/test/{target}"])
+            self.assertEqual(server, [*expected, "-e", "SECPAL_IDENTITY_ORIGIN", "-e", "SECPAL_IDENTITY_RP_ID",
+                                      image, "--urls", "https://+:8080"])
+            for change in (dict(Image="sha256:" + "b" * 64), dict(Path="other"),
+                           dict(Args=["SecPal.dll", "--migrate"]), dict(Args=[*inspect["Args"], "extra"]),
+                           dict(Mounts=[dict(Destination="/app")]), dict(Mounts=[dict(Destination="/app/SecPal.dll")])):
+                with self.subTest(change=change):
+                    self.assertEqual(launch(**change), 1)
+
+    def test_saved_ocr_image_only_adds_the_staged_files(self):
+        verify = runpy.run_path(str(ROOT / "tests/DocumentOutput/saved_image.py"))["verify"]
+        product = {"app/SecPal.dll": b"assembly", "app/wwwroot/index.html": b"html",
+                   "app/wwwroot/assets/app.js": b"web"}
+        ocr = {name: name.encode() for name in BUILD["NATIVE"]["OCR_FILES"]}
+        hashes = {name: sha256(data).hexdigest() for name, data in ocr.items()}
+
+        def archive(files):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as tar:
+                for name, content in files.items():
+                    entry = tarfile.TarInfo(name)
+                    if name.endswith("/"):
+                        entry.type = tarfile.DIRTYPE
+                        entry.mode = 0o755
+                    elif content is None:
+                        entry.type = tarfile.SYMTYPE
+                        entry.linkname = "SecPal.dll"
+                    else:
+                        entry.size = len(content)
+                        entry.mode = 0o755 if name == "app/document-ocr" else 0o644
+                    tar.addfile(entry, io.BytesIO(content))
+            return data.getvalue()
+
+        def save(path, layers, *, entrypoint=None, substitute=None):
+            ids = ["sha256:" + sha256(layer).hexdigest() for layer in layers]
+            config = json.dumps(dict(rootfs=dict(diff_ids=ids), config=dict(
+                WorkingDir="/app", Entrypoint=entrypoint or ["dotnet", "SecPal.dll"]))).encode()
+            blobs = {str(i): layer for i, layer in enumerate(layers)}
+            if substitute:
+                blobs.update(substitute)
+            manifest = [dict(Config="config.json", Layers=list(blobs))]
+            path.write_bytes(archive({"manifest.json": json.dumps(manifest).encode(), "config.json": config,
+                                      **{k: gzip.compress(v) if len(ids) > 1 else v for k, v in blobs.items()}}))
+            return dict(id="sha256:" + sha256(config).hexdigest(), layers=ids)
+
+        with tempfile.TemporaryDirectory() as directory:
+            reference, variant = (Path(directory) / name for name in ("reference.tar", "ocr.tar"))
+            base = archive(product)
+            parent = save(reference, [base])
+            directories = {"app/": b"", "app/document-ocr-data/": b"", "app/document-ocr-licenses/": b""}
+
+            def check(extra=ocr, **changes):
+                image = save(variant, [base, archive(directories | extra)], **changes)
+                verify(reference, variant, dict(reference=parent, runtime=dict(image=image), native=dict(files=hashes)))
+
+            check()
+            with self.assertRaisesRegex(ValueError, "start"):
+                check(entrypoint=["dotnet", "probe.dll"])
+            for name in product:
+                with self.subTest(replaced=name), self.assertRaises(ValueError):
+                    check(substitute={"0": archive(product | {name: b"other"})})
+            for name in (*product, "app/.wh.wwwroot", "app/probe.dll", "etc/extra", "app/document-ocr", "app/wwwroot/"):
+                with self.subTest(extra=name), self.assertRaises(ValueError):
+                    check(ocr | {name: b"unexpected"})
+            with self.assertRaises(ValueError):
+                check(ocr | {"app/document-ocr": None})
+            with self.assertRaises(ValueError):
+                check({k: v for k, v in ocr.items() if k != "app/document-ocr"})
+            with self.assertRaisesRegex(ValueError, "identity"):
+                parent["id"] = "sha256:" + "0" * 64
+                check()
+            for missing in product:
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "published"):
+                    base = archive({k: v for k, v in product.items() if k != missing})
+                    parent = save(reference, [base])
+                    check()
 
     def test_ocr_inventory_rejects_partial_and_foreign_payloads(self):
         import tarfile
@@ -263,6 +412,33 @@ class ContainerTests(unittest.TestCase):
             contents["inputs/Dockerfile"] += b"# changed\n"
             inputs["Dockerfile"] = sha256(contents["inputs/Dockerfile"]).hexdigest()
             verify()
+
+    def test_renderer_checks_both_ijg_headers_and_the_archive_definition(self):
+        # Run the production checks between compilation and the Linux header
+        # checks with actual compiler dependencies and an actual static archive.
+        script = (ROOT / "scripts/build-guard-page").read_text()
+        checks = script.split('-o "$scratch/page.o"\n', 1)[1].split("# Check the actual compiler dependencies", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "build/small").mkdir(parents=True)
+            for path in ("thirdparty/libjpeg", "scripts/libjpeg", "system"):
+                (root / path).mkdir(parents=True)
+            headers = {"jpeglib": "thirdparty/libjpeg", "jconfig": "scripts/libjpeg"}
+            for header, path in headers.items():
+                (root / path / f"{header}.h").touch()
+                (root / "system" / f"{header}.h").touch()
+
+            for wrong in (None, "jpeglib", "jconfig", "symbol"):
+                with self.subTest(wrong=wrong):
+                    paths = headers | {wrong: "system"}
+                    source = "".join(f'#include "{paths[name]}/{name}.h"\n' for name in headers)
+                    source += ("extern void jpeg_std_error(void); void call(void) { jpeg_std_error(); }"
+                               if wrong == "symbol" else "void jpeg_std_error(void) {}")
+                    subprocess.run(["cc", "-MD", "-x", "c", "-c", "-o", "page.o", "-"],
+                                   cwd=root, input=source, text=True, check=True)
+                    subprocess.run(["ar", "rcs", "build/small/libmupdf-third.a", "page.o"], cwd=root, check=True)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", 'scratch=$PWD\n' + checks], cwd=root)
+                    self.assertEqual(result.returncode, 1 if wrong else 0)
 
     def test_renderer_pins(self):
         native = BUILD["NATIVE"]
