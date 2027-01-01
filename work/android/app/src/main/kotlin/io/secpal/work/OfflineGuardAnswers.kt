@@ -13,6 +13,11 @@ private val guardTime = Regex("([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?")
 
 internal const val MAX_GUARD_CONTENT_BYTES = 40_960
 
+// GuardInput.Text and supplements use String.IsNullOrWhiteSpace. In
+// particular, Kotlin's isBlank misses NEXT LINE and includes U+001C..U+001F.
+internal fun String.hasGuardText(): Boolean =
+    any { it !in '\t'..'\r' && it != '\u0085' && !Character.isSpaceChar(it) }
+
 // GuardContent.IsValid measures compact System.Text.Json (Web), not JSONObject
 // on the wire. The default encoder emits ASCII, escaping each non-ASCII UTF-16
 // code unit (including both halves of a supplementary character) as \uXXXX.
@@ -54,8 +59,7 @@ internal fun guardSupplement(form: JSONObject, prior: JSONObject, notes: String,
     guardAnswers(form, combined)
     val before = if (prior.isNull("notes")) null else prior.getString("notes")
     val merged = when {
-        // Match String.IsNullOrWhiteSpace on the submitted note.
-        notes.all { it in '\t'..'\r' || it == '\u0085' || Character.isSpaceChar(it) } -> before
+        !notes.hasGuardText() -> before
         before.isNullOrEmpty() -> notes
         else -> "$before\n$notes"
     }
@@ -80,7 +84,7 @@ internal fun guardAnswers(form: JSONObject, answers: JSONObject): JSONObject {
             check(selected.distinct().size == selected.size && selected.all { it is String && it in allowed })
             continue
         }
-        check(value is String && value.isNotBlank() && '\u0000' !in value)
+        check(value is String && value.hasGuardText() && '\u0000' !in value)
         check(when (kind) {
             "short" -> value.length <= 160
             "long" -> value.length <= 4000

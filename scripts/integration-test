@@ -215,7 +215,12 @@ document_test() {
         dotnet "$app_dir/SecPal.dll" --migrate
       fi
     done
-    if [[ $1 == browser ]]; then
+    if [[ $1 == offline-prepare ]]; then
+      # Keep the protected photo store separate from the connection files.
+      export SECPAL_TEST_FIXTURE="$SECPAL_TEST_FIXTURE/photos"
+      mkdir -m 700 "$SECPAL_TEST_FIXTURE"
+      dotnet "$scratch/work-fixture/SecPal.IdentityFixture.dll" exercise-offline-prepare
+    elif [[ $1 == browser ]]; then
       # Separate origin, key ring and document vault per installation.
       scratch=$SECPAL_TEST_FIXTURE
       base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
@@ -381,6 +386,10 @@ pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
+# Only the Android qualification fixture maps WORK offline routes. Build
+# separately, then restore the normal fixture for the rest of the suite.
+dotnet restore tests/IdentityFixture --locked-mode -p:SecPalAndroidWork=Qualification
+dotnet build tests/IdentityFixture --no-restore -p:SecPalAndroidWork=Qualification -o "$scratch/work-fixture"
 dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_APP="$app_dir/SecPal.dll"
 export SECPAL_TEST_FIXTURE="$scratch"
@@ -388,11 +397,13 @@ export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11
 # Attachment validation resolves the launcher relative to the calling assembly.
 # Reuse the exact executable checked alongside the synthetic WORK artifact.
 for helper in guard-validator guard-page; do
-  fixture_helper="${SECPAL_TEST_FIXTURE_DLL%/*}/$helper"
   test -x "$synthetic_dir/$helper"
-  install -m 0700 "$synthetic_dir/$helper" "$fixture_helper"
-  cmp "$synthetic_dir/$helper" "$fixture_helper"
+  for dir in "${SECPAL_TEST_FIXTURE_DLL%/*}" "$scratch/work-fixture"; do
+    install -m 0700 "$synthetic_dir/$helper" "$dir/$helper"
+    cmp "$synthetic_dir/$helper" "$dir/$helper"
+  done
 done
+document_test offline-prepare
 document_test processing
 if [[ ${SECPAL_TEST_DOCUMENT_BROWSER:-0} == 1 ]]; then document_browser_test; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]

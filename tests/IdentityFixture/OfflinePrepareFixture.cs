@@ -28,6 +28,9 @@ internal static class OfflinePrepareFixture
     private const TenantPermission Writer = Reader | TenantPermission.CreateGuardEntry | TenantPermission.CorrectOwnGuardEntry;
     private const string Png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
 
+    // Synthetic 1x1 baseline JFIF, one grey component, DC difference zero and EOB.
+    private const string Jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=";
+
     private static void Check(bool valid, string message)
     {
         if (!valid) throw new InvalidOperationException(message);
@@ -187,11 +190,8 @@ internal static class OfflinePrepareFixture
         GuardAttachmentStorage storage, GuardAttachmentProtection protection)
     {
         const DSASignatureFormat der = DSASignatureFormat.Rfc3279DerSequence;
-        var png = Convert.FromBase64String(Png);
-        var original = new OfflineGuardOriginal("image/png", png.Length.ToString(),
-            Convert.ToHexStringLower(SHA256.HashData(png)), "imported", null);
-
-        OfflineSubmission Seal(OfflineGrantResponse grant, GuardRecord record, OfflineGuardEntry? target = null)
+        OfflineSubmission Seal(OfflineGrantResponse grant, GuardRecord record, OfflineGuardEntry? target = null,
+            OfflineGuardOriginal? original = null, byte[]? photo = null, string kind = "supplemented", string? reason = null)
         {
             var c = grant.Credentials.Single();
             var nonce = RandomNumberGenerator.GetBytes(32);
@@ -205,15 +205,33 @@ internal static class OfflinePrepareFixture
             var capture = new OfflineCapture(grant.Id, grant.Installation, grant.Endpoint, grant.Tenant, grant.Site,
                 grant.Policy, c.Membership, Convert.ToHexStringLower(SHA256.HashData(c.Credential)), start, end, start, end,
                 nonce, client, auth, signer.SignData(assertion, HashAlgorithmName.SHA256, der), c.UserHandle, record,
-                target == null ? null : [original], Amendment: target == null ? null : new(target.Id, target.Version, "supplemented", null),
+                original == null ? null : [original], Amendment: target == null ? null : new(target.Id, target.Version, kind, reason),
                 Target: target?.Target, Timing: new(0, 2000, 2000));
             var payload = JsonSerializer.SerializeToUtf8Bytes(capture, GuardInput.Json);
             return new(c.Ticket, payload, endpoint.SignData(payload, HashAlgorithmName.SHA256, der), true,
-                target == null ? null : [new("imported", png)]);
+                photo == null ? null : [new(original!.Source, photo, original.CapturedAt)]);
         }
 
-        foreach (var length in new[] { 40959, 40960 })
+        async Task Counts(Guid entry, int events, int photos)
         {
+            await using var query = db.Command("""
+                SELECT (SELECT count(*) FROM secpal.guard_evidence WHERE entry_id=$1)=$2
+                   AND (SELECT count(*) FROM secpal.guard_attachment WHERE entry_id=$1)=$3
+                """, entry, events, photos);
+            Check(await query.ExecuteScalarAsync() is true, "Wrong event or photo count");
+        }
+
+        foreach (var (length, answer, type, source, encoded) in new[]
+        {
+            (40959, new string('ä', 138) + "//", "image/png", "imported", Png),
+            (40960, new string('ä', 138) + "///", "image/png", "imported", Png),
+            (40136, "x\u0085", "image/jpeg", "captured", Jpeg)
+        })
+        {
+            var photo = Convert.FromBase64String(encoded);
+            var original = new OfflineGuardOriginal(type, photo.Length.ToString(),
+                Convert.ToHexStringLower(SHA256.HashData(photo)), source,
+                source == "captured" ? GuardInput.WithOffset(DateTimeOffset.UtcNow) : null);
             var basis = await prepare();
             var template = basis.Logbook.Templates.Single();
             var answers = Enumerable.Range(0, 10).ToDictionary(i => $"f{i}", _ => new string('x', 4000));
@@ -226,14 +244,27 @@ internal static class OfflinePrepareFixture
             Check(created.State == null, "Ordinary entry withheld");
             var grant = await prepare();
             var target = grant.Logbook.Entries.Single(e => e.Id == created.EntryId);
-            OfflineSubmission Supplement(string value) => Seal(grant, record with
+            OfflineSubmission Supplement(string value, Guid? request = null) => Seal(grant, record with
             {
-                RequestId = Guid.NewGuid(),
+                RequestId = request ?? Guid.NewGuid(),
                 Content = new("A", "M", JsonSerializer.SerializeToElement(new { f10 = value }))
-            }, target);
+            }, target, original, photo);
+            foreach (var blank in new[] { "\u0085", " \u0085 " })
+            {
+                await send("submit", 400, null, Supplement(blank));
+                var correction = record with { RequestId = Guid.NewGuid() };
+                await send("submit", 400, null, Seal(grant, correction, target, kind: "corrected", reason: blank));
+                await send("submit", 400, null, Seal(grant, correction with { Content = content with { Title = blank } },
+                    target, kind: "corrected", reason: "R"));
+                await send("submit", 400, null, Seal(grant, correction with
+                {
+                    Content = new("A", blank, JsonSerializer.SerializeToElement(new { }))
+                }, target));
+            }
             await send("submit", 400, null, Supplement(new string('x', 4000)));
             await send("submit", 400, null, Supplement(new string('x', 832)));
-            var valid = Supplement(new string('ä', 138) + new string('/', length - 40957));
+            await Counts(target.Id, 1, 0);
+            var valid = Supplement(answer);
             var id = JsonSerializer.Deserialize<OfflineCapture>(valid.Payload, GuardInput.Json)!.Record.RequestId;
             var probe = new PrivateProbe(valid.Ticket, SHA256.HashData(valid.Payload), valid.Signature, id, Guid.Empty, false);
             async Task Receipt(string state)
@@ -244,11 +275,23 @@ internal static class OfflinePrepareFixture
                     && row.GetProperty("digest").GetBytesFromBase64().SequenceEqual(probe.Digest), "Unbound receipt");
             }
             await Receipt("unconfirmed");
-            await send("submit", 200, null, valid); // Lose the response; recover by digest only.
+            await send("submit", 200, null, valid); // Lose the response.
+            await Counts(target.Id, 2, 1);
+            await Receipt("accepted");
+            // Another valid signature for the same request is not its receipt.
+            var other = Supplement("different", id);
+            await send("receipt", 401, null, probe with { Digest = SHA256.HashData(other.Payload), Signature = other.Signature });
+            await send("receipt", 401, null, probe with { Request = record.RequestId });
+            await send("submit", 409, null, other);
+            await Counts(target.Id, 2, 1);
+            using var replay = JsonDocument.Parse(await send("submit", 200, null, valid));
+            Check(replay.RootElement.GetProperty("state").GetString() == "accepted", "Retry not acknowledged");
+            await Counts(target.Id, 2, 1);
             await Receipt("accepted");
             await Receipt("accepted");
             var current = (await prepare()).Logbook.Entries.Single(e => e.Id == created.EntryId);
             Check(current.Content.Notes == "N\nM" && current.Version != target.Version
+                && current.Content.Answers.GetProperty("f10").GetString() == answer
                 && JsonSerializer.SerializeToUtf8Bytes(current.Content, GuardInput.Json).Length == length, "Wrong merged version");
             await using var verify = db.Command("""
                 SELECT id,wrapped_key,ciphertext_length,ciphertext_digest FROM secpal.guard_attachment
@@ -256,11 +299,12 @@ internal static class OfflinePrepareFixture
                 """, current.Id, current.Version);
             await using var row = await verify.ExecuteReaderAsync();
             Check(await row.ReadAsync(), "Missing or duplicate supplement");
-            var file = new GuardAttachmentOriginal(row.GetGuid(0), original.Type, original.Length, original.Sha256, original.Source, null);
+            var file = new GuardAttachmentOriginal(row.GetGuid(0), original.Type, original.Length,
+                original.Sha256, original.Source, original.CapturedAt);
             var encrypted = await storage.ReadAsync(grant.Tenant, file.Id, row.GetInt32(2), row.GetFieldValue<byte[]>(3), default);
             var restored = protection.Decrypt(grant.Tenant, grant.Site, current.Id, current.Version, file,
                 row.GetFieldValue<byte[]>(1), encrypted);
-            Check(png.SequenceEqual(restored) && !await row.ReadAsync(), "Changed or duplicate photo");
+            Check(photo.SequenceEqual(restored) && !await row.ReadAsync(), "Changed or duplicate photo");
         }
     }
 
