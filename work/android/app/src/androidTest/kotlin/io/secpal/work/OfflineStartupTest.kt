@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package io.secpal.work
@@ -59,6 +59,11 @@ class OfflineStartupTest {
         fixture { context, endpoint, key, id ->
             val store = OfflineWorkStore(context, endpoint)
             var disconnected = false
+            val exact = ByteArray(MAX_AUTHORITY) { 1 }
+            store.replaceAuthority(exact)
+            assertArrayEquals(exact, store.readAuthority())
+            assertThrows(OfflineSnapshotTooLarge::class.java) { store.replaceAuthority(exact.copyOf(MAX_AUTHORITY + 1)) }
+            store.invalidateAuthority()
             var remoteLimit = false
             var overflowAfterReceipt = false
             var transfers = 0
@@ -2084,6 +2089,110 @@ class OfflineStartupTest {
                 assertEquals(5, probes)
                 assertEquals(1, photos)
             }
+    }
+
+    @Test
+    fun oversizedPhotoSupplementCanBeCorrectedBeforeSealingAndRecoveredByReceipt() {
+        assumeTrue(android.os.Build.MODEL == "SM-G556B")
+        for (png in listOf(false, true)) fixture { context, endpoint, key, entry ->
+            val store = OfflineWorkStore(context, endpoint)
+            val (other, photo) = capturePhoto(context, endpoint, key, store, UUID.randomUUID().toString())
+            val original = store.readPending(other)
+            val persisted = JSONObject(checkNotNull(store.readAuthority()).toString(Charsets.UTF_8))
+            val grant = persisted.getJSONObject("grant").put("siteName", "Site").put("timeZone", "Europe/Berlin")
+            if (png) grant.getJSONArray("attachmentFormats").put("image/png")
+            val signer = KeyPairGenerator.getInstance("EC").apply {
+                initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            }.generateKeyPair()
+            grant.getJSONArray("credentials").getJSONObject(0)
+                .put("publicKey", Base64.getEncoder().encodeToString(signer.public.encoded))
+                .put("canWrite", false).put("ticket", "edit")
+                .put("changes", JSONObject().put("permissions", (1L shl 18) or (1L shl 24) or (1L shl 26))
+                    .put("expiresAt", 130000L).put("ownerToken", "owner"))
+            val log = grant.getJSONObject("logbook")
+            val template = log.getJSONArray("templates").getJSONObject(0)
+            val answers = JSONObject()
+            val fields = template.getJSONObject("form").getJSONArray("fields")
+            for (i in 0..10) {
+                fields.put(JSONObject().put("key", "f$i").put("kind", "long").put("required", false).put("choices", JSONArray()))
+                if (i < 10) answers.put("f$i", "x".repeat(4000))
+            }
+            val version = UUID.randomUUID().toString()
+            log.getJSONArray("entries").put(JSONObject().put("id", entry.toString()).put("version", version)
+                .put("bookId", log.getJSONArray("books").getJSONObject(0).getString("id"))
+                .put("categoryId", template.getString("categoryId")).put("templateVersion", template.getString("version"))
+                .put("form", template.getJSONObject("form")).put("ownerToken", "owner").put("target", "target")
+                .put("occurredAt", "2026-12-01T04:05:06Z")
+                .put("content", JSONObject().put("title", "A").put("notes", "N").put("answers", answers)))
+            store.replaceAuthority(persisted.toString().toByteArray())
+            val work = OfflineWork(context, endpoint, key, { true }) { _, _, _ -> error("Offline") }
+            val session = authenticate(work, 0, listOf(signer))
+            assertEquals(png, work.checkAttachmentSession(session))
+            val files = if (!png) photo.getJSONArray("attachments") else JSONArray().put(JSONObject().put("source", "imported")
+                .put("bytes", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"))
+            val draft = JSONObject().put("notes", "M").put("attachments", files)
+                .put("amendment", JSONObject().put("kind", "supplemented").put("entryId", entry.toString())
+                    .put("expectedVersion", version))
+            fun save(value: String) = work.record(session, draft.put("answers", JSONObject().put("f10", value))) { it() }
+            for (oversize in listOf("x".repeat(4000), "x".repeat(832), "ä".repeat(139))) {
+                assertThrows(IllegalArgumentException::class.java) { save(oversize) }
+                assertEquals(listOf(other), store.pendingRequests())
+                assertArrayEquals(original, store.readPending(other))
+                assertFalse(work.snapshot(session).getJSONArray("entries").getJSONObject(0).optBoolean("ownChangePending"))
+            }
+            val value = "ä".repeat(138) + if (png) "///" else "//"
+            val request = save(value).getString("requestId")
+            assertThrows(IllegalStateException::class.java) { save(value) }
+            assertArrayEquals(original, store.readPending(other))
+
+            val limited = OfflineWork(context, endpoint, key, { false }) { _, method, _ ->
+                if (method == "GET") throw WorkRequestException(409, "offline_snapshot_limit")
+                throw IOException("Transfer unavailable")
+            }
+            assertEquals("offline_snapshot_limit", limited.prepare { }.getString("reason"))
+            assertTrue(store.readAuthority() == null)
+            assertTrue(runCatching { limited.begin() }.isFailure)
+            assertEquals(setOf(other, UUID.fromString(request)), store.pendingRequests().toSet())
+            assertArrayEquals(original, store.readPending(other))
+
+            var edits = 0
+            var independent = 0
+            fun reconnect() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
+                if (method == "GET") {
+                    JSONObject(grant.toString()).put("credentials", JSONArray()).put("id", UUID.randomUUID().toString())
+                        .put("timeChallenge", Uri.parse(path).getQueryParameter("timeChallenge"))
+                } else {
+                    val body = checkNotNull(data)
+                    if (path.endsWith("/receipt")) {
+                        assertEquals(request, body.getString("request"))
+                        assertFalse(body.has("attachments") || body.has("payload"))
+                        JSONObject().put("request", request).put("digest", body.getString("digest"))
+                            .put("state", if (edits == 0) "unconfirmed" else "accepted")
+                    } else if (body.getString("ticket") == "photo") {
+                        assertEquals(photo.getString("payload"), body.getString("payload"))
+                        independent++
+                        JSONObject().put("entryId", other.toString()).put("version", other.toString())
+                    } else {
+                        assertEquals(files.toString(), body.getJSONArray("attachments").toString())
+                        val payload = Base64.getDecoder().decode(body.getString("payload"))
+                        val record = JSONObject(payload.toString(Charsets.UTF_8)).getJSONObject("record")
+                        assertEquals(request, record.getString("requestId"))
+                        val delta = record.getJSONObject("content")
+                        assertEquals("M", delta.getString("notes"))
+                        assertEquals(1, delta.getJSONObject("answers").length())
+                        assertEquals(value, delta.getJSONObject("answers").getString("f10"))
+                        edits++
+                        throw IOException("Lost response after commit")
+                    }
+                }
+            }.prepare { assertFalse(it.getBoolean("ready")) }
+            reconnect()
+            assertTrue(UUID.fromString(request) in store.pendingRequests())
+            reconnect()
+            assertEquals(1, edits)
+            assertEquals(1, independent)
+            assertTrue(store.pendingRequests().isEmpty())
+        }
     }
 
     @Test

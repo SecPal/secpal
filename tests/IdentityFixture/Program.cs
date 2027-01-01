@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Buffers.Text;
@@ -133,6 +133,14 @@ if (args is ["exercise-guard-pages"])
     await GuardPageFixture.ExerciseAsync();
     return 0;
 }
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+if (args is ["exercise-offline-prepare"])
+{
+    await OfflinePrepareFixture.ExerciseAsync(directory);
+    return 0;
+}
+#endif
 
 if (args is ["exercise-offline-uploads"])
 {

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Runtime.InteropServices;
@@ -286,6 +286,25 @@ internal static class OfflineUploadFixture
             return Task.FromResult<OfflineUploadPermit?>(null);
         });
         Check(refused is IStatusCodeHttpResult { StatusCode: 401 });
+
+        // Mirror OfflineGuardAnswersTest: the compact Web encoder, not
+        // Android's wire escaping or the number of characters, sets the limit.
+        var escaped = new GuardContent("A+&<>'`", "\\\"\b\f\n\r\t/\u001f",
+            JsonSerializer.SerializeToElement(new { p = new[] { "a", "b" }, q = "é🥾" }));
+        Check(JsonSerializer.SerializeToUtf8Bytes(escaped, GuardInput.Json).Length == 136);
+        Check(JsonSerializer.SerializeToUtf8Bytes(new GuardContent("A", null, JsonSerializer.SerializeToElement(new { })),
+            GuardInput.Json).Length == 39);
+
+        foreach (var length in new[] { 4096, 4097 })
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new { ticket = new string('a', length), payload, signature });
+            var outcome = await gate.ReceiveAsync(Context(certificate, bytes), Admit, (_, _, header, _) =>
+            {
+                Check(header.Ticket.Length == 4096);
+                return Task.FromResult<OfflineUploadPermit?>(null);
+            });
+            Check(((IStatusCodeHttpResult)outcome).StatusCode == (length == 4096 ? 401 : 400));
+        }
 
         var text = JsonSerializer.SerializeToUtf8Bytes(new { ticket = "fixture", payload, signature, reviewReceipt = true });
         var ordinary = await gate.ReceiveAsync(Context(certificate, text), Admit, (_, _, _, _) =>

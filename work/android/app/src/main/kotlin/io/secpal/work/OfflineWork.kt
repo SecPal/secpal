@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package io.secpal.work
@@ -1030,33 +1030,21 @@ internal class OfflineWork(
             .single { it.getString("version") == request.getString("templateVersion") }
         val form = if (transition) JSONObject() else template.getJSONObject("form")
         val prior = target?.getJSONObject("content")
+        val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()
+        val notes = if (transition || kind == "flagged" || kind == "cancelled") "" else request.optString("notes").trim()
+        require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
         val answers = when {
             target == null || kind == "corrected" -> guardAnswers(form, request.optJSONObject("answers") ?: JSONObject())
-            kind == "supplemented" -> {
-                val combined = JSONObject(checkNotNull(prior).getJSONObject("answers").toString())
-                val delta = request.optJSONObject("answers") ?: JSONObject()
-                for (field in delta.keys()) {
-                    check(!combined.has(field))
-                    combined.put(field, delta.get(field))
-                }
-                guardAnswers(form, combined)
-                delta
-            }
+            kind == "supplemented" -> guardSupplement(form, checkNotNull(prior), notes, request.optJSONObject("answers") ?: JSONObject())
             else -> JSONObject()
         }
+        require(guardContentBytes(title, notes, answers) <= MAX_GUARD_CONTENT_BYTES)
         val files = OfflineGuardFiles.prepare(request.optJSONArray("attachments") ?: JSONArray(), grant.pngAttachments)
         val hasFiles = files.uploads.length() != 0
         check(!hasFiles || grant.photos)
         check(target != null || hasFiles || !form.optBoolean("attachmentsRequired"))
         check(!hasFiles || target == null || kind == "supplemented")
-        val title = if (prior != null && kind != "corrected") prior.getString("title") else request.getString("title").trim()
-        val notes = if (transition || kind == "flagged" || kind == "cancelled") "" else request.optString("notes").trim()
-        if (kind == "supplemented") {
-            require(hasFiles || answers.length() > 0 || notes.isNotBlank())
-            val before = checkNotNull(prior).optString("notes")
-            if (before.isNotEmpty() && notes.isNotEmpty()) require(before.length + 1 + notes.length <= 8000)
-        }
-        require(title.isNotEmpty() && title.length <= 160 && '\u0000' !in title && notes.length <= 8000 && '\u0000' !in notes)
+        if (kind == "supplemented") require(hasFiles || answers.length() > 0 || notes.isNotBlank())
         val captured = OffsetDateTime.now()
         val occurs = request.optString("occurredAt").takeIf { it.isNotBlank() && !transition && (kind == null || kind == "corrected") }
             ?.let(OffsetDateTime::parse) ?: target?.getString("occurredAt")?.let(OffsetDateTime::parse) ?: captured
@@ -1068,7 +1056,6 @@ internal class OfflineWork(
         check(capture.ageMillis >= current.proofTime.ageMillis)
         val requestId = UUID.randomUUID()
         val content = JSONObject().put("title", title).put("notes", notes).put("answers", answers)
-        require(content.toString().toByteArray(Charsets.UTF_8).size <= 40960)
         val record = JSONObject().put("requestId", requestId.toString()).put("bookId", book)
             .put("categoryId", template.getString("categoryId")).put("templateVersion", target?.getString("templateVersion") ?: template.getString("version"))
             .put("occurredAt", OCCURRED_FORMAT.format(occurs)).put("capturedAt", OCCURRED_FORMAT.format(captured))

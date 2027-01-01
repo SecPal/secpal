@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
@@ -358,6 +358,10 @@ The signed amendment binds the matter ID and exact preceding version of that ent
 For qualification, change both streams with different original authors after closing a matter. Verify a file-only supplement and compare the prior originals. Repeat after a handover and normal expiry, interrupt after commit and verify a single receipt. Race the same base online, check custody, and verify both streams and the original bytes in an isolated restore.
 
 ### Ordinary amendments while disconnected
+
+Before sealing, WORK checks both the submitted content and the resulting confirmed version against the server's 40,960-byte compact JSON limit. Earlier answers, the joined notes (including the newline) and JSON escapes count; photo bytes have their own limits. Shorten an oversized draft and retry against the same version. A rejected draft neither reserves that version nor changes any sealed original.
+
+**Synthetic regression:** In a disposable Linux qualification build of `tests/IdentityFixture` (`-p:SecPalAndroidWork=Qualification`), run `dotnet SecPal.IdentityFixture.dll exercise-offline-prepare` with a fresh migrated test database, separate `SECPAL_MIGRATION_CONNECTION_FILE` and `SECPAL_RUNTIME_CONNECTION_FILE`, and `SECPAL_TEST_FIXTURE` pointing to an empty private absolute directory (0700) for encrypted photos. Use the normal JPEG tools and PNG worker alongside the fixture as for attachment tests. This seeds synthetic identities and calls the mapped prepare, submit and receipt delegates, including withdrawal, worker unavailability and ticket/snapshot limits. Discard the database and directory together. Synthetic certificate and status inputs do not qualify a device.
 
 Use the same approved handset and personal authentication. Refresh before disconnecting. The bounded site snapshot contains up to 100 most recently updated standalone ordinary entries within the 524,000-byte grant budget. It includes the last confirmed content, historical form and exact base version. It excludes attachment bytes and catalogs, confidential reports, sealed archives, unresolved proposals and cancelled entries. Matter entries use the separate bounded list above. A version prefix helps identify the displayed state. The device binds the full version and a server-protected target to the signed capture. Entry age does not limit correction. An older entry outside this snapshot requires online access.
 
