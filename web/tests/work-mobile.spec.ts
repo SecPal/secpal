@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolve } from "node:path";
@@ -53,6 +53,9 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let sessionId: string | null = "original";
   let nextSession = "renewed";
   let selected = "";
+  let personnelOnly = true;
+  let issued = false;
+  const changes: unknown[] = [];
   let activeView: string | undefined;
   let uploads = 0;
   let failure: "401" | "work_unavailable" | undefined;
@@ -123,6 +126,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         endpoint?: string;
         membershipId?: string;
         offset?: number;
+        action?: string;
         operation?: string;
         body?: Receipt;
         viewId?: string;
@@ -170,6 +174,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         if (failure === "401") sessionId = null;
         if (failure) return { error: failure };
         return {
+          qualificationRequests: personnelOnly,
           tenants:
             sessionId === "different-employee" ? [other] : [tenant, other],
         };
@@ -209,6 +214,32 @@ test("native WORK discards tenant and site state when the session changes", asyn
       }
       const name =
         selected === tenant.membershipId ? "First site" : "Second site";
+      if (method === "qualificationRequests") {
+        if (input?.action !== "list") {
+          changes.push(input);
+          issued = input?.action === "issue";
+          return {};
+        }
+        return {
+          choices: [
+            {
+              employeeId: "employee",
+              reference: "A-10",
+              givenName: "Ada",
+              familyName: "Test",
+              startsOn: "2026-01-01",
+              qualificationId: "qualification",
+              title: "First aid",
+              issuer: "School",
+              revision: issued ? "active" : "fresh",
+              requestId: issued ? "request" : null,
+              deleteAt: issued ? "2030-01-01T22:30:00Z" : null,
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      if (method === "sites" && personnelOnly) return { error: "403" };
       if (method === "sites")
         return {
           sites: [{ id: `${selected}-site`, name, city: "Berlin" }],
@@ -460,6 +491,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
                 "signOut",
                 "status",
                 "selectTenant",
+                "qualificationRequests",
                 "sites",
                 "site",
                 "guard",
@@ -517,6 +549,43 @@ test("native WORK discards tenant and site state when the session changes", asyn
   });
   await expect(company).toBeVisible();
   await expect(replace).toHaveCount(0);
+  await company.selectOption("member-a");
+  await page
+    .getByRole("button", { name: "Manage qualification requests" })
+    .click();
+  const choice = page.getByLabel("Employment and qualification");
+  await choice.selectOption("fresh");
+  await expect(page.getByText("A-10 · Ada Test")).toBeVisible();
+  await expect(page.getByText("First aid School")).toBeVisible();
+  const issue = page.getByRole("button", { name: "Request document" });
+  await expect(issue).toBeDisabled();
+  await page
+    .getByLabel("Submission and deletion deadline (UTC)")
+    .fill("2030-01-01T22:30");
+  await issue.click();
+  await expect(page.getByText("Document requested.")).toBeVisible();
+  await choice.selectOption("active");
+  await page.getByRole("button", { name: "Withdraw request" }).click();
+  await expect(page.getByText(/Request withdrawn\./)).toBeVisible();
+  const target = {
+    sessionId: "original",
+    membershipId: "member-a",
+    employeeId: "employee",
+    qualificationId: "qualification",
+  };
+  expect(changes).toEqual([
+    {
+      ...target,
+      action: "issue",
+      revision: "fresh",
+      deleteAt: "2030-01-01T22:30:00Z",
+    },
+    { ...target, action: "withdraw", revision: "active", requestId: "request" },
+  ]);
+  await choice.selectOption("fresh");
+  await company.selectOption("");
+  await expect(page.getByText("A-10 · Ada Test")).toHaveCount(0);
+  personnelOnly = false;
   await company.selectOption("member-a");
   await page.getByRole("button", { name: "More sites" }).click();
   await firstSite.click();

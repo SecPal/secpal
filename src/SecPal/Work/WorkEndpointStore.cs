@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -151,6 +151,16 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
             """, SHA256.HashData(code.ToByteArray(bigEndian: true)), session.Hash, source.Hash, source.AccountId,
             process.Id, policy.Origin, endpoint);
         var redeemed = await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        if (redeemed)
+        {
+            // Only the optional, separately verified assertion from this exact WORK
+            // login can follow the one-time exchange. Never renew its five minutes.
+            await using var move = connection.Command("""
+                UPDATE secpal.tenant_hardware_proof SET session_hash = $1
+                WHERE session_hash = $2 AND secpal.has_tenant_hardware_proof($2, $3, false)
+                """, session.Hash, source.Hash, source.AccountId);
+            await move.ExecuteNonQueryAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
         return redeemed ? session : null;
     }
@@ -172,6 +182,14 @@ internal sealed class WorkEndpointStore(NpgsqlDataSource dataSource, IdentityPro
                     AND s.process_id = $4 AND n.process_id = $4 AND s.origin = $5 AND n.origin = $5)
             """, session.Hash, session.AccountId, endpoint, process, origin);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    internal async Task<bool> HasPersonalProofAsync(ManagedSession session, CancellationToken token)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(token);
+        await using var proof = connection.Command("SELECT secpal.has_tenant_hardware_proof($1, $2, false)",
+            session.Hash, session.AccountId);
+        return await proof.ExecuteScalarAsync(token) is true;
     }
 
     internal async Task<WorkTenant[]> ListAsync(ManagedSession session, Guid endpoint, CancellationToken cancellationToken)

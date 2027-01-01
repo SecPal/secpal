@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
@@ -168,6 +168,8 @@ fi
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token") == 400 ]]
 echo 'The qualification runtime advertises its fixed issuer and native redirect association, rejects external redirects and denies unbound requests.'
 
+# No browser or cookie fallback for the Android personnel path.
+[[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/tenants/00000000-0000-0000-0000-000000000001/qualification-requests") == 401 ]]
 callback="http://$host/work/android/callback"
 issuer="iss=https%3A%2F%2F$host%2F"
 callback_code=$(openssl rand -hex 16)

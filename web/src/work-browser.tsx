@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
@@ -21,10 +21,20 @@ const signInCopy = {
   en: {
     passkey: "Use your existing personal passkey.",
     continue: "Continue to SecPal WORK",
+    personnel:
+      "Request qualification documents (personal hardware security key required)",
+    hint: "Check the WORK device reference. Personal verification lasts five minutes. After it expires, sign in again.",
+    confirm: "Verify with security key",
+    restart: "Start sign-in again",
   },
   de: {
     passkey: "Verwende deinen persönlichen Passkey.",
     continue: "Weiter zu SecPal WORK",
+    personnel:
+      "Qualifikationsnachweise anfordern (persönlicher Hardware-Sicherheitsschlüssel erforderlich)",
+    hint: "Prüfe die Referenz des WORK-Geräts. Die persönliche Bestätigung gilt fünf Minuten. Melde dich danach erneut an.",
+    confirm: "Mit Sicherheitsschlüssel bestätigen",
+    restart: "Anmeldung neu starten",
   },
 };
 
@@ -34,10 +44,21 @@ export function WorkBrowserSignIn() {
   const [returnQuery, duplicate] = new URLSearchParams(location.search).getAll(
     "request",
   );
+  const [personnel, setPersonnel] = useState(false);
+  const proof = useMutation({
+    mutationFn: async () =>
+      write("work-sign-in/hardware/verify", {
+        request: returnQuery,
+        assertion: await assertWithKey("work-sign-in/hardware/options", {
+          request: returnQuery,
+        }),
+      }),
+  });
   const signIn = useMutation({
     mutationFn: async () =>
       write("work-sign-in/verify", {
         request: returnQuery,
+        personnel,
         assertion: await assertWithKey("work-sign-in/options", {
           request: returnQuery,
         }),
@@ -55,13 +76,43 @@ export function WorkBrowserSignIn() {
     <Stack align="start">
       <Title order={1}>{t("workSignInTitle")}</Title>
       <Text>{copy.passkey}</Text>
-      {signIn.isSuccess ? (
+      {!signIn.isSuccess ? (
+        <>
+          <Checkbox
+            label={copy.personnel}
+            checked={personnel}
+            disabled={signIn.isPending}
+            onChange={(event) => setPersonnel(event.currentTarget.checked)}
+          />
+          <Button loading={signIn.isPending} onClick={() => signIn.mutate()}>
+            {t("signIn")}
+          </Button>
+        </>
+      ) : personnel && !proof.isSuccess ? (
+        <>
+          <Text>{copy.hint}</Text>
+          <Code style={{ overflowWrap: "anywhere" }}>
+            {new URLSearchParams(returnQuery).get("endpoint")}
+          </Code>
+          <IdentityFeedback error={proof.error} />
+          {proof.isError ? (
+            <Button
+              onClick={() => {
+                proof.reset();
+                signIn.reset();
+              }}
+            >
+              {copy.restart}
+            </Button>
+          ) : (
+            <Button loading={proof.isPending} onClick={() => proof.mutate()}>
+              {copy.confirm}
+            </Button>
+          )}
+        </>
+      ) : (
         <Button component="a" href={`/work/oauth/authorize${returnQuery}`}>
           {copy.continue}
-        </Button>
-      ) : (
-        <Button loading={signIn.isPending} onClick={() => signIn.mutate()}>
-          {t("signIn")}
         </Button>
       )}
       <IdentityFeedback error={signIn.error} />

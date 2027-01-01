@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 SecPal Contributors
+SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
@@ -46,7 +46,11 @@ Apply the guard cutover through 073 as documented in [the logbook runbook](guard
 
 ### Request evidence in Personnel (WORK)
 
-In the selected employer's **Personnel directory**, open the employee, record a qualification claim **without** an evidence reference and choose **Request qualification evidence**. For a renewal, use a new claim, not a change to an already verified record. Check the recipient and title (shown to the employee), the current employment and the explicitly authorised UTC submission/deletion deadline. No default duration or post-employment access period applies. The resulting reference identifies the request, not a receipt. The employee signs in independently and opens **My employment information** in USER. No WORK endpoint is needed to submit.
+For the regular online path, enable the USER document service on the Android WORK server. Use an enrolled device approved for the organization and a personal account with its own approved hardware key set. Start sign-in in **SecPal WORK**, select **Request qualification documents**, sign in with the personal passkey, check the device reference and verify with the separate hardware key. Continue to the app. Verification lasts five minutes from the assertion, not from code exchange. Sign in again to renew. The sign-in browser grants no personnel access.
+
+Select the organization and **Manage qualification requests**. No site permission is required. Choose the employee reference, employment and existing qualification claim. Check the recipient, title and UTC submission/deletion deadline before requesting. To withdraw, select the active request and check its deadline. After an uncertain response reload before acting. No submission status, contents, recognition or usage rights are included. The Android routes are limited to listing actionable choices under `/api/work/android/tenants/{membership}/qualification-requests`, issuing at `/{employee}/{qualification}` and withdrawing at `/{employee}/{qualification}/{requestId}/withdraw`. Writes use the revision and, for issuance only, the UTC deadline described below. Certificate-bound OAuth, live session, endpoint approval and personal proof are independent requirements.
+
+For synthetic browser integration only, in the selected employer's **Personnel directory**, open the employee, record a qualification claim **without** an evidence reference and choose **Request qualification evidence**. For a renewal, use a new claim, not a change to an already verified record. Check the recipient and title (shown to the employee), the current employment and the explicitly authorised UTC submission/deletion deadline. No default duration or post-employment access period applies. The resulting reference identifies the request, not a receipt. The employee signs in independently and opens **My employment information** in USER. No WORK endpoint is needed to submit.
 
 The existing WORK endpoint gate, selected membership, hardware proof, CSRF and transaction apply. An ordinary browser on the standard server is **not** a qualified WORK endpoint. Use the existing isolated WORK integration environment for qualification. The requesting role needs ReadPersonnel, ReadEmployment, ReadQualifications and ManageQualifications at this employee's current establishment or company. No self-request. The current link to another active account and personal access to this employment must already be in place; requesting does not grant either. No onboarding or former employment here. No content or submission status is disclosed to staff. Recording an independent evidence reference and verifying that exact version remain separate actions. No deployment approval follows.
 
