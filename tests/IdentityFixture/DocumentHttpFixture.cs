@@ -76,7 +76,9 @@ internal static partial class PersonalDocumentFixture
         builder.Configuration["SECPAL_DOCUMENT_DIRECTORY"] = root;
         builder.Configuration["SECPAL_DOCUMENT_KEY_FILE"] = keyFile;
         var clock = probe == ReviewProbe.EarliestReceipt ? new Clock() : null;
-        builder.AddPersonalDocuments(settings, samples is null ? converter : new DocumentConverter(), clock);
+        var sweepClock = probe is null && samples is null ? new SweepClock() : null;
+        builder.AddPersonalDocuments(settings, samples is null ? converter : new DocumentConverter(),
+            (TimeProvider?)sweepClock ?? clock);
 #if SECPAL_ANDROID_WORK_QUALIFICATION
         if (probe is null && samples is null)
         {
@@ -157,7 +159,7 @@ internal static partial class PersonalDocumentFixture
             var work = new IdentityProcess();
             var tenants = ActivatorUtilities.CreateInstance<TenantStore>(app.Services, work);
             (target, afterStop) = await PersonnelRequestAsync(tenants, db, work,
-                app.Services.GetRequiredService<PersonalDocuments>(), session, target, converter, runtime);
+                app.Services.GetRequiredService<PersonalDocuments>(), session, target, converter, runtime, sweepClock!);
         }
         else
             await IssueAsync(db, target);

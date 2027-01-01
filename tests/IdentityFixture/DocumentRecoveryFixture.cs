@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Diagnostics;
@@ -44,6 +44,120 @@ internal static partial class PersonalDocumentFixture
             return;
         }
         throw new InvalidOperationException("Failed slot truncate must surface.");
+    }
+
+    private static async Task ReceiptRecoveryAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
+        IdentityProcess process, ManagedSession session, DocumentCase target)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var control = Directory.CreateDirectory(Path.Combine(directory, "control")).FullName;
+        var content = Directory.CreateDirectory(Path.Combine(directory, "content")).FullName;
+        File.WriteAllBytes(Path.Combine(control, ".lock"), []);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var clock = new Clock();
+        DocumentStorage Storage() => new(control, content, key);
+        var converter = new Converter { Convert = _ => Task.FromResult(Unclear()) };
+        PersonalDocuments Service(DocumentStorage vault) => new(runtime, process, Origin, vault,
+            converter, clock, NullLogger<PersonalDocuments>.Instance);
+        foreach (var phase in new[] { "first", "fresh", "write", "rename", "final", "deadline" })
+        {
+            var request = target with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddHours(1) };
+            await IssueAsync(db, request);
+            var path = Path.Combine(control, $"{request.Id:N}.next");
+            Guid slot, view = default;
+            DocumentProof old;
+            using (var vault = Storage())
+            using (var service = Service(vault))
+            {
+                if (phase is "fresh" or "write")
+                {
+                    Check(await service.SubmitAsync(session, request, [1]) == Queued, "initial receipt");
+                    clock.Now = clock.Now.AddMinutes(15);
+                    await service.SweepAsync();
+                    Check(vault.Closed(request.Id), "first receipt stays closed");
+                }
+                old = await ProofAsync(service, session, request, request.DeleteAt);
+                slot = vault.Destination(request.Id).Slot;
+                if (phase is "first" or "fresh" or "deadline")
+                {
+                    // Stop at the actual storage boundary: source flushed, queued slot not published.
+                    using var entry = new DocumentEntry(request, clock.Now, Queued, SHA256.HashData(new byte[] { 2 }),
+                        RandomNumberGenerator.GetBytes(32), Attempt: old.Attempt)
+                    { SlotId = slot };
+                    vault.StageOriginal(entry, [2]);
+                    Check(vault.ReadOriginal(entry) is [2], "staged original");
+                    if (phase == "deadline") clock.Now = request.DeleteAt;
+                }
+                else
+                {
+                    Check(await service.SubmitAsync(session, request, [2], attempt: old.Attempt, proof: old) == Queued &&
+                        await service.ResumeAsync(session, request, proof: old) == LegibilityUnclear, "review before expiry");
+                    using var item = vault.Find(request.Id)!;
+                    view = item.ViewId;
+                    clock.Now = item.Expires;
+                    var mode = File.GetUnixFileMode(control);
+                    if (phase != "rename") File.SetUnixFileMode(control, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                    else Directory.CreateDirectory(path);
+                    try
+                    {
+                        var failed = false;
+                        try { await service.SweepAsync(); }
+                        catch (IOException) { failed = true; }
+                        Check(failed && vault.Closed(slot) && vault.FindSlot(slot) is null &&
+                            !Directory.EnumerateFileSystemEntries(content).Any(), "immediate deletion despite " + phase);
+                    }
+                    finally
+                    {
+                        File.SetUnixFileMode(control, mode);
+                        if (phase == "rename") Directory.Delete(path);
+                    }
+                }
+            }
+
+            if (phase == "final")
+            {
+                using var vault = Storage();
+                using var service = Service(vault);
+                Check(await service.EraseAsync(request), "purpose end while retry publication is pending");
+            }
+
+            Guid? attempt = null;
+            for (var restart = 0; restart < 2 && phase is not ("final" or "deadline"); restart++)
+            {
+                using var vault = Storage();
+                using var service = Service(vault);
+                await service.SweepAsync();
+                var offer = await service.DescribeAsync(session, request, (_, _, _) => "", default);
+                Check(vault.Closed(slot) && vault.FindSlot(slot) is null && vault.Closed(request.Id) &&
+                    !Directory.EnumerateFileSystemEntries(content).Any() &&
+                    !File.Exists(path + ".tmp") && !File.Exists(Path.Combine(control, $"{slot:N}.slot.tmp")) &&
+                    await service.SubmitAsync(session, request, [2], attempt: old.Attempt, proof: old) == Unavailable &&
+                    await service.DecideAsync(session, request, view, true, old, 2) == Unavailable &&
+                    !await service.WritePageAsync(session, request, 1, new DefaultHttpContext(), view, old),
+                    "no stale receipt or review: " + phase);
+                attempt ??= offer?.Attempt;
+                Check(offer is { Status: "open", ReviewId: null, PageCount: 0 } && offer.Attempt == attempt &&
+                    offer.Attempt != old.Attempt && offer.Attempt != Guid.Empty &&
+                    offer.DeleteAt == request.DeleteAt && offer.RetentionUntil == request.DeleteAt, "one fresh offer: " + phase);
+                if (restart == 0) continue;
+                if (phase is "fresh" or "write")
+                    Check(await service.SubmitAsync(session, request, [3], attempt: offer!.Attempt,
+                        proof: new(offer.Attempt, offer.Epoch, request.DeleteAt)) == Queued, "fresh submission");
+                Check(await service.EraseAsync(request), "final erasure including unused offer");
+            }
+            for (var restart = 0; restart < 2; restart++)
+            {
+                using var vault = Storage();
+                using var service = Service(vault);
+                await service.SweepAsync();
+                Check(await service.DescribeAsync(session, request, (_, _, _) => "", default) is null &&
+                    await service.SubmitAsync(session, request, [4], attempt: attempt ?? default) == Unavailable &&
+                    vault.Closed(slot) && vault.Closed(vault.Destination(request.Id).Slot) &&
+                    !Directory.EnumerateFileSystemEntries(content).Any() && new FileInfo(Path.Combine(control, ".lock")).Length == 0,
+                    "purpose end survives restart: " + phase);
+            }
+        }
+        Console.WriteLine("Interrupted first and fresh receipt, pointer write and rename failures, retry and final closure passed.");
     }
 
     private static async Task ReplacementRecoveryAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
