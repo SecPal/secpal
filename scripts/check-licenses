@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Check publisher-declared licenses for the dependencies delivered by SecPal."""
@@ -11,7 +11,7 @@ import sys
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
-from secpal_pnpm import EDGES, Lock, integrity_bytes, package_pair, require, tarball
+from secpal_pnpm import EDGES, integrity_bytes, package_pair, require, tarball, web_inventory
 
 
 APPROVED = {"0BSD", "Apache-2.0", "ISC", "MIT", "PostgreSQL", "(MIT OR CC0-1.0)"}
@@ -52,7 +52,7 @@ def inapplicable_optional_packages(lock):
 
 def frontend_packages(installed, production, sbom):
     web = ROOT / "web"
-    lock = Lock((web / "pnpm-lock.yaml").read_bytes())
+    lock = web_inventory(web, (web / "pnpm-lock.yaml").read_bytes())
     require(lock.importer_matches(read_json(web / "package.json")), "pnpm importer differs from the frontend manifest")
     paths = listed_packages(read_json(installed))
     prod = listed_packages(read_json(production))
