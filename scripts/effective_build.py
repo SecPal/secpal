@@ -532,9 +532,12 @@ def verify_signed_compiler(web, version):
     if version is not None and re.fullmatch(r"6\.0\.[0-9]+", version):
         if has_go:
             raise ValueError("Unexpected Go components for JavaScript compiler")
-    elif version is not None or has_go:
-        occurrences = signed_go_components(sbom)
-        verify_install_layer(web, {layer for layer, _ in occurrences.values()})
+        return "not applicable (JavaScript compiler)"
+    if version is None and not has_go:
+        return "not evidenced (unknown published version, no Go components)"
+    occurrences = signed_go_components(sbom)
+    verify_install_layer(web, {layer for layer, _ in occurrences.values()})
+    return "verified"
 
 
 def verify_compiler_input(compiler, version, lock):
