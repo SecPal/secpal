@@ -1378,7 +1378,12 @@ class OfflineStartupTest {
         }
     }
 
-    private class JobReply(url: URL, val receipt: JSONObject, val received: () -> Unit) : HttpsURLConnection(url) {
+    private class JobReply(
+        url: URL,
+        val receipt: JSONObject,
+        val status: Int = 200,
+        val received: () -> Unit,
+    ) : HttpsURLConnection(url) {
         var afterWrite: () -> Unit = {}
         val sent = object : ByteArrayOutputStream() {
             override fun write(bytes: ByteArray, offset: Int, length: Int) {
@@ -1394,11 +1399,30 @@ class OfflineStartupTest {
         override fun getServerCertificates() = emptyArray<Certificate>()
         override fun getLocalCertificates() = emptyArray<Certificate>()
         override fun getOutputStream() = sent
+        override fun getContentType() = "application/json"
         override fun getResponseCode(): Int {
             received()
-            return 200
+            return status
         }
         override fun getInputStream() = receipt.toString().byteInputStream()
+    }
+
+    @Test
+    fun mandateCompletionRequires200EvenWithAReceiptBody() = fixture { _, _, key, member ->
+        val path = "${WorkTransport.API}/tenants/$member/qualification-mandates/verify"
+        val id = UUID.randomUUID().toString()
+        val receipt = JSONObject().put("requestId", id).put("fingerprint", "ab".repeat(32))
+        fun verify(status: Int): JSONObject {
+            val route = DutyJobNetwork("test", { "test" }) { _, url ->
+                assertEquals(path, url.path)
+                JobReply(url, receipt, status) {}
+            }
+            return WorkTransport(key, route).request(path, "POST", JSONObject().put("ticket", "synthetic"), "test")
+        }
+        assertEquals(id, verify(200).getString("requestId"))
+        assertThrows(IOException::class.java) { verify(201) }
+        assertThrows(IOException::class.java) { verify(204) }
+        assertEquals(409, assertThrows(WorkRequestException::class.java) { verify(409) }.status)
     }
 
     @Test

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
+  Alert,
   Button,
   NativeSelect,
   Stack,
@@ -9,7 +10,7 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckedAction,
   type Mandate,
@@ -38,59 +39,112 @@ export type MandateCommand =
 
 type Send = <T>(command: MandateCommand) => Promise<T>;
 
-// A successful change consumes the personal proof. Retain only the handoff
-// reference, not the review, while the same session and selection remain live.
+// Verification can consume the personal proof even if the reply is lost.
+// Keep the outcome, not the review, for this session and selection only.
 export function WorkMandates({
   membershipId,
+  online,
+  inSite,
   verified,
   send,
   refresh,
 }: {
   membershipId: string;
+  online: boolean;
+  inSite: boolean;
   verified: boolean;
   send: Send;
   refresh: () => void;
 }) {
   const de = useGerman();
-  const [receipt, setReceipt] = useState<Receipt | "revoked">();
-  if (receipt)
+  const [outcome, setOutcome] = useState<
+    Receipt | "revoked" | "sending" | "requestUnknown" | "revokeUnknown"
+  >();
+  useEffect(() => {
+    if (outcome && outcome !== "sending") refresh();
+  }, [outcome, refresh]);
+
+  async function finish(
+    { requestId, fingerprint, state }: Mandate,
+    handle: string,
+  ) {
+    setOutcome("sending");
+    try {
+      const receipt = await send<Receipt>({ operation: "verify", handle });
+      if (
+        receipt.requestId !== requestId ||
+        receipt.fingerprint !== fingerprint
+      )
+        throw new Error();
+      setOutcome(state === "draft" ? { requestId, fingerprint } : "revoked");
+    } catch {
+      setOutcome(state === "draft" ? "requestUnknown" : "revokeUnknown");
+    }
+  }
+
+  if (inSite) return null;
+  if (!online)
+    return outcome ? (
+      <Text role="status">
+        {de
+          ? "Nach Wiederverbindung den Mandatsstatus prüfen. Nicht erneut absenden."
+          : "Reconnect to check the mandate status. Do not submit again."}
+      </Text>
+    ) : null;
+  if (outcome === "sending")
     return (
-      <Stack role="status">
-        {receipt === "revoked" ? (
-          <Text>
+      <Text role="status">
+        {de ? "Warte auf Bestätigung …" : "Waiting for confirmation…"}
+      </Text>
+    );
+  if (outcome) {
+    const unknown = outcome === "requestUnknown" || outcome === "revokeUnknown";
+    return (
+      <Stack>
+        {unknown ? (
+          <Alert color="orange" role="alert">
+            {outcome === "requestUnknown"
+              ? de
+                ? "Antrag: Abschluss unklar."
+                : "Request outcome unknown."
+              : de
+                ? "Entzug: Abschluss unklar."
+                : "Revocation outcome unknown."}{" "}
+            {de
+              ? "Nicht erneut absenden. Unter „Mandate prüfen und entziehen“ die offenen und aktiven Mandate prüfen. Bei Bedarf erneut anmelden."
+              : "Do not submit again. Check pending and active mandates under “Review and revoke mandates”. Sign in again if required."}
+          </Alert>
+        ) : outcome === "revoked" ? (
+          <Text role="status">
             {de
               ? "Mandat entzogen. Bestehende Einzelfreigaben bleiben unverändert."
               : "Mandate revoked. Existing document releases are unaffected."}
           </Text>
         ) : (
           <>
-            <Text>
+            <Text role="status">
               {de
                 ? "Beantragt, noch nicht bestätigt. Antrags-ID und Prüfsumme getrennt über sichere Wege an die Installationsadministration übermitteln. Diese WORK-Sitzung bis zur Bestätigung offen lassen (höchstens 15 Minuten Zeit)."
                 : "Requested, not yet approved. Send the ID and fingerprint separately over secure channels to installation administration. Keep this WORK session open until approval (at most 15 minutes)."}
             </Text>
-            <MandateReference {...receipt} />
+            <MandateReference {...outcome} />
           </>
         )}
-        <Text>
-          {de
-            ? "Für weitere Personalvorgänge danach erneut anmelden."
-            : "Sign in again afterwards for further personnel actions."}
-        </Text>
-        <Button variant="default" onClick={() => setReceipt(undefined)}>
+        {!unknown && (
+          <Text>
+            {de
+              ? "Für weitere Personalvorgänge danach erneut anmelden."
+              : "Sign in again afterwards for further personnel actions."}
+          </Text>
+        )}
+        <Button variant="default" onClick={() => setOutcome(undefined)}>
           {de ? "Schließen" : "Close"}
         </Button>
       </Stack>
     );
+  }
   return verified ? (
-    <MandateFlow
-      membershipId={membershipId}
-      send={send}
-      complete={(receipt) => {
-        setReceipt(receipt);
-        refresh();
-      }}
-    />
+    <MandateFlow membershipId={membershipId} send={send} finish={finish} />
   ) : null;
 }
 
@@ -111,11 +165,11 @@ type Step =
 function MandateFlow({
   membershipId,
   send,
-  complete,
+  finish,
 }: {
   membershipId: string;
   send: Send;
-  complete: (receipt: Receipt | "revoked") => void;
+  finish: (review: Mandate, handle: string) => void;
 }) {
   const de = useGerman();
   const [busy, setBusy] = useState(false);
@@ -282,23 +336,7 @@ function MandateFlow({
             }
           />
         ) : (
-          <Button
-            loading={busy}
-            onClick={() =>
-              run(async () => {
-                const receipt = await send<Receipt>({
-                  operation: "verify",
-                  handle,
-                });
-                if (
-                  receipt.requestId !== review.requestId ||
-                  receipt.fingerprint !== review.fingerprint
-                )
-                  throw new Error();
-                complete(request ? receipt : "revoked");
-              })
-            }
-          >
+          <Button onClick={() => finish(review, handle)}>
             {request
               ? de
                 ? "Antrag absenden"

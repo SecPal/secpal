@@ -39,11 +39,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
 
-internal fun mandateUri(ticket: String): Uri {
-    require(ticket.matches(Regex("[A-Za-z0-9_-]+")))
-    return Uri.parse("${WorkTransport.ORIGIN}/work/mandate-proof#$ticket")
-}
-
 internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
     ActivityResultContracts.CreateDocument("application/json")
 
@@ -73,11 +68,22 @@ internal class WorkSession {
 
     // The ticket stays native. Serialize handoff with selection invalidation;
     // even a failed verification consumes the local handle.
-    @Synchronized fun startMandate(selection: GuardExportAuthorization, ticket: String, launch: () -> Unit): UUID {
+    @Synchronized fun startMandate(
+        selection: GuardExportAuthorization,
+        ticket: String,
+        browserPackage: String,
+        foreground: () -> Context,
+    ): UUID {
         check(allows(selection))
+        require(ticket.matches(Regex("[A-Za-z0-9_-]+")) && browserPackage.isNotBlank())
+        val uri = Uri.parse("${WorkTransport.ORIGIN}/work/mandate-proof#$ticket")
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .setPackage(browserPackage)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
         val handle = UUID.randomUUID()
         mandate = null
-        launch()
+        foreground().startActivity(intent)
         mandate = handle to ticket
         return handle
     }
@@ -846,13 +852,9 @@ class WorkPlugin : Plugin() {
                     response.getString("fingerprint") == mandate.getString("fingerprint"))
                 val ticket = response.getString("ticket")
                 val browser = checkNotNull(BrowserSelector.select(context, AnyBrowserMatcher.INSTANCE))
-                val intent = Intent(Intent.ACTION_VIEW, mandateUri(ticket))
-                    .addCategory(Intent.CATEGORY_BROWSABLE)
-                    .setPackage(browser.packageName)
-                    .addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-                val handle = session.startMandate(selection, ticket) {
+                val handle = session.startMandate(selection, ticket, browser.packageName) {
                     check(!destroyed && !stopped)
-                    activity.startActivity(intent)
+                    activity
                 }
                 Handler(Looper.getMainLooper()).postDelayed({ session.discardMandate(handle) }, 120_000L)
                 JSONObject().put("handle", handle.toString())

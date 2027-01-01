@@ -35,7 +35,17 @@ const button = (page: Page, name: string) =>
 // Only the packaged app's native transport boundary is substituted.
 async function mobile(page: Page, language = "en") {
   const calls: Record<string, unknown>[] = [];
-  const state = { verified: true, conflict: false, self: false, active: false };
+  const state = {
+    verified: true,
+    self: false,
+    active: false,
+    offline: false,
+    sessionId: "work",
+    statusError: "",
+    siteError: "403",
+    reply: "ok" as "ok" | "409" | "lost" | "id" | "fingerprint" | "empty",
+    release: Promise.resolve(),
+  };
   const actor = draft.requesterId;
   const next = draft.tenantId;
   const tenant = {
@@ -46,15 +56,16 @@ async function mobile(page: Page, language = "en") {
   let selected = "";
   await page.exposeFunction(
     "endpoint",
-    (method: string, input: Record<string, unknown>) => {
+    async (method: string, input: Record<string, unknown>) => {
       if (method === "localStatus")
         return {
           id: "endpoint",
-          noDefaultNetwork: false,
+          noDefaultNetwork: state.offline,
           signedIn: true,
-          sessionId: "work",
+          sessionId: state.sessionId,
         };
-      if (method === "status")
+      if (method === "status") {
+        if (state.statusError) return { error: state.statusError };
         return {
           tenants: [
             tenant,
@@ -63,12 +74,14 @@ async function mobile(page: Page, language = "en") {
           qualificationRequests: state.verified,
           qualificationUse: state.verified,
         };
+      }
       if (method === "selectTenant") {
         selected = String(input.membershipId);
         return;
       }
+      if (method === "sites") return { error: state.siteError };
       if (method !== "qualificationMandates") return { error: "403" };
-      expect(input.sessionId).toBe("work");
+      expect(input.sessionId).toBe(state.sessionId);
       expect(input.membershipId).toBe(selected);
       calls.push(input);
       switch (input.operation) {
@@ -98,8 +111,15 @@ async function mobile(page: Page, language = "en") {
         case "options":
           return { handle: "opaque-native-handle" };
         case "verify":
-          if (state.conflict) return { error: "409" };
+          if (state.reply === "409") return { error: "409" };
+          // Model a committed change and consumed proof before delivering the reply.
           state.verified = false;
+          await state.release;
+          if (state.reply === "lost") return { error: "work_unavailable" };
+          if (state.reply === "empty") return {};
+          if (state.reply === "id") return { ...exact, requestId: next };
+          if (state.reply === "fingerprint")
+            return { ...exact, fingerprint: "b".repeat(64) };
           return exact;
         default:
           throw new Error("Unexpected operation");
@@ -156,7 +176,13 @@ async function mobile(page: Page, language = "en") {
     language === "de" ? "Unternehmen" : "Organization",
   );
   await company.selectOption(actor);
-  return { calls, company, state };
+  const network = async (offline: boolean) => {
+    state.offline = offline;
+    await page.evaluate((offline) => {
+      window.dispatchEvent(new Event(offline ? "offline" : "online"));
+    }, offline);
+  };
+  return { calls, company, state, network };
 }
 
 async function preview(page: Page) {
@@ -189,7 +215,7 @@ test("mandate request needs exact review, browser handoff and explicit WORK fini
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  const { calls } = await mobile(page);
+  const { calls, network } = await mobile(page);
   await preview(page);
   await checkDetails(page);
   expect(calls.at(-1)).toMatchObject({
@@ -210,6 +236,12 @@ test("mandate request needs exact review, browser handoff and explicit WORK fini
     checked: true,
     mandate: draft,
   });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await button(page, "Refresh approval status").click();
+  await expect(finish).toBeEnabled();
+  expect(calls.some((call) => call.operation === "verify")).toBe(false);
   await finish.click();
   await expect(page.getByText(/Keep this WORK session open/)).toBeVisible();
   expect(calls.at(-1)).toMatchObject({
@@ -217,8 +249,17 @@ test("mandate request needs exact review, browser handoff and explicit WORK fini
     handle: "opaque-native-handle",
   });
   await button(page, "Refresh approval status").click();
+  await expect(button(page, "Manage qualification requests")).toHaveCount(0);
+  await expect(page.getByText(/access to the site list/)).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await network(true);
+  await expect(page.getByText(/Reconnect to check/)).toBeVisible();
+  await expect(page.getByText(draft.fingerprint)).toHaveCount(0);
+  await expect(page.getByText(draft.requestId)).toHaveCount(0);
+  await network(false);
   await expect(page.getByText(draft.fingerprint)).toBeVisible();
   await expect(finish).toHaveCount(0);
+  expect(calls.filter((c) => c.operation === "verify")).toHaveLength(1);
 });
 
 test("mandate rejects substituted self and drops a pending handoff across membership changes", async ({
@@ -254,7 +295,7 @@ test("Mandat vorzeitig entziehen: Abbruch, keine Wiederholung bei 409, neue Prü
       expect(calls).toHaveLength(1);
       continue;
     }
-    state.conflict = step === "failure";
+    state.reply = step === "failure" ? "409" : "ok";
     await page.getByRole("checkbox").check();
     await button(page, "Schlüsselprüfung öffnen").click();
     await button(page, "Mandat entziehen").click();
@@ -266,12 +307,126 @@ test("Mandat vorzeitig entziehen: Abbruch, keine Wiederholung bei 409, neue Prü
     });
     await expect(
       page.getByText(
-        state.conflict ? /Aktuellen Stand prüfen/ : /Mandat entzogen/,
+        step === "failure" ? /Entzug: Abschluss unklar/ : /Mandat entzogen/,
       ),
     ).toBeVisible();
     await expect(button(page, "Mandat entziehen")).toHaveCount(0);
+    if (step === "failure") {
+      await expect(page.getByText(/Mandat entzogen/)).toHaveCount(0);
+      await button(page, "Schließen").click();
+    }
   }
+  await button(page, "Freigabestatus aktualisieren").click();
+  await expect(button(page, "Qualifikationsnachweise anfordern")).toHaveCount(
+    0,
+  );
+  await expect(page.getByText(/Mandat entzogen/)).toBeVisible();
+  await expect(page.getByText(/Zugriff auf die Objektliste/)).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
   expect(calls.filter((c) => c.operation === "verify")).toHaveLength(2);
+});
+
+async function submit(page: Page, action: "request" | "revoke") {
+  if (action === "request") await preview(page);
+  else {
+    await button(page, "Review and revoke mandates").click();
+    await button(page, "Review revocation").click();
+  }
+  await page.getByRole("checkbox").check();
+  await button(page, "Open security key check").click();
+  await button(
+    page,
+    action === "request" ? "Submit request" : "Revoke mandate",
+  ).click();
+}
+
+for (const action of ["request", "revoke"] as const) {
+  test(`lost ${action} reply survives proof consumption and reconnect only in the same selection`, async ({
+    page,
+  }) => {
+    const { state, network, calls, company } = await mobile(page);
+    state.reply = "lost";
+    state.active = true;
+    await submit(page, action);
+    const warning = page.getByRole("alert");
+    await expect(warning).toContainText(
+      action === "request"
+        ? "Request outcome unknown"
+        : "Revocation outcome unknown",
+    );
+    await button(page, "Refresh approval status").click();
+    await expect(button(page, "Manage qualification requests")).toHaveCount(0);
+    await expect(warning).toContainText("pending and active mandates");
+    await network(true);
+    await expect(page.getByText(/Reconnect to check/)).toBeVisible();
+    for (const value of [
+      draft.requestId,
+      draft.fingerprint,
+      draft.memberName,
+      draft.requesterName,
+    ])
+      await expect(page.getByText(value)).toHaveCount(0);
+    await network(false);
+    await expect(warning).toContainText("pending and active mandates");
+    await expect(
+      page.getByText(/Mandate revoked|Requested, not yet approved/),
+    ).toHaveCount(0);
+    await expect(page.getByText(/access to the site list/)).toBeVisible();
+    await company.selectOption(draft.tenantId);
+    await expect(warning).toHaveCount(0);
+    await company.selectOption(draft.requesterId);
+    await expect(company).toHaveValue(draft.requesterId);
+    await expect(warning).toHaveCount(0);
+    expect(calls.filter((c) => c.operation === "verify")).toHaveLength(1);
+  });
+}
+
+for (const reply of ["empty", "id", "fingerprint"] as const) {
+  test(`no success for ${reply} receipt after a delayed WORK finish`, async ({
+    page,
+  }) => {
+    const { state, network, calls } = await mobile(page);
+    state.reply = reply;
+    let release!: () => void;
+    state.release = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await submit(page, "request");
+    await expect.poll(() => state.verified).toBe(false);
+    await network(true);
+    await expect(page.getByText(/Reconnect to check/)).toBeVisible();
+    release();
+    await network(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Request outcome unknown",
+    );
+    await expect(page.getByText(/Requested, not yet approved/)).toHaveCount(0);
+    await expect(page.getByText(draft.fingerprint)).toHaveCount(0);
+    expect(calls.filter((c) => c.operation === "verify")).toHaveLength(1);
+  });
+}
+
+test("a replacement session cannot recover an outcome and status denial stays visible", async ({
+  page,
+}) => {
+  const { state, company } = await mobile(page);
+  await submit(page, "request");
+  await expect(page.getByText(/Keep this WORK session open/)).toBeVisible();
+  state.sessionId = "replacement";
+  state.siteError = "503";
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(company).toHaveValue("");
+  await company.selectOption(draft.requesterId);
+  await expect(company).toHaveValue(draft.requesterId);
+  await expect(page.getByText(draft.fingerprint)).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText(
+    "The site list could not be loaded",
+  );
+  state.statusError = "403";
+  await button(page, "Refresh approval status").click();
+  await expect(page.getByRole("alert")).toContainText("do not allow access");
 });
 
 test("active mandate: cancel after browser launch discards the handle; expired proof hides the controls", async ({

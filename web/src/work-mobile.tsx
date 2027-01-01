@@ -45,6 +45,7 @@ import {
   guardCan,
   guardHasAny,
   guardDenied,
+  guardStatus,
   offlineSignInIssue,
   type GuardRequest,
 } from "./guard-client";
@@ -77,6 +78,8 @@ const messages = {
     workChooseTenant: "Choose your organization",
     workSites: "Sites",
     workNoSites: "No active sites are available.",
+    workSitesDenied: "You don’t have access to the site list.",
+    workSitesFailed: "The site list could not be loaded.",
     workMore: "More sites",
     workBack: "Back to sites",
     workDenied:
@@ -111,6 +114,8 @@ const messages = {
     workChooseTenant: "Unternehmen auswählen",
     workSites: "Objekte",
     workNoSites: "Es sind keine aktiven Objekte verfügbar.",
+    workSitesDenied: "Du hast keinen Zugriff auf die Objektliste.",
+    workSitesFailed: "Die Objektliste konnte nicht geladen werden.",
     workMore: "Weitere Objekte",
     workBack: "Zurück zu den Objekten",
     workDenied:
@@ -602,10 +607,14 @@ function MobileSession({
     selected &&
     !siteId &&
     (status.data.qualificationRequests || status.data.qualificationUse);
-  const siteFailure =
-    personnel && guardDenied(sites.error) ? null : sites.error;
+  const listStatus = sites.error && guardStatus(sites.error);
+  const listFailed = !siteId && sites.isError && listStatus !== 401;
   const error =
-    selection.error ?? status.error ?? siteFailure ?? site.error ?? siteError;
+    selection.error ??
+    status.error ??
+    (listFailed ? null : sites.error) ??
+    site.error ??
+    siteError;
   const code = error && "code" in error ? error.code : null;
   const serverAvailable = !status.isError && !sites.isError && !site.isError;
   const revoked = guardDenied(status.error) || guardDenied(site.error);
@@ -696,12 +705,14 @@ function MobileSession({
             ))}
         </>
       )}
-      {connected && selected && status.isSuccess && !siteId && (
+      {selected && !guardDenied(status.error) && (
         <WorkMandates
           key={`${sessionId}/${membershipId}`}
           membershipId={membershipId}
-          verified={status.data.qualificationRequests}
-          refresh={() => void status.refetch()}
+          online={connected && status.isSuccess}
+          inSite={!!siteId}
+          verified={status.data?.qualificationRequests === true}
+          refresh={status.refetch}
           send={(command) =>
             run(() =>
               native.qualificationMandates({
@@ -727,6 +738,18 @@ function MobileSession({
             )
           }
         />
+      )}
+      {connected && status.isSuccess && selected && listFailed && (
+        <>
+          <Title order={2}>{t("workSites")}</Title>
+          {listStatus === 403 ? (
+            <Text>{t("workSitesDenied")}</Text>
+          ) : (
+            <Alert color="red" role="alert">
+              {t("workSitesFailed")}
+            </Alert>
+          )}
+        </>
       )}
       {serverAvailable && selected && !siteId && sites.data && (
         <>
