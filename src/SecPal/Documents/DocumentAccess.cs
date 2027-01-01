@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -35,10 +35,16 @@ internal sealed partial class PersonalDocuments
         await AuthorizedAsync(session, target, epoch =>
         {
             using var item = store.Find(target.Id);
-            if (store.Closed(target.Id) || (item is not null && item.Case != target))
+            if (item is not null && item.Case != target)
                 return DocumentStatus.Unavailable;
 
-            var state = item is null ? "open" : Current(item) switch
+            var status = item is null ? DocumentStatus.Unavailable : Current(item);
+            var destination = store.Destination(target.Id);
+            if (store.Closed(destination.Slot)) return DocumentStatus.Unavailable;
+            // Current may just have retired an expired receipt. Never describe
+            // its old review, page count or attempt as part of the fresh offer.
+            var current = item?.SlotId == destination.Slot ? item : null;
+            var state = current is null ? "open" : status switch
             {
                 DocumentStatus.AwaitingReplacement => "open",
                 DocumentStatus.Queued => "queued",
@@ -47,14 +53,14 @@ internal sealed partial class PersonalDocuments
                 DocumentStatus.Accepted => "accepted",
                 _ => null
             };
-            var review = item?.Status == DocumentStatus.LegibilityUnclear ? item.ViewId : (Guid?)null;
-            var attempt = item?.Attempt ?? Guid.Empty;
+            var review = status == DocumentStatus.LegibilityUnclear ? current?.ViewId : null;
+            var attempt = current?.Attempt ?? destination.Attempt;
             if (state is not null)
                 result = new(target.Id, target.Employer, "qualification", target.Qualification,
-                    item?.Expires ?? target.DeleteAt, target.DeleteAt, state, item?.Pages?.Length ?? 0,
+                    current?.Expires ?? target.DeleteAt, target.DeleteAt, state, current?.Pages?.Length ?? 0,
                     confirmation(attempt, review, epoch), review, attempt)
                 { Epoch = epoch };
-            return item?.Status ?? DocumentStatus.Unavailable;
+            return status;
         }, token);
         return result;
     }

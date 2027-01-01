@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.IO.Compression;
@@ -131,6 +131,63 @@ internal static partial class PersonalDocumentFixture
         PersonalDocuments Service(DocumentStorage store, IRegisterUploadVerifier? register = null) =>
             new(runtime, process, Origin, store, converter, clock,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<PersonalDocuments>.Instance, register);
+
+        var repeated = request with { Id = Guid.NewGuid() };
+        await IssueAsync(db, repeated);
+        DocumentProof old;
+        using (var storage = Storage())
+        using (var first = Service(storage))
+        {
+            var convert = converter.Convert;
+            converter.Convert = _ => Task.FromResult(new DocumentConversion(DocumentConversionStatus.Rejected, null, []));
+            old = await ProofAsync(first, session, repeated, repeated.DeleteAt);
+            Check(await first.SubmitAsync(session, repeated, [1]) == Queued &&
+                await first.ResumeAsync(session, repeated, proof: old) == Rejected && storage.Closed(repeated.Id),
+                "refusal permanently closes the first receipt");
+            converter.Convert = convert;
+        }
+        DocumentProof second;
+        Guid oldView;
+        using (var storage = Storage())
+        using (var restarted = Service(storage))
+        {
+            await restarted.SweepAsync();
+            var convert = converter.Convert;
+            converter.Convert = _ => Task.FromResult(Unclear());
+            second = await ProofAsync(restarted, session, repeated, repeated.DeleteAt);
+            Check(second.Attempt != old.Attempt && await restarted.SubmitAsync(session, repeated, [2], proof: old) == Unavailable &&
+                await restarted.SubmitAsync(session, repeated, [2], attempt: second.Attempt, proof: second) == Queued &&
+                await restarted.ResumeAsync(session, repeated, proof: old) == Unavailable &&
+                await restarted.ResumeAsync(session, repeated, proof: second) == LegibilityUnclear, "new receipt after refusal");
+            using var entry = storage.Find(repeated.Id)!;
+            oldView = entry.ViewId;
+            clock.Now = entry.Expires;
+            await restarted.SweepAsync();
+            Check(storage.Closed(repeated.Id) && storage.Closed(entry.SlotId) &&
+                !Directory.EnumerateFileSystemEntries(content).Any(), "expired review and source erased");
+            converter.Convert = convert;
+        }
+        using (var storage = Storage())
+        using (var again = Service(storage))
+        {
+            await again.SweepAsync();
+            var convert = converter.Convert;
+            converter.Convert = _ => Task.FromResult(Complete());
+            var fresh = await ProofAsync(again, session, repeated, repeated.DeleteAt);
+            Check(fresh.Attempt != old.Attempt && fresh.Attempt != second.Attempt &&
+                await again.SubmitAsync(session, repeated, [3], attempt: second.Attempt, proof: second) == Unavailable &&
+                await again.SubmitAsync(session, repeated, [3], attempt: fresh.Attempt, proof: fresh) == Queued &&
+                await again.DecideAsync(session, repeated, oldView, true, second, 2) == Unavailable &&
+                await again.ResumeAsync(session, repeated, proof: fresh) == Accepted, "fresh attempt after receipt expiry");
+            using var acceptedAgain = storage.Find(repeated.Id)!;
+            Check(acceptedAgain.Expires == repeated.DeleteAt && acceptedAgain.ViewId != oldView &&
+                storage.ReadOriginal(acceptedAgain).SequenceEqual(new byte[] { 3 }) &&
+                await again.EraseAsync(repeated) && storage.Closed(acceptedAgain.SlotId) &&
+                await again.DescribeAsync(session, repeated, (_, _, _) => "", default) is null,
+                "same retention, final erasure never rolls forward");
+            converter.Convert = convert;
+        }
+        Console.WriteLine("Refusal and receipt expiry across restarts: fresh slots and confirmations, unchanged deadline.");
 
         var unclear = request with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddMinutes(3) };
         await IssueAsync(db, unclear);
@@ -267,6 +324,9 @@ internal static partial class PersonalDocumentFixture
             Check(await service.ResumeAsync(session, bad) == Rejected, "reject incomplete or invalid output");
             Empty(bad);
             Check(await service.SubmitAsync(session, bad, original) == Unavailable, "no replay");
+            Check(await service.EraseAsync(bad) &&
+                await service.DescribeAsync(session, bad, (_, _, _) => "", default) is null,
+                "trusted purpose end closes the unused successor");
         }
 
         var inFlight = request with { Id = Guid.NewGuid() };

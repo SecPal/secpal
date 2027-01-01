@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -18,6 +18,9 @@ internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
     byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default) : IDisposable
 {
+    // A request outlives rejected or expired receipts. Never recycle their slots.
+    public Guid SlotId { get; init; } = Case.Id;
+
     internal DateTimeOffset Expires => Status is not (DocumentStatus.Accepted or DocumentStatus.AwaitingReplacement or DocumentStatus.Replacing) && Received.AddMinutes(15) < Case.DeleteAt
         ? Received.AddMinutes(15) : Case.DeleteAt;
 
@@ -77,7 +80,42 @@ internal sealed class DocumentStorage : IDisposable
     internal bool Closed(Guid id) => pendingErasure.ContainsKey(id) ||
         (File.Exists(Slot(id)) && new FileInfo(Slot(id)).Length == 0);
 
-    internal DocumentEntry? Find(Guid id)
+    private string Pointer(Guid request) => Path.Combine(control, $"{request:N}.next");
+
+    private (Guid Old, Guid Next) ReadPointer(Guid request)
+    {
+        var bytes = Open(Pointer(request), wrappingKey, $"next:{request:N}", 32);
+        if (bytes.Length != 32) throw new InvalidDataException();
+        return (new Guid(bytes.AsSpan(0, 16)), new Guid(bytes.AsSpan(16)));
+    }
+
+    internal (Guid Slot, Guid Attempt) Destination(Guid request)
+    {
+        if (!File.Exists(Pointer(request))) return (request, Guid.Empty);
+        var (old, next) = ReadPointer(request);
+        if (!Closed(old) || pendingErasure.ContainsKey(old) || Directory.Exists(Folder(old)))
+            throw new IOException("Previous intake cleanup pending.");
+        return (next, next);
+    }
+
+    // Only definitive conversion failure or pending expiry may roll forward.
+    // The sealed intent contains two opaque IDs, no key, content or outcome.
+    // An interruption before the old tombstone is durable needs cleanup first.
+    internal void RetireReceipt(DocumentEntry entry)
+    {
+        var path = Pointer(entry.Case.Id);
+        try
+        {
+            Seal(path + ".tmp", wrappingKey, $"next:{entry.Case.Id:N}",
+                [.. entry.SlotId.ToByteArray(), .. Guid.NewGuid().ToByteArray()]);
+            File.Move(path + ".tmp", path, overwrite: true);
+        }
+        finally { Erase(entry.SlotId); }
+    }
+
+    internal DocumentEntry? Find(Guid request) => FindSlot(Destination(request).Slot);
+
+    internal DocumentEntry? FindSlot(Guid id)
     {
         ObjectDisposedException.ThrowIf(lease.SafeFileHandle.IsClosed, this);
         if (!File.Exists(Slot(id)) || Closed(id))
@@ -86,7 +124,7 @@ internal sealed class DocumentStorage : IDisposable
         try
         {
             var entry = JsonSerializer.Deserialize<DocumentEntry>(bytes);
-            return entry?.Case.Id == id ? entry : throw new InvalidDataException();
+            return entry?.SlotId == id ? entry : throw new InvalidDataException();
         }
         finally
         {
@@ -94,15 +132,14 @@ internal sealed class DocumentStorage : IDisposable
         }
     }
 
-    internal void Enqueue(DocumentEntry entry, byte[] original)
+    internal void Enqueue(DocumentEntry entry, byte[] original, bool create = true)
     {
-        var id = entry.Case.Id;
+        var id = entry.SlotId;
         CreateDirectory(Folder(id));
         try
         {
             Seal(Source(id), entry.Key, $"original:{id:N}", original);
-            if (entry.Attempt == Guid.Empty) WriteSlot(entry, create: true);
-            else Save(entry);
+            WriteSlot(entry, create);
         }
         catch
         {
@@ -138,14 +175,14 @@ internal sealed class DocumentStorage : IDisposable
 
     private StagedSlot PrepareSlot(DocumentEntry entry, bool create = false)
     {
-        var slot = Slot(entry.Case.Id);
-        if (!create && (!File.Exists(slot) || Closed(entry.Case.Id)))
+        var slot = Slot(entry.SlotId);
+        if (!create && (!File.Exists(slot) || Closed(entry.SlotId)))
             throw new InvalidOperationException("Closed document.");
         var staged = new StagedSlot(slot, create);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(entry);
         try
         {
-            Seal(staged.Temporary, wrappingKey, $"slot:{entry.Case.Id:N}", bytes);
+            Seal(staged.Temporary, wrappingKey, $"slot:{entry.SlotId:N}", bytes);
             return staged;
         }
         catch
@@ -158,7 +195,7 @@ internal sealed class DocumentStorage : IDisposable
 
     internal byte[] ReadOriginal(DocumentEntry entry)
     {
-        var bytes = Open(Source(entry.Case.Id), entry.Key, $"original:{entry.Case.Id:N}", DocumentLimits.OriginalBytes);
+        var bytes = Open(Source(entry.SlotId), entry.Key, $"original:{entry.SlotId:N}", DocumentLimits.OriginalBytes);
         if (CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), entry.Digest))
             return bytes;
         CryptographicOperations.ZeroMemory(bytes);
@@ -167,17 +204,17 @@ internal sealed class DocumentStorage : IDisposable
 
     internal void SaveView(DocumentEntry accepted, IReadOnlyList<DocumentPage> pages)
     {
-        var folder = View(accepted.Case.Id);
+        var folder = View(accepted.SlotId);
         CreateDirectory(folder);
         foreach (var page in pages)
             Seal(Path.Combine(folder, page.Page.ToString()), accepted.Key, PageBinding(accepted, page.Page), page.Bytes);
     }
 
     internal byte[] ReadPage(DocumentEntry entry, int page) =>
-        Open(Path.Combine(View(entry.Case.Id), page.ToString()), entry.Key, PageBinding(entry, page), 8 << 20);
+        Open(Path.Combine(View(entry.SlotId), page.ToString()), entry.Key, PageBinding(entry, page), 8 << 20);
 
     private string TextPath(DocumentEntry item, int page) =>
-        Path.Combine(View(item.Case.Id), FormattableString.Invariant($"ocr-{page}"));
+        Path.Combine(View(item.SlotId), FormattableString.Invariant($"ocr-{page}"));
 
     // Authenticate one object at a time against the independent slot. No OCR
     // strings, rendered pages or replacement keys are needed during recovery.
@@ -186,7 +223,7 @@ internal sealed class DocumentStorage : IDisposable
         if (item.Status == DocumentStatus.AwaitingReplacement)
         {
             // A crash during a replacement upload, or an older content restore.
-            RemoveContent(item.Case.Id);
+            RemoveContent(item.SlotId);
             return;
         }
         CryptographicOperations.ZeroMemory(ReadOriginal(item));
@@ -237,7 +274,7 @@ internal sealed class DocumentStorage : IDisposable
     private static string PageBinding(DocumentEntry entry, int page)
     {
         var size = entry.Pages![page - 1];
-        return FormattableString.Invariant($"page:{entry.Case.Id:N}:{entry.ViewId:N}:{page}:{entry.Pages.Length}:{size.Width}:{size.Height}");
+        return FormattableString.Invariant($"page:{entry.SlotId:N}:{entry.ViewId:N}:{page}:{entry.Pages.Length}:{size.Width}:{size.Height}");
     }
 
     private long? RecordErasure(Guid id)
@@ -257,7 +294,7 @@ internal sealed class DocumentStorage : IDisposable
         Func<Task<bool>> stillAuthorized, Func<bool> withinDeadlines)
     {
         var next = readable ? item with { Status = DocumentStatus.Accepted }
-            : new DocumentEntry(item.Case, item.Received, DocumentStatus.Replacing, [], [], Attempt: Guid.NewGuid());
+            : new DocumentEntry(item.Case, item.Received, DocumentStatus.Replacing, [], [], Attempt: Guid.NewGuid()) { SlotId = item.SlotId };
         using var staged = PrepareSlot(next);
         var authorized = await stillAuthorized();
         // Evaluate even on loss of authority: expired intake must be erased.
@@ -274,8 +311,8 @@ internal sealed class DocumentStorage : IDisposable
     {
         if (intent.Status != DocumentStatus.Replacing || intent.Attempt == Guid.Empty)
             throw new InvalidDataException();
-        File.Delete(Slot(intent.Case.Id) + ".tmp");
-        RemoveContent(intent.Case.Id);
+        File.Delete(Slot(intent.SlotId) + ".tmp");
+        RemoveContent(intent.SlotId);
         Save(intent with { Status = DocumentStatus.AwaitingReplacement });
     }
 
@@ -318,6 +355,19 @@ internal sealed class DocumentStorage : IDisposable
 
     internal IEnumerable<Guid> Slots() => Directory.EnumerateFiles(control, "*.slot")
         .Select(path => Guid.ParseExact(Path.GetFileNameWithoutExtension(path), "N"));
+
+    internal void RecoverReceipts()
+    {
+        foreach (var temp in Directory.EnumerateFiles(control, "*.next.tmp"))
+            File.Delete(temp);
+        foreach (var path in Directory.EnumerateFiles(control, "*.next"))
+        {
+            var request = Guid.ParseExact(Path.GetFileNameWithoutExtension(path), "N");
+            var (old, _) = ReadPointer(request);
+            if (!Closed(old) || pendingErasure.ContainsKey(old) || Directory.Exists(Folder(old)))
+                Erase(old);
+        }
+    }
 
     internal IEnumerable<Guid> RecoverySet() => Slots()
         .Concat(Directory.EnumerateDirectories(content).Select(path => Guid.ParseExact(Path.GetFileName(path), "N")))

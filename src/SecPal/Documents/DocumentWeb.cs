@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -38,7 +38,7 @@ internal static class DocumentWeb
         services.AddSingleton(provider => new PersonalDocuments(provider.GetRequiredService<NpgsqlDataSource>(),
             provider.GetRequiredService<IdentityProcess>(), provider.GetRequiredService<IdentitySettings>().Origin,
             provider.GetRequiredService<DocumentStorage>(), converter, clock ?? TimeProvider.System,
-            provider.GetRequiredService<ILogger<PersonalDocuments>>()));
+            provider.GetRequiredService<ILogger<PersonalDocuments>>(), lifetime: provider.GetRequiredService<IHostApplicationLifetime>()));
         services.AddHostedService(provider => provider.GetRequiredService<PersonalDocuments>());
     }
 
@@ -261,10 +261,10 @@ internal static class DocumentWeb
         {
             if (state == DocumentStatus.Busy)
                 return Results.StatusCode(429);
-            if (state == DocumentStatus.Rejected)
-                return Results.UnprocessableEntity();
             if (await Describe(session, target, token) is not { } description)
                 return Results.NotFound();
+            if (state == DocumentStatus.Rejected)
+                return Results.UnprocessableEntity();
             return state == DocumentStatus.Unavailable ? Results.Conflict() : Results.Ok(description);
         }
 

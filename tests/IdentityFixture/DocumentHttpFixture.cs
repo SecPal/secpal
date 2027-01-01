@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Net;
@@ -57,7 +57,7 @@ internal static partial class PersonalDocumentFixture
         {
             Convert = bytes =>
             {
-                converted++;
+                if (bytes[0] != 0) converted++;
                 return Task.FromResult(bytes[0] == 0 ? new DocumentConversion(DocumentConversionStatus.Rejected, null, [])
                     : converted == 1 ? new DocumentConversion(DocumentConversionStatus.Pending, null, []) : Complete());
             }
@@ -108,9 +108,14 @@ internal static partial class PersonalDocumentFixture
                 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
             """))
             Check(await rights.ExecuteScalarAsync() is false, "no direct request privileges");
+        Func<Task>? afterStop = null;
         if (probe is null && samples is null)
-            target = await PersonnelRequestAsync(app.Services.GetRequiredService<TenantStore>(), db, process,
-                app.Services.GetRequiredService<PersonalDocuments>(), session, target);
+        {
+            var work = new IdentityProcess();
+            var tenants = ActivatorUtilities.CreateInstance<TenantStore>(app.Services, work);
+            (target, afterStop) = await PersonnelRequestAsync(tenants, db, work,
+                app.Services.GetRequiredService<PersonalDocuments>(), session, target, converter, runtime);
+        }
         else
             await IssueAsync(db, target);
         var path = $"{Documents}/{target.Id}";
@@ -171,6 +176,18 @@ internal static partial class PersonalDocumentFixture
             await app.StopAsync();
             return;
         }
+        // The real WORK assignment survives refusal; only the USER attempt changes.
+        await Read(await Post(path + "/submit", [0], confirmation));
+        Check((await Post(path + "/resume", proof: confirmation)).StatusCode == HttpStatusCode.UnprocessableEntity,
+            "definitive rejection");
+        var fresh = (await Read(await client.GetAsync(Documents)))[0];
+        Check(Status(fresh) == "open" && fresh.GetProperty("id").GetGuid() == target.Id &&
+            fresh.GetProperty("attempt").GetGuid() != open.GetProperty("attempt").GetGuid() &&
+            fresh.GetProperty("deleteAt").GetDateTimeOffset() == target.DeleteAt &&
+            !Directory.EnumerateFileSystemEntries(Path.Combine(root, "content")).Any() &&
+            (await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.Conflict,
+            "HTTP: fresh confirmation after joint erasure, same case and retention");
+        confirmation = fresh.GetProperty("confirmation").GetString()!;
         var second = IdentitySecrets.Create();
         await using (var session2 = db.Command("""
             INSERT INTO secpal.identity_session (hash, account_id, process_id, expires_at, credential_id, generation)
@@ -267,19 +284,13 @@ internal static partial class PersonalDocumentFixture
         Check((await client.GetAsync(path)).StatusCode == HttpStatusCode.NotFound, "HTTP: closed");
         Check((await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.NotFound, "HTTP: no replay");
         Check((await client.GetAsync(path + "/pages/2")).StatusCode == HttpStatusCode.NotFound, "HTTP: no deleted page");
-        var reject = target with { Id = Guid.NewGuid() };
-        await IssueAsync(db, reject);
-        path = $"{Documents}/{reject.Id}";
-        var next = await Read(await client.GetAsync(path));
-        Check((await Post(path + "/submit", source, confirmation)).StatusCode == HttpStatusCode.Conflict, "wrong case");
-        await Read(await Post(path + "/submit", [0], next.GetProperty("confirmation").GetString()));
-        Check((await Post(path + "/resume", proof: next.GetProperty("confirmation").GetString())).StatusCode == HttpStatusCode.UnprocessableEntity, "HTTP: definitive rejection");
         Check((await Read(await client.GetAsync(Documents))).GetArrayLength() == 0 &&
             !Directory.EnumerateFileSystemEntries(Path.Combine(root, "content")).Any(), "HTTP: joint erasure");
         await using var logout = db.Command("DELETE FROM secpal.identity_session WHERE hash = $1", session.Hash);
         await logout.ExecuteNonQueryAsync();
         Check((await client.GetAsync(Documents)).StatusCode == HttpStatusCode.Unauthorized, "HTTP: session revoked");
         await app.StopAsync();
+        await afterStop!();
         Console.WriteLine("Kestrel USER document routes, sessions, CSRF, confirmation, retry, pages, revocation and erasure passed.");
 
         async Task<HttpResponseMessage> Post(string url, byte[]? body = null, string? proof = null,
