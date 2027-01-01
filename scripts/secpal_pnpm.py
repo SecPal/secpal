@@ -290,7 +290,13 @@ def validate_typescript_compiler(inputs, results):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "typescript-compiler":
-            stage_typescript_compiler(Path(sys.argv[2]), Path(sys.argv[3]), json.load(sys.stdin))
+            from effective_build import verify_compiler_input
+
+            web, inputs = Path(sys.argv[2]), Path(sys.argv[3])
+            stage_typescript_compiler(web, inputs, json.load(sys.stdin))
+            verify_compiler_input(json.loads((inputs / "typescript-compiler.json").read_bytes()),
+                                  json.loads((web / "package.json").read_bytes())["devDependencies"]["typescript"],
+                                  (web / "pnpm-lock.yaml").read_bytes())
         else:
             validate_trivy(Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_bytes()))
     except (ValueError, KeyError, TypeError, OSError) as exc:
