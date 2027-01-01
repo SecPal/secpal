@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.IO.Compression;
@@ -6,10 +6,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
+using SecPal.Tenants;
 
 internal static partial class PersonalDocumentFixture
 {
@@ -60,7 +62,7 @@ internal static partial class PersonalDocumentFixture
                 zlib.Write([(byte)page, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255, .. new byte[12]]);
             return new(page, 2, 4, 2, buffer.ToArray());
         }
-        return new(DocumentConversionStatus.Success, "application/pdf", [Make(1), Make(2)], RecognitionUncertain: false);
+        return new(DocumentConversionStatus.Success, "application/pdf", [Make(1), Make(2)], RecognitionUncertain: false, SourceUseVerified: true);
     }
 
     private static async Task UseAsync(WebApplication app, NpgsqlConnection db, HttpClient client, ManagedSession session,
@@ -119,7 +121,30 @@ internal static partial class PersonalDocumentFixture
             Check((await Get(first, 1)).StatusCode == HttpStatusCode.NotFound, "no copyable layer without copy right");
         }
         await Deny(first);
-        await Allow(first);
+        var work = await PrepareUseAsync(app.Services.GetRequiredService<TenantStore>(), service, db, second);
+        var issued = await work.ForAsync(db, target.Id);
+        var accepted = Value<QualificationUseOption>(await issued.ReadAsync());
+        Check(accepted.RequestId == target.Id && accepted.PeriodId == target.Period, "real intake selected");
+        await issued.GrantAsync(accepted.ViewId, pdf: false);
+        // Additional service-level probes share this installation with the
+        // full Kestrel matrix below; keep its normal HTTP request budget.
+        using var output = new MemoryStream();
+        var http = new DefaultHttpContext();
+        http.Response.Body = output;
+        await service.UseAsync(session, target, http);
+        Check(!JsonDocument.Parse(output.ToArray()).RootElement.GetProperty("export").GetBoolean() &&
+            StatusCode(await service.PdfAsync(session, new(target, accepted.ViewId), http)) == 404, "real intake: words without PDF");
+        await issued.RevokeAsync();
+        Check(StatusCode(await service.UseAsync(session, target, http)) == 404, "real intake: no use after withdrawal");
+        var firstWork = await work.ForAsync(db, first.Id);
+        var vault = app.Services.GetRequiredService<DocumentStorage>();
+        using (var entry = vault.Find(first.Id)!)
+        {
+            vault.Save(entry with { SourceUseVerified = false });
+            Check(StatusCode(await firstWork.ReadAsync()) == 404, "no grant without sealed source evidence");
+            vault.Save(entry);
+        }
+        await firstWork.GrantAsync(first.ViewId, pdf: false);
         var use = await Read(await Get(first));
         Check(use.GetProperty("viewId").GetGuid() == first.ViewId && !use.GetProperty("export").GetBoolean(), "use grant");
         Check((await Pdf(first)).StatusCode == HttpStatusCode.NotFound, "copy is not export");
@@ -134,7 +159,7 @@ internal static partial class PersonalDocumentFixture
         Check((await Search("  ", first)).StatusCode == HttpStatusCode.BadRequest, "blank query");
         Check((await Search("word", first, first)).StatusCode == HttpStatusCode.BadRequest, "duplicate selection");
         Check((await Read(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing OCR");
-        await Allow(second, true);
+        await work.GrantAsync(second.ViewId);
 
         // This fixture owns an isolated output directory. Never replace a real
         // worker. The peer checks the complete RGB input and speaks T23 framing.
@@ -163,14 +188,20 @@ internal static partial class PersonalDocumentFixture
                     printf '\000\000\000\000'
                 fi
                 """u8.ToArray());
-        async Task<Task<HttpResponseMessage>> StartPaused()
+        async Task<Task<T>> Pause<T>(Func<Task<T>> start)
         {
             File.Delete(marker);
             File.WriteAllBytes(wait, []);
-            var pending = Recognize(second, 2);
+            var pending = start();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             while (!File.Exists(marker)) await Task.Delay(10, limit.Token);
             return pending;
+        }
+        Task<Task<HttpResponseMessage>> StartPaused() => Pause(() => Recognize(second, 2));
+        async Task<Task<IResult>> PauseService(Selection item)
+        {
+            var assigned = (await service.RequestsAsync(session, item.Id, default)).Single();
+            return await Pause(() => service.TextAsync(session, new(assigned, item.ViewId), 2, true, new DefaultHttpContext()));
         }
         try
         {
@@ -206,7 +237,6 @@ internal static partial class PersonalDocumentFixture
             Check((await Read(await Get(first, 1))).GetProperty("words").GetArrayLength() == 2, "sealed OCR reload");
             // Even a sealed frame left incomplete by a faulty producer must
             // not yield an export just because it expands to enough samples.
-            var vault = app.Services.GetRequiredService<DocumentStorage>();
             using (var entry = vault.Find(second.Id)!)
             {
                 var last = Path.Combine(Folder(second), "view", "2");
@@ -220,8 +250,14 @@ internal static partial class PersonalDocumentFixture
                 Check((await Recognize(second, 2)).StatusCode == HttpStatusCode.ServiceUnavailable, "no OCR of incomplete raster");
                 File.WriteAllBytes(last, saved);
             }
+            var replaced = await PauseService(second);
+            await work.RevokeAsync();
+            await work.GrantAsync(second.ViewId);
+            File.Delete(wait);
+            Check(StatusCode(await replaced) == 404 && !File.Exists(Path.Combine(Folder(second), "view", "ocr-2")),
+                "same view and rights but a new decision during OCR: no publication");
             var late = await StartPaused();
-            await Deny(second);
+            await work.RevokeAsync();
             File.Delete(wait);
             Check((await late).StatusCode == HttpStatusCode.NotFound && !File.Exists(Path.Combine(Folder(second), "view", "ocr-2")),
                 "revoked during OCR: no publication");
@@ -229,7 +265,7 @@ internal static partial class PersonalDocumentFixture
                 (await Get(second, 1)).StatusCode == HttpStatusCode.NotFound &&
                 (await Search("Grün", first, second)).StatusCode == HttpStatusCode.NotFound,
                 "revoked: no export, cached text or aggregate");
-            await Allow(second, true);
+            await work.GrantAsync(second.ViewId);
             var employment = await StartPaused();
             await using (var block = db.Command("UPDATE secpal.tenant_membership SET state = 'suspended' WHERE tenant_id = $1", target.Tenant))
             {
@@ -240,6 +276,17 @@ internal static partial class PersonalDocumentFixture
                 block.CommandText = "UPDATE secpal.tenant_membership SET state = 'active' WHERE tenant_id = $1";
                 await block.ExecuteNonQueryAsync();
             }
+            var transient = await PauseService(second);
+            await using (var change = db.Command("""
+                UPDATE secpal.tenant_membership SET state = CASE WHEN state = 'active' THEN 'suspended' ELSE 'active' END
+                WHERE tenant_id = $1 AND account_id = $2
+                """, target.Tenant, target.Account))
+            {
+                await change.ExecuteNonQueryAsync();
+                await change.ExecuteNonQueryAsync();
+            }
+            File.Delete(wait);
+            Check(StatusCode(await transient) == 404, "no late result after brief suspension and regrant");
             var concurrent = await StartPaused();
             await Erase(second);
             Check((await concurrent).StatusCode == HttpStatusCode.NotFound && !Directory.Exists(Folder(second)),
@@ -248,7 +295,17 @@ internal static partial class PersonalDocumentFixture
             File.Delete(cache);
             Check((await Read(await Get(first, 1))).GetProperty("retry").GetBoolean(), "missing derivative after restore");
             Check((await Read(await Recognize(first))).GetProperty("words").GetArrayLength() == 2, "rebuild from raster");
-            await Erase(first);
+            var oldCase = (await service.RequestsAsync(session, first.Id, default)).Single();
+            File.Delete(Path.Combine(Folder(first), "view", "ocr-2"));
+            var superseded = await PauseService(first);
+            Check(StatusCode(await work.Tenants.WorkAsync(work.Staff, work.Member, null, true,
+                w => w.AddQualificationEvidenceAsync(work.Employee, firstWork.Qualification, "new evidence"), default, work.Endpoint)) == 204,
+                "different qualification evidence");
+            File.Delete(wait);
+            Check(StatusCode(await superseded) == 404 &&
+                StatusCode(await service.UseAsync(session, oldCase, http)) == 404 && StatusCode(await firstWork.ReadAsync()) == 404,
+                "replacement during OCR invalidates both use and personnel selection");
+            Check(await service.EraseAsync(oldCase), "erase superseded case");
             Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
             File.WriteAllBytes(cache, sealedText);
             Check((await Search("Grün", first)).StatusCode == HttpStatusCode.NotFound, "no hits after ciphertext replay");

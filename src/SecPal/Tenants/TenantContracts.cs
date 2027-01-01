@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -84,16 +84,17 @@ internal enum TenantPermission : long
     DutyRetention = 1L << 60,
     ResolveDuty = 1L << 61,
     DutyMask = 511L << 53,
+    ManageQualificationUse = 1L << 62,
     GuardLog = ReadGuardLog | CreateGuardEntry | CorrectOwnGuardEntry | CorrectOtherGuardEntry | CancelGuardEntry
         | FlagGuardEntry | ManageGuardMatters | CreateConfidentialGuardEntry | ReadConfidentialGuardEntry | ManageGuardBooks
         | ManageGuardTemplates | ReadGuardHistory | ExportGuardEvidence | ManageGuardRetention | ManageGuardRoutes | ReviewOfflineGuardEntry | ArchiveConfidentialGuardEntry,
     SiteOperations = ReadSites | ManageSites | ManageSiteActivities,
     SiteScoped = SiteOperations | GuardLog | EquipmentMask | DutyMask,
     EstablishmentScoped = ReadOrganization | ManageOrganization | ReadPersonnel | ManagePersonnel
-        | ReadEmployment | ManageEmployment | ReadQualifications | ManageQualifications | VerifyQualifications | SiteScoped,
+        | ReadEmployment | ManageEmployment | ReadQualifications | ManageQualifications | VerifyQualifications | ManageQualificationUse | SiteScoped,
     EmploymentDependent = EstablishmentScoped | ReadProfile,
     BaseCatalog = (1L << 53) - 1,
-    Catalog = BaseCatalog | DutyMask
+    Catalog = BaseCatalog | DutyMask | ManageQualificationUse
 }
 
 internal sealed record TenantProfile(string LegalName, string LegalForm, string? TradingName, string Street,
@@ -139,14 +140,17 @@ internal sealed record PersonalTenant(Guid MembershipId, string LegalName, strin
 internal sealed record TenantMembership(Guid Id, Guid AccountId, string DisplayName, string State);
 internal sealed record AddTenantMembership(Guid AccountId);
 internal sealed record TenantMembershipState(string State);
-internal sealed record TenantRole(Guid Id, string Name, long Permissions, int DutyPermissions)
+internal sealed record TenantRole(Guid Id, string Name, long Permissions, int DutyPermissions, bool QualificationUse)
 {
-    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal long Combined => DefineTenantRole.Combine(Permissions, DutyPermissions, QualificationUse);
     internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
 }
-internal sealed record DefineTenantRole(string Name, long Permissions, int DutyPermissions = 0)
+internal sealed record DefineTenantRole(string Name, long Permissions, int DutyPermissions = 0, bool QualificationUse = false)
 {
-    internal long Combined => Permissions | ((long)(DutyPermissions & 511) << 53);
+    internal static long Combine(long permissions, int dutyPermissions, bool qualificationUse) =>
+        permissions | ((long)(dutyPermissions & 511) << 53) | (qualificationUse ? (long)TenantPermission.ManageQualificationUse : 0);
+
+    internal long Combined => Combine(Permissions, DutyPermissions, QualificationUse);
     internal DutyAction Actions => (DutyAction)(DutyPermissions >> 9);
 }
 internal sealed record RenameTenantRole(string Name);
@@ -156,7 +160,7 @@ internal sealed record CreateTenantAssignment(Guid MembershipId, Guid RoleId, Da
     Guid? EstablishmentId, Guid? EmploymentPeriodId, Guid? SiteId);
 internal sealed record TenantAssignmentDirectory(TenantMembership[] Memberships, TenantRole[] Roles, TenantAssignment[] Assignments,
     EstablishmentSummary[] Establishments, SiteOption[] Sites);
-internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites, int DutyPermissions);
+internal sealed record EffectiveTenantPermission(long Permissions, bool HardwareVerified, DateTime? NextChange, PersonnelScope[] Establishments, PersonnelScope[] Sites, int DutyPermissions, bool QualificationUse);
 internal sealed record TenantDenial(string Reason);
 
 internal sealed record TenantGrant(long Permissions, DateTime ValidFrom, DateTime? ValidUntil,

@@ -153,6 +153,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     Status = review ? LegibilityUnclear : Accepted,
                     ViewId = Guid.NewGuid(),
                     ContentType = result.ContentType,
+                    SourceUseVerified = result.SourceUseVerified,
                     Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
                 };
                 store.RemoveView(item.SlotId);

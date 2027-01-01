@@ -222,6 +222,7 @@ export type DefineTenantRole = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions?: number | string;
+  qualificationUse?: boolean;
 };
 
 export type DutyBooking = {
@@ -902,6 +903,7 @@ export type PersonnelScope = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type EffectiveTenantPermission = {
@@ -914,6 +916,7 @@ export type EffectiveTenantPermission = {
   sites: PersonnelScope[];
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type RecipientWindow = {
@@ -2065,6 +2068,7 @@ export type TenantRole = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type TenantAssignmentDirectory = {

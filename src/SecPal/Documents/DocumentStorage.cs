@@ -16,7 +16,8 @@ internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period
 
 internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
-    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default) : IDisposable
+    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default,
+    bool SourceUseVerified = false) : IDisposable
 {
     // A request outlives rejected or expired receipts. Never recycle their slots.
     public Guid SlotId { get; init; } = Case.Id;

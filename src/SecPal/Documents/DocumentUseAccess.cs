@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using SecPal.Identity;
@@ -10,7 +10,7 @@ internal sealed record DocumentSelection(DocumentCase Target, Guid? ViewId);
 
 internal sealed partial class PersonalDocuments
 {
-    private sealed record Permission(DocumentCase Target, Guid ViewId, Guid ReleaseId, bool Export)
+    private sealed record Permission(DocumentCase Target, Guid ViewId, Guid ReleaseId, bool Export, Guid AuthorityEpoch)
     {
         // Constructed only from a live source + text + search + copy release.
         internal bool Allows(DocumentUse use) => use switch
@@ -48,12 +48,16 @@ internal sealed partial class PersonalDocuments
             await db.LockLifecycleAsync(token, shared: true);
             foreach (var tenant in selection.Select(s => s.Target.Tenant).Distinct().Order())
                 await TenantStore.LockAsync(db, "tenant", tenant.ToByteArray(bigEndian: true), token);
-            await using var query = db.Command("SELECT * FROM secpal.personal_document_use($1,$2,$3,$4,$5)",
+            await using var query = db.Command("""
+                SELECT g.*, a.review_epoch FROM secpal.personal_document_use($1,$2,$3,$4,$5) g
+                CROSS JOIN LATERAL secpal.personal_document_requests($1,$2,$3,$4,g.id) a
+                ORDER BY g.id
+                """,
                 session.Hash, process.Id, origin, session.AccountId, ids);
             Task<Permission[]> ReadAsync() => TenantStore.ReadAsync(query, row => new Permission(
                 new DocumentCase(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), session.AccountId,
                     DocumentPurpose.Qualification, row.GetDateTime(4), row.GetString(5), row.GetString(9)),
-                row.GetGuid(6), row.GetGuid(7), row.GetBoolean(8)), token);
+                row.GetGuid(6), row.GetGuid(7), row.GetBoolean(8), row.GetGuid(10)), token);
             var permissions = await ReadAsync();
             if (permissions.Length != ids.Length)
                 return Results.NotFound();
@@ -67,7 +71,7 @@ internal sealed partial class PersonalDocuments
                 if (entry is null)
                     return Results.NotFound();
                 entries.Add(entry);
-                if (entry.Case != target || entry.ViewId != grant.ViewId || entry.Pages is not { Length: > 0 and <= DocumentLimits.Pages } ||
+                if (!entry.SourceUseVerified || entry.Case != target || entry.ViewId != grant.ViewId || entry.Pages is not { Length: > 0 and <= DocumentLimits.Pages } ||
                     Current(entry) != DocumentStatus.Accepted)
                     return Results.NotFound();
                 documents.Add(new(entry, grant));

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
@@ -50,9 +50,11 @@ import styles from "./tenants.module.css";
 function PermissionList({
   mask,
   duty = 0,
+  qualificationUse = false,
 }: {
   mask: number;
   duty?: number | string;
+  qualificationUse?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -62,6 +64,7 @@ function PermissionList({
         .map(([value, name]) => (
           <List.Item key={value}>{t(name)}</List.Item>
         ))}
+      {qualificationUse && <List.Item>{t("tenantQualificationUse")}</List.Item>}
       {dutyPermissions.map(
         (name, i) =>
           Boolean(Number(duty) & (1 << i)) && (
@@ -294,6 +297,7 @@ function Roles({ path }: { path: string }) {
         value: {
           name: values.get("name"),
           permissions: mask,
+          qualificationUse: values.has("qualificationUse"),
           dutyPermissions: values
             .getAll("duty")
             .reduce((n, v) => n + Number(v), 0),
@@ -334,6 +338,10 @@ function Roles({ path }: { path: string }) {
                     />
                   ))}
                 </Stack>
+                <Checkbox
+                  name="qualificationUse"
+                  label={t("tenantQualificationUse")}
+                />
                 {dutyPermissions.map((name, i) => (
                   <Checkbox
                     name="duty"
@@ -358,6 +366,7 @@ function Roles({ path }: { path: string }) {
                 <PermissionList
                   mask={Number(role.permissions)}
                   duty={role.dutyPermissions}
+                  qualificationUse={role.qualificationUse}
                 />
                 <Group
                   component="form"
@@ -417,16 +426,10 @@ function Assignments({
   const change = useTenantWrite();
   const [target, setTarget] = useState("");
   const [role, setRole] = useState("");
+  const selected = directory.data?.roles.find((option) => option.id === role);
   const roleMask =
-    BigInt(
-      directory.data?.roles.find((option) => option.id === role)?.permissions ??
-        0,
-    ) |
-    (BigInt(
-      directory.data?.roles.find((option) => option.id === role)
-        ?.dutyPermissions ?? 0,
-    ) <<
-      53n);
+    BigInt(selected?.permissions ?? 0) |
+    (BigInt(selected?.dutyPermissions ?? 0) << 53n);
   const sitePermissions =
     BigInt(262144 | 524288 | 8388608) |
     guardMask |
@@ -435,17 +438,16 @@ function Assignments({
   const scopedPermissions =
     BigInt(32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 32768) |
     sitePermissions;
-  const scopeOptions = Boolean(
-    roleMask && !(BigInt(roleMask) & ~scopedPermissions),
-  );
+  const hasRights = Boolean(roleMask || selected?.qualificationUse);
+  const scopeOptions = Boolean(hasRights && !(roleMask & ~scopedPermissions));
   const siteOptions = Boolean(
-    roleMask && !(BigInt(roleMask) & ~sitePermissions),
+    roleMask && !selected?.qualificationUse && !(roleMask & ~sitePermissions),
   );
   const periodOptions = Boolean(
     canBindEmployment &&
     target &&
-    roleMask &&
-    !(BigInt(roleMask) & ~(scopedPermissions | 1n)),
+    hasRights &&
+    !(roleMask & ~(scopedPermissions | 1n)),
   );
   const employment = useTenantQuery<ApiModels.AssignmentEmploymentOption[]>(
     `${path}/employment/${encodeURIComponent(target)}`,
@@ -769,6 +771,9 @@ export function TenantWorkArea() {
     [effective, ...scopes, ...siteScopes].some((scope) =>
       guardCan(scope.permissions, 41),
     );
+  const companyRights = Boolean(
+    mask || Number(effective?.dutyPermissions) || effective?.qualificationUse,
+  );
   const personnelAccess = {
     equipment: equipmentAccess && Boolean(combined & 262144),
     tenant: mask,
@@ -784,11 +789,11 @@ export function TenantWorkArea() {
           <Title order={2} size="h3">
             {t("tenantEffective")}
           </Title>
-          {combined === 0 ? (
+          {!companyRights && !scopes.length && !siteScopes.length ? (
             <Text>{t("tenantNoPermissions")}</Text>
           ) : (
             <>
-              {mask !== 0 && (
+              {companyRights && (
                 <>
                   <Title order={3} size="h4">
                     {t("tenantWide")}
@@ -796,6 +801,7 @@ export function TenantWorkArea() {
                   <PermissionList
                     mask={mask}
                     duty={effective?.dutyPermissions}
+                    qualificationUse={effective?.qualificationUse}
                   />
                 </>
               )}
@@ -807,6 +813,7 @@ export function TenantWorkArea() {
                   <PermissionList
                     mask={Number(scope.permissions)}
                     duty={scope.dutyPermissions}
+                    qualificationUse={scope.qualificationUse}
                   />
                 </Stack>
               ))}
