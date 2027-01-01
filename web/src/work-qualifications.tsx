@@ -39,17 +39,18 @@ type UseOption = {
 };
 type UseChange = Target & {
   action: "release" | "revoke";
+  requestId: string;
   viewId: string;
   sourceChecked: boolean;
   words: boolean;
   pdf: boolean;
 };
-type QualificationPage = { choices: Choice[]; hasMore: boolean };
+type QualificationPage = { choices: Choice[]; next: string | null };
 export type QualificationResponse =
   QualificationPage | UseOption | { id?: string };
 export type QualificationAction =
-  | { action: "list" | "uses"; offset: number }
-  | (Target & { action: "inspect" })
+  | { action: "list" | "uses"; cursor?: string }
+  | (Target & { action: "inspect"; requestId: string })
   | UseChange
   | (Target & { action: "issue"; deleteAt: string })
   | (Target & { action: "withdraw"; requestId: string });
@@ -157,7 +158,8 @@ export function QualificationRequests({
   const { i18n } = useTranslation();
   const copy = labels[i18n.resolvedLanguage === "de" ? "de" : "en"];
   const [use, setUse] = useState(false);
-  const [offset, setOffset] = useState<number | null>(null);
+  const [cursors, setCursors] = useState<string[] | null>(null);
+  const cursor = cursors?.at(-1);
   const [revision, setRevision] = useState("");
   const [deadline, setDeadline] = useState("");
   const [message, setMessage] = useState<
@@ -169,14 +171,14 @@ export function QualificationRequests({
   const [view, setView] = useState(() => crypto.randomUUID());
   const failed = message === "changed" || message === "failed";
   const page = useQuery({
-    queryKey: ["qualification-requests", view, use, offset],
+    queryKey: ["qualification-requests", view, use, cursor],
     gcTime: 0,
     retry: false,
-    enabled: offset !== null && !saving && !failed,
+    enabled: cursors !== null && !saving && !failed,
     queryFn: async () => {
       const result = await send({
         action: use ? "uses" : "list",
-        offset: offset!,
+        cursor,
       });
       if (!("choices" in result)) throw new Error();
       return result;
@@ -186,14 +188,21 @@ export function QualificationRequests({
   const choices = page.isSuccess && !failed && !saving ? page.data.choices : [];
   const selected = choices.find((item) => item.revision === revision);
   const option = useQuery({
-    queryKey: ["qualification-use", view, selected?.revision],
+    queryKey: [
+      "qualification-use",
+      view,
+      selected?.requestId,
+      selected?.revision,
+    ],
     enabled: use && !!selected && !saving && !failed,
     gcTime: 0,
     retry: false,
     queryFn: async () => {
       const { employeeId, qualificationId, revision, requestId } = selected!;
+      if (!requestId) throw new Error();
       const result = await send({
         action: "inspect",
+        requestId,
         employeeId,
         qualificationId,
         revision,
@@ -207,8 +216,8 @@ export function QualificationRequests({
       return result;
     },
   });
-  function open(next: number | null) {
-    setOffset(next);
+  function open(next: string[] | null) {
+    setCursors(next);
     setRevision("");
     setDeadline("");
     setMessage(undefined);
@@ -217,7 +226,7 @@ export function QualificationRequests({
   useEffect(() => {
     function hide() {
       if (!document.hidden && navigator.onLine) return;
-      setOffset(null);
+      setCursors(null);
       setView(crypto.randomUUID());
       setRevision("");
       setDeadline("");
@@ -264,14 +273,14 @@ export function QualificationRequests({
       setSaving(false);
     }
   }
-  if (offset === null)
+  if (cursors === null)
     return (
       <Stack>
         <Button
           disabled={saving}
           onClick={() => {
             setUse(false);
-            open(0);
+            open([]);
           }}
         >
           {copy.open}
@@ -281,7 +290,7 @@ export function QualificationRequests({
             disabled={saving}
             onClick={() => {
               setUse(true);
-              open(0);
+              open([]);
             }}
           >
             {copy.manage}
@@ -307,7 +316,7 @@ export function QualificationRequests({
               {copy.failed}
             </Alert>
           )}
-          <Button onClick={() => open(offset)}>
+          <Button onClick={() => open([])}>
             {use ? copy.reloadUse : copy.reload}
           </Button>
         </>
@@ -348,13 +357,19 @@ export function QualificationRequests({
             />
           )}
           <Group>
-            {offset > 0 && (
-              <Button variant="default" onClick={() => open(offset - 25)}>
+            {cursors.length > 0 && (
+              <Button
+                variant="default"
+                onClick={() => open(cursors.slice(0, -1))}
+              >
                 {copy.previous}
               </Button>
             )}
-            {page.data.hasMore && (
-              <Button variant="default" onClick={() => open(offset + 25)}>
+            {page.data.next && (
+              <Button
+                variant="default"
+                onClick={() => open([...cursors, page.data.next!])}
+              >
                 {copy.next}
               </Button>
             )}
@@ -485,6 +500,7 @@ function UseDecision({
             action: released ? "revoke" : "release",
             employeeId: choice.employeeId,
             qualificationId: choice.qualificationId,
+            requestId: option.requestId,
             revision,
             viewId,
             sourceChecked,

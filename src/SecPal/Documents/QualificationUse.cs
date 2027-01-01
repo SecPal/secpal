@@ -11,20 +11,21 @@ internal sealed partial class PersonalDocuments
     // The Android WORK handler supplies the authenticated work session and
     // certificate-bound endpoint, never identities taken from a request body.
     internal Task<IResult> QualificationUsesAsync(TenantStore tenants, ManagedSession session, Guid endpoint,
-        Guid membership, int offset, CancellationToken token) =>
+        Guid membership, QualificationPage page, CancellationToken token) =>
         WithQualificationUseAsync(tenants, session, endpoint, membership, work =>
-            work.ListQualificationUseAsync(offset, (target, released) => AcceptedView(target, released, false, token)), token);
+            work.ListQualificationUseAsync(page, (target, released) => AcceptedView(target, released, false, token)), token);
 
     internal Task<IResult> QualificationUseAsync(TenantStore tenants, ManagedSession session, Guid endpoint,
-        Guid membership, Guid employee, Guid qualification, CancellationToken token) =>
+        Guid membership, Guid employee, Guid qualification, Guid requestId, CancellationToken token) =>
         WithQualificationUseAsync(tenants, session, endpoint, membership, work =>
-            work.DecideQualificationUseAsync(employee, qualification, null,
+            work.DecideQualificationUseAsync(employee, qualification, requestId, null,
                 (target, released) => AcceptedView(target, released, true, token)), token);
 
     internal Task<IResult> ChangeQualificationUseAsync(TenantStore tenants, ManagedSession session, Guid endpoint,
-        Guid membership, Guid employee, Guid qualification, QualificationUseDecision decision, CancellationToken token) =>
+        Guid membership, Guid employee, Guid qualification, Guid requestId, QualificationUseDecision decision,
+        CancellationToken token) =>
         WithQualificationUseAsync(tenants, session, endpoint, membership, work =>
-            work.DecideQualificationUseAsync(employee, qualification, decision,
+            work.DecideQualificationUseAsync(employee, qualification, requestId, decision,
                 (target, released) => AcceptedView(target, released, true, token)), token);
 
     private async Task<IResult> WithQualificationUseAsync(TenantStore tenants, ManagedSession session, Guid endpoint,

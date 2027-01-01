@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
 using SecPal.Documents;
@@ -49,20 +50,24 @@ internal static partial class PersonalDocumentFixture
         Check(await tenants.SelectAsync(native, member, default), "native selection");
         Task<IResult> Run(ManagedSession session, Guid device, Func<TenantWork, Task<IResult>> operation) =>
             AndroidQualifications.RunAsync(tenants, session, device, member, operation, default);
-        static Task<IResult> List(TenantWork work) => work.AndroidIntakesAsync(0);
+        var keys = new EphemeralDataProtectionProvider();
+        QualificationPage Page(string? cursor) => QualificationPage.Open(keys, native, endpoint, member, false, cursor)!;
+        Task<IResult> List(TenantWork work) => work.AndroidIntakesAsync(Page(null));
         static int? Code(IResult result) => ((IStatusCodeHttpResult)result).StatusCode;
         // Earlier storage scenarios left multiple claims with the same title.
         // Follow every page and identify only the exact request, never its position.
         async Task<List<AndroidIntake>> Choices()
         {
             List<AndroidIntake> choices = [];
+            string? cursor = null;
             while (true)
             {
-                var response = await Run(native, endpoint, w => w.AndroidIntakesAsync(choices.Count));
+                var response = await Run(native, endpoint, w => w.AndroidIntakesAsync(Page(cursor)));
                 var page = (AndroidIntakes)((IValueHttpResult)response).Value!;
-                Check(page.Choices.Length <= 25 && (!page.HasMore || page.Choices.Length == 25), "bounded choices");
+                Check(page.Choices.Length <= 25 && (page.Next is null || page.Choices.Length == 25), "bounded choices");
                 choices.AddRange(page.Choices);
-                if (!page.HasMore) return choices;
+                if (page.Next is null) return choices;
+                cursor = page.Next;
             }
         }
         var active = (await Choices()).Single(item => item.RequestId == target.Id);

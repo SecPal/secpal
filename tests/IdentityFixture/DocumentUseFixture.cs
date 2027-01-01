@@ -329,6 +329,9 @@ internal static partial class PersonalDocumentFixture
             Check((await Search("Grün", first)).StatusCode == HttpStatusCode.NotFound, "no hits after ciphertext replay");
             await service.SweepAsync();
             Check(!Directory.Exists(Folder(first)), "sweep removes replayed text");
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+            await RehireAsync(db, issued, session, target);
+#endif
             Console.WriteLine("Exact releases, T23 peer, copy, multi-document search, PDF, revocation and concurrent erase passed.");
         }
         finally

@@ -145,7 +145,7 @@ internal static partial class PersonalDocumentFixture
                 "Android request routes reject a live browser session even with CSRF");
             var usePath = $"/api/work/android/tenants/{Guid.NewGuid()}/qualification-use";
             Check((await client.GetAsync(usePath)).StatusCode == HttpStatusCode.Unauthorized &&
-                (await Post($"{usePath}/{Guid.NewGuid()}/{Guid.NewGuid()}",
+                (await Post($"{usePath}/{Guid.NewGuid()}/{Guid.NewGuid()}/{Guid.NewGuid()}",
                     JsonSerializer.SerializeToUtf8Bytes(new QualificationUseDecision(Guid.NewGuid(), new string('a', 64),
                         true, true, true, false)), media: "application/json")).StatusCode == HttpStatusCode.Unauthorized,
                 "no browser release even with CSRF");

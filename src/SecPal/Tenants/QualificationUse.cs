@@ -21,8 +21,8 @@ internal sealed partial class TenantWork
         row.GetString(8), row.GetBoolean(9), row.IsDBNull(10) ? null : row.GetGuid(10), row.GetBoolean(11));
 
     // The intake directory is intentionally not used here. Both discovery and
-    // decision require the candidate's live, scoped use authority in 079.
-    internal async Task<IResult> ListQualificationUseAsync(int offset,
+    // decision require the candidate's live, scoped use authority in 080.
+    internal async Task<IResult> ListQualificationUseAsync(QualificationPage page,
         Func<DocumentCase, bool, (Guid View, int Count)?> manifest)
     {
         if (WorkEndpoint is null || !hardware || Scopes(TenantPermission.ManageQualificationUse) is { Length: 0 })
@@ -32,14 +32,13 @@ internal sealed partial class TenantWork
             SELECT i.request_id, i.tenant_id, i.link_id, i.period_id, i.account_id, i.delete_at, i.employer,
                 i.title, i.revision, i.can_receive IS TRUE, i.released_view, i.allow_pdf,
                 e.id, e.reference, e.given_name, e.family_name, p.starts_on, p.ends_before, q.id, q.issuer
-            FROM secpal.employee e
-            JOIN secpal.employee_qualification q ON (q.tenant_id, q.employee_id) = (e.tenant_id, e.id)
-            CROSS JOIN LATERAL secpal.qualification_use_candidate(e.id, q.id) i
+            FROM secpal.qualification_use_cases(NULL, $2) i
+            JOIN secpal.employee e ON (e.tenant_id, e.id) = (i.tenant_id, i.employee_id)
+            JOIN secpal.employee_qualification q ON (q.tenant_id, q.id) = (i.tenant_id, i.qualification_id)
             JOIN secpal.employment_period p ON (p.tenant_id, p.employee_id, p.id) = (e.tenant_id, e.id, i.period_id)
-            WHERE e.tenant_id = $1 AND i.tenant_id = e.tenant_id AND (i.can_receive OR i.released_view IS NOT NULL)
-            ORDER BY e.family_name, e.given_name, e.id, p.starts_on, q.title, q.id, i.request_id
-            LIMIT 26 OFFSET $2
-            """, tenant, offset);
+            WHERE i.tenant_id = $1
+            ORDER BY i.request_id
+            """, tenant, page.AfterId);
         Task<(Candidate Case, AndroidIntake Choice)[]> ReadAsync() => TenantStore.ReadAsync(find, row =>
         {
             var c = ReadCandidate(row);
@@ -57,11 +56,11 @@ internal sealed partial class TenantWork
                 choices.Add(choice);
         }
         if (!(await ReadAsync()).SequenceEqual(rows)) return Changed();
-        return Results.Ok(new AndroidIntakes(choices.ToArray(), rows.Length > 25));
+        return Results.Ok(new AndroidIntakes(choices.ToArray(), rows.Length > 25 ? page.After(rows[24].Case.Target.Id) : null));
     }
 
     // Called only inside the document gate and the selected WORK transaction.
-    internal async Task<IResult> DecideQualificationUseAsync(Guid employee, Guid qualification,
+    internal async Task<IResult> DecideQualificationUseAsync(Guid employee, Guid qualification, Guid requestId,
         QualificationUseDecision? decision, Func<DocumentCase, bool, (Guid View, int Count)?> accepted)
     {
         if (WorkEndpoint is null || !hardware ||
@@ -73,8 +72,8 @@ internal sealed partial class TenantWork
         await using var find = connection.Command("""
             SELECT request_id, tenant_id, link_id, period_id, account_id, delete_at, employer, title,
                 revision, can_receive IS TRUE, released_view, allow_pdf
-            FROM secpal.qualification_use_candidate($1,$2)
-            """, employee, qualification);
+            FROM secpal.qualification_use_cases($3, NULL) WHERE employee_id = $1 AND qualification_id = $2
+            """, employee, qualification, requestId);
         Task<Candidate[]> ReadAsync() => TenantStore.ReadAsync(find, ReadCandidate, cancellationToken);
         if (await ReadAsync() is not [var candidate] || candidate.Target.Tenant != tenant || candidate.Target.Account == actor)
             return Results.NotFound();
@@ -94,8 +93,8 @@ internal sealed partial class TenantWork
             return Changed();
         if (decision.Withdraw ? decision.SourceChecked || decision.Words || decision.Pdf : !decision.SourceChecked || !decision.Words)
             return Results.BadRequest();
-        await using var change = connection.Command("SELECT secpal.change_qualification_use($1,$2,$3,$4,$5,$6,$7,$8)",
-            employee, qualification, candidate.Revision, view.View, decision.SourceChecked, decision.Words, decision.Pdf, decision.Withdraw);
+        await using var change = connection.Command("SELECT secpal.change_qualification_use($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            employee, qualification, requestId, candidate.Revision, view.View, decision.SourceChecked, decision.Words, decision.Pdf, decision.Withdraw);
         return await change.ExecuteScalarAsync(cancellationToken) is true ? Results.NoContent() : Changed();
     }
 }
