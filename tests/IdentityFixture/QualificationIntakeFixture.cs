@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -12,8 +12,9 @@ internal static partial class PersonalDocumentFixture
 {
     // Exercise the real scoped personnel actions with a synthetic WORK authority.
     // Return the new assignment to the ordinary USER HTTP submission tests.
-    private static async Task<DocumentCase> PersonnelRequestAsync(TenantStore tenants, NpgsqlConnection db,
-        IdentityProcess process, PersonalDocuments documents, ManagedSession user, DocumentCase target)
+    private static async Task<(DocumentCase, Func<Task>)> PersonnelRequestAsync(TenantStore tenants, NpgsqlConnection db,
+        IdentityProcess process, PersonalDocuments documents, ManagedSession user, DocumentCase target,
+        Converter converter, NpgsqlDataSource runtime)
     {
         const long rights = (long)(TenantPermission.ReadPersonnel | TenantPermission.ReadEmployment |
             TenantPermission.ReadQualifications | TenantPermission.ManageQualifications);
@@ -47,7 +48,7 @@ internal static partial class PersonalDocumentFixture
             )
             SELECT employee_id, linked_by, account_id, establishment_id, grant_staff.id FROM staff, placement, grant_staff
             """, target.Link, RandomNumberGenerator.GetBytes(32), hash, process.Id, rights);
-        var (employee, member, account, _, assignment) = (await TenantStore.ReadAsync(seed,
+        var (employee, member, account, unit, assignment) = (await TenantStore.ReadAsync(seed,
             r => (r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4)), default)).Single();
         var staff = new ManagedSession(account, hash);
         Check(await tenants.SelectAsync(staff, member, default), "select employer");
@@ -96,9 +97,73 @@ internal static partial class PersonalDocumentFixture
         var first = (await documents.RequestsAsync(user, null, default)).Single();
         Check(issued.RequestId == first.Id && issued.DeleteAt == first.DeleteAt && first.Qualification == "First aid" &&
             (await documents.RequestsAsync(new(account, hash), null, default)).Length == 0, "assignment is not staff access");
-        Check(Code(await Run(w => w.ChangeQualificationIntakeAsync(employee, claim.Id, issued.Revision, null, first.Id))) == 204 &&
-            (await documents.RequestsAsync(user, null, default)).Length == 0 && Code(await Request(option.Revision)) == 409,
-            "withdrawal removes access without reviving the original form");
+        Task<IResult> Withdraw() =>
+            Run(w => w.ChangeQualificationIntakeAsync(employee, claim.Id, issued.Revision, null, first.Id));
+        var convert = converter.Convert;
+        converter.Convert = _ => Task.FromResult(Unclear());
+        Check(await documents.SubmitAsync(user, first, [1]) == DocumentStatus.Queued &&
+            await documents.ResumeAsync(user, first) == DocumentStatus.LegibilityUnclear, "submit before suspension");
+        converter.Convert = convert;
+        var review = await documents.DescribeAsync(user, first, (_, _, _) => "", default);
+        var view = review!.ReviewId!.Value;
+        var proof = new DocumentProof(review.Attempt, review.Epoch, DateTimeOffset.UtcNow.AddMinutes(2));
+        async Task Access(bool enabled)
+        {
+            await using var update = db.Command("""
+                UPDATE secpal.employment_period p SET personal_access = $1,
+                    personal_access_months = CASE WHEN $1 THEN 0 END,
+                    personal_access_epoch = CASE WHEN $1 THEN t.authority_epoch END
+                FROM secpal.tenant t WHERE t.id = p.tenant_id AND p.id = $2
+                """, enabled, first.Period);
+            Check(await update.ExecuteNonQueryAsync() == 1, "toggle personal access");
+        }
+        await using var state = db.Command("""
+            UPDATE secpal.tenant_membership SET state = $1
+            WHERE id = (SELECT membership_id FROM secpal.personal_document_request WHERE id = $2)
+            """, "suspended", first.Id);
+        Check(await state.ExecuteNonQueryAsync() == 1 && (await Claim()).Intake == issued &&
+            (await documents.RequestsAsync(user, null, default)).Length == 0, "staff option despite suspended recipient");
+        state.Parameters[0].Value = "active";
+        Check(await state.ExecuteNonQueryAsync() == 1, "restore membership");
+        await Access(false);
+        Check((await Claim()).Intake == issued && (await documents.RequestsAsync(user, null, default)).Length == 0,
+            "can still withdraw while receipt is suspended");
+        async Task Permissions(long bits)
+        {
+            await using var update = db.Command("""
+                UPDATE secpal.tenant_role SET permissions = $1
+                WHERE id = (SELECT role_id FROM secpal.tenant_assignment WHERE id = $2)
+                """, bits, assignment);
+            Check(await update.ExecuteNonQueryAsync() == 1, "adjust staff rights");
+        }
+        foreach (var missing in new[] { TenantPermission.ReadPersonnel, TenantPermission.ReadEmployment,
+            TenantPermission.ReadQualifications, TenantPermission.ManageQualifications })
+        {
+            await Permissions(rights & ~(long)missing);
+            Check(Code(await Withdraw()) == 403 && Code(await Request(option.Revision)) == 403, $"missing {missing}");
+        }
+        await Permissions(rights);
+        await using var move = db.Command("""
+            WITH other AS (INSERT INTO secpal.establishment (tenant_id, name) VALUES ($1, 'Elsewhere') RETURNING id)
+            UPDATE secpal.tenant_assignment SET establishment_id = other.id FROM other
+            WHERE tenant_assignment.id = $2
+            """, first.Tenant, assignment);
+        Check(await move.ExecuteNonQueryAsync() == 1 && Code(await Withdraw()) == 403, "wrong branch");
+        await using var back = db.Command("UPDATE secpal.tenant_assignment SET establishment_id = $1 WHERE id = $2", unit, assignment);
+        Check(await back.ExecuteNonQueryAsync() == 1 && Code(await Withdraw()) == 204 &&
+            Code(await Withdraw()) == 409 && (await Claim()).Intake is null,
+            "withdrawal without new issuance while suspended");
+        await Access(true);
+        Check((await documents.RequestsAsync(user, null, default)).Length == 0 && Code(await Request(option.Revision)) == 409 &&
+            await documents.StatusAsync(user, first) == DocumentStatus.Unavailable &&
+            !await documents.WritePageAsync(user, first, 1, new DefaultHttpContext(), view, proof) &&
+            await documents.DecideAsync(user, first, view, true, proof, 2) == DocumentStatus.Unavailable &&
+            Code(await documents.UseAsync(user, first, new DefaultHttpContext())) == 404, "no resurrection");
+        await using var deadline = db.Command("""
+            SELECT withdrawn_by = $2 AND delete_at = $3 FROM secpal.personal_document_request WHERE id = $1
+            """, first.Id, member, first.DeleteAt);
+        Check(await deadline.ExecuteScalarAsync() is true && await documents.EraseAsync(first),
+            "unchanged deadline, separately authorized purpose end");
         Check(Code(await Request(issued.Revision)) == 409, "an old active request is not a new order");
         var next = (await Claim()).Intake!;
         await using var permission = db.Command("UPDATE secpal.tenant_assignment SET revoked_at = now() WHERE id = $1", assignment);
@@ -146,6 +211,26 @@ internal static partial class PersonalDocumentFixture
         Check(result.Link == newLink && result.Period == target.Period && result.Account == user.AccountId,
             "only new link and current employment");
         Console.WriteLine("Scoped personnel issuance, concurrency, withdrawal, link and evidence changes passed.");
-        return result;
+        async Task<QualificationSummary> Renewal() =>
+            ((EmployeeDetails)((IValueHttpResult)await Run(w => w.EmployeeAsync(employee), false)).Value!).Qualifications!
+                .Single(q => q.Id == renewal.Id);
+        var current = (await Renewal()).Intake!;
+        async Task AfterStop()
+        {
+            Check((await Renewal()).Intake == current, "submission and erasure disclose no status to WORK");
+            Check(Code(await Run(w => w.ChangeQualificationIntakeAsync(employee, renewal.Id, current.Revision,
+                null, current.RequestId))) == 204 && (await Renewal()).Intake is null, "withdraw with USER offline");
+            await using var wrong = new DocumentListener(runtime, "https://other.invalid");
+            await wrong.AnnounceAsync(default);
+            Check((await Renewal()).Intake is null, "wrong USER origin");
+            await using var ready = new DocumentListener(runtime, Origin);
+            await ready.AnnounceAsync(default);
+            var offer = (await Renewal()).Intake!;
+            await ready.DisconnectAsync();
+            Check(Code(await Run(w => w.ChangeQualificationIntakeAsync(employee, renewal.Id, offer.Revision,
+                target.DeleteAt, null))) == 409, "USER stopped after offer");
+            Console.WriteLine("Independent WORK session: USER listener loss and wrong origin denied; withdrawal available.");
+        }
+        return (result, AfterStop);
     }
 }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.IO.Compression;
@@ -329,7 +329,9 @@ internal static partial class PersonalDocumentFixture
             Check(File.Exists(Path.Combine(content, refused.Id.ToString("N"), "source")), $"stored before processing: {sample}");
             using var rejection = await post(url + "/resume", proof: proof);
             Check(rejection.StatusCode == HttpStatusCode.UnprocessableEntity, $"{sample}: {rejection.StatusCode}");
-            Check(vault.Closed(refused.Id) && (await client.GetAsync(url)).StatusCode == HttpStatusCode.NotFound &&
+            var fresh = await Read(await client.GetAsync(url));
+            Check(vault.Closed(refused.Id) && Status(fresh) == "open" && fresh.GetProperty("pageCount").GetInt32() == 0 &&
+                fresh.GetProperty("attempt").GetGuid() != open.GetProperty("attempt").GetGuid() &&
                 (await client.GetAsync(url + "/pages/1")).StatusCode == HttpStatusCode.NotFound &&
                 !Directory.EnumerateFileSystemEntries(content).Any(), $"rejection without partial view: {sample}");
         }

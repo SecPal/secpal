@@ -1,4 +1,4 @@
--- SPDX-FileCopyrightText: 2026 SecPal Contributors
+-- SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
 -- Earlier isolated fixtures have no attributable personnel case. Fail on such
@@ -46,7 +46,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
             = (t.id, q.id, q.evidence_version, l.id, p.id, t.authority_epoch, u.authority_epoch)
         ORDER BY r.requested_at DESC, r.id LIMIT 1
     ) last ON true
-    WHERE t.id = secpal.tenant_context() AND s.membership_id <> m.id AND m.state = 'active' AND u.state = 'active'
+    WHERE t.id = secpal.tenant_context() AND s.membership_id <> m.id
         AND secpal.has_tenant_hardware_proof(s.session_hash,
             (SELECT staff.account_id FROM secpal.tenant_membership staff WHERE staff.id = s.membership_id), false)
         AND (last.id IS NULL OR last.requested_at < statement_timestamp())
@@ -65,7 +65,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                 AND (a.valid_until IS NULL OR a.valid_until > statement_timestamp())
                 AND secpal.employment_assignment_active(a, secpal.business_date(t.business_time_zone, statement_timestamp()))
         ) = (128 | 512 | 2048 | 4096)
-        AND p.personal_access AND p.personal_access_epoch = t.authority_epoch
+        -- Withdrawal depends on the staff authority, not on the recipient
+        -- being able to receive today. Never expose the state of a submission.
+        AND ((last.withdrawn_at IS NULL AND last.delete_at > statement_timestamp()) OR (
+            m.state = 'active' AND u.state = 'active'
+            AND p.personal_access AND p.personal_access_epoch = t.authority_epoch
+            -- A live, recovered USER listener for this installation and origin
+            -- holds this two-int session lock. A flag on WORK is not sufficient.
+            AND EXISTS (
+                SELECT FROM pg_locks lease JOIN pg_stat_activity backend ON backend.pid = lease.pid
+                WHERE lease.locktype = 'advisory' AND lease.granted AND lease.mode = 'ExclusiveLock'
+                    AND lease.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                    AND lease.objsubid = 2 AND backend.usename = 'secpal_runtime'
+                    AND lease.classid = hashtext('secpal.documents:' || t.installation_id::text)::oid
+                    AND lease.objid = hashtext(u.origin)::oid
+            )
+        ))
         AND secpal.personal_employment_visible(p.starts_on, p.ends_before,
             secpal.business_date(t.business_time_zone, statement_timestamp()))
         AND q.evidence_reference IS NULL AND q.verified_at IS NULL AND q.invalidated_at IS NULL;

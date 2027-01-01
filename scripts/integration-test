@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
@@ -426,6 +426,16 @@ browser_test identity.spec.ts --project desktop --grep "personnel WORK enforces 
 [[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.employee') == $'SET
 3' ]]
 stop_app
+# Exercise requests separately with an actual, exclusively leased USER vault.
+export SECPAL_DOCUMENT_DIRECTORY="$scratch/intake"
+export SECPAL_DOCUMENT_KEY_FILE="$scratch/intake-key"
+mkdir -m 700 "$scratch"/{intake,intake/control,intake/content}
+touch "$scratch/intake/control/.lock"
+openssl rand -out "$SECPAL_DOCUMENT_KEY_FILE" 32
+start_app
+browser_test identity.spec.ts --project desktop --grep "qualification intake uses independent"
+stop_app
+unset SECPAL_DOCUMENT_DIRECTORY SECPAL_DOCUMENT_KEY_FILE
 start_app
 browser_test identity.spec.ts --project desktop --grep "customer operations isolate sites"
 [[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.customer_site') == $'SET

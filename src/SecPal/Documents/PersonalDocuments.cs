@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -21,7 +21,7 @@ internal interface IRegisterUploadVerifier
 // production registration until the owning workflow and custody are qualified.
 internal sealed partial class PersonalDocuments(NpgsqlDataSource database, IdentityProcess process, string origin,
     DocumentStorage store, IDocumentConverter converter, TimeProvider clock, ILogger<PersonalDocuments> logger,
-    IRegisterUploadVerifier? register = null) : BackgroundService
+    IRegisterUploadVerifier? register = null, IHostApplicationLifetime? lifetime = null) : BackgroundService
 {
     private readonly SemaphoreSlim gate = new(1);
     private readonly SemaphoreSlim worker = new(1);
@@ -34,8 +34,9 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
     {
         if (original.Length is 0 or > DocumentLimits.OriginalBytes)
             return Rejected;
-        using var prior = store.Find(target.Id);
-        if (attempt != (prior?.Attempt ?? Guid.Empty) || prior is not null && prior.Case != target ||
+        var destination = store.Destination(target.Id);
+        using var prior = store.FindSlot(destination.Slot);
+        if (attempt != (prior?.Attempt ?? destination.Attempt) || prior is not null && prior.Case != target ||
             proof is not null && !Valid(proof, epoch, attempt))
             return Unavailable;
         if (prior is not null)
@@ -45,20 +46,21 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 return CryptographicOperations.FixedTimeEquals(prior.Digest, SHA256.HashData(original))
                     ? state : Unavailable;
         }
-        if (store.Closed(target.Id))
+        if (store.Closed(destination.Slot))
             return Unavailable;
 
         var waiting = 0;
         foreach (var id in store.Slots())
         {
-            using var item = store.Find(id);
+            using var item = store.FindSlot(id);
             if (item?.Status is Queued or Retry or LegibilityUnclear && ++waiting >= 32)
                 return Busy;
         }
         using var entry = new DocumentEntry(target, clock.GetUtcNow(), Queued, SHA256.HashData(original),
-            RandomNumberGenerator.GetBytes(32), Attempt: attempt);
+            RandomNumberGenerator.GetBytes(32), Attempt: attempt)
+        { SlotId = destination.Slot };
         if (proof is not null && !Valid(proof, epoch, attempt)) return Unavailable;
-        store.Enqueue(entry, original);
+        store.Enqueue(entry, original, create: prior is null);
         return Queued;
     }, token);
 
@@ -131,7 +133,10 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                 await gate.WaitAsync();
                 try
                 {
-                    store.Erase(target.Id);
+                    using var item = store.Find(target.Id);
+                    if (item?.Case != target || item.Attempt != attempt || item.Status != Retry)
+                        return Unavailable;
+                    Retire(item, clock.GetUtcNow());
                     return Rejected;
                 }
                 finally { gate.Release(); }
@@ -150,7 +155,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     ContentType = result.ContentType,
                     Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
                 };
-                store.RemoveView(target.Id);
+                store.RemoveView(item.SlotId);
                 try
                 {
                     store.SaveView(converted, result.Pages);
@@ -161,12 +166,12 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                         store.Save(converted);
                         return converted.Status;
                     }
-                    store.RemoveView(target.Id);
+                    store.RemoveView(item.SlotId);
                     return Unavailable;
                 }
                 catch
                 {
-                    store.RemoveView(target.Id);
+                    store.RemoveView(item.SlotId);
                     throw;
                 }
             }, token);
@@ -241,12 +246,15 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         await gate.WaitAsync();
         try
         {
-            using var entry = store.Find(target.Id);
-            if (entry?.Case != target && !store.Closed(target.Id))
+            var destination = store.Destination(target.Id);
+            using var entry = store.FindSlot(destination.Slot);
+            // A trusted purpose end also closes a fresh, as yet unused attempt.
+            if (entry is not null && entry.Case != target ||
+                entry is null && destination.Attempt == Guid.Empty && !store.Closed(destination.Slot))
                 return false;
             if (active?.Id == target.Id)
                 drained = Task.WhenAll(active.Stop.CancelAsync(), active.Cleared.Task);
-            store.Erase(target.Id);
+            store.Erase(destination.Slot);
         }
         finally { gate.Release(); }
         // Never hold the gate while waiting for the worker's finally block.
@@ -283,12 +291,13 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
         try
         {
             var failed = false;
+            if (!recoveryVerified) store.RecoverReceipts();
             foreach (var id in store.RecoverySet())
             {
                 try
                 {
                     store.Reconcile(id);
-                    using var item = store.Find(id);
+                    using var item = store.FindSlot(id);
                     if (item is null) continue;
                     var status = Current(item);
                     if (item.Status == Replacing && !store.Closed(id))
@@ -318,7 +327,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             if (failed)
                 throw new IOException("Incomplete document recovery or cleanup.");
             recoveryVerified = true;
-            if (active is not null && store.Closed(active.Id))
+            if (active is not null && active.Stop.IsCancellationRequested)
                 drained = active.Cleared.Task;
         }
         finally { gate.Release(); }
@@ -327,15 +336,26 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (lifetime is null) throw new InvalidOperationException("Document host required.");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var start = lifetime.ApplicationStarted.Register(() => started.TrySetResult());
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        await started.Task.WaitAsync(stop.Token);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), clock);
+        await using var listener = new DocumentListener(database, origin);
         do
         {
-            try { await SweepAsync(stoppingToken); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            try
             {
-                logger.LogError("Document cleanup pending; retrying. Check protected storage.");
+                await SweepAsync(stop.Token);
+                await listener.AnnounceAsync(stop.Token);
             }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NpgsqlException)
+            {
+                await listener.DisconnectAsync();
+                logger.LogError("Document service not ready; check cleanup, storage and database.");
+            }
+        } while (await timer.WaitForNextTickAsync(stop.Token));
     }
 
     private DocumentStatus Current(DocumentEntry entry) => Current(entry, clock.GetUtcNow());
@@ -348,8 +368,17 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
             return entry.Status == Replacing ? Unavailable : entry.Status;
         if (active?.Id == entry.Case.Id)
             _ = active.Stop.CancelAsync();
-        store.Erase(entry.Case.Id);
+        Retire(entry, now);
         return Unavailable;
+    }
+
+    private void Retire(DocumentEntry entry, DateTimeOffset now)
+    {
+        if (entry.Case.Purpose == DocumentPurpose.Qualification && now < entry.Case.DeleteAt &&
+            entry.Status is Queued or Retry or LegibilityUnclear)
+            store.RetireReceipt(entry);
+        else
+            store.Erase(entry.SlotId);
     }
 
     private Task<DocumentStatus> AuthorizedAsync(ManagedSession session, DocumentCase target,

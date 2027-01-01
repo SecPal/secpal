@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import AxeBuilder from "@axe-core/playwright";
@@ -3632,44 +3632,8 @@ test("personnel WORK enforces scoped organization, employment and published pers
   await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
     enabled: true,
   });
-  await a.goto(`/work/${workA.split("/").at(-1)}`);
-  await a.getByRole("tab", { name: "Personnel directory" }).click();
-  await a
-    .getByRole("button", { name: "Open record for Alice Transfer Synthetic" })
-    .click();
-  await a
-    .getByText("Request qualification evidence", { exact: true })
-    .first()
-    .click();
-  const deadline = `${date(1)}T18:45`;
-  await a.getByLabel("Submission and deletion deadline (UTC)").fill(deadline);
-  await a
-    .getByLabel("I have checked the recipient, purpose and deadline.")
-    .check();
-  await a
-    .getByRole("button", { name: "Request qualification evidence" })
-    .click();
-  await expect(a.getByText(/This is not a receipt/)).toBeVisible();
-  const assigned = (await read(a, alicePath)).qualifications[0];
-  expect(assigned).toMatchObject({
-    state: "claimed",
-    evidenceVersion: pending.evidenceVersion,
-    intake: { periodId: current, deleteAt: `${deadline}:00Z` },
-  });
-  const path = `${alicePath}/qualifications/${pending.id}/requests`;
-  await post(
-    a.request,
-    path,
-    { revision: assigned.intake.revision, deleteAt: `${deadline}:00Z` },
-    409,
-  );
-  await a.locator("summary").filter({ hasText: "Withdraw request" }).click();
-  await a.getByLabel(/End access to this case/).check();
-  await a.getByRole("button", { name: "Withdraw request" }).click();
-  await expect(a.getByText(/This is not a receipt/)).toHaveCount(0);
-  expect(
-    (await read(a, alicePath)).qualifications[0].intake.requestId,
-  ).toBeNull();
+  // This listener has no USER vault. Personal access alone cannot offer intake.
+  expect((await read(a, alicePath)).qualifications[0].intake).toBeNull();
   let own = await read(dual, `${personal}/employment`);
   expect(own).toHaveLength(2);
   expect(await read(a, `${personal}/employment`)).toEqual([]);
@@ -4005,6 +3969,137 @@ async function proveOperationsHardware(page: Page) {
     await fixtureAssertion(page, options),
   );
 }
+
+test("qualification intake uses independent personnel and USER identities", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact with a USER vault",
+  );
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const recipient = await signedInOperationsFixture(browser, "tenant-Dual-key");
+  const staff = manager.page;
+  const company = "Rhine Services GmbH";
+  const work = await selectOperationsTenant(staff, company);
+  await proveOperationsHardware(staff);
+  const member = await selectOperationsTenant(recipient.page, company);
+  const directory = await readOperations(
+    staff,
+    `${work}/personnel?search=B-100`,
+  );
+  expect(directory.employees).toHaveLength(1);
+  const employee = `${work}/personnel/${directory.employees[0].id}`;
+  const startsOn = directory.businessDate;
+  const tomorrow = new Date(Date.parse(startsOn) + 86400000)
+    .toISOString()
+    .slice(0, 10);
+  await tenantPost(staff.request, `${employee}/membership`, {
+    membershipId: member.split("/").at(-1),
+  });
+  const period = await tenantPost(
+    staff.request,
+    `${employee}/employment`,
+    {
+      startsOn,
+      endsBefore: null,
+      terms: {
+        effectiveOn: startsOn,
+        position: "Field role",
+        workingTimeBasis: "fixed_weekly",
+        weeklyMinutes: 2400,
+      },
+    },
+    201,
+  );
+  const current = (await period.json()).id;
+  const access = (enabled: boolean) =>
+    tenantPost(
+      staff.request,
+      `${employee}/employment/${current}/personal-access`,
+      {
+        enabled,
+      },
+    );
+  await tenantPost(staff.request, `${employee}/qualifications`, {
+    title: "Synthetic renewal",
+  });
+  const pending = (await readOperations(staff, employee)).qualifications[0];
+  expect(pending.intake).toBeNull();
+  await access(true);
+  await staff.goto(`/work/${work.split("/").at(-1)}`);
+  await staff.getByRole("tab", { name: "Personnel directory" }).click();
+  await staff
+    .getByRole("button", { name: "Open record for Hidden Tenant Synthetic" })
+    .click();
+  await staff
+    .getByText("Request qualification evidence", { exact: true })
+    .first()
+    .click();
+  const deadline = `${tomorrow}T18:45`;
+  await staff
+    .getByLabel("Submission and deletion deadline (UTC)")
+    .fill(deadline);
+  await staff
+    .getByLabel("I have checked the recipient, purpose and deadline.")
+    .check();
+  await staff
+    .getByRole("button", { name: "Request qualification evidence" })
+    .click();
+  await expect(staff.getByText(/This is not a receipt/)).toBeVisible();
+  const assigned = (await readOperations(staff, employee)).qualifications[0];
+  expect(assigned).toMatchObject({
+    state: "claimed",
+    evidenceVersion: pending.evidenceVersion,
+    intake: { periodId: current, deleteAt: `${deadline}:00Z` },
+  });
+  const path = `${employee}/qualifications/${pending.id}/requests`;
+  await tenantPost(
+    staff.request,
+    path,
+    { revision: assigned.intake.revision, deleteAt: `${deadline}:00Z` },
+    409,
+  );
+  const documents = "/api/identity/documents";
+  expect(await readOperations(recipient.page, documents)).toMatchObject([
+    {
+      id: assigned.intake.requestId,
+      qualification: "Synthetic renewal",
+      status: "open",
+    },
+  ]);
+  await access(false);
+  expect(await readOperations(recipient.page, documents)).toEqual([]);
+  await staff
+    .locator("summary")
+    .filter({ hasText: "Withdraw request" })
+    .click();
+  await staff.getByLabel(/End access to this case/).check();
+  await staff.getByRole("button", { name: "Withdraw request" }).click();
+  await expect(staff.getByText(/This is not a receipt/)).toHaveCount(0);
+  await access(true);
+  expect(await readOperations(recipient.page, documents)).toEqual([]);
+  expect(
+    (await readOperations(staff, employee)).qualifications[0].intake.requestId,
+  ).toBeNull();
+  await tenantPost(staff.request, `${employee}/membership`, {
+    membershipId: null,
+  });
+  for (const [file, actor] of [
+    ["tenant-operations-B-keys", manager],
+    ["tenant-Dual-key", recipient],
+  ] as const) {
+    const { credentials } = await actor.device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: actor.device.authenticatorId },
+    );
+    saveCredential(file, actor === manager ? credentials : credentials[0]);
+    await actor.context.close();
+  }
+});
 
 test("customer operations isolate sites, scope changes and employment-dependent authority", async ({
   page: operator,
