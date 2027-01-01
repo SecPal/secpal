@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -76,10 +76,12 @@ internal static partial class PersonalDocumentFixture
         {
             await HttpAsync(Path.Combine(directory, "application"), runtime, db, process, session, secret,
                 tenant, link, period, samples);
-            // Independent rejection matrix, fresh Kestrel instance and vault;
-            // both scenarios exercise the normal identity-management limit.
+            // Independent scenarios use fresh Kestrel instances and vaults. Keep both
+            // versions of the same review together under the normal per-account limit.
+            await HttpAsync(Path.Combine(directory, "replacement"), runtime, db, process, session, secret,
+                tenant, link, period, samples, SampleCase.Replacement);
             await HttpAsync(Path.Combine(directory, "rejections"), runtime, db, process, session, secret,
-                tenant, link, period, samples, rejections: true);
+                tenant, link, period, samples, SampleCase.Rejections);
             await ProcessingAsync(directory, samples, runtime, db, process, session, tenant, link, period);
         }
         foreach (var probe in Enum.GetValues<ReviewProbe>())
