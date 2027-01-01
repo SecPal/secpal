@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -148,6 +148,7 @@ internal sealed partial class PersonalDocuments(NpgsqlDataSource database, Ident
                     Status = review ? LegibilityUnclear : Accepted,
                     ViewId = Guid.NewGuid(),
                     ContentType = result.ContentType,
+                    SourceUseVerified = result.SourceUseVerified,
                     Pages = result.Pages.Select(p => new PageSize(p.Width, p.Height)).ToArray()
                 };
                 store.RemoveView(target.Id);

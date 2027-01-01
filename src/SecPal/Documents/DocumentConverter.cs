@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Buffers;
@@ -13,7 +13,7 @@ namespace SecPal.Documents;
 internal enum DocumentConversionStatus { Pending, Rejected, Success, LegibilityUnclear }
 internal sealed record DocumentPage(int Page, int PageCount, int Width, int Height, byte[] Bytes);
 internal sealed record DocumentConversion(DocumentConversionStatus Status, string? ContentType, IReadOnlyList<DocumentPage> Pages,
-    bool RecognitionUncertain = true);
+    bool RecognitionUncertain = true, bool SourceUseVerified = false);
 
 internal interface IDocumentConverter
 {
@@ -87,8 +87,11 @@ internal sealed class DocumentConverter : IDocumentConverter
             // The raster worker cannot attest to text. Even sharp edges may
             // belong to a ruling rather than the writing. Do not start OCR
             // or assume its eventual, always uncertain, result is reliable.
+            // The confined worker accepts only unrestricted PDFs (permitted)
+            // or decoded images. Seal that independent technical check; a
+            // personnel decision cannot supply missing converter evidence.
             return new(frames == Frames.Uncertain ? DocumentConversionStatus.LegibilityUnclear
-                : DocumentConversionStatus.Success, type, pages, RecognitionUncertain: true);
+                : DocumentConversionStatus.Success, type, pages, RecognitionUncertain: true, SourceUseVerified: true);
         }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException or OperationCanceledException)
         {

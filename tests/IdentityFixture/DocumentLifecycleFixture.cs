@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.IO.Compression;
@@ -73,7 +73,7 @@ internal static partial class PersonalDocumentFixture
         new(DocumentConversionStatus.LegibilityUnclear, "application/pdf", [Page(1), Page(2)]);
 
     private static DocumentConversion Complete() =>
-        new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)], RecognitionUncertain: false);
+        new(DocumentConversionStatus.Success, "application/pdf", [Page(1), Page(2)], RecognitionUncertain: false, SourceUseVerified: true);
 
     private static async Task<DocumentProof> ProofAsync(PersonalDocuments service, ManagedSession session,
         DocumentCase request, DateTimeOffset expires)

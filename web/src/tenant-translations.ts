@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 export const tenantTranslations = {
@@ -101,6 +101,8 @@ export const tenantTranslations = {
     tenantEmptyMembers: "No memberships to display.",
     tenantRoleName: "Role name",
     tenantRolePermissions: "Role permissions",
+    tenantQualificationUse:
+      "Grant or revoke submitters’ use of accepted qualification documents",
     tenantDefineRole: "Define a role",
     tenantRoleHelp:
       "To change a set of permissions, create a new role and replace the associated assignments.",
@@ -253,6 +255,8 @@ export const tenantTranslations = {
     tenantEmptyMembers: "Keine Mitgliedschaften vorhanden.",
     tenantRoleName: "Rollenname",
     tenantRolePermissions: "Rollenberechtigungen",
+    tenantQualificationUse:
+      "Einreichenden die Nutzung angenommener Qualifikationsnachweise erlauben oder entziehen",
     tenantDefineRole: "Rolle definieren",
     tenantRoleHelp:
       "Um Berechtigungen zu ändern, erstellen Sie eine neue Rolle und ersetzen Sie die zugehörigen Zuweisungen.",

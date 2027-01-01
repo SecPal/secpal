@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -16,7 +16,8 @@ internal sealed record DocumentCase(Guid Id, Guid Tenant, Guid Link, Guid Period
 
 internal sealed record PageSize(int Width, int Height);
 internal sealed record DocumentEntry(DocumentCase Case, DateTimeOffset Received, DocumentStatus Status,
-    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default) : IDisposable
+    byte[] Digest, byte[] Key, Guid ViewId = default, string? ContentType = null, PageSize[]? Pages = null, Guid Attempt = default,
+    bool SourceUseVerified = false) : IDisposable
 {
     internal DateTimeOffset Expires => Status is not (DocumentStatus.Accepted or DocumentStatus.AwaitingReplacement or DocumentStatus.Replacing) && Received.AddMinutes(15) < Case.DeleteAt
         ? Received.AddMinutes(15) : Case.DeleteAt;
