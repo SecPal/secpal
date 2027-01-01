@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { IdentityError, request } from "./identity-client";
@@ -14,7 +14,12 @@ import {
   type PersonalDocument,
 } from "./personal-document-client";
 
-export type Grant = { item: PersonalDocument; viewId: string; export: boolean };
+export type Grant = {
+  item: PersonalDocument;
+  viewId: string;
+  export: boolean;
+  binding: string;
+};
 export type Location = {
   grant: Grant;
   page: number;
@@ -27,15 +32,18 @@ function requireCurrent(ok: unknown): asserts ok {
 }
 
 async function useRequest(
-  item: PersonalDocument,
+  grant: Grant,
   signal: AbortSignal,
-  path = "",
+  path: string,
   write = false,
 ) {
-  requireCurrent(item.status === "accepted");
-  const headers = new Headers({ "X-Document-Confirmation": item.confirmation });
+  const { item } = grant;
+  const headers = new Headers({
+    "X-Document-Confirmation": item.confirmation,
+    "X-Document-Use": grant.binding,
+  });
   if (write) headers.set("X-CSRF-Token", await documentToken(signal));
-  return request(`documents/${item.id}/use${path}`, {
+  return request(`documents/${item.id}/use/${grant.viewId}/${path}`, {
     headers,
     signal,
     method: write ? "POST" : "GET",
@@ -46,19 +54,33 @@ export async function permission(
   item: PersonalDocument,
   signal: AbortSignal,
 ): Promise<Grant> {
-  const grant = await (await useRequest(item, signal)).json();
+  requireCurrent(item.status === "accepted");
+  const response = await request(`documents/${item.id}/use`, {
+    headers: { "X-Document-Confirmation": item.confirmation },
+    signal,
+  });
+  const grant = await response.json();
   requireCurrent(
     typeof grant?.viewId === "string" &&
       documentId.test(grant.viewId) &&
-      typeof grant.export === "boolean",
+      typeof grant.export === "boolean" &&
+      typeof grant.binding === "string" &&
+      /^[A-F0-9]{64}$/.test(grant.binding),
   );
-  return { item, viewId: grant.viewId, export: grant.export };
+  return {
+    item,
+    viewId: grant.viewId,
+    export: grant.export,
+    binding: grant.binding,
+  };
 }
 
 export async function verify(grant: Grant, signal: AbortSignal) {
   const latest = await permission(grant.item, signal);
   requireCurrent(
-    latest.viewId === grant.viewId && latest.export === grant.export,
+    latest.viewId === grant.viewId &&
+      latest.export === grant.export &&
+      latest.binding === grant.binding,
   );
 }
 
@@ -70,12 +92,7 @@ export async function loadReleasedPage(
 ) {
   const raster = await loadPersonalPage(grant.item, page, signal, grant.viewId);
   try {
-    const response = await useRequest(
-      grant.item,
-      signal,
-      `/${grant.viewId}/pages/${page}`,
-      resume,
-    );
+    const response = await useRequest(grant, signal, `pages/${page}`, resume);
     const text: DocumentText = await readPageResponse(response, signal);
     // Geometry and text bounds are checked against this raster by loadView.
     requireCurrent(
@@ -93,18 +110,17 @@ export async function loadReleasedPage(
 
 export const searchLimit = 16;
 
-export async function searchDocuments(
+async function searchRequest(
   selected: Grant[],
-  query: string,
   signal: AbortSignal,
+  query?: string,
 ) {
   const grants = new Map(selected.map((grant) => [grant.item.id, grant]));
   requireCurrent(
     grants.size === selected.length &&
       grants.size > 0 &&
       grants.size <= searchLimit &&
-      query.trim() &&
-      query.length <= 128,
+      (query === undefined || (query.trim() && query.length <= 128)),
   );
   const documents = Array.from(grants.values(), ({ item, viewId }) => ({
     id: item.id,
@@ -113,16 +129,33 @@ export async function searchDocuments(
   }));
   const body = JSON.stringify({ query, documents });
   requireCurrent(new TextEncoder().encode(body).length <= 65536);
-  const response = await request("documents/search", {
+  const binding = selected.map((grant) => grant.binding).join(".");
+  const path =
+    query === undefined ? "documents/search/check" : "documents/search";
+  const response = await request(path, {
     method: "POST",
     signal,
     body,
     headers: {
       "Content-Type": "application/json",
+      "X-Document-Use": binding,
       "X-CSRF-Token": await documentToken(signal),
     },
   });
-  const result = await readPageResponse(response, signal);
+  return { grants, binding, result: await readPageResponse(response, signal) };
+}
+
+export async function verifySearch(selected: Grant[], signal: AbortSignal) {
+  const { binding, result } = await searchRequest(selected, signal);
+  requireCurrent(result?.binding === binding);
+}
+
+export async function searchDocuments(
+  selected: Grant[],
+  query: string,
+  signal: AbortSignal,
+) {
+  const { grants, result } = await searchRequest(selected, signal, query);
   requireCurrent(Array.isArray(result?.hits) && Array.isArray(result.missing));
   const seen = new Set<string>();
   const locations: Location[] = [];
@@ -155,17 +188,12 @@ export async function searchDocuments(
       }
     }
   }
-  return { locations, grants };
+  return { locations, selected };
 }
 
 export async function downloadPdf(grant: Grant, signal: AbortSignal) {
   requireCurrent(grant.export);
-  const response = await useRequest(
-    grant.item,
-    signal,
-    `/${grant.viewId}/pdf`,
-    true,
-  );
+  const response = await useRequest(grant, signal, "pdf", true);
   const status = response.headers.get("X-Document-Text");
   const size = Number(response.headers.get("Content-Length"));
   requireCurrent(
