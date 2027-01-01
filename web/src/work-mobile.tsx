@@ -38,6 +38,7 @@ import {
   type QualificationAction,
   type QualificationResponse,
 } from "./work-qualifications";
+import { WorkMandates, type MandateCommand } from "./work-mandates";
 import { GuardAttachmentDevice, offlineOriginal } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
 import {
@@ -181,6 +182,9 @@ const native = registerPlugin<{
       qualificationUse: boolean;
     }
   >;
+  qualificationMandates<T>(
+    input: Session & { membershipId: string } & MandateCommand,
+  ): Promise<T>;
   qualificationRequests(
     input: Session & { membershipId: string } & QualificationAction,
   ): Promise<QualificationResponse>;
@@ -691,6 +695,23 @@ function MobileSession({
               </Text>
             ))}
         </>
+      )}
+      {connected && selected && status.isSuccess && !siteId && (
+        <WorkMandates
+          key={`${sessionId}/${membershipId}`}
+          membershipId={membershipId}
+          verified={status.data.qualificationRequests}
+          refresh={() => void status.refetch()}
+          send={(command) =>
+            run(() =>
+              native.qualificationMandates({
+                sessionId,
+                membershipId,
+                ...command,
+              }),
+            )
+          }
+        />
       )}
       {personnel && (
         <QualificationRequests

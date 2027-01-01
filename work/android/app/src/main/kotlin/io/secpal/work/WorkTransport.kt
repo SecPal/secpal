@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package io.secpal.work
@@ -85,6 +85,7 @@ internal class WorkTransport(
                 } else null
                 throw WorkRequestException(status, reason)
             }
+            if (path.endsWith("/qualification-mandates/verify") && status != 200) throw IOException("Unexpected mandate response")
             if (status == 204) return JSONObject()
             val grant = method == "GET" && path.substringBefore('?') == "$API/offline/prepare"
             val limit = when {

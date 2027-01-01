@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Text } from "@mantine/core";
@@ -114,7 +114,16 @@ export async function assertWithKey(path: string, value?: unknown) {
   const options = (await (
     await write(path, value)
   ).json()) as PublicKeyCredentialRequestOptionsJSON;
+  return assertOptions(options);
+}
+
+export async function assertOptions(
+  options: PublicKeyCredentialRequestOptionsJSON,
+  signal?: AbortSignal,
+) {
+  requirePasskeys();
   const credential = await navigator.credentials.get({
+    signal,
     publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
   });
   if (!(credential instanceof PublicKeyCredential)) throw new Error();

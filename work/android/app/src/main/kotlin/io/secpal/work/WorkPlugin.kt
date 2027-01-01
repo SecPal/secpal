@@ -4,6 +4,7 @@
 package io.secpal.work
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.nfc.NfcAdapter
 import android.os.Handler
@@ -25,6 +26,8 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
+import net.openid.appauth.browser.AnyBrowserMatcher
+import net.openid.appauth.browser.BrowserSelector
 import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
@@ -35,6 +38,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class WorkAccess(val token: String, val id: UUID = UUID.randomUUID(), val membership: UUID? = null)
+
+internal fun mandateUri(ticket: String): Uri {
+    require(ticket.matches(Regex("[A-Za-z0-9_-]+")))
+    return Uri.parse("${WorkTransport.ORIGIN}/work/mandate-proof#$ticket")
+}
 
 internal fun guardDocumentContract(): ActivityResultContract<String, Uri?> =
     ActivityResultContracts.CreateDocument("application/json")
@@ -61,6 +69,30 @@ internal class WorkSession {
     private var generation = 0L
     private var transitioning = false
     private var guardView: GuardView? = null
+    private var mandate: Pair<UUID, String>? = null
+
+    // The ticket stays native. Serialize handoff with selection invalidation;
+    // even a failed verification consumes the local handle.
+    @Synchronized fun startMandate(selection: GuardExportAuthorization, ticket: String, launch: () -> Unit): UUID {
+        check(allows(selection))
+        val handle = UUID.randomUUID()
+        mandate = null
+        launch()
+        mandate = handle to ticket
+        return handle
+    }
+
+    @Synchronized fun discardMandate(handle: UUID) {
+        if (mandate?.first == handle) mandate = null
+    }
+
+    @Synchronized fun takeMandate(selection: GuardExportAuthorization, handle: UUID): String {
+        check(allows(selection))
+        val pending = checkNotNull(mandate)
+        check(pending.first == handle)
+        mandate = null
+        return pending.second
+    }
 
     @Synchronized fun beginSignIn(): Long {
         check(access == null)
@@ -75,6 +107,7 @@ internal class WorkSession {
     @Synchronized fun clear() {
         generation++
         access = null
+        mandate = null
         guardView = null
         transitioning = false
     }
@@ -84,6 +117,7 @@ internal class WorkSession {
         val pending = checkNotNull(access).copy(membership = null)
         generation++
         access = pending
+        mandate = null
         guardView = null
         return GuardExportAuthorization(pending, generation)
     }
@@ -91,6 +125,7 @@ internal class WorkSession {
     @Synchronized fun invalidateExports(sessionId: String?): Long? {
         if (access?.id?.toString()?.equals(sessionId) != true) return null
         transitioning = true
+        mandate = null
         guardView = null
         return ++generation
     }
@@ -765,8 +800,7 @@ class WorkPlugin : Plugin() {
         }
     }
 
-    @PluginMethod
-    fun qualificationRequests(call: PluginCall) {
+    private fun withSelection(call: PluginCall, operation: (GuardExportAuthorization) -> JSONObject) {
         // Capture the exact selection before queueing, including its generation.
         val selection = runCatching {
             session.exportAuthorization(call.getString("sessionId"), UUID.fromString(call.getString("membershipId")))
@@ -776,6 +810,68 @@ class WorkPlugin : Plugin() {
             return
         }
         execute(call, sessionBound = true) {
+            check(session.allows(selection))
+            val response = operation(selection)
+            check(session.allows(selection))
+            response
+        }
+    }
+
+    @PluginMethod
+    fun qualificationMandates(call: PluginCall) = withSelection(call) { selection ->
+        val access = selection.access
+        val base = "${WorkTransport.API}/tenants/${access.membership}/qualification-mandates"
+        val operation = call.getString("operation")
+        fun post(body: JSONObject): JSONObject {
+            check(session.allows(selection))
+            return transport().request("$base/$operation", "POST", body, access.token)
+        }
+        when (operation) {
+            "members", "units", "list" -> {
+                val path = if (operation == "list") base else "$base/$operation"
+                val after = call.getString("after")?.let { "?after=${UUID.fromString(it)}" }.orEmpty()
+                transport().request(path + after, token = access.token)
+            }
+            "preview" -> post(JSONObject()
+                .put("memberId", UUID.fromString(call.getString("memberId")).toString())
+                .put("establishmentId", UUID.fromString(call.getString("establishmentId")).toString())
+                .put("validUntil", checkNotNull(call.getString("validUntil"))))
+            "options" -> {
+                val action = call.getString("action")
+                require(action == "request" || action == "revoke")
+                require(call.getBoolean("checked") == true)
+                val mandate = checkNotNull(call.getObject("mandate"))
+                val response = post(JSONObject().put("action", action).put("mandate", mandate).put("checked", true))
+                check(response.getString("action") == action &&
+                    response.getString("fingerprint") == mandate.getString("fingerprint"))
+                val ticket = response.getString("ticket")
+                val browser = checkNotNull(BrowserSelector.select(context, AnyBrowserMatcher.INSTANCE))
+                val intent = Intent(Intent.ACTION_VIEW, mandateUri(ticket))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .setPackage(browser.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                val handle = session.startMandate(selection, ticket) {
+                    check(!destroyed && !stopped)
+                    activity.startActivity(intent)
+                }
+                Handler(Looper.getMainLooper()).postDelayed({ session.discardMandate(handle) }, 120_000L)
+                JSONObject().put("handle", handle.toString())
+            }
+            "verify" -> {
+                val ticket = session.takeMandate(selection, UUID.fromString(call.getString("handle")))
+                post(JSONObject().put("ticket", ticket))
+            }
+            "cancel" -> {
+                session.discardMandate(UUID.fromString(call.getString("handle")))
+                JSONObject()
+            }
+            else -> error("Unknown mandate operation")
+        }
+    }
+
+    @PluginMethod
+    fun qualificationRequests(call: PluginCall) {
+        withSelection(call) { selection ->
             val access = selection.access
             val action = call.getString("action")
             val resource = when (action) {
@@ -784,7 +880,7 @@ class WorkPlugin : Plugin() {
                 else -> error("Unknown qualification action")
             }
             val base = "${WorkTransport.API}/tenants/${access.membership}/$resource"
-            val result = if (action == "list" || action == "uses") {
+            if (action == "list" || action == "uses") {
                 val cursor = call.getString("cursor")
                 require(cursor == null || cursor.matches(Regex("[A-Za-z0-9_-]{1,256}")))
                 val reference = call.getString("reference")
@@ -825,8 +921,6 @@ class WorkPlugin : Plugin() {
                 if (action == "inspect") transport().request(target, token = access.token)
                 else transport().request(target, "POST", body, access.token)
             }
-            check(session.allows(selection))
-            result
         }
     }
 

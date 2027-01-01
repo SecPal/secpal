@@ -1,6 +1,7 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { MandateProof, qualificationHost } from "./mandate-browser";
 import "@mantine/core/styles.css";
 import {
   Anchor,
@@ -223,8 +224,7 @@ function App() {
               path="/account/tenants/security"
               element={<TenantHardware />}
             />
-            {window.location.hostname ===
-              "android.product.preview.secpal.dev" && (
+            {qualificationHost && (
               <>
                 <Route path="/work/sign-in" element={<WorkBrowserSignIn />} />
                 <Route
@@ -274,9 +274,15 @@ await translations;
 createRoot(document.getElementById("root")!).render(
   <MantineProvider theme={theme} defaultColorScheme="auto">
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
+      {location.pathname === "/work/mandate-proof" ? (
+        <Container size="xs" py="xl">
+          <MandateProof />
+        </Container>
+      ) : (
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      )}
     </QueryClientProvider>
   </MantineProvider>,
 );

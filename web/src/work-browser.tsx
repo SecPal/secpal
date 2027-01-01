@@ -22,7 +22,7 @@ const signInCopy = {
     passkey: "Use your existing personal passkey.",
     continue: "Continue to SecPal WORK",
     personnel:
-      "Request documents or manage qualification document use (personal hardware security key required)",
+      "Request documents, manage their use or administer mandates (personal hardware security key required)",
     hint: "Check the WORK device reference. Personal verification lasts five minutes. After it expires, sign in again.",
     confirm: "Verify with security key",
     restart: "Start sign-in again",
@@ -31,7 +31,7 @@ const signInCopy = {
     passkey: "Verwende deinen persönlichen Passkey.",
     continue: "Weiter zu SecPal WORK",
     personnel:
-      "Qualifikationsnachweise anfordern oder Nutzung verwalten (persönlicher Hardware-Sicherheitsschlüssel erforderlich)",
+      "Qualifikationsnachweise anfordern, Nutzung oder Mandate verwalten (persönlicher Hardware-Sicherheitsschlüssel erforderlich)",
     hint: "Prüfe die Referenz des WORK-Geräts. Die persönliche Bestätigung gilt fünf Minuten. Melde dich danach erneut an.",
     confirm: "Mit Sicherheitsschlüssel bestätigen",
     restart: "Anmeldung neu starten",
