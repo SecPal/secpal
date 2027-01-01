@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
@@ -148,7 +148,7 @@ verified_runtime_run() {
 }
 
 published() {
-  local revision="$1" reference="$2" mode="${3:-authenticated}" predicate target pair invocation=
+  local revision="$1" reference="$2" mode="$3" predicate target pair invocation=
   local -a bundle=()
   [[ "$revision" =~ ^[a-f0-9]{40}$ && "$reference" =~ ^ghcr\.io/secpal/secpal@sha256:[a-f0-9]{64}$ ]]
   if [[ "$mode" == public ]]; then
@@ -163,24 +163,19 @@ published() {
       --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
       --deny-self-hosted-runners --predicate-type "$predicate" --format json "${bundle[@]}" \
       > "$report/inputs/$target.verified.json"
-    if [[ "$mode" == public || "$mode" == administrative || -n "${EXPECTED_PUBLICATION:-}" ]]; then
-      jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
-        map(select(.verificationResult as $v | $v.signature.certificate as $cert |
-          ($run == "" or $cert.runInvocationURI == $run) and
-          $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
-          $v.statement.predicateType == $predicate and
-          any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
-        select(length > 0)
-      ' "$report/inputs/$target.verified.json" > "$report/inputs/$target.checked.json"
-      mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
-    fi
+    jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" --arg run "${EXPECTED_PUBLICATION:-}" '
+      map(select(.verificationResult as $v | $v.signature.certificate as $cert |
+        ($run == "" or $cert.runInvocationURI == $run) and
+        $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
+        $v.statement.predicateType == $predicate and
+        any($v.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest))) |
+      select(length > 0)
+    ' "$report/inputs/$target.verified.json" > "$report/inputs/$target.checked.json"
+    mv -f -- "$report/inputs/$target.checked.json" "$report/inputs/$target.verified.json"
   done
-  invocation="${EXPECTED_PUBLICATION:-}"
-  if [[ "$mode" == public || "$mode" == administrative ]]; then
-    if ! invocation="$(verified_runtime_run "$revision" "$mode")"; then
-      printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
-      return 1
-    fi
+  if ! invocation="$(verified_runtime_run "$revision" "$mode")"; then
+    printf 'The verified attestations do not match one successful hosted publication for %s\n' "$revision" >&2
+    return 1
   fi
   for target in spdx cyclonedx; do
     jq -e --arg run "$invocation" '
@@ -188,45 +183,23 @@ published() {
         .statement.predicate) | unique | if length == 1 then .[0] else error("Ambiguous verified SBOM") end
     ' \
       "$report/inputs/$target.verified.json" > "$report/inputs/$target.json"
-    scan "$target" sbom "/inputs/$target.json"
   done
-  image secpal "$reference"
-  package secpal Npgsql
-  package spdx Npgsql
-  package cyclonedx react
+  scan_publication "$reference"
   jq -n --arg revision "$revision" --arg image "$reference" --arg run "$invocation" '
     {revision:$revision,image:$image,workflow:".github/workflows/product.yml"} +
     if $run == "" then {} else {run:$run} end
   ' > "$report/published.json"
 }
 
-effective_build() {
-  local revision="$1" reference="$2" stage
-  local predicate=https://secpal.dev/attestations/effective-build-stages/v1
-  local attest="$report/inputs/effective-build"
-  local build_file
-  build_file="$(gh api "repos/SecPal/secpal/git/trees/$revision" --jq 'any(.tree[]; .path == "docker-bake.hcl" and .type == "blob")')"
-  [[ "$build_file" == true ]]
-  gh attestation verify "oci://$reference" --repo SecPal/secpal \
-    --signer-workflow SecPal/secpal/.github/workflows/product.yml \
-    --signer-digest "$revision" --source-ref refs/heads/main --source-digest "$revision" \
-    --deny-self-hosted-runners --predicate-type "$predicate" --format json > "$attest.verified.json"
-  jq -e --arg predicate "$predicate" --arg digest "${reference##*:}" \
-    --slurpfile provenance "$report/inputs/provenance.verified.json" '
-    [$provenance[0][].verificationResult | select(any(.statement.subject[];
-      .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest)) |
-      .signature.certificate.runInvocationURI | select(type == "string" and length > 0)] as $runs |
-    map(.verificationResult | select(.signature.certificate as $cert |
-      $cert.sourceRepositoryIdentifier == "1484729628" and $cert.buildTrigger == "push" and
-      ($runs | index($cert.runInvocationURI)) != null and .statement.predicateType == $predicate and
-      any(.statement.subject[]; .name == "ghcr.io/secpal/secpal" and .digest.sha256 == $digest)) |
-      .statement.predicate) | unique |
-    if length == 1 then .[0] else error("Missing or ambiguous verified effective build inventories") end
-  ' "$attest.verified.json" > "$attest.json"
-  for stage in web backend guard-validator; do
-    jq -e --arg stage "$stage" '.stages[$stage].sbom' "$attest.json" > "$report/inputs/effective-$stage-sbom.json"
-    scan "effective-$stage" sbom "/inputs/effective-$stage-sbom.json"
+scan_publication() {
+  local reference="$1" target
+  for target in spdx cyclonedx; do
+    scan "$target" sbom "/inputs/$target.json"
   done
+  image secpal "$reference"
+  package secpal Npgsql
+  package spdx Npgsql
+  package cyclonedx react
 }
 
 base_images() {
@@ -236,7 +209,11 @@ base_images() {
   revision=$(git rev-parse HEAD)
   external="$(python3 "$(dirname "$0")/effective_build.py" --bases "$revision" "$dockerfile")"
   test -n "$external"
-  cp -- "$dockerfile" "$report/inputs/Dockerfile"
+  if [[ -e "$report/published.json" ]]; then
+    cmp -- "$dockerfile" "$report/inputs/Dockerfile"
+  else
+    cp -- "$dockerfile" "$report/inputs/Dockerfile"
+  fi
   mapfile -t references <<< "$external"
   rm -f -- "$report/base-images.txt"
   for index in "${!references[@]}"; do
@@ -250,27 +227,22 @@ base_images() {
 
 source_dependencies() {
   local repository="$1" lock
-  cp "$repository/web/pnpm-lock.yaml" "$repository/src/SecPal/packages.lock.json" \
-    "$repository/src/SecPal/packages.work-qualification.lock.json" \
-    "$repository/deploy/guard-opentimestamps-requirements.txt" "$report/inputs"
-  scan source fs --offline-scan --include-dev-deps \
-    --file-patterns 'pip:guard-opentimestamps-requirements.txt' \
-    --file-patterns 'nuget:packages\.work-qualification\.lock\.json$' /inputs
-  for lock in packages.lock.json packages.work-qualification.lock.json; do
-    if ! jq -e --arg lock "$lock" '
-      any(.Results[]?; .Target == $lock and .Type == "nuget" and
-        any(.Packages[]?; (.Name | ascii_downcase) == "npgsql"))
-    ' "$report/source.json" >/dev/null; then
-      printf 'Missing NuGet graph for %s in source inventory\n' "$lock" >&2
-      return 1
+  for lock in web/pnpm-lock.yaml src/SecPal/packages.lock.json src/SecPal/packages.work-qualification.lock.json \
+      deploy/guard-opentimestamps-requirements.txt; do
+    if [[ -e "$report/published.json" ]]; then
+      cmp -- "$repository/$lock" "$report/inputs/${lock##*/}"
+    else
+      cp -- "$repository/$lock" "$report/inputs/"
     fi
   done
+  scan source fs --offline-scan --include-dev-deps \
+    --skip-dirs /inputs/gradle --skip-dirs /inputs/recipe --skip-dirs /inputs/typescript-rootfs \
+    --file-patterns 'pip:guard-opentimestamps-requirements.txt' \
+    --file-patterns 'nuget:packages\.work-qualification\.lock\.json$' /inputs
+  python3 "$(dirname "$0")/vulnerability-report.py" source-coverage "$report"
   python3 "$(dirname "$0")/secpal_pnpm.py" "$report/inputs/pnpm-lock.yaml" "$report/source.json"
   package source react
   package source typescript
-  package source opentimestamps
-  package source python-bitcoinlib
-  package source pycryptodomex
 }
 
 typescript_compiler() {
@@ -291,22 +263,24 @@ const native = manifest.optionalDependencies?.[platform] ? createRequire(wrapper
 process.stdout.write(JSON.stringify([wrapper, native]));
 JS
     python3 "$(dirname "$0")/secpal_pnpm.py" typescript-compiler "$web" "$report/inputs"
-  scan typescript-compiler rootfs --offline-scan /inputs/typescript-rootfs
 }
 
 gradle_dependencies() {
-  local gradle="$1" file
+  local gradle="$1" file missing=0
   mkdir -p "$report/inputs/gradle"
   for file in app.gradle.lockfile verifier.gradle.lockfile keyattestation.gradle.lockfile \
       app-build.gradle.lockfile verifier-build.gradle.lockfile keyattestation-build.gradle.lockfile \
       app-coverage.json verifier-coverage.json keyattestation-coverage.json \
-      keyattestation-source.txt; do
-    test -s "$gradle/$file"
+      keyattestation-source.txt snapshots/secpal-gradle-app.json snapshots/secpal-gradle-verifier.json; do
+    if [[ ! -s "$gradle/$file" ]]; then
+      printf 'Missing Gradle input: %s\n' "$file" >&2
+      missing=1
+      continue
+    fi
     cp "$gradle/$file" "$report/inputs/gradle"
   done
+  (( missing == 0 ))
   grep -Eq '^[a-f0-9]{40}$' "$report/inputs/gradle/keyattestation-source.txt"
-  scan gradle fs --offline-scan --include-dev-deps /inputs/gradle
-  python3 "$(dirname "$0")/vulnerability-report.py" gradle-coverage "$report"
 }
 
 deployed() (
@@ -353,8 +327,12 @@ if [[ "$1" != deployed ]]; then
 fi
 
 case "$1" in
+  inventory)
+    python3 "$(dirname "$0")/vulnerability-inventory.py" "$report" "$(git rev-parse HEAD)"
+    ;;
   prepare)
     prepare
+    python3 "$(dirname "$0")/vulnerability-report.py" intelligence "$report"
     ;;
   runtime)
     # Administrative assessment of an explicitly selected pair, in a fresh report directory.
@@ -369,9 +347,11 @@ case "$1" in
     python3 "$(dirname "$0")/vulnerability-report.py" "$report" "$2" secpal postgres spdx cyclonedx
     ;;
   published)
-    image postgres "$4"
-    published "$2" "$3"
-    effective_build "$2" "$3"
+    image postgres "$2"
+    scan_publication "$(jq -er .image "$report/published.json")"
+    for stage in web backend guard-validator; do
+      scan "effective-$stage" sbom "/inputs/effective-$stage-sbom.json"
+    done
     ;;
   base-images)
     base_images "$2"
@@ -382,8 +362,15 @@ case "$1" in
   typescript-compiler)
     typescript_compiler "$2"
     ;;
+  scan-compiler)
+    scan typescript-compiler rootfs --offline-scan /inputs/typescript-rootfs
+    ;;
   gradle)
     gradle_dependencies "$2"
+    ;;
+  scan-gradle)
+    scan gradle fs --offline-scan --include-dev-deps /inputs/gradle
+    python3 "$(dirname "$0")/vulnerability-report.py" gradle-coverage "$report"
     ;;
   deployed)
     deployed "$2" "$3"

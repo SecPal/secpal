@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Bind effective-stage inventories to a protected product build."""
@@ -201,8 +201,14 @@ NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e
     "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
 ])
 
-# The first scratch runtime already stages its own OS but predates the renderer.
-BEFORE_PAGE = INHERITED_RUNTIME | {"98cc5800830e0812699905da81742a46c0b62c6d"}
+# Protected scratch-runtime revisions before the renderer. All use the
+# same Dockerfile; each publication must still bind its own source inputs.
+BEFORE_PAGE = INHERITED_RUNTIME | frozenset("""
+98cc5800830e0812699905da81742a46c0b62c6d
+71e3478e1066c5cb10e48a4ac1d950b3d3810ce4
+80660cbac161ce9e26e49143a6c775294eff1078
+f4d004e5a68c1da36b63fe441dc58081fd657cd0
+""".split())
 PRE_RENDERER_INHERITED_SHA256 = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
 PRE_RENDERER_SCRATCH_SHA256 = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
 PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
@@ -407,7 +413,7 @@ def verify_recipe(revision, build, member):
     files = attested_inputs(revision, inputs)
     for source, name in files.items():
         if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
-            raise ValueError("Effective-stage inputs differ from the assessed source")
+            raise ValueError(f"Effective-stage inputs differ from the assessed source: {source}")
     if revision not in THREE_BASES:
         if recipe(*(member("inputs/" + files[path]).decode() for path in
                     ("Dockerfile", "docker-bake.hcl", "global.json")), revision=revision) != build["bases"]:
@@ -520,8 +526,8 @@ def trivy_property(component, key):
     return value
 
 
-def web_go_inventory(sbom, row):
-    packages = tsc_packages(row, isolated=False)
+def signed_go_components(sbom):
+    occurrences = {}
     components = [c for c in sbom["components"] if c.get("purl", "").startswith("pkg:golang/")]
     if Counter(c["name"] for c in components) != Counter(TSC_GO.keys()):
         raise ValueError("Incomplete attested TypeScript inventory")
@@ -540,28 +546,78 @@ def web_go_inventory(sbom, row):
         raise ValueError("Ambiguous TypeScript application graph")
     for c in components:
         name = c["name"]
-        p = packages[name]
         ref = tsc_ref(name)
         children = [tsc_ref(key) for key in TSC_GO if key != TSC_ROOT] if name == TSC_ROOT else []
         if (c["type"] != "library" or c["purl"] != ref or c["bom-ref"] != ref
-                or ("version" in c) != ("Version" in p) or c.get("version") != TSC_GO[name]
-                or trivy_property(c, "PkgType") != "gobinary" or trivy_property(c, "PkgID") != p["ID"]
-                or trivy_property(c, "LayerDiffID") != p["Layer"]["DiffID"]
+                or ("version" in c) != (TSC_GO[name] is not None) or c.get("version") != TSC_GO[name]
+                or trivy_property(c, "PkgType") != "gobinary" or trivy_property(c, "PkgID") != tsc_id(name)
                 or sorted(graph[ref]) != sorted(children)):
             raise ValueError("Different attested TypeScript Go occurrence")
+        digest = None
         if name in (TSC_ROOT, "stdlib"):
-            if ("hashes" in c or "Digests" in p or "Digest" in p
-                    or any(prop["name"] == "aquasecurity:trivy:SourcedDigest" for prop in c["properties"])):
+            if ("hashes" in c or any(prop["name"] == "aquasecurity:trivy:SourcedDigest" for prop in c["properties"])):
                 raise ValueError("Unexpected TypeScript root or standard library digest")
         else:
-            digest = p["Digest"]
-            if (not re.fullmatch(DIGEST, digest)
-                    or p["Digests"] != [{"Source": "go-module-h1", "Digest": digest}]
-                    or c["hashes"] != [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}]
-                    or trivy_property(c, "SourcedDigest") != "go-module-h1:" + digest):
+            source, _, digest = trivy_property(c, "SourcedDigest").partition(":")
+            if (source != "go-module-h1" or not re.fullmatch(DIGEST, digest)
+                    or c["hashes"] != [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}]):
                 raise ValueError("Different attested Go module checksum")
+        occurrences[name] = trivy_property(c, "LayerDiffID"), digest
+    return occurrences
+
+
+def web_go_inventory(sbom, row):
+    packages = tsc_packages(row, isolated=False)
+    for name, (layer, digest) in signed_go_components(sbom).items():
+        package = packages[name]
+        if (package["Layer"]["DiffID"] != layer or
+                (digest is None and ("Digests" in package or "Digest" in package)) or
+                (digest is not None and (package["Digest"] != digest or
+                 package["Digests"] != [{"Source": "go-module-h1", "Digest": digest}]))):
+            raise ValueError("Different attested TypeScript Go occurrence")
     return Counter(("gobinary", p["Name"], p.get("Version"), p["Identifier"]["PURL"], p["Identifier"]["BOMRef"])
                    for p in packages.values())
+
+
+def verify_install_layer(web, layers_used):
+    # Four COPYs and the Vite build follow the frozen install.
+    layers = web["image"]["layers"]
+    image = web["sbom"]["metadata"]["component"]
+    reference = trivy_property(image, "Reference")
+    if (reference != "secpal-effective:web" or trivy_property(image, "RepoTag") != reference
+            or len(layers) < 6 or not re.fullmatch(DIGEST, layers[-6])
+            or layers.count(layers[-6]) != 1 or layers_used != {layers[-6]}):
+        raise ValueError("Unbound TypeScript compiler layer")
+    return reference
+
+
+def verify_signed_compiler(web, version):
+    sbom = web["sbom"]
+    has_go = any(c.get("purl", "").startswith("pkg:golang/") for c in sbom.get("components", []))
+    if version is not None and re.fullmatch(r"6\.0\.[0-9]+", version):
+        if has_go:
+            raise ValueError("Unexpected Go components for JavaScript compiler")
+        return "not applicable (JavaScript compiler)"
+    if version is None and not has_go:
+        return "not evidenced (unknown published version, no Go components)"
+    occurrences = signed_go_components(sbom)
+    verify_install_layer(web, {layer for layer, _ in occurrences.values()})
+    return "verified"
+
+
+def verify_compiler_input(compiler, version, lock):
+    if compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version):
+        if compiler["version"] != version:
+            raise ValueError("Different JavaScript compiler version")
+        return
+    if (set(compiler) != {"format", "package", "version", "typescript_version", "path", "integrity", "sha256", "lock_sha256"}
+            or compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
+            or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
+            or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
+                                    "node_modules/@typescript/typescript-linux-x64/lib/tsc")
+            or compiler["integrity"] != TSC_INTEGRITY or compiler["sha256"] != TSC_SHA256
+            or compiler["lock_sha256"] != hashlib.sha256(lock).hexdigest()):
+        raise ValueError("Unreviewed effective TypeScript compiler")
 
 
 def verify_web_compiler(web, member):
@@ -574,35 +630,22 @@ def verify_web_compiler(web, member):
         raise ValueError("Different TypeScript scan inputs")
     go = [row for row in scan["Results"] if row["Type"] == "gobinary"]
     version = json.loads(member("inputs/recipe/package.json"))["devDependencies"]["typescript"]
-    if (compiler["format"] == "javascript" and re.fullmatch(r"6\.0\.[0-9]+", version)
-            and not go and not any(row["Type"] == "gobinary" for row in filesystem["Results"])):
+    verify_compiler_input(compiler, version, member("inputs/pnpm-lock.yaml"))
+    if compiler["format"] == "javascript":
+        if go or any(row["Type"] == "gobinary" for row in filesystem["Results"]):
+            raise ValueError("Unexpected TypeScript Go scan")
         return compiler
-    if (set(compiler) != {"format", "package", "version", "typescript_version", "path", "integrity", "sha256", "lock_sha256"}
-            or compiler["format"] != "elf" or compiler["package"] != "@typescript/typescript-linux-x64"
-            or version != "7.1.2" or compiler["version"] != version or compiler["typescript_version"] != version
-            or compiler["path"] != (f"node_modules/.pnpm/@typescript+typescript-linux-x64@{version}/"
-                                    "node_modules/@typescript/typescript-linux-x64/lib/tsc")
-            or compiler["integrity"] != TSC_INTEGRITY or compiler["sha256"] != TSC_SHA256
-            or compiler["lock_sha256"] != hashlib.sha256(member("inputs/pnpm-lock.yaml")).hexdigest()):
-        raise ValueError("Unreviewed effective TypeScript compiler")
     row, = go
     source, = filesystem["Results"]
     installed = tsc_packages(row, isolated=False)
     isolated = tsc_packages(source, isolated=True)
-    layer, = {p["Layer"]["DiffID"] for p in installed.values()}
-    # In the checked web recipe exactly four COPYs and the Vite build follow
-    # the frozen install. Bind to that layer, not merely to any image layer.
+    reference = verify_install_layer(web, {p["Layer"]["DiffID"] for p in installed.values()})
     layers = web["image"]["layers"]
     metadata = scan["Metadata"]
-    image = web["sbom"]["metadata"]["component"]
-    reference = trivy_property(image, "Reference")
     if (set(metadata) != {"OS", "ImageID", "Reference", "RepoTags", "DiffIDs"}
-            or reference != "secpal-effective:web" or trivy_property(image, "RepoTag") != reference
             or metadata["Reference"] != reference or metadata["RepoTags"] != [reference]
             or metadata["ImageID"] != web["image"]["id"]
-            or not isinstance(metadata["DiffIDs"], list) or Counter(metadata["DiffIDs"]) != Counter(layers)
-            or not re.fullmatch(DIGEST, layer) or layers.count(layer) != 1
-            or len(layers) < 6 or layers[-6] != layer):
+            or not isinstance(metadata["DiffIDs"], list) or Counter(metadata["DiffIDs"]) != Counter(layers)):
         raise ValueError("Unbound TypeScript compiler layer")
     for name in TSC_GO:
         if (("Digests" in installed[name]) != ("Digests" in isolated[name])
@@ -738,6 +781,10 @@ def verify_compiler_inventory(web, member, inventory):
 def verify_current(build, spdx, member, revision, *, inventory=None):
     verify_images(build, revision=revision)
     verify_compiler_inventory(build["stages"]["web"], member, inventory)
+    verify_native(build, spdx, member, revision)
+
+
+def verify_native(build, spdx, member, revision):
     files = attested_inputs(revision, build["inputs"])
     NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode(),
                      page=revision not in BEFORE_PAGE)
@@ -828,15 +875,21 @@ def ocr_scan(directory, reference):
     return NATIVE["inventory"](document, scan, ocr=True)
 
 
-def coverage(directory, revision, publication, targets, inventory):
-    evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
-    published = publication["revision"]
+def validate_build(evidence, published):
     validate_bases(published, evidence["bases"])
     attested_inputs(published, evidence["inputs"])
     if (set(evidence["stages"]) != set(STAGES)
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
-            or evidence["revision"] != publication["revision"]):
+            or evidence["revision"] != published):
         raise ValueError("Invalid attested effective-stage inputs")
+    if published not in THREE_BASES:
+        verify_images(evidence, revision=published)
+
+
+def coverage(directory, revision, publication, targets, inventory):
+    evidence = json.loads((directory / "inputs/effective-build.json").read_bytes())
+    published = publication["revision"]
+    validate_build(evidence, published)
     if (len(set(targets)) != len(targets)
             or {t for t in targets if t.startswith("effective-")} != set(TARGETS)
             or {t for t in targets if t.startswith("base-image-")} !=
@@ -859,7 +912,6 @@ def coverage(directory, revision, publication, targets, inventory):
     raw_bases = [inventory[target]["artifact"] for target in targets if target.startswith("base-image-")]
     matched = revision == evidence["revision"] and raw_bases == evidence["bases"]
     if published not in THREE_BASES:
-        verify_images(evidence, revision=published)
         if not matched:
             verify_compiler_inventory(evidence["stages"]["web"], lambda path: (directory / path).read_bytes(), inventory)
         final = evidence["runtime"]
@@ -906,6 +958,22 @@ def linux_x64(deps, paths):
         raise ValueError("Unexpected native runtime asset")
 
 
+def external_bases(revision, dockerfile):
+    if revision in THREE_BASES:
+        sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
+                   if line.startswith("FROM ")]
+        if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
+                                            ["AS", "guard-validator"], []]
+                or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
+            raise ValueError("Unexpected historical graph")
+        bases = [row[0] for row in sources[:3]]
+        validate_bases(revision, bases)
+    else:
+        bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
+                       dockerfile.with_name("global.json").read_text(), revision=revision)
+    return bases
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--linux-x64":
         for directory in map(Path, sys.argv[2:]):
@@ -914,32 +982,8 @@ if __name__ == "__main__":
             for name, checksum in NATIVE["SODIUM_FILES"].items():
                 if digest(directory / name.removeprefix("app/")) != checksum:
                     raise ValueError(f"Different NuGet asset {name}")
-    elif sys.argv[1] == "--archive":
-        from shutil import copyfile
-        directory = Path(sys.argv[2])
-        revision = sys.argv[3]
-        files = checked_inputs(revision)
-        if revision in BEFORE_PAGE:
-            build = json.loads((directory / "effective-build.json").read_bytes())
-            files = attested_inputs(revision, build["inputs"])
-        for source, name in files.items():
-            (directory / name).parent.mkdir(exist_ok=True, parents=True)
-            copyfile(source, directory / name)
     elif sys.argv[1] == "--bases":
-        dockerfile = Path(sys.argv[3])
-        if sys.argv[2] in THREE_BASES:
-            sources = [line.split()[1:] for line in dockerfile.read_text().splitlines()
-                       if line.startswith("FROM ")]
-            if ([row[1:] for row in sources] != [["AS", "web"], ["AS", "backend"], ["AS", "runtime"],
-                                                ["AS", "guard-validator"], []]
-                    or [row[0] for row in sources[3:]] != ["runtime", "runtime"]):
-                raise ValueError("Unexpected historical graph")
-            bases = [row[0] for row in sources[:3]]
-            validate_bases(sys.argv[2], bases)
-        else:
-            bases = recipe(dockerfile.read_text(), dockerfile.with_name("docker-bake.hcl").read_text(),
-                           dockerfile.with_name("global.json").read_text(), revision=sys.argv[2])
-        print(*bases, sep="\n")
+        print(*external_bases(sys.argv[2], Path(sys.argv[3])), sep="\n")
     elif sys.argv[1] == "--check":
         fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
         print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
