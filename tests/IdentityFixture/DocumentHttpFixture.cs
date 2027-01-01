@@ -26,11 +26,12 @@ internal static partial class PersonalDocumentFixture
 {
     private const string Documents = "/api/identity/documents";
 
+    private enum SampleCase { Application, Replacement, Rejections }
     private enum ReviewProbe { PersonalAccess, Membership, EarliestReceipt, Output }
 
     private static async Task HttpAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,
         IdentityProcess process, ManagedSession session, string secret, Guid tenant, Guid link, Guid period, string? samples = null,
-        bool rejections = false, ReviewProbe? probe = null)
+        SampleCase sampleCase = SampleCase.Application, ReviewProbe? probe = null)
     {
         // Isolate from the earlier storage-only cases in this disposable database.
         await using (var reset = db.Command("DELETE FROM secpal.personal_document_request WHERE tenant_id = $1", tenant))
@@ -175,10 +176,18 @@ internal static partial class PersonalDocumentFixture
         Check((await client.PostAsync(path + "/resume", null)).StatusCode == HttpStatusCode.Forbidden, "no CSRF");
         if (samples is not null)
         {
-            if (rejections)
-                await RejectionsAsync(app, db, client, target, Post, samples);
-            else
-                await ApplicationAsync(app, db, client, session, target, confirmation, Post, samples);
+            switch (sampleCase)
+            {
+                case SampleCase.Application:
+                    await ApplicationAsync(app, db, client, session, target, confirmation, Post, samples);
+                    break;
+                case SampleCase.Replacement:
+                    await ReplacementAsync(app, client, path, target.Id, Post, samples);
+                    break;
+                case SampleCase.Rejections:
+                    await RejectionsAsync(app, db, client, target, Post, samples);
+                    break;
+            }
             await app.StopAsync();
             return;
         }

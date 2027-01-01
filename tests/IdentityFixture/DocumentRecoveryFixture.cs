@@ -59,7 +59,7 @@ internal static partial class PersonalDocumentFixture
         var converter = new Converter { Convert = _ => Task.FromResult(Unclear()) };
         PersonalDocuments Service(DocumentStorage vault) => new(runtime, process, Origin, vault,
             converter, clock, NullLogger<PersonalDocuments>.Instance);
-        foreach (var phase in new[] { "first", "fresh", "write", "rename", "final", "deadline" })
+        foreach (var phase in new[] { "first", "fresh", "write", "rename", "published", "resubmitted", "final", "deadline" })
         {
             var request = target with { Id = Guid.NewGuid(), DeleteAt = clock.Now.AddHours(1) };
             await IssueAsync(db, request);
@@ -122,7 +122,9 @@ internal static partial class PersonalDocumentFixture
             }
 
             Guid? attempt = null;
-            for (var restart = 0; restart < 2 && phase is not ("final" or "deadline"); restart++)
+            if (phase is "published" or "resubmitted")
+                attempt = await PublishedAsync(request, old, phase == "resubmitted");
+            for (var restart = 0; restart < 2 && phase is "first" or "fresh" or "write" or "rename"; restart++)
             {
                 using var vault = Storage();
                 using var service = Service(vault);
@@ -157,7 +159,64 @@ internal static partial class PersonalDocumentFixture
                     "purpose end survives restart: " + phase);
             }
         }
-        Console.WriteLine("Interrupted first and fresh receipt, pointer write and rename failures, retry and final closure passed.");
+        Console.WriteLine("Interrupted receipts, recovery before and after pointer publication, retry and final closure passed.");
+
+        async Task<Guid> PublishedAsync(DocumentCase request, DocumentProof old, bool submit)
+        {
+            // Keep an unrelated erasure pending so the real, authenticated retirement
+            // stays in the journal even after .next has been published.
+            var other = request with { Id = Guid.NewGuid() };
+            await IssueAsync(db, other);
+            var blocked = Path.Combine(control, $"{other.Id:N}.slot");
+            var journal = Path.Combine(control, ".lock");
+            Guid next;
+            long pending;
+            using (var vault = Storage())
+            using (var service = Service(vault))
+            {
+                Check(await service.SubmitAsync(session, other, [4]) == Queued, "independent receipt");
+                File.SetUnixFileMode(blocked, UnixFileMode.UserRead);
+                var retirement = new FileInfo(journal).Length;
+                try
+                {
+                    await service.EraseAsync(other);
+                    throw new InvalidOperationException("Read-only slot must prevent erasure.");
+                }
+                catch (UnauthorizedAccessException) { }
+                pending = new FileInfo(journal).Length;
+                vault.FinishRetirements(request.Id);
+                next = vault.Destination(request.Id).Attempt;
+                Check(vault.Closed(other.Id) && new FileInfo(blocked).Length > 0 &&
+                    retirement > 0 && pending > retirement && new FileInfo(journal).Length == pending &&
+                    next != Guid.Empty && next != old.Attempt, "published with outstanding erasures");
+                if (submit)
+                    Check(await service.SubmitAsync(session, request, [3], attempt: next,
+                        proof: await ProofAsync(service, session, request, request.DeleteAt)) == Queued, "new source before restart");
+            }
+
+            for (var restart = 0; restart < 2; restart++)
+            {
+                if (restart == 1) File.SetUnixFileMode(blocked, DocumentVault.PrivateFile);
+                using var vault = Storage();
+                using var service = Service(vault);
+                var failed = false;
+                try { await service.SweepAsync(); }
+                catch (IOException) { failed = true; }
+                Check(failed == (restart == 0) && new FileInfo(journal).Length == (failed ? pending : 0) &&
+                    vault.Closed(other.Id) && vault.Closed(request.Id), "independent cleanup gates startup");
+                using var item = vault.Find(request.Id);
+                Check(vault.Destination(request.Id).Attempt == next &&
+                    (submit ? item is { Status: Queued } && item.Attempt == next && vault.ReadOriginal(item) is [3] : item is null),
+                    "replayed retirement must preserve the published attempt and source");
+                if (failed) continue;
+                var current = await service.DescribeAsync(session, request, (_, _, _) => "", default);
+                Check(current?.Attempt == next && current.Status == (submit ? "queued" : "open") &&
+                    current.RetentionUntil == request.DeleteAt &&
+                    await service.SubmitAsync(session, request, [2], attempt: old.Attempt, proof: old) == Unavailable &&
+                    await service.EraseAsync(request), "only the published attempt survives replay");
+            }
+            return next;
+        }
     }
 
     private static async Task ReplacementRecoveryAsync(string directory, NpgsqlDataSource runtime, NpgsqlConnection db,

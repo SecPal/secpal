@@ -220,6 +220,8 @@ document_test() {
       export SECPAL_TEST_FIXTURE="$SECPAL_TEST_FIXTURE/photos"
       mkdir -m 700 "$SECPAL_TEST_FIXTURE"
       dotnet "$scratch/work-fixture/SecPal.IdentityFixture.dll" exercise-offline-prepare
+    elif [[ $1 == work-documents ]]; then
+      timeout --kill-after=10s 180s dotnet "$scratch/work-fixture/SecPal.IdentityFixture.dll" exercise-personal-documents
     elif [[ $1 == browser ]]; then
       # Separate origin, key ring and document vault per installation.
       scratch=$SECPAL_TEST_FIXTURE
@@ -386,7 +388,7 @@ pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
-# Only the Android qualification fixture maps WORK offline routes. Build
+# Only the Android qualification fixture maps WORK offline and qualification routes. Build
 # separately, then restore the normal fixture for the rest of the suite.
 dotnet restore tests/IdentityFixture --locked-mode -p:SecPalAndroidWork=Qualification
 dotnet build tests/IdentityFixture --no-restore -p:SecPalAndroidWork=Qualification -o "$scratch/work-fixture"
@@ -405,6 +407,7 @@ for helper in guard-validator guard-page; do
 done
 document_test offline-prepare
 document_test processing
+document_test work-documents
 if [[ ${SECPAL_TEST_DOCUMENT_BROWSER:-0} == 1 ]]; then document_browser_test; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
