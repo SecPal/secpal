@@ -3,6 +3,7 @@
 
 #if SECPAL_ANDROID_WORK_QUALIFICATION
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -80,10 +81,16 @@ internal static partial class PersonalDocumentFixture
         }
     }
 
-    private static async Task AndroidUseAsync(NpgsqlConnection db, UseWork work, DocumentCase target, Guid view,
+    private static async Task AndroidUseAsync(IServiceProvider services, NpgsqlConnection db, UseWork work, DocumentCase target, Guid view,
         HttpClient client, string confirmation, Send post, string pageFile)
     {
         const string path = "qualification-use";
+        foreach (var directory in new[] { "qualification-requests", path })
+        {
+            using var denied = await client.PostAsJsonAsync($"/api/work/android/tenants/{work.Member}/{directory}",
+                new { reference = "DOC", requestId = target.Id });
+            Check(denied.StatusCode == HttpStatusCode.Unauthorized, "no cookie access to filtered Android directories");
+        }
         await using var routes = new QualificationRoutes(work.Tenants, work.Documents);
         Task<byte[]> SendAsync(int expected, QualificationUseDecision? change = null, Guid? request = null) =>
             routes.SendAsync(work.Staff, work.Endpoint, work.Member, path, expected, change, work.Employee,
@@ -129,7 +136,7 @@ internal static partial class PersonalDocumentFixture
             SELECT claims.id, tenant_id, employee_id, membership_id, link_id, period_id, tenant_epoch, identity_epoch, delete_at,
                 claims.id, claims.evidence_version, requested_by
             FROM secpal.personal_document_request r, claims WHERE r.id = $1
-            """, target.Id, 10001, 10050);
+            """, target.Id, 14001, 14050);
         Check(await waiting.ExecuteNonQueryAsync() == 50, "pending candidates");
         var firstRequests = await RequestsAsync();
         Check(firstRequests is { Choices.Length: 25, Next: not null } &&
@@ -155,12 +162,12 @@ internal static partial class PersonalDocumentFixture
             cursor = page.Next;
             if (empty == 1)
             {
-                // Add 400 earlier pages while the selection is open. The
+                // Add 560 earlier pages while the selection is open. The
                 // continuation must still pass the empty intermediate page
                 // and reach the accepted case beyond position 10,025.
                 waiting.Parameters[1].Value = 1;
-                waiting.Parameters[2].Value = 10000;
-                Check(await waiting.ExecuteNonQueryAsync() == 10000, "earlier pending candidates");
+                waiting.Parameters[2].Value = 14000;
+                Check(await waiting.ExecuteNonQueryAsync() == 14000, "earlier pending candidates");
             }
         } while (cursor is not null);
         Check(empty == 2 && page.Next is null && page.Choices.All(c => c.RequestId != previousId), "past the old cutoff");
@@ -225,16 +232,17 @@ internal static partial class PersonalDocumentFixture
         var following = await RequestsAsync(firstRequests.Next);
         Check(following is { Choices.Length: 25, Next: not null } &&
             following.Choices.All(c => c.Title == "Waiting") &&
-            !following.Choices.Intersect(firstRequests.Choices).Any(), "intake continuation after 400 earlier pages");
+            !following.Choices.Intersect(firstRequests.Choices).Any(), "intake continuation after 560 earlier pages");
         var beyond = await RequestsAsync(following.Next);
         Check(beyond.Choices.Length > 0 && beyond.Choices.All(c => c.Title != "Waiting"), "past the intake cutoff");
+        await FilteredSelectionAsync(services, db, work, target, view);
         await using var cleanup = db.Command("""
             DELETE FROM secpal.personal_document_request WHERE tenant_id = $1
                 AND qualification_id IN (SELECT id FROM secpal.employee_qualification WHERE tenant_id = $1 AND title = 'Waiting');
             """, target.Tenant);
-        Check(await cleanup.ExecuteNonQueryAsync() == 10050, "remove temporary requests");
+        Check(await cleanup.ExecuteNonQueryAsync() == 14050, "remove temporary requests");
         cleanup.CommandText = "DELETE FROM secpal.employee_qualification WHERE tenant_id = $1 AND title = 'Waiting'";
-        Check(await cleanup.ExecuteNonQueryAsync() == 10050, "remove temporary claims");
+        Check(await cleanup.ExecuteNonQueryAsync() == 14050, "remove temporary claims");
         Console.WriteLine("Mapped Android selection, grant without intake permission, USER search, PDF and withdrawal passed.");
     }
 

@@ -53,6 +53,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let sessionId: string | null = "original";
   let nextSession = "renewed";
   let selected = "";
+  const currentRequest = "b97a1d27-3e80-4b2b-a60a-ec12b8678676";
   let personnelOnly = true;
   let issued = false;
   let released = false;
@@ -129,6 +130,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         membershipId?: string;
         offset?: number;
         cursor?: string;
+        reference?: string;
         requestId?: string;
         action?: string;
         operation?: string;
@@ -232,7 +234,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
               released: true,
               pdf: false,
             };
-          if (input.requestId !== "accepted-request") return { error: "404" };
+          if (input.requestId !== currentRequest) return { error: "404" };
           return {
             requestId: input.requestId,
             revision,
@@ -255,9 +257,15 @@ test("native WORK discards tenant and site state when the session changes", asyn
           issued = input?.action === "issue";
           return {};
         }
+        if (
+          (input?.reference && input.reference !== "A-10") ||
+          (input?.requestId &&
+            (input.requestId !== currentRequest || input.cursor))
+        )
+          return { choices: [], next: null };
         if (use && input?.cursor === "empty")
           return { choices: [], next: "current" };
-        const previous = use && !input?.cursor;
+        const previous = use && !input?.cursor && !input?.requestId;
         return {
           choices: [
             {
@@ -280,7 +288,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
               requestId: previous
                 ? "previous-request"
                 : use
-                  ? "accepted-request"
+                  ? currentRequest
                   : issued
                     ? "request"
                     : null,
@@ -600,11 +608,33 @@ test("native WORK discards tenant and site state when the session changes", asyn
   });
   await expect(company).toBeVisible();
   await expect(replace).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("secpal-language", "de"));
+  await page.reload();
+  await page.getByLabel("Unternehmen").selectOption("member-a");
+  await page
+    .getByRole("button", { name: "Qualifikationsnachweise anfordern" })
+    .click();
+  await page.getByLabel("Genaue Personalreferenz").fill("A-1");
+  await page.getByRole("button", { name: "Filter anwenden" }).click();
+  await expect(page.getByText(/Keine passenden Einträge/)).toBeVisible();
+  await page.getByRole("button", { name: "Alle anzeigen" }).click();
+  await expect(
+    page.getByLabel("Beschäftigung und Qualifikation"),
+  ).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("secpal-language", "en"));
+  await page.reload();
   await company.selectOption("member-a");
   await page
     .getByRole("button", { name: "Manage qualification requests" })
     .click();
   const choice = page.getByLabel("Employment and qualification");
+  const reference = page.getByLabel("Exact personnel reference");
+  const request = page.getByLabel("Request ID (optional)");
+  const apply = page.getByRole("button", { name: "Apply filter" });
+  await choice.selectOption("fresh");
+  await reference.fill("A-10");
+  await expect(choice).toHaveCount(0);
+  await apply.click();
   await choice.selectOption("fresh");
   await expect(page.getByText("A-10 · Ada Test")).toBeVisible();
   await expect(page.getByText("First aid School")).toBeVisible();
@@ -636,6 +666,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await page.getByRole("button", { name: "Close requests" }).click();
   await page.getByRole("button", { name: "Manage document use" }).click();
   const accepted = page.getByLabel("Accepted qualification document");
+  await expect(reference).toHaveValue("");
   await accepted.selectOption("previous");
   await expect(page.getByText("Accepted version: previous-view")).toBeVisible();
   const next = page.getByRole("button", { name: "Next", exact: true });
@@ -652,6 +683,15 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await accepted.selectOption("accepted");
   await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
   await expect(page.getByText(/Pages: 2/)).toBeVisible();
+  await request.fill(currentRequest);
+  await expect(page.getByText(/accepted-view/)).toHaveCount(0);
+  await apply.click();
+  await expect(page.getByText(/Enter the personnel reference/)).toBeVisible();
+  await reference.fill("A-10");
+  await apply.click();
+  await accepted.selectOption("accepted");
+  await expect(page.getByRole("button", { name: "Previous" })).toHaveCount(0);
+  await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
   const release = page.getByRole("button", {
     name: "Grant use to the submitter",
   });
@@ -676,7 +716,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     {
       ...target,
       action: "release",
-      requestId: "accepted-request",
+      requestId: currentRequest,
       revision: "accepted",
       viewId: "accepted-view",
       sourceChecked: true,
@@ -686,7 +726,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
     {
       ...target,
       action: "revoke",
-      requestId: "accepted-request",
+      requestId: currentRequest,
       revision: "released",
       viewId: "accepted-view",
       sourceChecked: false,
@@ -694,6 +734,12 @@ test("native WORK discards tenant and site state when the session changes", asyn
       pdf: false,
     },
   ]);
+  await page.getByRole("button", { name: "Show all" }).click();
+  await expect(reference).toHaveValue("");
+  await expect(request).toHaveValue("");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
   stale = true;
   await accepted.selectOption("accepted");
   await words.check();

@@ -325,7 +325,7 @@ internal static partial class PersonalDocumentFixture
             using (var issuedEntry = vault.Find(target.Id)!)
             {
                 var page = Path.Combine(root, "content", issuedEntry.SlotId.ToString("N"), "view", "2");
-                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, Proof(target.Id), post, page);
+                await AndroidUseAsync(app.Services, db, issued, target, accepted.ViewId, client, Proof(target.Id), post, page);
             }
 #endif
             var text = await Read(await Recognize(first));

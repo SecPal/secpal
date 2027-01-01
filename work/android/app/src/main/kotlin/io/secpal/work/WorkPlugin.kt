@@ -785,12 +785,20 @@ class WorkPlugin : Plugin() {
             }
             val base = "${WorkTransport.API}/tenants/${access.membership}/$resource"
             val result = if (action == "list" || action == "uses") {
-                val query = call.getString("cursor")?.let {
-                    require(it.matches(Regex("[A-Za-z0-9_-]{1,256}")))
-                    "?cursor=$it"
-                }.orEmpty()
+                val cursor = call.getString("cursor")
+                require(cursor == null || cursor.matches(Regex("[A-Za-z0-9_-]{1,256}")))
+                val reference = call.getString("reference")
+                val requestId = call.getString("requestId")
                 check(session.allows(selection))
-                transport().request(base + query, token = access.token)
+                if (reference == null && requestId == null) {
+                    transport().request(base + cursor?.let { "?cursor=$it" }.orEmpty(), token = access.token)
+                } else {
+                    // Personnel references must not enter URLs or access logs.
+                    require(!reference.isNullOrBlank() && reference.length <= 40)
+                    require(requestId == null || UUID.fromString(requestId).toString().equals(requestId, ignoreCase = true))
+                    val filter = JSONObject().put("reference", reference).put("requestId", requestId).put("cursor", cursor)
+                    transport().request(base, "POST", filter, access.token)
+                }
             } else {
                 val employee = UUID.fromString(call.getString("employeeId"))
                 val qualification = UUID.fromString(call.getString("qualificationId"))
