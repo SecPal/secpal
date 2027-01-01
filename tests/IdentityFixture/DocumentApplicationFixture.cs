@@ -257,7 +257,10 @@ internal static partial class PersonalDocumentFixture
             var release = new Selection(photos.Id, entry.ViewId, captureProof!);
             Check((await post(release.Pdf, proof: captureProof)).StatusCode == HttpStatusCode.NotFound, "capture grants nothing");
             await AllowAsync(db, release, pdf: true);
-            using var download = await post(release.Pdf, proof: captureProof);
+            Check((await post(release.Pdf, proof: captureProof)).StatusCode == HttpStatusCode.Conflict,
+                "capture export needs the selected use decision");
+            release = await OpenAsync(client, release);
+            using var download = await post(release.Pdf, proof: captureProof, binding: release.Binding);
             var exported = await new DocumentConverter().ConvertAsync(await download.Content.ReadAsByteArrayAsync(), default);
             Check(download.IsSuccessStatusCode && exported.Pages is
                 [{ Width: 800, Height: 1600 }, { Width: 1600, Height: 800 }], "ordered capture PDF");

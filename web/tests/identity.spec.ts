@@ -2078,7 +2078,11 @@ test("USER documents through the published application", async ({
     VALUES ('${id}', '${view}', true, true, true, true, true)`),
   ).toBe("INSERT 0 1");
   await page.reload();
+  const opening = page.waitForResponse(`**${path}/use`);
   await button("Open preview").click();
+  const { binding, viewId } = await (await opening).json();
+  expect(viewId).toBe(view);
+  expect(binding).toMatch(/^[A-F0-9]{64}$/);
   for (const text of ["First page", "Training record"]) {
     if (text === "Training record") await button("Next page").click();
     await button("Run text recognition").click();
@@ -2091,7 +2095,13 @@ test("USER documents through the published application", async ({
   const search = "Search selected documents";
   await page.getByRole("searchbox", { name: search }).fill("training record");
   await page.getByRole("checkbox").check();
+  const verified = page.waitForResponse(
+    "**/api/identity/documents/search/check",
+  );
   await button(search).click();
+  const check = await verified;
+  expect(check.request().headers()["x-document-use"]).toBe(binding);
+  expect((await check.json()).binding).toBe(binding);
   await page.getByRole("button", { name: /Match.*2/ }).click();
   await expect(page.getByText("Page 2 of 2")).toBeVisible();
   await expect(page.getByText(/Match highlighted/)).toBeVisible();
@@ -2106,6 +2116,7 @@ test("USER documents through the published application", async ({
     expect(response.status()).toBe(200);
     const request = response.request();
     expect(request.method()).toBe("POST");
+    expect(request.headers()["x-document-use"]).toBe(binding);
     const body = request.postDataJSON();
     expect(body.query).toBe(query);
     expect(body.documents.length).toBe(1);
@@ -2123,7 +2134,9 @@ test("USER documents through the published application", async ({
   const download = page.waitForEvent("download");
   const exported = page.waitForResponse(`**${path}/use/${view}/pdf`);
   await button("Download PDF copy").click();
-  expect((await exported).headers()["x-document-text"]).toBe("uncertain");
+  const response = await exported;
+  expect(response.request().headers()["x-document-use"]).toBe(binding);
+  expect(response.headers()["x-document-text"]).toBe("uncertain");
   const copy = await (await download).path();
   const pdf = readFileSync(copy);
   expect(pdf.includes("/ToUnicode")).toBe(true);

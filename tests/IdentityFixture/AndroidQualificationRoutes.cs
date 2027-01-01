@@ -199,12 +199,13 @@ internal static partial class PersonalDocumentFixture
         Check(await ReadAsync() == option, "failed grant did not change authority");
         await SendAsync(204, grant);
         await SendAsync(409, grant);
-        var selected = new Selection(target.Id, view, confirmation);
-        var recognized = await Read(await post(selected.Page(1), proof: confirmation));
+        // Pin the USER decision once, including the negative checks after WORK withdrawal.
+        var selected = await OpenAsync(client, new(target.Id, view, confirmation));
+        var recognized = await Read(await post(selected.Page(1), proof: confirmation, binding: selected.Binding));
         Check(recognized.GetProperty("words")[0].GetProperty("text").GetString() == "Case", "issued document OCR");
         var hits = (await Read(await SearchAsync(post, "Case", selected))).GetProperty("hits");
         Check(hits.GetArrayLength() == 1 && hits[0].GetProperty("viewId").GetGuid() == view, "issued document search");
-        using var pdf = await post(selected.Pdf, proof: confirmation);
+        using var pdf = await post(selected.Pdf, proof: confirmation, binding: selected.Binding);
         Check(pdf.IsSuccessStatusCode && (await pdf.Content.ReadAsByteArrayAsync()).AsSpan().StartsWith("%PDF-"u8),
             "issued document PDF");
         var current = await ReadAsync();
@@ -217,7 +218,7 @@ internal static partial class PersonalDocumentFixture
         await MissingPage(() => SendAsync(204, revoke));
         await SendAsync(409, grant);
         Check((await SearchAsync(post, "Case", selected)).StatusCode == HttpStatusCode.NotFound &&
-            (await post(selected.Pdf, proof: confirmation)).StatusCode == HttpStatusCode.NotFound &&
+            (await post(selected.Pdf, proof: confirmation, binding: selected.Binding)).StatusCode == HttpStatusCode.NotFound &&
             (await GetUseAsync(client, selected)).StatusCode == HttpStatusCode.NotFound, "revocation closes every route");
         rights.CommandText = "UPDATE secpal.tenant_role SET permissions = permissions | 4096 WHERE tenant_id = $1 AND name = 'Requests'";
         Check(await rights.ExecuteNonQueryAsync() == 1, "restore separate request authority");

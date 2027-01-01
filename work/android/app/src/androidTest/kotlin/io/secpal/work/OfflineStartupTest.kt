@@ -59,10 +59,11 @@ class OfflineStartupTest {
         fixture { context, endpoint, key, id ->
             val store = OfflineWorkStore(context, endpoint)
             var disconnected = false
-            val exact = ByteArray(MAX_AUTHORITY) { 1 }
+            val exact = ByteArray(524_288) { 1 }
             store.replaceAuthority(exact)
             assertArrayEquals(exact, store.readAuthority())
-            assertThrows(OfflineSnapshotTooLarge::class.java) { store.replaceAuthority(exact.copyOf(MAX_AUTHORITY + 1)) }
+            assertThrows(OfflineSnapshotTooLarge::class.java) { store.replaceAuthority(exact.copyOf(524_289)) }
+            assertArrayEquals(exact, store.readAuthority())
             store.invalidateAuthority()
             var remoteLimit = false
             var overflowAfterReceipt = false
@@ -81,8 +82,8 @@ class OfflineStartupTest {
                         // insufficient space for the device's timing envelope.
                         val prefix = "ü" + "/".repeat(512)
                         grant.put("padding", prefix)
-                        grant.put("padding", prefix + "x".repeat(MAX_AUTHORITY - grant.toString().toByteArray().size))
-                        assertEquals(MAX_AUTHORITY, grant.toString().toByteArray().size)
+                        grant.put("padding", prefix + "x".repeat(524_288 - grant.toString().toByteArray().size))
+                        assertEquals(524_288, grant.toString().toByteArray().size)
                         assertTrue(grant.toString().replace("\\/", "/").toByteArray().size <= 524000)
                     }
                     grant
@@ -2166,34 +2167,52 @@ class OfflineStartupTest {
             assertThrows(IllegalStateException::class.java) { save(value) }
             assertArrayEquals(original, store.readPending(other))
 
-            val limited = OfflineWork(context, endpoint, key, { false }) { _, method, _ ->
-                if (method == "GET") throw WorkRequestException(409, "offline_snapshot_limit")
-                throw IOException("Transfer unavailable")
+            val id = UUID.fromString(request)
+            val pending = store.readPending(id)
+            // Disconnect after the failed refresh, before either outbox item can be sent.
+            var disconnected = false
+            val limited = OfflineWork(context, endpoint, key, { disconnected }) { _, method, _ ->
+                assertEquals("GET", method)
+                disconnected = true
+                throw WorkRequestException(409, "offline_snapshot_limit")
             }
             assertEquals("offline_snapshot_limit", limited.prepare { }.getString("reason"))
             assertTrue(store.readAuthority() == null)
             assertTrue(runCatching { limited.begin() }.isFailure)
-            assertEquals(setOf(other, UUID.fromString(request)), store.pendingRequests().toSet())
+            assertEquals(setOf(other, id), store.pendingRequests().toSet())
             assertArrayEquals(original, store.readPending(other))
+            assertArrayEquals(pending, store.readPending(id))
 
-            var edits = 0
+            val submission = JSONObject(pending.toString(Charsets.UTF_8)).getJSONObject("submission")
+            val bytes = Base64.getDecoder().decode(submission.getString("payload"))
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val digest = Base64.getEncoder().encodeToString(hash)
+            hash[0] = hash[0].inc()
+            val wrong = Base64.getEncoder().encodeToString(hash)
+            val exchanges = mutableListOf<String>()
             var independent = 0
-            fun reconnect() = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
+            fun reconnect(state: String, replyDigest: String) = OfflineWork(context, endpoint, key, { false }) { path, method, data ->
                 if (method == "GET") {
                     JSONObject(grant.toString()).put("credentials", JSONArray()).put("id", UUID.randomUUID().toString())
                         .put("timeChallenge", Uri.parse(path).getQueryParameter("timeChallenge"))
                 } else {
                     val body = checkNotNull(data)
-                    if (path.endsWith("/receipt")) {
+                    assertEquals("POST", method)
+                    if (path == "${WorkTransport.API}/offline/receipt") {
                         assertEquals(request, body.getString("request"))
                         assertFalse(body.has("attachments") || body.has("payload"))
-                        JSONObject().put("request", request).put("digest", body.getString("digest"))
-                            .put("state", if (edits == 0) "unconfirmed" else "accepted")
+                        assertEquals(digest, body.getString("digest"))
+                        assertEquals(submission.getString("signature"), body.getString("signature"))
+                        exchanges.add("receipt")
+                        JSONObject().put("request", request).put("digest", replyDigest).put("state", state)
                     } else if (body.getString("ticket") == "photo") {
                         assertEquals(photo.getString("payload"), body.getString("payload"))
                         independent++
                         JSONObject().put("entryId", other.toString()).put("version", other.toString())
                     } else {
+                        exchanges.add("submit")
+                        assertEquals("${WorkTransport.API}/offline/submit", path)
+                        assertEquals(submission.getString("payload"), body.getString("payload"))
                         assertEquals(files.toString(), body.getJSONArray("attachments").toString())
                         val payload = Base64.getDecoder().decode(body.getString("payload"))
                         val record = JSONObject(payload.toString(Charsets.UTF_8)).getJSONObject("record")
@@ -2202,15 +2221,24 @@ class OfflineStartupTest {
                         assertEquals("M", delta.getString("notes"))
                         assertEquals(1, delta.getJSONObject("answers").length())
                         assertEquals(value, delta.getJSONObject("answers").getString("f10"))
-                        edits++
                         throw IOException("Lost response after commit")
                     }
                 }
             }.prepare { assertFalse(it.getBoolean("ready")) }
-            reconnect()
-            assertTrue(UUID.fromString(request) in store.pendingRequests())
-            reconnect()
-            assertEquals(1, edits)
+            reconnect("unconfirmed", wrong)
+            assertEquals(listOf("receipt"), exchanges)
+            assertArrayEquals(pending, store.readPending(id))
+            reconnect("unconfirmed", digest)
+            assertEquals(listOf("receipt", "receipt", "submit"), exchanges)
+            val uncertain = store.readPending(id)
+            val retained = JSONObject(uncertain.toString(Charsets.UTF_8))
+            assertEquals("uncertain", retained.getString("state"))
+            assertEquals(submission.toString(), retained.getJSONObject("submission").toString())
+            reconnect("accepted", wrong)
+            assertEquals(listOf("receipt", "receipt", "submit", "receipt"), exchanges)
+            assertArrayEquals(uncertain, store.readPending(id))
+            reconnect("accepted", digest)
+            assertEquals(listOf("receipt", "receipt", "submit", "receipt", "receipt"), exchanges)
             assertEquals(1, independent)
             assertTrue(store.pendingRequests().isEmpty())
         }

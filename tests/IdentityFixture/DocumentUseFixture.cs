@@ -325,16 +325,7 @@ internal static partial class PersonalDocumentFixture
             using (var issuedEntry = vault.Find(target.Id)!)
             {
                 var page = Path.Combine(root, "content", issuedEntry.SlotId.ToString("N"), "view", "2");
-                // The USER peer opens once after the WORK grant and pins the
-                // same decision through OCR, search, PDF and withdrawal.
-                var confirmation = Proof(target.Id);
-                Selection? selected = null;
-                Send user = async (url, body, proof, origin, media, cookie, _) =>
-                {
-                    selected ??= await OpenAsync(client, new(target.Id, accepted.ViewId, confirmation));
-                    return await post(url, body, proof, origin, media, cookie, selected.Binding);
-                };
-                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, confirmation, user, page);
+                await AndroidUseAsync(db, issued, target, accepted.ViewId, client, Proof(target.Id), post, page);
             }
 #endif
             var text = await Read(await Recognize(first));
