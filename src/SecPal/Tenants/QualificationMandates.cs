@@ -72,17 +72,26 @@ internal sealed partial class TenantHardware
     {
         await using var connection = await dataSource.OpenConnectionAsync(token);
         if (kind is null)
-            return Page(await MandatesAsync(connection, session, actor, after, token), m => m.RequestId);
+            return await PageAsync(await MandatesAsync(connection, session, actor, after, token), m => m.RequestId);
 
         await using var command = connection.Command("SELECT * FROM secpal.qualification_mandate_choices($1,$2,$3,$4,$5,$6,$7)",
             WorkParameters(session, actor, kind, PersonnelInput.Db(after)));
-        return Page(await TenantStore.ReadAsync(command, r => new Choice(r.GetGuid(0), r.GetString(1)), token), c => c.Id);
+        return await PageAsync(await TenantStore.ReadAsync(command, r => new Choice(r.GetGuid(0), r.GetString(1)), token), c => c.Id);
 
-        static IResult Page<T>(T[] rows, Func<T, Guid> id) => Results.Ok(new
+        async Task<IResult> PageAsync<T>(T[] rows, Func<T, Guid> id)
         {
-            items = rows.Take(25),
-            next = rows.Length > 25 ? id(rows[24]) : (Guid?)null
-        });
+            // SQL returns no rows on denial. Every tenant has a company unit
+            // (012), so its unfiltered directory distinguishes denial from an
+            // empty page without duplicating personnel or hardware policy.
+            if (rows.Length == 0)
+            {
+                await using var access = connection.Command("""
+                    SELECT EXISTS (SELECT FROM secpal.qualification_mandate_choices($1,$2,$3,$4,$5,'units',NULL))
+                    """, WorkParameters(session, actor));
+                if (await access.ExecuteScalarAsync(token) is not true) return TenantStore.Denied("mandate");
+            }
+            return Results.Ok(new { items = rows.Take(25), next = rows.Length > 25 ? id(rows[24]) : (Guid?)null });
+        }
     }
 
     internal async Task<QualificationMandate?> PreviewMandateAsync(ManagedSession session, MandateActor actor,

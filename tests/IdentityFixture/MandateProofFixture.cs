@@ -112,6 +112,12 @@ internal static partial class PersonalDocumentFixture
         Task<HttpResponseMessage> Browser(string route, object body, string? cookie = null, string origin = Origin) =>
             post(route, JsonSerializer.SerializeToUtf8Bytes(body, JsonSerializerOptions.Web), origin: origin,
                 media: "application/json", cookie: cookie);
+        // Empty is a real result for authorized personnel, not a way to
+        // represent missing authority or an expired personal proof.
+        Check(JsonSerializer.Deserialize<JsonElement>(await Work("", 200)).GetProperty("items").GetArrayLength() == 0,
+            "empty mandate directory");
+        foreach (var path in new[] { "", "/members", "/units" })
+            await routes.SendAsync(work.Staff, work.Endpoint, work.Member, directory + path, 403);
         var members = JsonSerializer.Deserialize<JsonElement>(await Work("/members", 200)).GetProperty("items")
             .EnumerateArray().Select(m => m.GetProperty("id").GetGuid()).ToArray();
         Check(members.Contains(work.Member) && !members.Contains(requester), "only other members");
@@ -162,6 +168,7 @@ internal static partial class PersonalDocumentFixture
 
         await Change(request, supersede: true);
         await Change(request);
+        await Work("", 403);
         Check(StatusCode(await work.ReadAsync()) == 403, "pending is not active");
         var review = draft.Review();
         Check((await Browser(admin + "/review", review)).StatusCode == HttpStatusCode.Forbidden, "no USER confirmation");
