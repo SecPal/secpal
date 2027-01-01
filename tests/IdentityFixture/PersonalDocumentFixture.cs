@@ -109,6 +109,14 @@ internal static partial class PersonalDocumentFixture
         var target = new DocumentCase(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             Guid.NewGuid(), DocumentPurpose.Qualification, DateTimeOffset.UtcNow.AddMinutes(1), "Synthetic", "First aid");
         await SeedAsync(db, origin, target.Tenant, target.Account, target.Link, target.Period);
+        await SeedGenerationAsync(db);
+        await IssueAsync(db, target);
+        await transaction.CommitAsync();
+        Console.WriteLine(JsonSerializer.Serialize(new { account = target.Account, id = target.Id }));
+    }
+
+    private static async Task SeedGenerationAsync(NpgsqlConnection db)
+    {
         // Login challenges also bind the installation generation. Its owner has no credential or session.
         await using var generation = db.Command("""
             WITH owner AS (INSERT INTO secpal.identity_account (id) VALUES (gen_random_uuid()) RETURNING id)
@@ -116,9 +124,6 @@ internal static partial class PersonalDocumentFixture
             SELECT installation.id, owner.id FROM secpal.installation, owner
             """);
         Check(await generation.ExecuteNonQueryAsync() == 1, "installation generation");
-        await IssueAsync(db, target);
-        await transaction.CommitAsync();
-        Console.WriteLine(JsonSerializer.Serialize(new { account = target.Account, id = target.Id }));
     }
 
     private static async Task SeedAsync(NpgsqlConnection db, string origin, Guid tenant, Guid account, Guid link, Guid period)

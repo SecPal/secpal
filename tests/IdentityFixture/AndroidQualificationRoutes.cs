@@ -28,14 +28,21 @@ internal static partial class PersonalDocumentFixture
         private readonly RouteEndpoint[] routes;
         private sealed class Body : IHttpRequestBodyDetectionFeature { public bool CanHaveBody => true; }
 
-        internal QualificationRoutes(TenantStore tenants, PersonalDocuments? documents)
+        internal QualificationRoutes(TenantStore tenants, PersonalDocuments? documents, IServiceProvider? authority = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
             builder.Services.AddSingleton(tenants);
             builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+            if (authority is not null)
+            {
+                builder.Services.AddSingleton(authority.GetRequiredService<TenantHardware>());
+                builder.Services.AddSingleton(authority.GetRequiredService<SessionStore>());
+            }
             app = builder.Build();
-            AndroidQualifications.Map(app.MapGroup("/api/work/android"), documents);
+            var api = app.MapGroup("/api/work/android");
+            AndroidQualifications.Map(api, documents);
+            if (authority is not null) WorkMandates.MapAndroid(api);
             routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToArray();
         }
 

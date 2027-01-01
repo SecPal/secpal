@@ -111,6 +111,7 @@ internal static partial class PersonalDocumentFixture
         {
             app.MapWorkOAuth(IntakePolicy);
             app.MapWorkSignIn(settings);
+            WorkMandates.MapBrowser(app, settings);
         }
 #endif
         await app.StartAsync();
@@ -140,6 +141,11 @@ internal static partial class PersonalDocumentFixture
         if (probe is null && samples is null)
         {
 #if SECPAL_ANDROID_WORK_QUALIFICATION
+            await SeedGenerationAsync(db);
+            var mandates = $"/api/work/android/tenants/{Guid.NewGuid()}/qualification-mandates";
+            Check((await client.GetAsync(mandates)).StatusCode == HttpStatusCode.Unauthorized &&
+                (await Post(mandates + "/verify", "{\"ticket\":\"invalid\"}"u8.ToArray(), media: "application/json"))
+                    .StatusCode == HttpStatusCode.Unauthorized, "no browser access to WORK mandates even with CSRF");
             var requests = $"/api/work/android/tenants/{Guid.NewGuid()}/qualification-requests";
             Check((await client.GetAsync(requests)).StatusCode == HttpStatusCode.Unauthorized &&
                 (await Post($"{requests}/{Guid.NewGuid()}/{Guid.NewGuid()}",
@@ -363,9 +369,11 @@ internal static partial class PersonalDocumentFixture
         async Task<HttpResponseMessage> Post(string url, byte[]? body = null, string? proof = null,
             string origin = Origin, string media = "application/octet-stream", string? cookie = null, string? binding = null)
         {
-            client.DefaultRequestHeaders.Remove("Cookie");
-            client.DefaultRequestHeaders.Add("Cookie", cookie ?? login);
-            var csrf = await client.GetAsync("/api/identity/csrf");
+            // A proof in a different browser or the installation account
+            // must not change the default USER for subsequent GET requests.
+            using var csrfRequest = new HttpRequestMessage(HttpMethod.Get, "/api/identity/csrf");
+            csrfRequest.Headers.Add("Cookie", cookie ?? login);
+            using var csrf = await client.SendAsync(csrfRequest);
             csrf.EnsureSuccessStatusCode();
             var token = (await csrf.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
             using var post = new HttpRequestMessage(HttpMethod.Post, url);

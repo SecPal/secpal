@@ -174,6 +174,7 @@ internal static class WorkOAuth
         api.MapGet("/tenants/{membership:guid}/sites/{site:guid}", (HttpContext http, TenantStore tenants, Guid membership, Guid site) =>
             RunWorkAsync(http, tenants, membership, work => work.SiteAsync(site))).Produces<SiteDetails>().ExcludeFromDescription();
         AndroidQualifications.Map(api, documents);
+        WorkMandates.MapAndroid(api);
         var guard = api.MapGroup("/tenants/{membershipId:guid}");
         TenantEndpoints.MapGuardLog(guard, guard, RunWorkAsync, describe: false);
         api.MapPost("/logout", async (HttpContext http, SessionStore sessions, CancellationToken token) =>

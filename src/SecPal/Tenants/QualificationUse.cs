@@ -20,12 +20,24 @@ internal sealed partial class TenantWork
             DocumentPurpose.Qualification, row.GetDateTime(5), row.GetString(6), row.GetString(7)),
         row.GetString(8), row.GetBoolean(9), row.IsDBNull(10) ? null : row.GetGuid(10), row.GetBoolean(11));
 
+    // Do not mix the mandate into role grants or delegation coverage. This
+    // extra scope exists only for the two Android use operations below.
+    private async Task<bool> HasUseMandateAsync(Guid? unit)
+    {
+        await using var query = connection.Command("""
+            SELECT EXISTS (SELECT 1 FROM secpal.active_qualification_mandates()
+                WHERE ($1::uuid IS NULL OR establishment_id = $1) AND valid_until > statement_timestamp())
+            """, PersonnelInput.Db(unit));
+        return await query.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     // The intake directory is intentionally not used here. Both discovery and
-    // decision require the candidate's live, scoped use authority in 080.
+    // decision require the candidate's live, scoped use authority in qualification_use_cases.
     internal async Task<IResult> ListQualificationUseAsync(QualificationPage page,
         Func<DocumentCase, bool, (Guid View, int Count)?> manifest)
     {
-        if (WorkEndpoint is null || !hardware || Scopes(TenantPermission.ManageQualificationUse) is { Length: 0 })
+        if (WorkEndpoint is null || !hardware ||
+            (Scopes(TenantPermission.ManageQualificationUse) is { Length: 0 } && !await HasUseMandateAsync(null)))
             return TargetUnavailable();
 
         await using var find = connection.Command("""
@@ -65,9 +77,10 @@ internal sealed partial class TenantWork
         QualificationUseDecision? decision, Func<DocumentCase, bool, (Guid View, int Count)?> accepted)
     {
         if (WorkEndpoint is null || !hardware ||
-            await EmployeeHomeAsync(employee, TenantPermission.ManageQualificationUse) is not Guid unit ||
-            !InScope(TenantPermission.ReadPersonnel, unit) || !InScope(TenantPermission.ReadEmployment, unit) ||
-            !InScope(TenantPermission.ReadQualifications, unit) || await IsOwnEmployeeAsync(employee))
+            await EmployeeHomeAsync(employee, TenantPermission.ReadPersonnel) is not Guid unit ||
+            !InScope(TenantPermission.ReadEmployment, unit) || !InScope(TenantPermission.ReadQualifications, unit) ||
+            (!InScope(TenantPermission.ManageQualificationUse, unit) && !await HasUseMandateAsync(unit)) ||
+            await IsOwnEmployeeAsync(employee))
             return TargetUnavailable();
 
         await using var find = connection.Command("""

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SecPal.Documents;
 using SecPal.Identity;
@@ -45,9 +47,12 @@ internal static partial class PersonalDocumentFixture
 
     // Synthetic identity, endpoint and initial delegation authority only. All
     // assignment, grant and withdrawal operations use the runtime connection.
-    private static async Task<UseWork> PrepareUseAsync(TenantStore tenants, PersonalDocuments service, NpgsqlConnection db,
-        Selection selection, IdentityProcess process, NpgsqlDataSource runtime)
+    private static async Task<UseWork> PrepareUseAsync(WebApplication app, PersonalDocuments service, NpgsqlConnection db,
+        Selection selection, Send post)
     {
+        var tenants = app.Services.GetRequiredService<TenantStore>();
+        var process = app.Services.GetRequiredService<IdentityProcess>();
+        var runtime = app.Services.GetRequiredService<NpgsqlDataSource>();
         await using var find = db.Command("""
             SELECT r.tenant_id, r.employee_id, r.qualification_id, r.requested_by, m.account_id, p.session_hash,
                 unit.id, other.id, other.account_id, login.hash
@@ -125,6 +130,9 @@ internal static partial class PersonalDocumentFixture
         Task<IResult> Define() => Manage(w => w.DefineRoleAsync(request.Name, request.Combined, request.Actions));
         Check(StatusCode(await Define()) == 403 && StatusCode(await work.ReadAsync()) == 403,
             "neither previous full role nor intake grants use authority");
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        await MandateCycleAsync(app, db, post, work, endpoints, admin, adminId, unit);
+#endif
         await Bootstrap("Delegation", (long)(TenantPermission.ManageRoles | TenantPermission.ManageAssignments |
             TenantPermission.ManageQualificationUse), 0);
         Check(StatusCode(await Define()) == 204, "role editor can define the separate permission");
@@ -142,6 +150,11 @@ internal static partial class PersonalDocumentFixture
             "no self assignment or site scope");
         Check(StatusCode(await Assign(member, wrong)) == 204 && StatusCode(await work.ReadAsync()) == 403, "wrong unit");
         Check(StatusCode(await Assign(member, unit)) == 204, "scoped delegation");
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        // Only this independent grant can now withdraw the release that
+        // survived the end of the mandate. RevokeAsync checks it still exists.
+        await work.RevokeAsync();
+#endif
         Check(StatusCode(await (work with { Staff = personal }).ReadAsync()) == 401 &&
             StatusCode(await (work with { Endpoint = Guid.NewGuid() }).ReadAsync()) == 401 &&
             StatusCode(await (work with { Member = adminId }).ReadAsync()) == 403,

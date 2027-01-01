@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Security.Cryptography;
@@ -125,7 +125,8 @@ internal sealed partial class TenantHardware
 
     private async Task<TResult?> CompleteAuthorityAsync<TRequest, TResult>(ManagedSession session, string purpose,
         TRequest request, bool installation, AuthenticatorAssertionRawResponse? assertion,
-        Func<NpgsqlConnection, Task<TResult?>> complete, CancellationToken cancellationToken) where TResult : class
+        Func<NpgsqlConnection, Task<TResult?>> complete, CancellationToken cancellationToken,
+        string? mandateFingerprint = null) where TResult : class
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         var challenge = await TakeAsync(connection, session, purpose, cancellationToken, Binding(request));
@@ -150,7 +151,8 @@ internal sealed partial class TenantHardware
             return null;
         }
 
-        await StoreProofAsync(connection, session, assertion.RawId, installation, cancellationToken);
+        await StoreProofAsync(connection, session, assertion.RawId, installation, cancellationToken,
+            mandateFingerprint is null ? null : purpose + ":" + mandateFingerprint);
         var result = await complete(connection);
         if (result is not null)
         {
@@ -161,15 +163,15 @@ internal sealed partial class TenantHardware
     }
 
     private static async Task StoreProofAsync(NpgsqlConnection connection, ManagedSession session, byte[] credential,
-        bool installation, CancellationToken cancellationToken)
+        bool installation, CancellationToken cancellationToken, string? mandateAction = null)
     {
         await using var save = connection.Command("""
-            INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, set_id, expires_at)
+            INSERT INTO secpal.tenant_hardware_proof (session_hash, credential_id, set_id, expires_at, mandate_action)
             VALUES ($1, $2, (SELECT set_id FROM secpal.approved_tenant_hardware_key WHERE id = $2),
-                statement_timestamp() + CASE WHEN $3 THEN interval '30 seconds' ELSE interval '5 minutes' END)
+                statement_timestamp() + CASE WHEN $3 THEN interval '30 seconds' ELSE interval '5 minutes' END, $4)
             ON CONFLICT (session_hash) DO UPDATE SET credential_id = excluded.credential_id,
-                set_id = excluded.set_id, expires_at = excluded.expires_at
-            """, session.Hash, credential, installation);
+                set_id = excluded.set_id, expires_at = excluded.expires_at, mandate_action = excluded.mandate_action
+            """, session.Hash, credential, installation || mandateAction is not null, PersonnelInput.Db(mandateAction));
         await save.ExecuteNonQueryAsync(cancellationToken);
     }
 

@@ -226,8 +226,7 @@ internal static partial class PersonalDocumentFixture
                 new DefaultHttpContext())) == 404, "no copyable layer without copy right");
         }
         await Deny(first);
-        var work = await PrepareUseAsync(app.Services.GetRequiredService<TenantStore>(), service, db, second,
-            app.Services.GetRequiredService<IdentityProcess>(), app.Services.GetRequiredService<NpgsqlDataSource>());
+        var work = await PrepareUseAsync(app, service, db, second, post);
         // PrepareUseAsync suspends and restores personal access. Select
         // afresh after that change, even for an unchanged accepted case.
         var list = await Read(await client.GetAsync(Documents));

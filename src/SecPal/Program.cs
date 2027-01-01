@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Net;
@@ -260,6 +260,7 @@ if (androidWork is not null)
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     app.MapWorkOAuth(androidWork);
     app.MapWorkSignIn(identitySettings!);
+    WorkMandates.MapBrowser(app, identitySettings!);
     app.MapWorkOfflineApproval(identitySettings!);
     WorkOffline.Map(app);
 #endif
