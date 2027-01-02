@@ -231,8 +231,39 @@ internal sealed partial class TenantWork
             row.GetString(1), row.GetFieldValue<DateOnly>(2), Date(row, 3)), cancellationToken));
     }
 
+    private async Task<bool> CanRequestEvidenceAsync(Guid employee)
+    {
+        if (!hardware || await EmployeeHomeAsync(employee, TenantPermission.ManageQualifications) is not Guid unit)
+            return false;
+        return InScope(TenantPermission.ReadPersonnel, unit) && InScope(TenantPermission.ReadEmployment, unit)
+            && InScope(TenantPermission.ReadQualifications, unit) && !await IsOwnEmployeeAsync(employee);
+    }
+
+    internal async Task<IResult> ChangeQualificationIntakeAsync(Guid employee, Guid qualification, string revision,
+        DateTimeOffset? deleteAt, Guid? withdraw)
+    {
+        if (!await CanRequestEvidenceAsync(employee)) return TargetUnavailable();
+        await using var change = connection.Command("""
+            SELECT secpal.change_qualification_intake($1, $2, $3, $4::timestamptz, $5::uuid)
+            """, employee, qualification, revision, PersonnelInput.Db(deleteAt), PersonnelInput.Db(withdraw));
+        if (await change.ExecuteScalarAsync(cancellationToken) is not Guid id) return Changed();
+        return withdraw is null ? Results.Created("", new TenantReference(id)) : Results.NoContent();
+    }
+
     private async Task<QualificationSummary[]> QualificationsAsync(Guid id)
     {
+        Dictionary<Guid, QualificationIntake> intakes = [];
+        if (await CanRequestEvidenceAsync(id))
+        {
+            await using var options = connection.Command("""
+                SELECT qualification_id, period_id, revision, request_id, delete_at FROM secpal.qualification_intakes($1)
+                """, id);
+            await using var reader = await options.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                intakes.Add(reader.GetGuid(0), new(reader.GetGuid(1), reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetGuid(3), Timestamp(reader, 4)));
+        }
+
         await using var query = connection.Command("""
             SELECT q.id, q.title, q.issuer, q.evidence_reference, q.attained_on, q.valid_through,
                 CASE WHEN q.invalidated_at IS NOT NULL THEN 'invalid'
@@ -249,7 +280,8 @@ internal sealed partial class TenantWork
             """, tenant, id, today);
         return await TenantStore.ReadAsync(query, row => new QualificationSummary(row.GetGuid(0),
             new QualificationInput(row.GetString(1), Text(row, 2), Text(row, 3), Date(row, 4), Date(row, 5)),
-            row.GetString(6), row.GetGuid(7), Timestamp(row, 8), Text(row, 9), Timestamp(row, 10), Text(row, 11)), cancellationToken);
+            row.GetString(6), row.GetGuid(7), Timestamp(row, 8), Text(row, 9), Timestamp(row, 10), Text(row, 11),
+            intakes.GetValueOrDefault(row.GetGuid(0))), cancellationToken);
     }
 
     internal async Task<IResult> AddQualificationAsync(Guid id, QualificationInput input)

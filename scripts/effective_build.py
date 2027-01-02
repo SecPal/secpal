@@ -102,7 +102,7 @@ e9eec608a18fb5cadfc6bf468c70ed4a4e1ed8e7
 
 EXTRA_INPUTS = {path: "recipe/" + Path(path).name.lstrip(".") for path in (
     "global.json", "src/SecPal/SecPal.csproj", "web/package.json", "web/pnpm-workspace.yaml",
-    "scripts/install-web-pnpm", "scripts/build-guard-pdf-validator", "scripts/guard-validator.c",
+    "scripts/install-web-pnpm", "scripts/guard-validator.c",
     "scripts/install-validator-dependencies", "scripts/stage-validator", ".dockerignore",
 )}
 
@@ -113,6 +113,21 @@ def checked_inputs(revision):
     files = CHECKED_INPUTS | EXTRA_INPUTS
     if revision not in INHERITED_RUNTIME:
         files["scripts/stage-runtime"] = "recipe/stage-runtime"
+    return files if revision in BEFORE_PAGE else files | PAGE_INPUTS
+
+
+def attested_inputs(revision, inputs):
+    files = checked_inputs(revision)
+    # A published pre-renderer image included one additional recipe member.
+    # Pin its path (not just the member count); never add it to new builds.
+    if revision in BEFORE_PAGE and revision not in THREE_BASES:
+        extra = set(inputs) - files.keys() - {PNPM_ARCHIVE}
+        if len(extra) != 1 or hashlib.sha256(next(iter(extra)).encode()).hexdigest() != NATIVE["ARCHIVED_RECIPE"]:
+            raise ValueError("Unexpected archived recipe member")
+        source, = extra
+        files = files | {source: "recipe/" + Path(source).name}
+    if set(inputs) != {*files, PNPM_ARCHIVE}:
+        raise ValueError("Unexpected effective build inputs")
     return files
 
 
@@ -137,8 +152,8 @@ def fresh_snapshot(script, now):
 # verified historical revision can use this Dockerfile and Bake graph.
 BEFORE_REFRESH = "851c9cd473da7a3ffc1154119b23941b2d665731"
 
-# Protected main revisions with the refreshed Alpine stages but online QPDF build.
-BEFORE_QPDF_ADD = frozenset("""
+# Protected main revisions preceding checksum-pinned source acquisition.
+BEFORE_SOURCE_ADD = frozenset("""
 24c5bdba14238731924ee6874294f78f24bdcb05
 07bf2481b3ee3ed6adf941bc250fa460817e838b
 8355d3f33fc618ecc3ae8aa922463d4fd5828ffd
@@ -167,7 +182,7 @@ b2a78ec8a64c67053c6cc51c6190709d194ba38b
 # Protected first-parent revisions using the original refreshed web builder.
 # Membership records the source recipe, not whether publication succeeded.
 # A new build never selects its own profile by declaring a base digest.
-NODE_26_15_0_REVISIONS = BEFORE_QPDF_ADD | frozenset("""
+NODE_26_15_0_REVISIONS = BEFORE_SOURCE_ADD | frozenset("""
 aeb11395f9082c1bb158ae3f7bdd367a29adda95
 00e4735f8110b630de5d3dda1b5687b1c4512ebe
 bbdc066f7c699090d4044f043aeb9428df1b8390
@@ -185,6 +200,19 @@ NODE_26_15_0_ROOTFS = ("sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e
     "sha256:cb16d5b7b66a34551322f4b057fd7634710a35b1d1c8358e921053f0c7caed29",
     "sha256:8c3e809fbdec1da7c05650152fb017b3f259ca318b64bd2b815b7967c93426d2",
 ])
+
+# Protected scratch-runtime revisions before the renderer. All use the
+# same Dockerfile; each publication must still bind its own source inputs.
+BEFORE_PAGE = INHERITED_RUNTIME | frozenset("""
+98cc5800830e0812699905da81742a46c0b62c6d
+71e3478e1066c5cb10e48a4ac1d950b3d3810ce4
+80660cbac161ce9e26e49143a6c775294eff1078
+f4d004e5a68c1da36b63fe441dc58081fd657cd0
+""".split())
+PRE_RENDERER_INHERITED_SHA256 = "8773c120d6253cf6e7fbf1b8a0217876780eef10640f5b67bec6def988681374"
+PRE_RENDERER_SCRATCH_SHA256 = "11a91c06858736cd0503b58431699cd4a75d3be4d735eb7b25731d6239b02ff5"
+PAGE_INPUTS = {f"scripts/{name}": f"recipe/{name}" for name in
+               ("build-guard-page", "guard-confinement.h", "guard-page.c", "guard-png.h")}
 
 # Ordered rootfs.diff_ids of each pinned linux/amd64 image configuration.
 # The APK transaction is the first filesystem change after this prefix.
@@ -217,7 +245,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
     # inheritance. Use an explicit -f to prevent discovery of override files.
     historical = revision == BEFORE_REFRESH
     bake_hash = ("eb97f07cb3960f1735d9a5e5ae78c906971ed635d72209ea9dcfacea0483f6f0" if historical else
-                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e")
+                 "72014458768155585886c1c94fe85a5932f6eaf5a35431e8f71c6a216e2d6c8e" if revision in BEFORE_PAGE else
+                 "6e87f7738e97908dec4f5ae5234b3ea80f9756d2c620cdc99bd9bf7999351526")
     if hashlib.sha256(bake.encode()).hexdigest() != bake_hash:
         raise ValueError("Unreviewed Bake graph")
     version = json.loads(sdk)["sdk"]["version"]
@@ -232,7 +261,18 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
         "guard-validator": re.escape("docker.io/library/ubuntu:26.04"),
         "runtime" if inherited else "dotnet": dotnet,
     }
-    stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", "runtime")
+    shared = revision not in BEFORE_PAGE
+    final = "document-tools" if shared else "runtime"
+    ca = "sdk" if shared else "backend"
+    stages = (*STAGES, "runtime") if inherited else ("web", "backend", "dotnet", "guard-validator", final)
+    internal = {} if inherited else {final: "scratch"}
+    if shared:
+        stages = ("web", "sdk", "backend", "dotnet", "guard-validator", final,
+                  "product", "ocr-builder", "runtime-ocr", "runtime")
+        internal.update({"backend": "sdk", "product": final, "ocr-builder": "guard-validator",
+                         "runtime-ocr": "product", "runtime": "product"})
+        patterns["sdk"] = patterns.pop("backend")
+    pending = iter(stages)
     stage = None
     dotnet_version = None
     bases = []
@@ -245,13 +285,12 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             continue
         op = line.split()[0]
         if op == "FROM":
-            index = len(bases)
-            if index >= len(stages) or stage == "runtime":
+            stage = next(pending, None)
+            if stage is None:
                 raise ValueError("Additional stage")
-            stage = stages[index]
-            if not inherited and stage == "runtime":
-                if line != "FROM scratch AS runtime":
-                    raise ValueError("Runtime must start empty")
+            if stage in internal:
+                if line != f"FROM {internal[stage]} AS {stage}":
+                    raise ValueError("Unexpected internal stage")
                 continue
             match = re.fullmatch(f"FROM ({patterns[stage]}@{DIGEST}) AS {stage}", line)
             if not match:
@@ -263,15 +302,55 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             raise ValueError("Unexpected Dockerfile instruction")
         else:
             instructions.append((stage, line))
+    if next(pending, None) is not None:
+        raise ValueError("Incomplete stage graph")
     validate_bases(None, bases)
     # The order matters: a user switch, working directory or COPY can change the next RUN.
     if historical and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "bbb5e6b64f3440ffada3907e8a11c38f2fe91818cf9bbef1c08ae5a30dc66ebe"):
         raise ValueError("Unexpected historical Dockerfile")
-    legacy_qpdf = historical or revision in BEFORE_QPDF_ADD
-    if revision in BEFORE_QPDF_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
+    if revision in BEFORE_SOURCE_ADD and hashlib.sha256(dockerfile.encode()).hexdigest() != (
             "e339c083a3c9ea444a5665fc66b44cb7e0f03c8911a174a290f34c3d0d74f5d7"):
         raise ValueError("Unexpected pre-ADD Dockerfile")
+    page_steps = []
+    product_steps = []
+    if shared:
+        product_steps.append(("product", "COPY --from=backend /out ./"))
+        for name, (_, checksum, url) in NATIVE["OCR_SOURCES"].items():
+            archive = name + ".tar.gz" if name in NATIVE["OCR_LINKS"] else Path(url).name
+            product_steps.append(("ocr-builder", f"ADD --checksum=sha256:{checksum} {url} /archives/{archive}"))
+        product_steps.extend([
+            ("ocr-builder", f'COPY {" ".join(NATIVE["OCR_INPUTS"])} /ocr/scripts/'),
+            ("ocr-builder", "COPY LICENSES/Apache-2.0.txt /ocr/LICENSES/"),
+            ("ocr-builder", "RUN --network=none bash /ocr/scripts/build-document-ocr /archives /stage"),
+            ("runtime-ocr", "COPY --from=ocr-builder /stage/app/ /app/"),
+        ])
+        page_steps.extend([
+            ("guard-validator", f"COPY scripts/guard-validator.c {' '.join(PAGE_INPUTS)} /usr/local/src/"),
+        ])
+        for name, (_, repo, commit, checksum) in NATIVE["PAGE_SOURCES"].items():
+            url = NATIVE["page_url"](repo, commit)
+            page_steps.append(("guard-validator", f"ADD --checksum=sha256:{checksum} {url} /usr/local/src/{name}.tgz"))
+        page_steps.extend([
+            ("guard-validator", "RUN --network=none bash /usr/local/src/build-guard-page /ship/app /usr/local/src"),
+            ("guard-validator", "COPY scripts/stage-runtime scripts/stage-validator /usr/local/src/"),
+            ("guard-validator", "RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime"),
+            ("guard-validator", "COPY LICENSE /license/app/"),
+            ("guard-validator", "COPY LICENSES/ /licenses/app/LICENSES/"),
+        ])
+    elif not historical and revision not in BEFORE_SOURCE_ADD:
+        if revision in NODE_26_15_0_REVISIONS:
+            expected = "857731135a94cd13dd404a4f1598d4fcba3ceb83f9deccc558b5643d0a57c677"
+        elif inherited:
+            expected = PRE_RENDERER_INHERITED_SHA256
+        else:
+            expected = PRE_RENDERER_SCRATCH_SHA256
+        if hashlib.sha256(dockerfile.encode()).hexdigest() != expected:
+            raise ValueError("Unexpected pre-renderer Dockerfile")
+    # Every pre-renderer graph is already pinned in full above. Never
+    # reconstruct or execute those obsolete stages for a new build.
+    if not shared:
+        return bases
     if instructions != [
             *([] if historical else [("web", REFRESH)]),
             ("web", 'RUN rm -f /usr/local/bin/npm /usr/local/bin/npx'
@@ -304,37 +383,25 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
             ("backend", 'COPY LICENSES/AGPL-3.0-or-later.txt LICENSES/'),
             ("backend", 'COPY --from=web /src/web/dist web/dist'),
             ("backend", 'RUN dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:ContinuousIntegrationBuild=true -o /out'),
-            ("guard-validator", 'COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
+            ("guard-validator", f'COPY --from={ca} /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt'),
             ("guard-validator", 'COPY scripts/install-validator-dependencies /usr/local/src/'),
             ("guard-validator", 'RUN bash /usr/local/src/install-validator-dependencies'),
-            *([] if inherited else [
-                ("guard-validator", 'COPY scripts/stage-runtime /usr/local/src/'),
-                ("guard-validator", 'RUN --network=none --mount=from=dotnet,target=/mcr bash /usr/local/src/stage-runtime'),
-            ]),
-            ("guard-validator", 'COPY scripts/build-guard-pdf-validator scripts/guard-validator.c scripts/stage-validator /usr/local/src/'),
-            *([("guard-validator", 'RUN bash /usr/local/src/stage-validator')] if legacy_qpdf else [
-                ("guard-validator", 'ADD --checksum=sha256:31986cd56d18568373f89e7970d1836333c0077e1d55f8923e15181b9c3969b5 '
-                                    'https://codeload.github.com/qpdf/qpdf/tar.gz/refs/tags/v12.4.4 /usr/local/src/qpdf.tar.gz'),
-                ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
-            ]),
-            *([] if inherited else [
-                ("runtime", 'COPY --from=guard-validator /runtime/ /'),
-                ("runtime", 'COPY --from=dotnet /usr/share/dotnet/ /usr/share/dotnet/'),
-                ("runtime", f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
-            ]),
-            ("runtime", 'WORKDIR /app'),
-            ("runtime", 'ARG REVISION'),
-            ("runtime", 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
+            *page_steps,
+            ("guard-validator", 'RUN --network=none bash /usr/local/src/stage-validator'),
+            (final, 'COPY --from=guard-validator /runtime/ /'),
+            (final, 'COPY --link --from=guard-validator /managed/ /'),
+            (final, f'ENV APP_UID=1654 DOTNET_RUNNING_IN_CONTAINER=true DOTNET_VERSION={dotnet_version} ASPNET_VERSION={dotnet_version}'),
+            (final, 'WORKDIR /app'),
+            (final, 'ARG REVISION'),
+            (final, 'LABEL org.opencontainers.image.source="https://github.com/SecPal/secpal"  '
                         '      org.opencontainers.image.revision="${REVISION}"  '
                         '      org.opencontainers.image.licenses="AGPL-3.0-or-later"'),
-            ("runtime", 'ENV ASPNETCORE_HTTP_PORTS=8080'),
-            ("runtime", 'COPY --from=backend /out ./'),
-            ("runtime", 'COPY --from=guard-validator /ship/ /'),
-            ("runtime", 'COPY LICENSE ./'),
-            ("runtime", 'COPY LICENSES/ ./LICENSES/'),
-            ("runtime", 'USER 1654'),
-            ("runtime", 'EXPOSE 8080'),
-            ("runtime", 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+            (final, 'ENV ASPNETCORE_HTTP_PORTS=8080'),
+            *[(final, f'COPY --link --from=guard-validator /{tree}/ /') for tree in ("ship", "license", "licenses")],
+            (final, 'USER 1654'),
+            (final, 'EXPOSE 8080'),
+            (final, 'ENTRYPOINT ["dotnet", "SecPal.dll"]'),
+            *product_steps,
     ]:
         raise ValueError("Unexpected build instructions or stage order")
     return bases
@@ -342,10 +409,8 @@ def recipe(dockerfile, bake, sdk, *, revision=None):
 
 def verify_recipe(revision, build, member):
     validate_bases(revision, build["bases"])
-    files = checked_inputs(revision)
     inputs = build["inputs"]
-    if set(inputs) != {*files, PNPM_ARCHIVE}:
-        raise ValueError("Unexpected effective build inputs")
+    files = attested_inputs(revision, inputs)
     for source, name in files.items():
         if hashlib.sha256(member("inputs/" + name)).hexdigest() != inputs[source]:
             raise ValueError(f"Effective-stage inputs differ from the assessed source: {source}")
@@ -676,9 +741,9 @@ def verify_busybox(stage, base, entry, *, revision=None):
     return versions.pop()
 
 
-def verify_images(build, *, revision=None):
+def verify_identities(build, stages):
     identities = set()
-    for stage in (*STAGES, "runtime"):
+    for stage in (*stages, "runtime"):
         entry = build["runtime"] if stage == "runtime" else build["stages"][stage]
         image = entry["image"]
         properties = entry["sbom"]["metadata"]["component"]["properties"]
@@ -689,8 +754,13 @@ def verify_images(build, *, revision=None):
                 or [p["value"] for p in properties if p["name"] == "aquasecurity:trivy:ImageID"] != [identity]):
             raise ValueError(f"Different {stage} image identity, platform or user")
         identities.add(identity)
+
+
+def verify_images(build, *, revision=None):
+    builders = (*STAGES, "ocr-builder") if build.get("qualification") == "document-ocr" else STAGES
+    verify_identities(build, builders)
     if revision not in INHERITED_RUNTIME:
-        NATIVE["verify_runtime_root"](build["native"], build["runtime"]["sbom"])
+        NATIVE["verify_runtime_root"](build["native"], build["runtime"]["sbom"], vendor=revision not in BEFORE_PAGE)
     if revision != BEFORE_REFRESH:
         versions = {verify_busybox(stage, build["bases"][index], build["stages"][stage], revision=revision)
                     for index, stage in enumerate(("web", "backend"))}
@@ -711,14 +781,47 @@ def verify_compiler_inventory(web, member, inventory):
 def verify_current(build, spdx, member, revision, *, inventory=None):
     verify_images(build, revision=revision)
     verify_compiler_inventory(build["stages"]["web"], member, inventory)
-    files = checked_inputs(revision)
-    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode())
+    verify_native(build, spdx, member, revision)
 
 
-def record(directory, revision):
-    inputs = {path: digest(Path(path)) for path in (*checked_inputs(revision), PNPM_ARCHIVE)}
+def verify_native(build, spdx, member, revision):
+    files = attested_inputs(revision, build["inputs"])
+    NATIVE["verify"](build, spdx, lambda source: member("inputs/" + files[source]).decode(),
+                     page=revision not in BEFORE_PAGE)
+
+
+def verify_ocr_layers(build):
+    reference = build["reference"]
+    runtime = build["runtime"]["image"]
+    validator = build["stages"]["guard-validator"]["image"]
+    builder = build["stages"]["ocr-builder"]["image"]
+    if (not re.fullmatch(DIGEST, reference["id"]) or reference["id"] == runtime["id"]
+            or not reference["layers"] or runtime["layers"][:-1] != reference["layers"]
+            or not validator["layers"] or len(builder["layers"]) <= len(validator["layers"])
+            or builder["layers"][:len(validator["layers"])] != validator["layers"]
+            or any(not re.fullmatch(DIGEST, layer) for layer in runtime["layers"] + builder["layers"])):
+        raise ValueError("OCR did not extend the checked native builder and product")
+
+
+def record(directory, revision, *, work=False, ocr=False):
+    paths = set(checked_inputs(revision))
+    if ocr:
+        if work:
+            raise ValueError("OCR is not a WORK dependency")
+        paths.update(NATIVE["OCR_INPUTS"])
+        paths.add("LICENSES/Apache-2.0.txt")
+    if work:
+        paths.add("src/SecPal/packages.work-qualification.lock.json")
+        paths.add(".github/workflows/android-work.yml")
+        paths.add("scripts/build-work-image")
+    else:
+        paths.add(PNPM_ARCHIVE)
+    inputs = {path: digest(Path(path)) for path in sorted(paths)}
     stages = {}
-    for stage in (*STAGES, "runtime"):
+    builders = ("guard-validator",) if work else STAGES
+    if ocr:
+        builders = (*builders, "ocr-builder")
+    for stage in (*builders, "runtime"):
         sbom = json.loads((directory / f"{stage}.json").read_bytes())
         image = json.loads((directory / f"{stage}-identity.json").read_bytes())
         stages[stage] = {"image": image, "sbom": sbom}
@@ -729,15 +832,53 @@ def record(directory, revision):
     bases = recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json")))
     runtime = stages.pop("runtime")
     build = dict(revision=revision, inputs=inputs, bases=bases, stages=stages, runtime=runtime,
-                 native=NATIVE["capture"](directory, linux_x64))
-    verify_images(build)
+                 native=NATIVE["capture"](directory, linux_x64, work_revision=revision if work else None, ocr=ocr))
+    if ocr:
+        build["qualification"] = "document-ocr"
+        build["reference"] = json.loads((directory / "reference.json").read_bytes())
+        verify_ocr_layers(build)
+    if work:
+        # A qualification image is not a reference publication or its attestation.
+        build["qualification"] = "android-work-server"
+        build["bases"] = bases[1:]  # SDK CA roots, ASP.NET and native builder; no web stage.
+        verify_identities(build, builders)
+        NATIVE["verify_runtime_root"](build["native"], runtime["sbom"], vendor=True)
+    else:
+        verify_images(build)
     NATIVE["bindings"](build, lambda path: Path(path).read_text())
     return build
 
 
+def ocr_scan(directory, reference):
+    """Test the qualification artifact, not a second reference publication."""
+    build = json.loads((directory / "effective-build.json").read_bytes())
+    if (build.get("qualification") != "document-ocr" or build["revision"] != reference["revision"]
+            or build["reference"]["id"] != reference["runtime"]["image"]["id"]
+            or build["bases"] != reference["bases"]
+            or set(build["inputs"]) != set(reference["inputs"]) | set(NATIVE["OCR_INPUTS"]) | {"LICENSES/Apache-2.0.txt"}
+            or any(build["inputs"][path] != sha for path, sha in reference["inputs"].items())
+            or any(build["stages"][stage]["image"]["id"] != reference["stages"][stage]["image"]["id"]
+                   for stage in STAGES)):
+        raise ValueError("Wrong OCR qualification parent")
+    verify_ocr_layers(build)
+    verify_images(build)
+    builder = build["stages"]["ocr-builder"]
+    package_scan(json.loads((directory / "builder-scan.json").read_bytes()),
+                 builder["image"]["id"], "guard-validator", builder["sbom"])
+    runtime = build["runtime"]
+    package_scan(json.loads((directory / "image-scan.json").read_bytes()),
+                 runtime["image"]["id"], "runtime", runtime["sbom"])
+    document = json.loads((directory / "sbom.spdx.json").read_bytes())
+    scan = json.loads((directory / "spdx-scan.json").read_bytes())
+    NATIVE["verify"](build, document, lambda path: Path(path).read_text())
+    NATIVE["verify_runtime_packages"](runtime["sbom"], document, scan, ocr=True)
+    return NATIVE["inventory"](document, scan, ocr=True)
+
+
 def validate_build(evidence, published):
     validate_bases(published, evidence["bases"])
-    if (set(evidence["stages"]) != set(STAGES) or set(evidence["inputs"]) != {*checked_inputs(published), PNPM_ARCHIVE}
+    attested_inputs(published, evidence["inputs"])
+    if (set(evidence["stages"]) != set(STAGES)
             or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in evidence["inputs"].values())
             or evidence["revision"] != published):
         raise ValueError("Invalid attested effective-stage inputs")
@@ -776,8 +917,8 @@ def coverage(directory, revision, publication, targets, inventory):
         final = evidence["runtime"]
         document = json.loads((directory / "inputs/spdx.json").read_bytes())
         decoded = json.loads((directory / "spdx.json").read_bytes())
-        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded)
-        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded)
+        NATIVE["verify_runtime_packages"](final["sbom"], document, decoded, page=published not in BEFORE_PAGE)
+        inventory["spdx"]["native"] = NATIVE["inventory"](document, decoded, page=published not in BEFORE_PAGE)
         runtime_packages = package_scan(json.loads((directory / "secpal.json").read_bytes()),
                                         final["image"]["id"], "runtime", final["sbom"])
     if revision == published and not matched:
@@ -846,5 +987,11 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--check":
         fresh_snapshot(Path("scripts/install-validator-dependencies").read_text(), datetime.now(timezone.utc))
         print(*recipe(*(Path(f).read_text() for f in ("Dockerfile", "docker-bake.hcl", "global.json"))), sep="\n")
+    elif sys.argv[1] == "--ocr-scan":
+        print(json.dumps(ocr_scan(Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_bytes()))))
+    elif sys.argv[1] == "--ocr":
+        print(json.dumps(record(Path(sys.argv[2]), sys.argv[3], ocr=True)))
+    elif sys.argv[1] == "--work":
+        print(json.dumps(record(Path(sys.argv[2]), sys.argv[3], work=True)))
     else:
         print(json.dumps(record(Path(sys.argv[1]), sys.argv[2])))

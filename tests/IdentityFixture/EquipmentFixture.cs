@@ -239,12 +239,6 @@ internal static class EquipmentFixture
         }
 
         var unrelated = key with { Id = Guid.NewGuid() };
-        var legacyView = Equipment.StandaloneStock(view with
-        {
-            Items = [after, attached, unrelated],
-            Labels = [label with { Item = unit }, label with { Item = keyId }, label with { Item = unrelated.Id }]
-        });
-        Check(legacyView.Items.SequenceEqual([unrelated]) && legacyView.Labels is [var visible] && visible.Item == unrelated.Id);
         Check(Equipment.Decide(view, attached, delayed with { Item = keyId, Revision = key.Revision, Members = null }, 100, 105) == null);
 
         var seal = new SealState(label.Id, "000017", "unchecked", label.Id, 80, 80, Label: label.Id);
@@ -255,15 +249,12 @@ internal static class EquipmentFixture
             Items = [cabinet, uncheckedSet, tagged, unrelated],
             Labels = [label with { Item = unit }, label with { Item = keyId }, label with { Item = unrelated.Id }]
         };
-        var legacy = Equipment.WithoutSeals(modern);
-        Check(legacy.Items.SequenceEqual([unrelated]) && legacy.Labels is [var retained] && retained.Item == unrelated.Id);
         var required = standard with { Checks = ["identity", "quantity", "condition", "number", "integrity"] };
         Check(required.Valid(true) && !(required with { Checks = ["number", "number"] }).Valid(true)
             && !(required with { Checks = ["unsupported"] }).Valid(true));
         Check(required.Effective(local with { Days = null })?.Checks?.SequenceEqual(required.Checks!) == true);
         Check(required.Effective(local with { Days = null, Checks = [] })?.Checks is []);
         var mandatory = modern with { Policy = required };
-        Check(Equipment.WithoutSeals(mandatory) is { Items.Length: 0, Labels.Length: 0 });
         var reading = new SealInput("check", seal.Id, seal.Last, seal.Number, seal.Number, "intact");
         var inspection = new Movement(Guid.NewGuid(), keyId, key.Revision, site, null, "verify", true,
             Quantity: 1, Identity: true, CheckedCondition: "good", Seal: reading);

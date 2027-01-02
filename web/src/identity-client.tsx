@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Text } from "@mantine/core";
@@ -48,11 +48,16 @@ export function write(path: string, value?: unknown) {
   return apiWrite(`/api/identity/${path}`, value);
 }
 
-export async function apiWrite(path: string, value?: unknown) {
-  const { token } = (await (await request("csrf")).json()) as {
+export async function apiWrite(
+  path: string,
+  value?: unknown,
+  signal?: AbortSignal,
+) {
+  const { token } = (await (await request("csrf", { signal })).json()) as {
     token: string;
   };
   return apiRequest(path, {
+    signal,
     method: "POST",
     headers: {
       "X-CSRF-Token": token,
@@ -109,7 +114,16 @@ export async function assertWithKey(path: string, value?: unknown) {
   const options = (await (
     await write(path, value)
   ).json()) as PublicKeyCredentialRequestOptionsJSON;
+  return assertOptions(options);
+}
+
+export async function assertOptions(
+  options: PublicKeyCredentialRequestOptionsJSON,
+  signal?: AbortSignal,
+) {
+  requirePasskeys();
   const credential = await navigator.credentials.get({
+    signal,
     publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
   });
   if (!(credential instanceof PublicKeyCredential)) throw new Error();

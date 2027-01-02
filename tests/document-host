@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Run the ordinary publish with the integration test's synthetic HTTPS identity.
+set -euo pipefail
+umask 077
+ulimit -c 0
+app=$(realpath "$1")
+base=${2:?Missing test origin}
+root=$(mktemp -d "${SECPAL_TEST_TMPDIR:-${TMPDIR:-/tmp}}/document-host.XXXXXXXX")
+pid=
+stop() {
+  if [[ -n $pid ]]; then kill "$pid" || true; wait "$pid" || true; pid=; fi
+}
+trap 'stop; rm -rf -- "$root"' EXIT
+unset SECPAL_MIGRATION_CONNECTION_FILE SECPAL_FIDO_UPDATER_CONNECTION_FILE
+unset SECPAL_DOCUMENT_DIRECTORY SECPAL_DOCUMENT_KEY_FILE
+export SECPAL_IDENTITY_KEY_DIRECTORY="$root/ring"
+mkdir "$root"/{ring,docs,docs/control,docs/content,public}
+lock=$root/docs/control/.lock
+touch "$lock"
+openssl rand -out "$root/key" 32
+cd "$app"
+server=(dotnet SecPal.dll --urls "$base" --webroot "$root/public")
+status() {
+  "${server[@]}" >"$root/log" 2>&1 &
+  pid=$!
+  curl -kfsS --retry 10 --retry-connrefused --retry-delay 1 "$base/health/live" 2>"$root/curl"
+  kill -0 "$pid"
+  [[ $(curl -ksS -o /dev/null -w '%{http_code}' "$base/api/identity/documents") == "$1" ]]
+  stop
+}
+reject() {
+  local result=0
+  timeout 10 "$@" "${server[@]}" >"$root/log" 2>&1 || result=$?
+  if [[ $result == 0 || $result == 124 ]] || ! grep -q 'Invalid personal document configuration' "$root/log"; then
+    echo 'Expected document configuration to block startup' >&2
+    exit 1
+  fi
+}
+status 404
+export SECPAL_DOCUMENT_DIRECTORY="$root/docs"
+export SECPAL_DOCUMENT_KEY_FILE="$root/key"
+status 401
+reject env -u SECPAL_DOCUMENT_DIRECTORY
+reject env -u SECPAL_DOCUMENT_KEY_FILE
+reject env -u SECPAL_IDENTITY_ORIGIN -u SECPAL_IDENTITY_RP_ID -u SECPAL_IDENTITY_KEY_DIRECTORY -u SECPAL_IDENTITY_KEY_CERTIFICATE_FILE
+reject env SECPAL_DOCUMENT_DIRECTORY=
+reject env SECPAL_DOCUMENT_KEY_FILE=relative
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/missing"
+openssl rand -out "$root/short" 31
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/short"
+openssl rand -out "$root/long" 33
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/long"
+head -c 32 /dev/zero > "$root/empty"
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/empty"
+mkfifo "$root/pipe"
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/pipe"
+reject env SECPAL_GUARD_ATTACHMENT_DIRECTORY="$root/docs/content"
+cp "$root/key" "$root/docs/key"
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/docs/key"
+rm "$root/docs/key"
+cp "$root/key" "$root/public/key.bin"
+reject env SECPAL_DOCUMENT_KEY_FILE="$root/public/key.bin"
+rm "$root/public/key.bin"
+ln -s "$root/key" "$root/public/key-alias.bin"
+reject env
+rm "$root/public/key-alias.bin"
+ln -s "$root" "$root/alias"
+reject env SECPAL_DOCUMENT_DIRECTORY="$root/alias/docs"
+chmod 0640 "$root/key"
+reject env
+chmod 0400 "$root/key"
+chmod 0755 "$root/docs/content"
+reject env
+chmod 0700 "$root/docs/content"
+ln "$lock" "$root/link"
+reject env
+rm "$root/link"
+rm "$lock"
+reject env
+[[ ! -e $lock ]]
+ln -s "$root/key" "$lock"
+reject env
+rm "$lock"
+printf 'incomplete' >"$lock"
+reject env
+[[ $(wc -c <"$lock") == 10 ]]
+# Interrupted erasure must drain before the first request, without a new key.
+id=123456781234123412341234567890ab
+printf %s "$id" >"$lock"
+mkdir "$root/docs/content/$id"
+ln -s "$root/key" "$root/docs/content/$id/source"
+reject env
+[[ -s $lock ]]
+rm "$root/docs/content/$id/source"
+status 401
+[[ ! -s $lock && -f $root/docs/control/$id.slot && ! -s $root/docs/control/$id.slot && ! -e $root/docs/content/$id ]]
+echo 'Regular USER publish: disabled, authentication, startup rejection and erasure restart passed.'

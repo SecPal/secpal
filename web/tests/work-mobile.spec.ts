@@ -1,8 +1,10 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { webViewConnection } from "./work-connection";
 
 test.use({
   launchOptions: {
@@ -51,6 +53,12 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let sessionId: string | null = "original";
   let nextSession = "renewed";
   let selected = "";
+  const currentRequest = "b97a1d27-3e80-4b2b-a60a-ec12b8678676";
+  let personnelOnly = true;
+  let issued = false;
+  let released = false;
+  let stale = false;
+  const changes: unknown[] = [];
   let activeView: string | undefined;
   let uploads = 0;
   let failure: "401" | "work_unavailable" | undefined;
@@ -81,6 +89,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
   let loseAnswer = true;
   const previewStarted = deferred();
   const previewResponse = deferred();
+  const pageRequests: unknown[] = [];
+  const exports: unknown[] = [];
+  let unavailable = false;
+  let revoked = false;
   const content = { title: "Synthetic evidence", answers: {} };
   const time = "2026-12-01T04:05:06Z";
   const entry = {
@@ -117,6 +129,10 @@ test("native WORK discards tenant and site state when the session changes", asyn
         endpoint?: string;
         membershipId?: string;
         offset?: number;
+        cursor?: string;
+        reference?: string;
+        requestId?: string;
+        action?: string;
         operation?: string;
         body?: Receipt;
         viewId?: string;
@@ -164,6 +180,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
         if (failure === "401") sessionId = null;
         if (failure) return { error: failure };
         return {
+          qualificationRequests: personnelOnly,
+          qualificationUse: personnelOnly,
           tenants:
             sessionId === "different-employee" ? [other] : [tenant, other],
         };
@@ -203,6 +221,84 @@ test("native WORK discards tenant and site state when the session changes", asyn
       }
       const name =
         selected === tenant.membershipId ? "First site" : "Second site";
+      if (method === "qualificationRequests") {
+        const revision = released ? "released" : "accepted";
+        if (input?.action === "inspect") {
+          if (input.requestId === "previous-request")
+            return {
+              requestId: input.requestId,
+              revision: "previous",
+              viewId: "previous-view",
+              pageCount: 3,
+              deleteAt: "2030-01-01T22:30:00Z",
+              released: true,
+              pdf: false,
+            };
+          if (input.requestId !== currentRequest) return { error: "404" };
+          return {
+            requestId: input.requestId,
+            revision,
+            viewId: "accepted-view",
+            pageCount: 2,
+            deleteAt: "2030-01-01T22:30:00Z",
+            released,
+            pdf: released,
+          };
+        }
+        const use = input?.action === "uses";
+        if (!use && input?.action !== "list") {
+          if (input?.action === "release" || input?.action === "revoke") {
+            if (stale) return { error: "409" };
+            released = input.action === "release";
+            changes.push(input);
+            return {};
+          }
+          changes.push(input);
+          issued = input?.action === "issue";
+          return {};
+        }
+        if (
+          (input?.reference && input.reference !== "A-10") ||
+          (input?.requestId &&
+            (input.requestId !== currentRequest || input.cursor))
+        )
+          return { choices: [], next: null };
+        if (use && input?.cursor === "empty")
+          return { choices: [], next: "current" };
+        const previous = use && !input?.cursor && !input?.requestId;
+        return {
+          choices: [
+            {
+              employeeId: "employee",
+              reference: "A-10",
+              givenName: "Ada",
+              familyName: "Test",
+              startsOn: previous ? "2025-01-01" : "2026-01-01",
+              endsBefore: previous ? "2026-01-01" : null,
+              qualificationId: "qualification",
+              title: "First aid",
+              issuer: "School",
+              revision: previous
+                ? "previous"
+                : use
+                  ? revision
+                  : issued
+                    ? "active"
+                    : "fresh",
+              requestId: previous
+                ? "previous-request"
+                : use
+                  ? currentRequest
+                  : issued
+                    ? "request"
+                    : null,
+              deleteAt: issued ? "2030-01-01T22:30:00Z" : null,
+            },
+          ],
+          next: previous ? "empty" : null,
+        };
+      }
+      if (method === "sites" && personnelOnly) return { error: "403" };
       if (method === "sites")
         return {
           sites: [{ id: `${selected}-site`, name, city: "Berlin" }],
@@ -273,6 +369,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
         return {
           permissions: guardPermissions,
           companyPermissions: 0,
+          attachmentFormats: ["image/jpeg", "image/png"],
           dutyPermissions: 7,
           membershipId: selected,
           books: [{ id: "general", general: true, archived: false }],
@@ -363,15 +460,36 @@ test("native WORK discards tenant and site state when the session changes", asyn
                   type: "image/jpeg",
                   source: "imported",
                 },
+                { id: "pages", type: "application/pdf", source: "imported" },
+                { id: "still", type: "image/png", source: "imported" },
               ],
             },
           ],
           next: null,
         };
-      if (method === "guard" && input?.operation === "attachment") {
+      if (method === "guard" && input?.operation === "attachment-page") {
+        pageRequests.push(input.body);
         previewStarted.resolve();
         await previewResponse.promise;
-        return { type: "image/jpeg", bytes: "AA==" };
+        const { page, attachmentId } = input.body as unknown as {
+          page: number;
+          attachmentId: string;
+        };
+        return {
+          page,
+          pageCount: attachmentId === "pages" ? 2 : 1,
+          width: 2,
+          height: 1,
+          bytes: deflateSync(
+            Buffer.from(unavailable ? [1] : [page, 20, 30, 40, 50, 60]),
+          ).toString("base64"),
+        };
+      }
+      if (method === "guard" && input?.operation === "attachment-access")
+        return revoked ? { error: "403" } : {};
+      if (method === "exportGuardAttachment") {
+        exports.push(input);
+        return;
       }
       throw new Error(`Unexpected operation ${method}`);
     },
@@ -432,6 +550,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
                 "signOut",
                 "status",
                 "selectTenant",
+                "qualificationRequests",
                 "sites",
                 "site",
                 "guard",
@@ -478,6 +597,8 @@ test("native WORK discards tenant and site state when the session changes", asyn
       path: resolve("dist-work", path === "/" ? "index.html" : `.${path}`),
     });
   });
+  const connection = await webViewConnection(page);
+  await connection(false);
   await page.clock.install();
   await page.goto("https://work-mobile.test/");
   const company = page.getByLabel("Organization");
@@ -487,6 +608,155 @@ test("native WORK discards tenant and site state when the session changes", asyn
   });
   await expect(company).toBeVisible();
   await expect(replace).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("secpal-language", "de"));
+  await page.reload();
+  await page.getByLabel("Unternehmen").selectOption("member-a");
+  await page
+    .getByRole("button", { name: "Qualifikationsnachweise anfordern" })
+    .click();
+  await page.getByLabel("Genaue Personalreferenz").fill("A-1");
+  await page.getByRole("button", { name: "Filter anwenden" }).click();
+  await expect(page.getByText(/Keine passenden Einträge/)).toBeVisible();
+  await page.getByRole("button", { name: "Alle anzeigen" }).click();
+  await expect(
+    page.getByLabel("Beschäftigung und Qualifikation"),
+  ).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("secpal-language", "en"));
+  await page.reload();
+  await company.selectOption("member-a");
+  await page
+    .getByRole("button", { name: "Manage qualification requests" })
+    .click();
+  const choice = page.getByLabel("Employment and qualification");
+  const reference = page.getByLabel("Exact personnel reference");
+  const request = page.getByLabel("Request ID (optional)");
+  const apply = page.getByRole("button", { name: "Apply filter" });
+  await choice.selectOption("fresh");
+  await reference.fill("A-10");
+  await expect(choice).toHaveCount(0);
+  await apply.click();
+  await choice.selectOption("fresh");
+  await expect(page.getByText("A-10 · Ada Test")).toBeVisible();
+  await expect(page.getByText("First aid School")).toBeVisible();
+  const issue = page.getByRole("button", { name: "Request document" });
+  await expect(issue).toBeDisabled();
+  await page
+    .getByLabel("Submission and deletion deadline (UTC)")
+    .fill("2030-01-01T22:30");
+  await issue.click();
+  await expect(page.getByText("Document requested.")).toBeVisible();
+  await choice.selectOption("active");
+  await page.getByRole("button", { name: "Withdraw request" }).click();
+  await expect(page.getByText(/Request withdrawn\./)).toBeVisible();
+  const target = {
+    sessionId: "original",
+    membershipId: "member-a",
+    employeeId: "employee",
+    qualificationId: "qualification",
+  };
+  expect(changes).toEqual([
+    {
+      ...target,
+      action: "issue",
+      revision: "fresh",
+      deleteAt: "2030-01-01T22:30:00Z",
+    },
+    { ...target, action: "withdraw", revision: "active", requestId: "request" },
+  ]);
+  await page.getByRole("button", { name: "Close requests" }).click();
+  await page.getByRole("button", { name: "Manage document use" }).click();
+  const accepted = page.getByLabel("Accepted qualification document");
+  await expect(reference).toHaveValue("");
+  await accepted.selectOption("previous");
+  await expect(page.getByText("Accepted version: previous-view")).toBeVisible();
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  const empty = page.getByText("No eligible accepted documents on this page.");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await expect(page.getByText(/previous-view/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Revoke use" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(accepted).toHaveValue("");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
+  await accepted.selectOption("accepted");
+  await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
+  await expect(page.getByText(/Pages: 2/)).toBeVisible();
+  await request.fill(currentRequest);
+  await expect(page.getByText(/accepted-view/)).toHaveCount(0);
+  await apply.click();
+  await expect(page.getByText(/Enter the personnel reference/)).toBeVisible();
+  await reference.fill("A-10");
+  await apply.click();
+  await accepted.selectOption("accepted");
+  await expect(page.getByRole("button", { name: "Previous" })).toHaveCount(0);
+  await expect(page.getByText("Accepted version: accepted-view")).toBeVisible();
+  const release = page.getByRole("button", {
+    name: "Grant use to the submitter",
+  });
+  const source = page.getByLabel(/I checked separately/);
+  const words = page.getByLabel("Allow text, search and copying");
+  const pdfUse = page.getByLabel("Also allow PDF export");
+  await expect(release).toBeDisabled();
+  await expect(pdfUse).toBeDisabled();
+  await words.check();
+  await source.check();
+  await pdfUse.check();
+  await expect(source).not.toBeChecked();
+  await expect(release).toBeDisabled();
+  await source.check();
+  await release.click();
+  await expect(page.getByText("Use granted.")).toBeVisible();
+  await accepted.selectOption("released");
+  await expect(source).toHaveCount(0);
+  await page.getByRole("button", { name: "Revoke use" }).click();
+  await expect(page.getByText("Use revoked.")).toBeVisible();
+  expect(changes.slice(2)).toEqual([
+    {
+      ...target,
+      action: "release",
+      requestId: currentRequest,
+      revision: "accepted",
+      viewId: "accepted-view",
+      sourceChecked: true,
+      words: true,
+      pdf: true,
+    },
+    {
+      ...target,
+      action: "revoke",
+      requestId: currentRequest,
+      revision: "released",
+      viewId: "accepted-view",
+      sourceChecked: false,
+      words: false,
+      pdf: false,
+    },
+  ]);
+  await page.getByRole("button", { name: "Show all" }).click();
+  await expect(reference).toHaveValue("");
+  await expect(request).toHaveValue("");
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
+  stale = true;
+  await accepted.selectOption("accepted");
+  await words.check();
+  await source.check();
+  await release.click();
+  await expect(page.getByText(/permission has changed/)).toBeVisible();
+  await expect(release).toHaveCount(0);
+  await page.getByRole("button", { name: "Reload documents" }).click();
+  await next.click();
+  await expect(empty).toBeVisible();
+  await next.click();
+  await accepted.selectOption("accepted");
+  await expect(words).not.toBeChecked();
+  await company.selectOption("");
+  await expect(source).toHaveCount(0);
+  await expect(page.getByText("A-10 · Ada Test")).toHaveCount(0);
+  personnelOnly = false;
   await company.selectOption("member-a");
   await page.getByRole("button", { name: "More sites" }).click();
   await firstSite.click();
@@ -541,6 +811,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   expect(declarations).toHaveLength(0);
   async function network(lost: boolean) {
     disconnected = lost;
+    await connection(lost);
     await page.evaluate(() => window.attachmentFixture.foreground(true));
   }
   await button("Correct notice").click();
@@ -663,7 +934,7 @@ test("native WORK discards tenant and site state when the session changes", asyn
   await record.click();
   await draft.fill("Unsent original draft");
   const category = page.getByLabel("Event category");
-  const original = page.getByText("prior-session-original.pdf", {
+  const original = page.getByText("prior-session-original.png", {
     exact: true,
   });
   await category.selectOption("fixture-category");
@@ -713,10 +984,30 @@ test("native WORK discards tenant and site state when the session changes", asyn
     page.waitForEvent("filechooser"),
     page.getByRole("button", { name: "Choose files" }).click(),
   ]);
+  expect(await originalChooser.element().getAttribute("accept")).toContain(
+    "image/png",
+  );
+  expect(await originalChooser.element().getAttribute("accept")).not.toContain(
+    "pdf",
+  );
   await originalChooser.setFiles({
-    name: "prior-session-original.pdf",
-    mimeType: "application/pdf",
+    name: "blocked.jpg",
+    mimeType: "image/jpeg",
     buffer: Buffer.from("%PDF-1.4 Synthetic unsent file"),
+  });
+  await expect(page.getByText(/Choose up to three nonempty/)).toBeVisible();
+  await expect(page.getByText("blocked.jpg")).toHaveCount(0);
+  const [photoChooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Choose files" }).click(),
+  ]);
+  await photoChooser.setFiles({
+    name: "prior-session-original.png",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+      "base64",
+    ),
   });
   await expect(original).toBeVisible();
 
@@ -749,13 +1040,18 @@ test("native WORK discards tenant and site state when the session changes", asyn
     window.attachmentFixture.uploadEncoded?.();
     window.attachmentFixture.holdUpload = false;
   });
+  await expect(page.getByText(/Upload interrupted/)).toBeVisible();
+  await expect(save).toBeDisabled();
   expect(uploads).toBe(0);
-  await save.click();
+  await button("Retry the same submission").click();
   await expect.poll(() => uploads).toBe(1);
 
   await page.getByRole("tab", { name: "Chronology" }).click();
   await page.getByRole("button", { name: "History" }).click();
-  const review = page.getByRole("button", { name: "View photo" });
+  const open = page.getByRole("button", { name: "Open preview" });
+  const review = open.first();
+  const dialog = page.getByRole("dialog", { name: "Processed preview" });
+  const preview = dialog.getByRole("img");
   await review.click();
   await previewStarted.promise;
   await page.evaluate(() => {
@@ -764,22 +1060,71 @@ test("native WORK discards tenant and site state when the session changes", asyn
   });
   await expect(review).toBeEnabled();
   previewResponse.resolve();
-  await expect(
-    page.getByRole("img", { name: "Imported photo original" }),
-  ).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   await review.click();
-  const preview = page.getByRole("img", { name: "Imported photo original" });
   await expect(preview).toBeVisible();
-  const previewUrl = await preview.getAttribute("src");
+  expect(pageRequests[0]).toEqual({
+    entryId: entry.id,
+    version: entry.version,
+    attachmentId: "fixture-original",
+    offlineReview: false,
+    page: 1,
+  });
+  await expect(dialog.locator("img,iframe,object,embed")).toHaveCount(0);
+  const surface = await preview.elementHandle();
   await page.evaluate(() => window.attachmentFixture.foreground(false));
-  await expect(preview).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   expect(
-    await page.evaluate(
-      (url) => window.attachmentFixture.revoked.includes(url ?? ""),
-      previewUrl,
-    ),
-  ).toBe(true);
+    await surface!.evaluate((node) => (node as HTMLCanvasElement).width),
+  ).toBe(0);
   await page.evaluate(() => window.attachmentFixture.foreground(true));
+
+  await open.nth(1).click();
+  await expect(dialog.getByText("Page 1 of 2")).toBeVisible();
+  await dialog.getByRole("button", { name: "Zoom in" }).click();
+  await expect(dialog.getByText("150%")).toBeVisible();
+  await dialog.getByRole("button", { name: "Rotate 90°" }).click();
+  await expect(preview).toHaveAttribute("height", "2");
+  expect(
+    await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  unavailable = true;
+  await dialog.getByRole("button", { name: "Next page" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  unavailable = false;
+  await dialog.getByRole("button", { name: "Retry page" }).click();
+  await expect(dialog.getByText("Page 2 of 2")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Next page" }),
+  ).toBeDisabled();
+  expect(
+    await preview.evaluate(
+      (node) =>
+        (node as HTMLCanvasElement).getContext("2d")!.getImageData(0, 0, 1, 1)
+          .data[0],
+    ),
+  ).toBe(2);
+  await dialog.getByRole("button", { name: "Previous page" }).click();
+  await expect(dialog.getByText("Page 1 of 2")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await open.nth(2).click();
+  await expect(preview).toBeVisible();
+  revoked = true;
+  await page.clock.fastForward(16_000);
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close preview" }).click();
+  expect(exports).toEqual([]);
+  revoked = false;
+  await page.getByRole("button", { name: "Download original" }).nth(2).click();
+  await expect
+    .poll(() => exports)
+    .toMatchObject([
+      { attachmentId: "still", type: "image/png", version: entry.version },
+    ]);
 
   failure = "401";
   await page.clock.fastForward(16_000);

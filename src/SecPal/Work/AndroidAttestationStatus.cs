@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Collections.Frozen;
@@ -14,21 +14,18 @@ internal sealed class AndroidAttestationStatus(HttpClient client)
     private volatile Snapshot? snapshot;
     private DateTimeOffset nextAttempt;
 
+    internal FrozenSet<string>? Current =>
+        snapshot is { } current && current.ExpiresAt > DateTimeOffset.UtcNow ? current.Restricted : null;
+
     internal async Task<FrozenSet<string>?> ReadAsync(CancellationToken cancellationToken)
     {
-        if (snapshot is { } current && current.ExpiresAt > DateTimeOffset.UtcNow)
-        {
-            return current.Restricted;
-        }
+        if (Current is { } current) return current;
 
         await refresh.WaitAsync(cancellationToken);
         try
         {
             var now = DateTimeOffset.UtcNow;
-            if (snapshot is { } checkedSnapshot && checkedSnapshot.ExpiresAt > now)
-            {
-                return checkedSnapshot.Restricted;
-            }
+            if (Current is { } refreshed) return refreshed;
             if (nextAttempt > now)
             {
                 return null;

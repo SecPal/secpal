@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using Npgsql;
@@ -14,7 +14,8 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
 
     // A JSON number can carry at most 53 independent bits in the WebView.
     private static long BaseRights(long mask) => mask & (long)TenantPermission.BaseCatalog;
-    private static int DutyRights(long mask, DutyAction actions) => (int)(mask >> 53) | ((int)actions << 9);
+    private static int DutyRights(long mask, DutyAction actions) => (int)((mask & (long)TenantPermission.DutyMask) >> 53) | ((int)actions << 9);
+    private static bool QualificationUse(long mask) => (mask & (long)TenantPermission.ManageQualificationUse) != 0;
 
     private DutyAction CompanyActions { get; } = grants.Where(g => g.EstablishmentId is null && g.SiteId is null && g.IsActive(now))
         .Aggregate((DutyAction)0, (mask, grant) => mask | grant.Actions);
@@ -42,10 +43,11 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
             .ToDictionary(group => group.Key, group => Masks(group));
         var siteScopes = siteMasks.Count == 0 ? [] : (await SiteOptionsAsync(siteMasks.Keys.ToArray()))
             .Select(site => Scope(site.Id, site.Name, siteMasks[site.Id])).ToArray();
-        return Results.Ok(new EffectiveTenantPermission(BaseRights(Permissions), hardware, next, scopes, siteScopes, DutyRights(Permissions, CompanyActions)));
+        return Results.Ok(new EffectiveTenantPermission(BaseRights(Permissions), hardware, next, scopes, siteScopes,
+            DutyRights(Permissions, CompanyActions), QualificationUse(Permissions)));
 
         static PersonnelScope Scope(Guid id, string name, (long Permissions, DutyAction Actions) mask) =>
-            new(id, name, BaseRights(mask.Permissions), DutyRights(mask.Permissions, mask.Actions));
+            new(id, name, BaseRights(mask.Permissions), DutyRights(mask.Permissions, mask.Actions), QualificationUse(mask.Permissions));
     }
 
     internal async Task<IResult> ProfileAsync()
@@ -159,7 +161,8 @@ internal sealed partial class TenantWork(NpgsqlConnection connection, Guid tenan
         await using var command = connection.Command("""
             SELECT id, name, permissions, duty_actions FROM secpal.tenant_role WHERE tenant_id = $1 ORDER BY name, id
             """, tenant);
-        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), BaseRights(row.GetInt64(2)), DutyRights(row.GetInt64(2), (DutyAction)row.GetInt32(3))),
+        return await TenantStore.ReadAsync(command, row => new TenantRole(row.GetGuid(0), row.GetString(1), BaseRights(row.GetInt64(2)),
+            DutyRights(row.GetInt64(2), (DutyAction)row.GetInt32(3)), QualificationUse(row.GetInt64(2))),
             cancellationToken);
     }
 

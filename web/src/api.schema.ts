@@ -222,6 +222,7 @@ export type DefineTenantRole = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions?: number | string;
+  qualificationUse?: boolean;
 };
 
 export type DutyBooking = {
@@ -902,6 +903,7 @@ export type PersonnelScope = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type EffectiveTenantPermission = {
@@ -914,6 +916,7 @@ export type EffectiveTenantPermission = {
   sites: PersonnelScope[];
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type RecipientWindow = {
@@ -1007,6 +1010,15 @@ export type QualificationInput = {
   validThrough: string | null;
 };
 
+export type QualificationIntake = {
+  periodId: string;
+  revision: string;
+  /** @nullable */
+  requestId: string | null;
+  /** @nullable */
+  deleteAt: string | null;
+};
+
 export type QualificationSummary = {
   id: string;
   qualification: QualificationInput;
@@ -1020,6 +1032,7 @@ export type QualificationSummary = {
   invalidatedAt: string | null;
   /** @nullable */
   invalidatedBy: string | null;
+  intake: null | QualificationIntake;
 };
 
 export type EstablishmentSummary = {
@@ -1308,6 +1321,22 @@ export type EstablishmentInput = {
 export type GuardAttachmentContent = {
   type: string;
   bytes: string;
+};
+
+export type GuardAttachmentPage = {
+  page: number;
+  pageCount: number;
+  width: number;
+  height: number;
+  bytes: string;
+};
+
+export type GuardAttachmentPageTarget = {
+  entryId: string;
+  version: string;
+  attachmentId: string;
+  page: number;
+  offlineReview?: boolean;
 };
 
 export type GuardAttachmentTarget = {
@@ -1651,6 +1680,7 @@ export type GuardSetup = {
   criticalHardwareVerified: boolean;
   books: GuardBook[];
   templates: GuardTemplate[];
+  attachmentFormats: string[];
 };
 
 export type GuardSupplementAttachments = {
@@ -1902,8 +1932,17 @@ export type QualificationEvidence = {
   evidenceReference: string;
 };
 
+export type QualificationRequest = {
+  revision: string;
+  deleteAt: string;
+};
+
 export type QualificationVerification = {
   evidenceVersion: string;
+};
+
+export type QualificationWithdrawal = {
+  revision: string;
 };
 
 export type ReceiptInput = {
@@ -2029,6 +2068,7 @@ export type TenantRole = {
   permissions: number | string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   dutyPermissions: number | string;
+  qualificationUse: boolean;
 };
 
 export type TenantAssignmentDirectory = {

@@ -14,28 +14,61 @@ cleanup() {
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
-for stage in web backend guard-validator runtime; do
+stages=(web backend guard-validator runtime)
+runtime=secpal-reference:checked
+mode=()
+if [[ ${3:-} == --work ]]; then
+  stages=(guard-validator runtime)
+  runtime=secpal-work:checked
+  mode=(--work)
+elif [[ ${3:-} == --ocr ]]; then
+  stages=(web backend guard-validator ocr-builder runtime)
+  runtime=secpal-ocr:checked
+  mode=(--ocr)
+  docker image inspect secpal-reference:checked | jq -e --arg rev "$revision" '
+    .[0] | select(.Config.Labels["org.opencontainers.image.revision"] == $rev) |
+    {id:.Id,layers:.RootFS.Layers}' > "$scratch/reference.json"
+else
+  [[ $# == 2 ]]
+fi
+for stage in "${stages[@]}"; do
   image="secpal-effective:$stage"
   if [[ "$stage" == runtime ]]; then
-    image=secpal-reference:checked
+    image=$runtime
     # Exercise the actual final ELF, not just its Debian control record.
     libc=$(awk '$1 == "libc6" {print $2}' "$scratch/evidence/installed")
     docker run --rm --network none --read-only --cap-drop ALL \
       --entrypoint /usr/lib/x86_64-linux-gnu/libc.so.6 "$image" |
       grep -F "GNU C Library (Ubuntu GLIBC $libc)" >&2
+    # Resolve the shared JPEG dependency in the actual final root.
+    loader=(docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges
+            --entrypoint /lib64/ld-linux-x86-64.so.2 "$image" --list)
+    if [[ ${3:-} == --ocr ]]; then
+      "${loader[@]}" /app/document-ocr >&2
+      [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]]
+    fi
+    jpeg=$("${loader[@]}" /usr/bin/djpeg)
+    library=$(awk '$1 == "libjpeg.so.8" && $2 == "=>" {print $3}' <<<"$jpeg")
+    [[ $library == /lib/x86_64-linux-gnu/libjpeg.so.8 || $library == /usr/lib/x86_64-linux-gnu/libjpeg.so.8 ]]
     container=$(docker create "$image")
     docker export "$container" -o "$scratch/runtime.tar"
     docker rm -v "$container" >/dev/null
     container=
   fi
-  docker image inspect "$image" | jq -e --arg stage "$stage" '
+  docker image inspect "$image" | jq -e --arg stage "$stage" --arg mode "${3:-}" '
     .[0] | {id:.Id,user:.Config.User,platform:(.Os + "/" + .Architecture)} +
-    (if $stage == "web" or $stage == "backend" then {layers:.RootFS.Layers} else {} end)' \
+    (if $mode == "--ocr" or $stage == "web" or $stage == "backend" then {layers:.RootFS.Layers} else {} end)' \
     > "$scratch/$stage-identity.json"
   docker save --output "$scratch/stage.tar" "$image"
   docker run --rm --network none --volume "$scratch:/stages:ro" "$TRIVY_IMAGE" \
     image --input /stages/stage.tar --offline-scan --format cyclonedx > "$scratch/$stage.json"
   rm -- "$scratch/stage.tar"
+  if [[ "$stage" == ocr-builder ]]; then
+    container=$(docker create "$image")
+    docker cp "$container:/stage" "$scratch/ocr"
+    docker rm -v "$container" >/dev/null
+    container=
+  fi
   if [[ "$stage" == guard-validator ]]; then
     container=$(docker create "$image")
     docker cp "$container:/evidence" "$scratch/evidence"
@@ -51,4 +84,4 @@ for stage in web backend guard-validator runtime; do
     ' > "$scratch/guard-validator-linux-libc-dev.txt"
   fi
 done
-python3 "$checkout/scripts/effective_build.py" "$scratch" "$revision" > "$output"
+python3 "$checkout/scripts/effective_build.py" "${mode[@]}" "$scratch" "$revision" > "$output"

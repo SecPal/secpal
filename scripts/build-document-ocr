@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=946684800
+umask 022
+# Offline linux-x64 build. Publish only app/; retain the sibling evidence.
+archives=$(realpath -e "${1:?Supply the locked source and model archives}")
+dest=$(realpath -m "${2:?Supply a new staging directory}")
+[[ $# == 2 && ! -e $2 && ! -L $2 && $(uname -m) == x86_64 ]]
+root=$(cd "$(dirname "$0")/.." && pwd)
+scratch=$(mktemp -d -- "$(dirname "$dest")/.ocr.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+bash "$root/scripts/stage-ocr-models" "$archives" "$scratch/stage"
+while read -r name version license repo revision digest; do
+  archive=$archives/$name.tar.gz
+  [[ -f $archive && ! -L $archive && $(sha256sum < "$archive") == "$digest  -" ]]
+  mkdir "$name"
+  tar --no-same-owner -xzf "$archive" --strip-components=1 -C "$name"
+  printf '%s\t%s\t%s\t%s\thttps://codeload.github.com/%s/legacy.tar.gz/%s\n' \
+    "$name" "$version" "$license" "$digest" "$repo" "$revision" >> stage/static-sources.tsv
+done <<'SOURCES'
+leptonica 1.87.0 BSD-2-Clause DanBloomberg/leptonica 13275a278eb55b5746e33f95fbf5a2c8f604b3ab bf61d070dd84511d34b84c279fe4c473e62a58b71724476efa1a736171755ebb
+tesseract 5.5.6 Apache-2.0 tesseract-ocr/tesseract fd17c671c51d6f752f5497345b8cd789297042a6 0511a17da9a740eab4fe90ddf8836c3660669303e4250550015ad9d3ead36922
+SOURCES
+
+notices=stage/app/document-ocr-licenses
+cmp tesseract/LICENSE "$notices/Apache-2.0.txt"
+echo '87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806  leptonica/leptonica-license.txt' | sha256sum --check
+install -m644 leptonica/leptonica-license.txt "$notices/leptonica"
+
+# No external codecs. Discard unused built-in formats at link time too.
+flags="-ffunction-sections -fdata-sections -fstack-protector-strong -ffile-prefix-map=$scratch=."
+common=(-DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags -DTESSERACT_DISABLE_DEBUG_FONTS")
+cmake -S leptonica -B lb "${common[@]}" -DCMAKE_INSTALL_PREFIX="$scratch/prefix" \
+  -DBUILD_PROG=OFF -DSW_BUILD=OFF -DENABLE_{ZLIB,PNG,GIF,JPEG,TIFF,WEBP,OPENJPEG}=OFF
+cmake --build lb --parallel 2
+cmake --install lb
+cmake -S tesseract -B tb "${common[@]}" -DCMAKE_PREFIX_PATH="$scratch/prefix" \
+  -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DOPENMP_BUILD=OFF -DENABLE_NATIVE=OFF \
+  -DGRAPHICS_DISABLED=ON -DDISABLED_LEGACY_ENGINE=ON -DDISABLE_{TIFF,ARCHIVE,CURL}=ON \
+  -DENABLE_CCACHE=OFF -DENABLE_UNITY_BUILD=ON -DENABLE_PRECOMPILED_HEADERS=OFF
+cmake --build tb --target libtesseract --parallel 2
+
+compile=(-std=c17 -Os -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3
+         -fPIE -ffunction-sections -fdata-sections -MD -c)
+"${CC:-cc}" "${compile[@]}" "$root/scripts/document-ocr-policy.c" -o policy.o
+"${CC:-cc}" "${compile[@]}" -Itesseract/include "$root/scripts/document-ocr.c" -o worker.o
+"${CC:-cc}" "${compile[@]}" -Iprefix/include "$root/scripts/document-ocr-formats.c" -o formats.o
+for header in audit filter landlock seccomp; do
+  grep -Fq "/linux/$header.h" policy.d
+  if grep -F "/linux/$header.h" worker.d formats.d; then exit 1; fi
+done
+grep -Fq 'tesseract/include/tesseract/capi.h' worker.d
+"${CXX:-c++}" -pie -Wl,--gc-sections,-z,now,-z,relro,-z,noexecstack,-Map,worker.map \
+  -Wl,--wrap={pixRead,pixReadMem,pixWrite,pixWriteMem,pixDisplay,pixDisplayWithTitle,pixaConvertToPdf} \
+  worker.o policy.o formats.o tb/libtesseract.a prefix/lib/libleptonica.a -o document-ocr
+for symbol in TessBaseAPIRecognize pixCreate; do
+  grep -wq "$symbol" worker.map
+done
+nm --defined-only document-ocr | awk '{print $NF}' | sort > symbols
+# Section GC alone retains file readers through debug calls. Reject a return
+# of these paths even when they would not add a dynamic dependency.
+if grep -E '^(pix(Read|Write)|pixaConvertToPdf|bmfCreate|curl_|archive_|(png|jpeg)_|TIFFOpen)' symbols; then
+  echo 'Unexpected document or network support linked into RGB worker' >&2
+  exit 1
+fi
+strip --strip-all document-ocr
+readelf -d document-ocr > dynamic
+grep -q BIND_NOW dynamic
+grep -q 'FLAGS_1.*PIE' dynamic
+readelf -W -l document-ocr > segments
+grep -q GNU_RELRO segments
+grep -Eq 'GNU_STACK .* RW ' segments
+if grep -E 'RPATH|RUNPATH|TEXTREL' dynamic; then exit 1; fi
+awk '/NEEDED/{print $NF}' dynamic | sort > stage/needed
+diff -u - stage/needed <<'NEEDED'
+[ld-linux-x86-64.so.2]
+[libc.so.6]
+[libgcc_s.so.1]
+[libm.so.6]
+[libstdc++.so.6]
+NEEDED
+install -m755 document-ocr stage/app/
+(cd "$root" && sha256sum scripts/{build-document-ocr,stage-ocr-models,guard-confinement.h} \
+  scripts/document-ocr{,-policy,-formats}.c LICENSES/Apache-2.0.txt) > stage/inputs.sha256
+sha256sum tb/libtesseract.a prefix/lib/libleptonica.a > stage/static.sha256
+(cd stage && find app -type f -print0 | sort -z | xargs -0 sha256sum > shipped.sha256)
+find stage -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+mv -T stage "$dest"

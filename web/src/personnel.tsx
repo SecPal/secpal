@@ -26,6 +26,8 @@ import {
   useTenantWrite,
 } from "./tenant-client";
 import { PersonalEquipment } from "./equipment-personal";
+import { IdentityError } from "./identity-client";
+import { PersonalDocuments } from "./personal-documents";
 import { HomeSite } from "./operations";
 import styles from "./tenants.module.css";
 
@@ -616,6 +618,7 @@ function PersonnelDetail({
             <QualificationHistory
               route={`${route}/qualifications`}
               qualifications={data.qualifications ?? []}
+              current={data.employment?.find((p) => p.state === "current")}
               canEdit={permitted(4096)}
               canVerify={permitted(32768)}
             />
@@ -910,14 +913,82 @@ function EmploymentHistory({
   );
 }
 
+function QualificationRequest({
+  path,
+  record,
+  current,
+}: {
+  path: string;
+  record: Qualifications;
+  current?: Employment;
+}) {
+  const { t, i18n } = useTranslation();
+  const date = usePersonnelDate();
+  const intake = record.intake;
+  if (!current || !intake || intake.periodId !== current.id)
+    return <Text size="sm">{t("personnelRequestUnavailable")}</Text>;
+  const { revision, requestId, deleteAt } = intake;
+  if (requestId && deleteAt)
+    return (
+      <Stack gap="xs">
+        <Text className={styles.item}>
+          {t("personnelRequested", {
+            id: requestId,
+            date: tenantDate(deleteAt, i18n.language, "UTC"),
+          })}
+        </Text>
+        <details className={styles.disclosure}>
+          <summary>{t("personnelWithdraw")}</summary>
+          <PersonnelForm
+            key={requestId}
+            path={`${path}/${requestId}/withdraw`}
+            title={t("personnelWithdraw")}
+            action="personnelWithdraw"
+            values={() => ({ revision })}
+          >
+            <Checkbox label={t("personnelWithdrawConfirm")} required />
+          </PersonnelForm>
+        </details>
+      </Stack>
+    );
+  return (
+    <details key={revision} className={styles.disclosure}>
+      <summary>{t("personnelRequestEvidence")}</summary>
+      <PersonnelForm
+        path={path}
+        title={record.qualification.title}
+        action="personnelRequestEvidence"
+        values={(form) => ({
+          revision,
+          deleteAt: `${field(form, "deleteAt")}:00Z`,
+        })}
+      >
+        <Text>
+          {t("personnelRequestHelp", { date: date(current.startsOn) })}
+        </Text>
+        <TextInput
+          label={t("personnelRequestDeadline")}
+          description={t("personnelRequestDeadlineHelp")}
+          type="datetime-local"
+          name="deleteAt"
+          required
+        />
+        <Checkbox label={t("personnelRequestConfirm")} required />
+      </PersonnelForm>
+    </details>
+  );
+}
+
 function QualificationHistory({
   route,
   qualifications,
+  current,
   canEdit,
   canVerify,
 }: {
   route: string;
   qualifications: Qualifications[];
+  current?: Employment;
   canEdit: boolean;
   canVerify: boolean;
 }) {
@@ -978,6 +1049,13 @@ function QualificationHistory({
                   date: tenantDate(record.invalidatedAt, i18n.language),
                 })}
               </Text>
+            )}
+            {canEdit && record.state === "claimed" && (
+              <QualificationRequest
+                path={`${route}/${record.id}/requests`}
+                record={record}
+                current={current}
+              />
             )}
             {canEdit && ["claimed", "evidence"].includes(record.state) && (
               <details className={styles.disclosure}>
@@ -1093,6 +1171,12 @@ export function PersonalEmployment() {
     true,
     15000,
   );
+  // This poll shares the document rate limit. Keep the draft owner mounted
+  // on a transient 429 only, never the stale employment information.
+  const limited =
+    own.data !== undefined &&
+    own.error instanceof IdentityError &&
+    own.error.status === 429;
   return (
     <Stack className={styles.actions}>
       <Anchor component={Link} to="/account">
@@ -1101,6 +1185,7 @@ export function PersonalEmployment() {
       <Title order={1}>{t("personnelMyEmployment")}</Title>
       <Text>{t("personnelMyEmploymentHelp")}</Text>
       <TenantFeedback error={own.error} />
+      {(own.isSuccess || limited) && <PersonalDocuments limited={limited} />}
       {own.isPending && <Text role="status">{t("loading")}</Text>}
       {own.isSuccess && !own.data.length && (
         <Text>{t("personnelNoPersonalEmployment")}</Text>

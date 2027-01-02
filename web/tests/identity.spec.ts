@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import AxeBuilder from "@axe-core/playwright";
@@ -9,7 +9,14 @@ import {
   randomUUID,
   X509Certificate,
 } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
@@ -1759,6 +1766,418 @@ async function fixtureTenantKey(
       ${kind === "hardware" ? `'${model}', (SELECT serial FROM secpal.fido_metadata), repeat('a',64), ARRAY[repeat('a',64)]` : "NULL, NULL, NULL, NULL"}) RETURNING reference) SELECT reference FROM added;`);
 }
 
+async function syntheticSheets(page: Page, sample: string) {
+  // Supply only synthetic light to the video stream. Capture, JPEG encoding,
+  // review, submission and every request still go through the application.
+  await page.evaluate(
+    (frames) => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const frame = frames.shift()!;
+        const jpeg = Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0));
+        const image = await createImageBitmap(
+          new Blob([jpeg], { type: "image/jpeg" }),
+        );
+        const canvas = document.createElement("canvas");
+        canvas.width = frame.sideways ? image.height : image.width;
+        canvas.height = frame.sideways ? image.width : image.height;
+        const ctx = canvas.getContext("2d")!;
+        if (frame.sideways) {
+          ctx.translate(0, image.width);
+          ctx.rotate(-Math.PI / 2);
+        }
+        ctx.drawImage(image, 0, 0);
+        image.close();
+        return canvas.captureStream(10);
+      };
+    },
+    [2, 1].map((n) => ({
+      data: readFileSync(join(sample, `page${n}.jpg`), "base64"),
+      sideways: n === 1,
+    })),
+  );
+}
+
+test("USER documents through the published application", async ({
+  page,
+}, info) => {
+  const sample = process.env.SECPAL_TEST_DOCUMENT_SAMPLE;
+  const source = process.env.SECPAL_TEST_DOCUMENT_SOURCE;
+  test.skip(
+    info.project.name !== "desktop" || !sample,
+    "Requires a fresh document qualification database and both workers",
+  );
+  test.setTimeout(120_000);
+  expect(["text", "image", "camera", "review"]).toContain(source);
+  const seed = run("dotnet", [fixture, "seed-document-browser"]);
+  expect(seed.status, seed.stderr).toBe(0);
+  const { account, id }: { account: string; id: string } = JSON.parse(
+    seed.stdout,
+  );
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  const path = `/api/identity/documents/${id}`;
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page.goto("/");
+  await addVirtualKey(page);
+  await fixtureTenantKey(page, account, "Synthetic", "passkey");
+  page.setDefaultTimeout(10_000);
+  const login = page.waitForResponse("**/api/identity/login/verify");
+  await button("Sign in with a passkey").click();
+  expect((await login).status()).toBe(204);
+  await page.goto("/account/employment");
+  await expect(page.getByText(id, { exact: false })).toBeVisible();
+
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname === path || pathname === `${path}/submit`) {
+      requests.push(
+        request.headers()["x-document-confirmation"]
+          ? `${request.method()} ${pathname}`
+          : "missing confirmation",
+      );
+    }
+  });
+  // Camera: check before and after each stream opens, then on return.
+  // Import: check on return. Both check once more just before submission.
+  const checks = Array<string>(source === "camera" ? 6 : 1).fill(`GET ${path}`);
+  async function select(file = source) {
+    const confirm = page.getByRole("checkbox");
+    if (source === "camera") {
+      await syntheticSheets(page, sample!);
+      for (const action of ["Open camera", "Add page"]) {
+        await button(action).click();
+        await button("Take photo").click();
+        await expect(
+          page.getByRole("img", { name: "New photo" }),
+        ).toBeVisible();
+      }
+      await expect(page.getByText("Page 2 of 2 · 0°")).toBeVisible();
+      await confirm.check();
+      await button("Move earlier").click();
+      await expect(confirm).not.toBeChecked();
+      await confirm.check();
+      await button("Rotate 90°").click();
+      await expect(confirm).not.toBeChecked();
+      await expect(page.getByText("Page 1 of 2 · 90°")).toBeVisible();
+      await button("Next page").click();
+      await expect(page.getByText("Page 2 of 2 · 0°")).toBeVisible();
+    } else {
+      const picker = page.waitForEvent("filechooser");
+      await button("Choose file").click();
+      await (await picker).setFiles(join(sample!, `${file}.pdf`));
+      await expect(
+        page.getByText(`${file}.pdf`, { exact: false }),
+      ).toBeVisible();
+      await expect(
+        page.locator("iframe, object, embed, [src^='blob:'], canvas"),
+      ).toHaveCount(0);
+    }
+    await expect(
+      page.getByRole("heading", { name: "Qualification evidence" }),
+    ).toBeVisible();
+    await expect(page.getByText("Employer:")).toContainText("Synthetic");
+    await expect(page.getByText(`Request: ${id}`)).toBeVisible();
+    await expect(button("Submit document")).toBeDisabled();
+    await confirm.check();
+    expect(requests).toEqual(checks);
+  }
+  await select();
+  // Same USER and request, but a new login between file selection and submission.
+  const options = await (await write(page.request, "login/options")).json();
+  const renewed = await write(
+    page.request,
+    "login/verify",
+    await fixtureAssertion(page, options),
+  );
+  expect(renewed.status()).toBe(204);
+  const stale = page.waitForResponse(`**${path}`);
+  await button("Submit document").click();
+  expect((await stale).status()).toBe(409);
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  expect(requests).toEqual([...checks, `GET ${path}`]);
+
+  requests.length = 0;
+  await page.reload();
+  await select();
+  await button("Submit document").click();
+  await expect(button("Resume processing")).toBeVisible();
+  expect(requests).toEqual([...checks, `GET ${path}`, `POST ${path}/submit`]);
+  await button("Resume processing").click();
+
+  // Read the displayed pixels, not the response metadata. The synthetic PDF
+  // has a 100 × 50 media box and the plus spans x=35..65 and y=10..40.
+  async function pixels() {
+    return page
+      .locator("canvas")
+      .evaluate(async (canvas: HTMLCanvasElement) => {
+        const { width, height } = canvas;
+        const data = canvas
+          .getContext("2d")!
+          .getImageData(0, 0, width, height).data;
+        const black = (x: number, y: number) =>
+          data[
+            4 *
+              (Math.floor((height * y) / 50) * width +
+                Math.floor((width * x) / 100))
+          ]! < 32;
+        const digest = await crypto.subtle.digest("SHA-256", data);
+        return {
+          digest: Array.from(new Uint8Array(digest)),
+          plus: [
+            black(50, 25),
+            black(50, 14),
+            black(50, 36),
+            black(39, 25),
+            black(61, 25),
+            black(39, 14),
+            black(61, 36),
+            black(50, 5),
+            black(30, 25),
+          ],
+        };
+      });
+  }
+  let reviewedPixels: Awaited<ReturnType<typeof pixels>>[];
+  async function inspectPages(plus = false) {
+    const first = page.waitForResponse(`**${path}/review/*/pages/1`);
+    await button("Check pages").click();
+    const version = (await first).headers()["x-document-view"];
+    expect(version).toMatch(/^[a-f0-9-]{36}$/);
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await expect(button("All pages are readable")).toBeDisabled();
+    await expect(button("Run text recognition")).toHaveCount(0);
+    await expect(button("Download PDF copy")).toHaveCount(0);
+    const firstPixels = await pixels();
+    const second = page.waitForResponse(`**${path}/review/${version}/pages/2`);
+    await button("Next page").click();
+    expect((await second).headers()["x-document-view"]).toBe(version);
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+    await expect(button("All pages are readable")).toBeEnabled();
+    const secondPixels = await pixels();
+    expect(secondPixels.digest).not.toEqual(firstPixels.digest);
+    if (plus) {
+      expect(firstPixels.plus[0]).toBe(false);
+      expect(secondPixels.plus).toEqual([
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    }
+    reviewedPixels = [firstPixels, secondPixels];
+    return version;
+  }
+  let reviewed = await inspectPages(source === "review");
+  if (source === "review") {
+    const old = reviewed;
+    const directory = join(
+      process.env.SECPAL_DOCUMENT_DIRECTORY!,
+      "content",
+      id.replaceAll("-", ""),
+    );
+    expect(existsSync(join(directory, "view", "2"))).toBe(true);
+    // The entire interruption is between two checks. The user, session,
+    // tenant, request, view and deadlines all remain identical.
+    const revokedCanvas = await page.locator("canvas").elementHandle();
+    const staleReview = page.waitForResponse(
+      (response) => response.url().endsWith(path) && response.status() === 409,
+      { timeout: 22000 },
+    );
+    for (const enabled of [false, true]) {
+      expect(
+        sql(`UPDATE secpal.employment_period p
+        SET personal_access = ${enabled},
+          personal_access_months = CASE WHEN ${enabled} THEN 0 END,
+          personal_access_epoch = CASE WHEN ${enabled} THEN t.authority_epoch END
+        FROM secpal.tenant t, secpal.personal_document_request r
+        WHERE r.id = '${id}' AND p.id = r.period_id AND p.tenant_id = t.id
+        RETURNING p.personal_access`),
+      ).toBe(`${enabled ? "t" : "f"}\nUPDATE 1`);
+    }
+    await staleReview;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(
+      await revokedCanvas!.evaluate((el: HTMLCanvasElement) => el.width),
+    ).toBe(0);
+    await page.reload();
+    expect(await inspectPages(true)).toBe(old);
+    const canvas = await page.locator("canvas").elementHandle();
+    const challenge = await (await write(page.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          page.request,
+          "login/verify",
+          await fixtureAssertion(page, challenge),
+        )
+      ).status(),
+    ).toBe(204);
+    const expired = page.waitForResponse(`**${path}`);
+    await button("All pages are readable").click();
+    expect((await expired).status()).toBe(409);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await canvas!.evaluate((el: HTMLCanvasElement) => el.width)).toBe(0);
+    await page.reload();
+    expect(await inspectPages(true)).toBe(old);
+    await button("Delete this version and submit another").click();
+    await expect(button("Choose file")).toBeVisible();
+    expect(existsSync(directory)).toBe(false);
+    requests.length = 0;
+    await select("text");
+    await button("Submit document").click();
+    await button("Resume processing").click();
+    reviewed = await inspectPages();
+    expect(reviewed).not.toBe(old);
+  }
+  await button("All pages are readable").click();
+  await expect(button("Open preview")).toBeVisible();
+  await expect(button("Check pages")).toHaveCount(0);
+  const raster = page.waitForResponse(`**${path}/pages/1`);
+  await button("Open preview").click();
+  const view = (await raster).headers()["x-document-view"];
+  expect(view).toBe(reviewed);
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  expect(await pixels()).toEqual(reviewedPixels![0]);
+  await button("Next page").click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  expect(await pixels()).toEqual(reviewedPixels![1]);
+  await expect(button("Run text recognition")).toHaveCount(0);
+  await expect(button("Download PDF copy")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  if (source === "review") {
+    // No release or OCR. Reload must never reopen the decision.
+    await page.reload();
+    await expect(button("Open preview")).toBeVisible();
+    await expect(button("Check pages")).toHaveCount(0);
+    const root = process.env.SECPAL_DOCUMENT_DIRECTORY!;
+    const slot = id.replaceAll("-", "");
+    const content = join(root, "content", slot);
+    expect(existsSync(join(content, "view", "2"))).toBe(true);
+    await expect
+      .poll(() => existsSync(content), { timeout: 85000 })
+      .toBe(false);
+    expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+    await expect
+      .poll(() => statSync(join(root, "control", ".lock")).size)
+      .toBe(0);
+    expect((await page.request.get(path)).status()).toBe(404);
+    return;
+  }
+
+  // Only the isolated fixture owner can release this exact synthetic rendition.
+  expect(
+    sql(`INSERT INTO secpal.personal_document_release
+    (request_id, view_id, source_permits_use, allow_text, allow_search, allow_copy, allow_pdf)
+    VALUES ('${id}', '${view}', true, true, true, true, true)`),
+  ).toBe("INSERT 0 1");
+  await page.reload();
+  const opening = page.waitForResponse(`**${path}/use`);
+  await button("Open preview").click();
+  const { binding, viewId } = await (await opening).json();
+  expect(viewId).toBe(view);
+  expect(binding).toMatch(/^[A-F0-9]{64}$/);
+  for (const text of ["First page", "Training record"]) {
+    if (text === "Training record") await button("Next page").click();
+    await button("Run text recognition").click();
+    await button("Show text").click();
+    await expect(
+      page.getByRole("textbox", { name: "Recognized text" }),
+    ).toHaveValue(text);
+  }
+  await page.keyboard.press("Escape");
+  const search = "Search selected documents";
+  await page.getByRole("searchbox", { name: search }).fill("training record");
+  await page.getByRole("checkbox").check();
+  const verified = page.waitForResponse(
+    "**/api/identity/documents/search/check",
+  );
+  await button(search).click();
+  const check = await verified;
+  expect(check.request().headers()["x-document-use"]).toBe(binding);
+  expect((await check.json()).binding).toBe(binding);
+  await page.getByRole("button", { name: /Match.*2/ }).click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(page.getByText(/Match highlighted/)).toBeVisible();
+
+  // Search inside this released view, not just from the document list.
+  const field = page.getByRole("dialog").getByRole("searchbox");
+  for (const query of ["first page", "absent"]) {
+    await field.fill(query);
+    const result = page.waitForResponse("**/api/identity/documents/search");
+    await field.press("Enter");
+    const response = await result;
+    expect(response.status()).toBe(200);
+    const request = response.request();
+    expect(request.method()).toBe("POST");
+    expect(request.headers()["x-document-use"]).toBe(binding);
+    const body = request.postDataJSON();
+    expect(body.query).toBe(query);
+    expect(body.documents.length).toBe(1);
+    expect(body.documents[0].id).toBe(id);
+    expect(body.documents[0].viewId).toBe(view);
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await expect(
+      page.getByText(
+        query === "absent"
+          ? /No match in recognized text/
+          : /Match highlighted/,
+      ),
+    ).toBeVisible();
+  }
+  const download = page.waitForEvent("download");
+  const exported = page.waitForResponse(`**${path}/use/${view}/pdf`);
+  await button("Download PDF copy").click();
+  const response = await exported;
+  expect(response.request().headers()["x-document-use"]).toBe(binding);
+  expect(response.headers()["x-document-text"]).toBe("uncertain");
+  const copy = await (await download).path();
+  const pdf = readFileSync(copy);
+  expect(pdf.includes("/ToUnicode")).toBe(true);
+  const readback = run(
+    process.env.GITHUB_ACTIONS === "true" ? "/usr/bin/python3" : "python3",
+    [
+      "-B",
+      "-s",
+      "-P",
+      "../tests/guard-page",
+      "--check-browser-pdf",
+      copy,
+      sample!,
+    ],
+  );
+  expect(readback.status, readback.stderr).toBe(0);
+  expect(pdf.includes("SecPal-synthetic-location")).toBe(false);
+
+  expect(
+    sql(
+      `DELETE FROM secpal.personal_document_release WHERE request_id = '${id}'`,
+    ),
+  ).toBe("DELETE 1");
+  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 22_000 });
+  await expect(page.getByRole("button", { name: /Match.*2/ })).toHaveCount(0);
+  // Wait for the real hosted sweep, without polling an endpoint that could erase on access.
+  const root = process.env.SECPAL_DOCUMENT_DIRECTORY!;
+  const slot = id.replaceAll("-", "");
+  const content = join(root, "content", slot);
+  expect(existsSync(join(content, "view", "ocr-2"))).toBe(true);
+  await expect.poll(() => existsSync(content), { timeout: 80_000 }).toBe(false);
+  expect(readFileSync(join(root, "control", slot + ".slot"))).toHaveLength(0);
+  await expect
+    .poll(() => statSync(join(root, "control", ".lock")).size)
+    .toBe(0);
+  expect((await page.request.get(path)).status()).toBe(404);
+  const list = await page.request.get("/api/identity/documents");
+  expect(list.status()).toBe(200);
+  expect(await list.json()).toEqual([]);
+});
+
 async function fixtureAssertion(
   page: Page,
   options: PublicKeyCredentialRequestOptionsJSON,
@@ -3217,9 +3636,17 @@ test("personnel WORK enforces scoped organization, employment and published pers
     enabled: true,
     until: date(45),
   });
+  await post(a.request, `${alicePath}/qualifications`, {
+    title: "Synthetic course",
+    issuer: "Example issuer",
+  });
+  const pending = (await read(a, alicePath)).qualifications[0];
+  expect(pending.intake).toBeNull();
   await post(a.request, `${alicePath}/employment/${current}/personal-access`, {
     enabled: true,
   });
+  // This listener has no USER vault. Personal access alone cannot offer intake.
+  expect((await read(a, alicePath)).qualifications[0].intake).toBeNull();
   let own = await read(dual, `${personal}/employment`);
   expect(own).toHaveLength(2);
   expect(await read(a, `${personal}/employment`)).toEqual([]);
@@ -3334,10 +3761,6 @@ test("personnel WORK enforces scoped organization, employment and published pers
     ["planned", "completed", "completed"],
   );
 
-  await post(a.request, `${alicePath}/qualifications`, {
-    title: "Synthetic course",
-    issuer: "Example issuer",
-  });
   let qualification = (await read(a, alicePath)).qualifications[0];
   expect(qualification.state).toBe("claimed");
   const record = `${alicePath}/qualifications/${qualification.id}`;
@@ -3559,6 +3982,137 @@ async function proveOperationsHardware(page: Page) {
     await fixtureAssertion(page, options),
   );
 }
+
+test("qualification intake uses independent personnel and USER identities", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" || !fixture,
+    "Uses the isolated synthetic WORK artifact with a USER vault",
+  );
+  const manager = await signedInOperationsFixture(
+    browser,
+    "tenant-operations-B-keys",
+  );
+  const recipient = await signedInOperationsFixture(browser, "tenant-Dual-key");
+  const staff = manager.page;
+  const company = "Rhine Services GmbH";
+  const work = await selectOperationsTenant(staff, company);
+  await proveOperationsHardware(staff);
+  const member = await selectOperationsTenant(recipient.page, company);
+  const directory = await readOperations(
+    staff,
+    `${work}/personnel?search=B-100`,
+  );
+  expect(directory.employees).toHaveLength(1);
+  const employee = `${work}/personnel/${directory.employees[0].id}`;
+  const startsOn = directory.businessDate;
+  const tomorrow = new Date(Date.parse(startsOn) + 86400000)
+    .toISOString()
+    .slice(0, 10);
+  await tenantPost(staff.request, `${employee}/membership`, {
+    membershipId: member.split("/").at(-1),
+  });
+  const period = await tenantPost(
+    staff.request,
+    `${employee}/employment`,
+    {
+      startsOn,
+      endsBefore: null,
+      terms: {
+        effectiveOn: startsOn,
+        position: "Field role",
+        workingTimeBasis: "fixed_weekly",
+        weeklyMinutes: 2400,
+      },
+    },
+    201,
+  );
+  const current = (await period.json()).id;
+  const access = (enabled: boolean) =>
+    tenantPost(
+      staff.request,
+      `${employee}/employment/${current}/personal-access`,
+      {
+        enabled,
+      },
+    );
+  await tenantPost(staff.request, `${employee}/qualifications`, {
+    title: "Synthetic renewal",
+  });
+  const pending = (await readOperations(staff, employee)).qualifications[0];
+  expect(pending.intake).toBeNull();
+  await access(true);
+  await staff.goto(`/work/${work.split("/").at(-1)}`);
+  await staff.getByRole("tab", { name: "Personnel directory" }).click();
+  await staff
+    .getByRole("button", { name: "Open record for Hidden Tenant Synthetic" })
+    .click();
+  await staff
+    .getByText("Request qualification evidence", { exact: true })
+    .first()
+    .click();
+  const deadline = `${tomorrow}T18:45`;
+  await staff
+    .getByLabel("Submission and deletion deadline (UTC)")
+    .fill(deadline);
+  await staff
+    .getByLabel("I have checked the recipient, purpose and deadline.")
+    .check();
+  await staff
+    .getByRole("button", { name: "Request qualification evidence" })
+    .click();
+  await expect(staff.getByText(/This is not a receipt/)).toBeVisible();
+  const assigned = (await readOperations(staff, employee)).qualifications[0];
+  expect(assigned).toMatchObject({
+    state: "claimed",
+    evidenceVersion: pending.evidenceVersion,
+    intake: { periodId: current, deleteAt: `${deadline}:00Z` },
+  });
+  const path = `${employee}/qualifications/${pending.id}/requests`;
+  await tenantPost(
+    staff.request,
+    path,
+    { revision: assigned.intake.revision, deleteAt: `${deadline}:00Z` },
+    409,
+  );
+  const documents = "/api/identity/documents";
+  expect(await readOperations(recipient.page, documents)).toMatchObject([
+    {
+      id: assigned.intake.requestId,
+      qualification: "Synthetic renewal",
+      status: "open",
+    },
+  ]);
+  await access(false);
+  expect(await readOperations(recipient.page, documents)).toEqual([]);
+  await staff
+    .locator("summary")
+    .filter({ hasText: "Withdraw request" })
+    .click();
+  await staff.getByLabel(/End access to this case/).check();
+  await staff.getByRole("button", { name: "Withdraw request" }).click();
+  await expect(staff.getByText(/This is not a receipt/)).toHaveCount(0);
+  await access(true);
+  expect(await readOperations(recipient.page, documents)).toEqual([]);
+  expect(
+    (await readOperations(staff, employee)).qualifications[0].intake.requestId,
+  ).toBeNull();
+  await tenantPost(staff.request, `${employee}/membership`, {
+    membershipId: null,
+  });
+  for (const [file, actor] of [
+    ["tenant-operations-B-keys", manager],
+    ["tenant-Dual-key", recipient],
+  ] as const) {
+    const { credentials } = await actor.device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: actor.device.authenticatorId },
+    );
+    saveCredential(file, actor === manager ? credentials : credentials[0]);
+    await actor.context.close();
+  }
+});
 
 test("customer operations isolate sites, scope changes and employment-dependent authority", async ({
   page: operator,
@@ -5503,6 +6057,7 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const originals = await browser.newPage();
     await originals.setContent("<p>Synthetic Android guard attachment</p>");
     const pdf = (await originals.pdf()).toString("base64");
+    const png = (await originals.screenshot()).toString("base64");
     const photo = await originals.evaluate(() => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 24;
@@ -5512,11 +6067,16 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
       return canvas.toDataURL("image/jpeg").split(",")[1]!;
     });
     await originals.close();
+    const deniedPdf = await work(`${guard}/entries-with-attachments`, {
+      record: event,
+      attachments: [{ source: "imported", bytes: pdf }],
+    });
+    expect(deniedPdf.status, deniedPdf.body).toBe(422);
     const accepted = await work(`${guard}/entries-with-attachments`, {
       record: event,
       attachments: [
         { source: "captured", capturedAt: event.occurredAt, bytes: photo },
-        { source: "imported", bytes: pdf },
+        { source: "imported", bytes: png },
       ],
     });
     expect(accepted.status, accepted.body).toBe(201);
@@ -5547,14 +6107,14 @@ test("Android OAuth continuation and shared browser guard provisioning", async (
     const version = JSON.parse(accepted.body).version as string;
     const history = await work(`${guard}/history`, { entryId });
     expect(history.status).toBe(200);
-    const [imageOriginal, pdfOriginal] = (
+    const [imageOriginal, pngOriginal] = (
       JSON.parse(history.body) as ApiModels.GuardHistoryPage
     ).changes[0]!.attachments!;
     expect(imageOriginal?.source).toBe("captured");
-    expect(pdfOriginal?.source).toBe("imported");
+    expect(pngOriginal?.source).toBe("imported");
     for (const [original, bytes] of [
       [imageOriginal!, photo],
-      [pdfOriginal!, pdf],
+      [pngOriginal!, png],
     ] as const) {
       const download = await work(`${guard}/attachment`, {
         entryId,
@@ -10247,15 +10807,9 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   });
   const pdfPage = await staff.context.newPage();
   await pdfPage.setContent("<p>Synthetic guard attachment</p>");
-  const pdfPath = join(fixtureDirectory, "guard-import.pdf");
-  const pdf = (await pdfPage.pdf({ path: pdfPath })).toString("base64");
+  const pdf = (await pdfPage.pdf()).toString("base64");
+  const png = (await pdfPage.screenshot()).toString("base64");
   await pdfPage.close();
-  const pdfCheck = run("/opt/secpal/qpdf/bin/qpdf", [
-    "--suppress-recovery",
-    "--check",
-    pdfPath,
-  ]);
-  expect(pdfCheck.status, pdfCheck.stderr).toBe(0);
 
   // The byte fixture exercises transport and authorization. The independent
   // OTS test exercises real proof serialization and the Bitcoin trust policy.
@@ -10375,6 +10929,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   )) as ApiModels.GuardSetup;
   const first = setup.books.find((item) => item.general)!.id;
   const second = setup.books.find((item) => item.name === "Gate control")!.id;
+  expect(setup.attachmentFormats.sort()).toEqual(["image/jpeg", "image/png"]);
   // Exercise the real validators, scoped encrypted original and stable replay.
   const dutyRole = randomUUID();
   sql(`SET ROLE secpal_migration;
@@ -10670,6 +11225,16 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     }),
     attachments: [{ source: "imported", bytes: picture }],
   };
+  await post(
+    staff.page,
+    staffWork,
+    "supplement-with-attachments",
+    {
+      ...protectedSupplement,
+      attachments: [{ source: "imported", bytes: pdf }],
+    },
+    422,
+  );
   const supplemented = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
@@ -10772,12 +11337,57 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     { ...confidential, expectedRecipient: primaryMember },
     409,
   );
+  const privateSubmission = {
+    record: confidential,
+    attachments: [{ source: "imported", bytes: picture }],
+  };
+  // Sample the isolated integration server, including reaped children. The
+  // request includes CSRF and database work; no payload or IDs in the report.
+  const pid = process.env.SECPAL_TEST_GUARD_PID;
+  function usage() {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ticks = fields.slice(11, 15).reduce((n, v) => n + Number(v), 0);
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    return { ticks, rss: Number(/VmRSS:\s+(\d+)/.exec(status)![1]) };
+  }
+  const initial = pid && usage();
+  const started = performance.now();
   const secret = await post<ApiModels.GuardReceipt>(
     staff.page,
     staffWork,
     "entries-with-attachments",
-    { record: confidential, attachments: [{ source: "imported", bytes: pdf }] },
+    privateSubmission,
     201,
+  );
+  // A lost response must not require recipient access or publish a second entry.
+  expect(
+    await post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      privateSubmission,
+    ),
+  ).toEqual(secret);
+  if (initial) {
+    const elapsed = performance.now() - started;
+    const final = usage();
+    const hz = Number(run("getconf", ["CLK_TCK"]).stdout);
+    expect(hz).toBeGreaterThan(0);
+    writeFileSync(
+      join(fixtureDirectory, "guard-cost"),
+      `JPEG + replay: ${elapsed.toFixed(1)} ms wall, ${((final.ticks - initial.ticks) * 1000) / hz} ms CPU, RSS ${initial.rss} to ${final.rss} KiB`,
+    );
+  }
+  await post(
+    staff.page,
+    staffWork,
+    "entries-with-attachments",
+    {
+      ...privateSubmission,
+      record: { ...confidential, expectedRecipient: primaryMember },
+    },
+    409,
   );
   publishProofFixture(secret.entryId);
   await post(
@@ -10817,12 +11427,17 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   };
   expect(
     await post(alternate.page, alternateWork, "attachment", privateTarget),
-  ).toEqual({ type: "application/pdf", bytes: pdf });
+  ).toEqual({ type: "image/jpeg", bytes: picture });
+  const privatePage = { ...privateTarget, page: 1 };
+  expect(
+    await post(alternate.page, alternateWork, "attachment-page", privatePage),
+  ).toMatchObject({ page: 1, bytes: expect.any(String) });
   for (const [page, work] of [
     [a.page, aWork],
     [primary.page, primaryWork],
     [staff.page, staffWork],
   ] as const) {
+    await post(page, work, "attachment-page", privatePage, 404);
     await post(page, work, "attachment", privateTarget, 404);
     await post(page, work, "attachment-access", privateTarget, 404);
   }
@@ -11022,16 +11637,30 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.waitForEvent("filechooser"),
     staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
   ]);
-  await originalChooser.setFiles({
-    name: "synthetic-camera-detail.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(picture, "base64"),
-  });
+  // A file provider may return no media type. Set it in the browser so
+  // Playwright cannot infer it from the extension.
+  await originalChooser.element().evaluate((element, jpeg) => {
+    const input = element as HTMLInputElement;
+    const transfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob(jpeg), (c) => c.charCodeAt(0));
+    transfer.items.add(new File([bytes], "synthetic-camera-detail.jpg"));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, picture);
+  await expect(
+    staff.page.getByText("synthetic-camera-detail.jpg"),
+  ).toBeVisible();
   const entryRoute = `**${root(staffWork)}/entries-with-attachments`;
-  await staff.page.route(entryRoute, (route) => route.abort());
-  await staff.page
-    .getByRole("button", { name: "Speichern", exact: true })
-    .click();
+  const saveUpload = staff.page.getByRole("button", {
+    name: "Speichern",
+    exact: true,
+  });
+  let retryBody: string | null = null;
+  await staff.page.route(entryRoute, (route) => {
+    retryBody = route.request().postData();
+    return route.abort();
+  });
+  await saveUpload.click();
   await expect(
     staff.page.getByText(/Speicherung ist unbestätigt/),
   ).toBeVisible();
@@ -11039,12 +11668,117 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     staff.page.getByText("Der Server hat die Speicherung bestätigt."),
   ).toHaveCount(0);
   await staff.page.unroute(entryRoute);
-  await staff.page
-    .getByRole("button", { name: "Denselben Vorgang erneut senden" })
-    .click();
-  await expect(
-    staff.page.getByText("Der Server hat die Speicherung bestätigt."),
-  ).toBeVisible();
+  const retryUpload = staff.page.getByRole("button", {
+    name: "Denselben Vorgang erneut senden",
+  });
+  for (const [status, message] of [
+    [429, "Die Anhangsprüfung ist ausgelastet"],
+    [503, "Die Anhangsprüfung ist nicht verfügbar"],
+  ] as const) {
+    await staff.page.route(entryRoute, (route) => {
+      const body = route.request().postData();
+      expect(body).toBeTruthy();
+      expect(body === retryBody).toBe(true);
+      return route.fulfill({ status, json: {} });
+    });
+    await retryUpload.click();
+    await expect(staff.page.getByText(message, { exact: false })).toBeVisible();
+    await staff.page.unroute(entryRoute);
+  }
+  const detail = "Schaltschrank geprüft";
+  async function interruptedUpload(
+    operation: "entries-with-attachments" | "supplement-with-attachments",
+  ) {
+    const entry = operation === "entries-with-attachments";
+    const path = `**${root(staffWork)}/${operation}`;
+    const saved = staff.page.getByText(
+      "Der Server hat die Speicherung bestätigt.",
+    );
+    let sends = 0;
+    await staff.page.route(path, async (route) => {
+      if (++sends !== 1) return route.continue();
+      // Commit on the real server, then leave the foreground before the
+      // browser gets the receipt. The application aborts its own signal.
+      const response = await route.fetch();
+      await staff.page.evaluate(() => {
+        Object.defineProperties(document, {
+          hidden: { configurable: true, value: true },
+          visibilityState: { configurable: true, value: "hidden" },
+        });
+        // The form listens on document and the query focus manager on window.
+        document.dispatchEvent(
+          new Event("visibilitychange", { bubbles: true }),
+        );
+      });
+      await route.fulfill({ response });
+    });
+    const [committed] = await Promise.all([
+      staff.page.waitForResponse(path),
+      (entry ? retryUpload : saveUpload).click(),
+    ]);
+    expect(committed.status()).toBe(entry ? 201 : 200);
+    const receipt = (await committed.json()) as ApiModels.GuardReceipt;
+    const submission = committed.request().postDataJSON();
+    const id = (entry ? submission.record : submission.change).requestId;
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(submission.attachments[0].bytes === (entry ? picture : png)).toBe(
+      true,
+    );
+    if (entry) expect(committed.request().postData() === retryBody).toBe(true);
+    await expect(staff.page.getByText(/Übertragung abgebrochen/)).toBeVisible();
+    await expect(saved).toHaveCount(0);
+    await expect(saveUpload).toBeDisabled();
+    await expect(retryUpload).toBeDisabled();
+    await staff.page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    if (!entry) {
+      // The refreshed chronology already contains the new version.
+      await expect(
+        staff.page.locator("p").filter({ hasText: detail }),
+      ).toBeVisible();
+    }
+    await expect(retryUpload).toBeEnabled();
+    await expect(saveUpload).toBeDisabled();
+    await expect(saved).toHaveCount(0);
+    expect(sends).toBe(1);
+    const [replay] = await Promise.all([
+      staff.page.waitForResponse(path),
+      retryUpload.click(),
+    ]);
+    expect(replay.status()).toBe(200);
+    expect(replay.request().postData() === committed.request().postData()).toBe(
+      true,
+    );
+    expect(await replay.json()).toEqual(receipt);
+    await expect(saved).toBeVisible();
+    expect(sends).toBe(2);
+    await staff.page.unroute(path);
+
+    // A changed original is a conflict, not a replay. No write permission
+    // is a separate denial even with the exact original submission.
+    await post(
+      staff.page,
+      staffWork,
+      operation,
+      {
+        ...submission,
+        attachments: [{ source: "imported", bytes: entry ? png : picture }],
+      },
+      409,
+    );
+    await post(primary.page, primaryWork, operation, submission, 404);
+    expect(
+      sql(`SELECT count(*) FROM secpal.guard_request
+        JOIN secpal.guard_attachment USING (tenant_id, site_id, entry_id, event_id)
+        WHERE request_id='${id}' AND membership_id='${staffMember}'
+          AND entry_id='${receipt.entryId}' AND event_id='${receipt.version}'`),
+    ).toBe("1");
+    return receipt;
+  }
+  const recorded = await interruptedUpload("entries-with-attachments");
   await staff.page.getByRole("tab", { name: "Chronologie" }).click();
   await expect(
     staff.page.getByRole("heading", { name: "Mobile Teststörung" }),
@@ -11052,6 +11786,36 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   await expect(
     staff.page.getByText(/Besteht die Störung fort\?.*Nein/),
   ).toBeVisible();
+
+  await staff.page
+    .getByRole("heading", { name: "Mobile Teststörung" })
+    .locator("..")
+    .getByLabel("Aktionen", { exact: true })
+    .selectOption("supplemented");
+  await staff.page.getByLabel("Ergänzende Angaben").fill(detail);
+  const [detailChooser] = await Promise.all([
+    staff.page.waitForEvent("filechooser"),
+    staff.page.getByRole("button", { name: "Dateien auswählen" }).click(),
+  ]);
+  expect(await detailChooser.element().getAttribute("accept")).not.toContain(
+    "pdf",
+  );
+  await detailChooser.setFiles({
+    name: "detail.png",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await expect(
+    staff.page.getByText("detail.png", { exact: true }),
+  ).toBeVisible();
+  const added = await interruptedUpload("supplement-with-attachments");
+  expect(added.entryId).toBe(recorded.entryId);
+  expect(added.version).not.toBe(recorded.version);
+  expect(
+    sql(
+      `SELECT count(*) FROM secpal.guard_evidence WHERE entry_id='${recorded.entryId}'`,
+    ),
+  ).toBe("2");
 
   await post(a.page, aWork, "retention", { categoryId: null, days: 20 }, 204);
   await tenantPost(a.page.request, `${aWork}/guard-log/retention`, {
@@ -11462,7 +12226,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
       ...allVisible.map((id) => ({ site, id })),
       ...warehouse.entries.map((id) => ({ site: warehouse.site, id })),
     ],
-    2,
+    3, // Earlier supplement, mobile entry and mobile supplement.
   );
 
   await post(
@@ -11499,6 +12263,7 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
   };
   await post(staff.page, staffWork, "entries", attempted, 422);
   for (const attachment of [
+    { source: "imported", bytes: pdf },
     {
       source: "imported",
       bytes: Buffer.from("%PDF-1.4 Synthetic invalid PDF").toString("base64"),
@@ -11522,6 +12287,78 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     );
   }
   const duplicate = { source: "imported", bytes: picture };
+  const mixed = {
+    record: attempted,
+    attachments: [
+      duplicate,
+      { source: "imported", bytes: png },
+      { source: "imported", bytes: "iVBORw0KGgo=" },
+    ],
+  };
+  // Two valid files cannot commit if the final PNG is incomplete.
+  await post(staff.page, staffWork, "entries-with-attachments", mixed, 422);
+  const tool = join(fixtureDirectory, "guard-app", "guard-validator");
+  if (pid) {
+    for (const [name, formats] of [
+      ["guard-page", ["image/jpeg"]],
+      ["guard-validator", ["image/png"]],
+    ] as const) {
+      const file = join(fixtureDirectory, "guard-app", name);
+      renameSync(file, file + ".off");
+      try {
+        const current = (await readOperations(
+          staff.page,
+          `${root(staffWork)}/setup`,
+        )) as ApiModels.GuardSetup;
+        expect(current.attachmentFormats.sort()).toEqual(formats);
+        // A different installed format still reaches its decoder.
+        const jpeg = Buffer.from(picture, "base64");
+        const scan = jpeg.indexOf(Buffer.from([0xff, 0xda]));
+        expect(scan).toBeGreaterThan(0);
+        const bad = Buffer.concat([
+          jpeg.subarray(0, scan + 2 + jpeg.readUInt16BE(scan + 2)),
+          Buffer.from([0xff, 0xd9]),
+        ]);
+        await post(
+          staff.page,
+          staffWork,
+          "entries-with-attachments",
+          {
+            record: attempted,
+            attachments: [
+              {
+                source: "imported",
+                bytes:
+                  name === "guard-page"
+                    ? bad.toString("base64")
+                    : "iVBORw0KGgo=",
+              },
+            ],
+          },
+          422,
+        );
+        const failure = await tenantPost(
+          staff.page.request,
+          `${root(staffWork)}/entries-with-attachments`,
+          mixed,
+          503,
+        );
+        expect(await failure.json()).toEqual({
+          reason: "guard_attachment_unavailable",
+        });
+        expect(
+          await post(
+            staff.page,
+            staffWork,
+            "entries-with-attachments",
+            privateSubmission,
+          ),
+        ).toEqual(secret);
+      } finally {
+        renameSync(file + ".off", file);
+      }
+    }
+  }
   await post(
     staff.page,
     staffWork,
@@ -11590,10 +12427,39 @@ test("guard logbook uses scoped WORK, protected recipients and immutable evidenc
     (item) =>
       item.membershipId === alternateMember && item.roleId === receiverRole,
   )!;
-  await tenantPost(
-    a.page.request,
-    `${aWork}/assignments/${receiver.id}/revoke`,
-  );
+  const revoke = () =>
+    tenantPost(a.page.request, `${aWork}/assignments/${receiver.id}/revoke`);
+  if (pid) {
+    // Hold the real JPEG check at launch. Revocation needs the same tenant
+    // lock and the only pooled connection. It must complete before release.
+    renameSync(tool, tool + ".real");
+    writeFileSync(
+      tool,
+      '#!/bin/sh\nset -eu\n: > "$0.ready"\nwhile [ ! -f "$0.go" ]; do sleep 0.02; done\nexec "$0.real" "$@"\n',
+      { mode: 0o700 },
+    );
+    const during = { ...confidential, requestId: requestId() };
+    const pending = post(
+      staff.page,
+      staffWork,
+      "entries-with-attachments",
+      { ...privateSubmission, record: during },
+      409,
+    );
+    try {
+      await expect.poll(() => existsSync(tool + ".ready")).toBe(true);
+      await revoke();
+    } finally {
+      writeFileSync(tool + ".go", "");
+      await pending;
+      renameSync(tool + ".real", tool);
+    }
+    expect(
+      sql(
+        `SELECT count(*) FROM secpal.guard_request WHERE request_id = '${during.requestId}'`,
+      ),
+    ).toBe("0");
+  } else await revoke();
   await post(
     alternate.page,
     alternateWork,

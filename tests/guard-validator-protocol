@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Protocol faults in a disposable IdentityFixture copy only.
+set -eu
+[ "$#" = 1 ] && [ -z "${SECPAL_TEST_FIXTURE-}" ] || exit 125
+[ "$1" = jpeg ] || exit 125
+read -r command
+case "$command" in
+    timeout) exec sleep 30 ;;
+    valid) exit 0 ;;
+    invalid) exit 1 ;;
+    warning) exit 2 ;;
+    unknown) exit 42 ;;
+    *) exit 125 ;;
+esac

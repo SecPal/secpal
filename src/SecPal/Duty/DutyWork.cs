@@ -92,9 +92,11 @@ internal static partial class TenantEndpoints
         write.MapPost("/duty-with-attachments", (HttpContext http, [FromServices] TenantStore store,
             [FromServices] GuardAttachmentProtection protection, [FromServices] GuardAttachmentStorage storage,
             [FromServices] IDataProtectionProvider keys, Guid membershipId, Guid site, DutyPhotoRequest input) =>
-            run(http, store, membershipId, w => input is { Statement: not null, Attachments.Length: > 0 }
-                ? w.DutyAsync(site, keys, input.Statement.Book, input.Statement, uploads: input.Attachments, protection: protection, storage: storage)
-                : Task.FromResult<IResult>(Results.BadRequest())))
+            WithGuardUploads(input.Attachments, check => run(http, store, membershipId,
+                w => input is { Statement: not null, Attachments.Length: > 0 }
+                    ? w.WithUploads(check).DutyAsync(site, keys, input.Statement.Book, input.Statement,
+                        uploads: input.Attachments, protection: protection, storage: storage)
+                    : Task.FromResult<IResult>(Results.BadRequest()))))
             .WithMetadata(new RequestSizeLimitAttribute(GuardAttachmentLimits.UploadBytes)).RequireRateLimiting("guard-attachments")
             .Produces<DutyDocument>();
         write.MapPost("/duty-proof", (HttpContext http, [FromServices] TenantStore store,
@@ -292,7 +294,7 @@ internal sealed partial class TenantWork
         if (notice || amendment ? input.Checks != null || input.Readings != null
             : !DutyCheck.Valid(brief, input.Checks, files.Length) || !DutyReading.Valid(brief.Stock, input.Readings))
             return Results.BadRequest();
-        if (await CheckGuardUploadsAsync(files, storage) is { } problem) return problem;
+        if (CheckGuardUploads(site, input.RequestId, files, storage) is { } problem) return problem;
         var local = TimeZoneInfo.ConvertTime(new DateTimeOffset(now), TimeZoneInfo.FindSystemTimeZoneById(brief.Zone));
         var document = new DutyDocument("secpal-duty-v1", tenant, site, membershipId, actor, WorkEndpoint,
             Guid.NewGuid(), GuardInput.Instant(now), GuardInput.WithOffset(local), brief, input, origin, Photos: files.Length == 0 ? null : files.Select(f => f.Original).ToArray());

@@ -116,14 +116,7 @@ internal static partial class Equipment
     internal static bool Valid(string? text, int limit = 100) => TenantProfile.Label(text, limit) == text && text is not null;
     internal static bool Optional(string? text, int limit = 100) => text is null || Valid(text, limit);
 
-    internal static EquipmentView StandaloneStock(EquipmentView view)
-    {
-        var items = view.Items.Where(i => i.Details.Kind != "keyset" && i.ContainedIn == null).ToArray();
-        var ids = items.Select(i => i.Id).ToHashSet();
-        return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
-    }
-
-    // Older clients understand closed issue rules. Preserve intake, observations
+    // Passkey receipts are online only. Preserve intake, observations
     // and independently authorized emergency paths in the same offline grant.
     internal static EquipmentView OfflineReceipts(EquipmentView view) => view with
     {
@@ -136,16 +129,6 @@ internal static partial class Equipment
             return item with { Rules = rule };
         }).ToArray()
     };
-
-    internal static EquipmentView WithoutSeals(EquipmentView view)
-    {
-        var excluded = view.Items.Where(i => i.Seal != null || i.SealUncertain || i.Details.Kind == "place")
-            .Select(i => i.ContainedIn ?? i.Id).ToHashSet();
-        var items = view.Policy?.Checks is { Length: > 0 } ? [] :
-            view.Items.Where(i => !excluded.Contains(i.ContainedIn ?? i.Id)).ToArray();
-        var ids = items.Select(i => i.Id).ToHashSet();
-        return view with { Items = items, Labels = view.Labels?.Where(l => ids.Contains(l.Item)).ToArray() };
-    }
 
     internal static TenantPermission Required(Movement m) => m.Kind != "seal" ? Required(m.Kind) : m.Seal?.Action switch
     {

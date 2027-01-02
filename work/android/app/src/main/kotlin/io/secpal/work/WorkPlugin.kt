@@ -1,9 +1,10 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package io.secpal.work
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.nfc.NfcAdapter
 import android.os.Handler
@@ -25,6 +26,8 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
+import net.openid.appauth.browser.AnyBrowserMatcher
+import net.openid.appauth.browser.BrowserSelector
 import androidx.appcompat.app.AlertDialog
 import org.json.JSONObject
 import java.util.UUID
@@ -61,6 +64,41 @@ internal class WorkSession {
     private var generation = 0L
     private var transitioning = false
     private var guardView: GuardView? = null
+    private var mandate: Pair<UUID, String>? = null
+
+    // The ticket stays native. Serialize handoff with selection invalidation;
+    // even a failed verification consumes the local handle.
+    @Synchronized fun startMandate(
+        selection: GuardExportAuthorization,
+        ticket: String,
+        browserPackage: String,
+        foreground: () -> Context,
+    ): UUID {
+        check(allows(selection))
+        require(ticket.matches(Regex("[A-Za-z0-9_-]+")) && browserPackage.isNotBlank())
+        val uri = Uri.parse("${WorkTransport.ORIGIN}/work/mandate-proof#$ticket")
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .setPackage(browserPackage)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        val handle = UUID.randomUUID()
+        mandate = null
+        foreground().startActivity(intent)
+        mandate = handle to ticket
+        return handle
+    }
+
+    @Synchronized fun discardMandate(handle: UUID) {
+        if (mandate?.first == handle) mandate = null
+    }
+
+    @Synchronized fun takeMandate(selection: GuardExportAuthorization, handle: UUID): String {
+        check(allows(selection))
+        val pending = checkNotNull(mandate)
+        check(pending.first == handle)
+        mandate = null
+        return pending.second
+    }
 
     @Synchronized fun beginSignIn(): Long {
         check(access == null)
@@ -75,6 +113,7 @@ internal class WorkSession {
     @Synchronized fun clear() {
         generation++
         access = null
+        mandate = null
         guardView = null
         transitioning = false
     }
@@ -84,6 +123,7 @@ internal class WorkSession {
         val pending = checkNotNull(access).copy(membership = null)
         generation++
         access = pending
+        mandate = null
         guardView = null
         return GuardExportAuthorization(pending, generation)
     }
@@ -91,6 +131,7 @@ internal class WorkSession {
     @Synchronized fun invalidateExports(sessionId: String?): Long? {
         if (access?.id?.toString()?.equals(sessionId) != true) return null
         transitioning = true
+        mandate = null
         guardView = null
         return ++generation
     }
@@ -204,7 +245,7 @@ class WorkPlugin : Plugin() {
 
     private var offlineReader: OfflineFidoTransport? = null
     private var offlineWork: OfflineWork? = null
-    private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long)
+    private data class OfflineDocument(val call: PluginCall, val session: String, val generation: Long, val png: Boolean)
     private var offlineDocument: OfflineDocument? = null
     private var offlineDocumentOpen = false
     private val offlineDocumentPicker = lazy {
@@ -227,7 +268,24 @@ class WorkPlugin : Plugin() {
 
     override fun load() {
         super.load()
-        executor.execute { resumeDutyJob() }
+        val app = context.applicationContext
+        executor.execute {
+            // The offline WebView never calls prepareOffline. Settle once at
+            // native startup, serialized with enrollment and each writer.
+            fun settle(binding: EndpointBinding) {
+                try {
+                    OfflineWorkStore.settleUnsentPdfs(app, binding)
+                } catch (_: Exception) {
+                    // Preserve inaccessible evidence for the next start or reconciliation.
+                }
+            }
+            val active = runCatching { enrollment.active() }
+            val history = runCatching { enrollment.history().filter { it.id != active.getOrThrow()?.id } }
+                .getOrDefault(emptyList())
+            if (history.isNotEmpty()) recovery.execute { history.forEach(::settle) }
+            active.getOrNull()?.let(::settle)
+            resumeDutyJob()
+        }
     }
 
     @PluginMethod
@@ -349,8 +407,8 @@ class WorkPlugin : Plugin() {
     fun prepareOffline(call: PluginCall) = execute(call) {
         check(!destroyed && !enrolling && !offlineSigningIn)
         resumeDutyJob()
-        // Historical work never runs on the interactive queue or returns a
-        // status, count or completion signal to the current session.
+        // Historical transfers never run on the interactive queue or signal
+        // completion. Only a personal snapshot may project local PDF notices.
         val history = enrollment.history()
         if (history.isNotEmpty() && !context.hasNoDefaultNetwork() && recovering.compareAndSet(false, true)) {
             val app = context.applicationContext
@@ -434,7 +492,7 @@ class WorkPlugin : Plugin() {
     fun offlineLogbook(call: PluginCall) = execute(call) {
         val id = checkNotNull(call.getString("sessionId"))
         check(id == offlineSession)
-        val result = offline().snapshot(id)
+        val result = offline().snapshot(id, enrollment.history())
         check(id == offlineSession)
         result
     }
@@ -460,15 +518,16 @@ class WorkPlugin : Plugin() {
         executor.execute {
             val id = call.getString("sessionId")
             val generation = offlineGeneration.get()
-            val allowed = runCatching { offline().checkAttachmentSession(checkNotNull(id)) }.isSuccess
+            val png = runCatching { offline().checkAttachmentSession(checkNotNull(id)) }.getOrNull()
             activity.runOnUiThread {
                 synchronized(offlineTransition) {
                     try {
-                        check(allowed && id == offlineSession && generation == offlineGeneration.get() && !offlineDocumentOpen)
-                        offlineDocument = OfflineDocument(call, checkNotNull(id), generation)
+                        check(png != null && id == offlineSession && generation == offlineGeneration.get() && !offlineDocumentOpen)
+                        offlineDocument = OfflineDocument(call, checkNotNull(id), generation, png)
                         offlineDocumentOpen = true
                         bridge.webView.visibility = View.INVISIBLE
-                        offlineDocumentPicker.value.launch(arrayOf("image/jpeg", "application/pdf"))
+                        val types = arrayOf("image/jpeg")
+                        offlineDocumentPicker.value.launch(if (png) types + "image/png" else types)
                     } catch (_: Exception) {
                         if (offlineDocument?.call === call) {
                             offlineDocument = null
@@ -518,7 +577,7 @@ class WorkPlugin : Plugin() {
             }
             val result = try {
                 check(selected.generation == offlineGeneration.get())
-                JSObject().put("type", OfflineGuardFiles.media(bytes))
+                JSObject().put("type", OfflineGuardFiles.media(bytes, selected.png))
                     .put("bytes", java.util.Base64.getEncoder().encodeToString(bytes))
             } finally {
                 bytes.fill(0)
@@ -534,6 +593,8 @@ class WorkPlugin : Plugin() {
                     selected.call.reject("Offline session ended", "offline_session")
                 }
             }
+        } catch (_: UnsupportedOfflinePng) {
+            if (complete.compareAndSet(false, true)) selected.call.reject("Unsupported PNG profile", "offline_png_profile")
         } catch (_: Exception) {
             if (complete.compareAndSet(false, true)) selected.call.reject("Original could not be read", "work_unavailable")
         }
@@ -541,7 +602,7 @@ class WorkPlugin : Plugin() {
 
     private fun checkOfflineDocument(selected: OfflineDocument) {
         check(selected.session == offlineSession && selected.generation == offlineGeneration.get())
-        offline().checkAttachmentSession(selected.session)
+        check(offline().checkAttachmentSession(selected.session) == selected.png)
     }
 
     @PluginMethod
@@ -745,6 +806,126 @@ class WorkPlugin : Plugin() {
         }
     }
 
+    private fun withSelection(call: PluginCall, operation: (GuardExportAuthorization) -> JSONObject) {
+        // Capture the exact selection before queueing, including its generation.
+        val selection = runCatching {
+            session.exportAuthorization(call.getString("sessionId"), UUID.fromString(call.getString("membershipId")))
+        }.getOrNull()
+        if (selection == null) {
+            call.reject("Selection no longer active", "work_unavailable")
+            return
+        }
+        execute(call, sessionBound = true) {
+            check(session.allows(selection))
+            val response = operation(selection)
+            check(session.allows(selection))
+            response
+        }
+    }
+
+    @PluginMethod
+    fun qualificationMandates(call: PluginCall) = withSelection(call) { selection ->
+        val access = selection.access
+        val base = "${WorkTransport.API}/tenants/${access.membership}/qualification-mandates"
+        val operation = call.getString("operation")
+        fun post(body: JSONObject): JSONObject {
+            check(session.allows(selection))
+            return transport().request("$base/$operation", "POST", body, access.token)
+        }
+        when (operation) {
+            "members", "units", "list" -> {
+                val path = if (operation == "list") base else "$base/$operation"
+                val after = call.getString("after")?.let { "?after=${UUID.fromString(it)}" }.orEmpty()
+                transport().request(path + after, token = access.token)
+            }
+            "preview" -> post(JSONObject()
+                .put("memberId", UUID.fromString(call.getString("memberId")).toString())
+                .put("establishmentId", UUID.fromString(call.getString("establishmentId")).toString())
+                .put("validUntil", checkNotNull(call.getString("validUntil"))))
+            "options" -> {
+                val action = call.getString("action")
+                require(action == "request" || action == "revoke")
+                require(call.getBoolean("checked") == true)
+                val mandate = checkNotNull(call.getObject("mandate"))
+                val response = post(JSONObject().put("action", action).put("mandate", mandate).put("checked", true))
+                check(response.getString("action") == action &&
+                    response.getString("fingerprint") == mandate.getString("fingerprint"))
+                val ticket = response.getString("ticket")
+                val browser = checkNotNull(BrowserSelector.select(context, AnyBrowserMatcher.INSTANCE))
+                val handle = session.startMandate(selection, ticket, browser.packageName) {
+                    check(!destroyed && !stopped)
+                    activity
+                }
+                Handler(Looper.getMainLooper()).postDelayed({ session.discardMandate(handle) }, 120_000L)
+                JSONObject().put("handle", handle.toString())
+            }
+            "verify" -> {
+                val ticket = session.takeMandate(selection, UUID.fromString(call.getString("handle")))
+                post(JSONObject().put("ticket", ticket))
+            }
+            "cancel" -> {
+                session.discardMandate(UUID.fromString(call.getString("handle")))
+                JSONObject()
+            }
+            else -> error("Unknown mandate operation")
+        }
+    }
+
+    @PluginMethod
+    fun qualificationRequests(call: PluginCall) {
+        withSelection(call) { selection ->
+            val access = selection.access
+            val action = call.getString("action")
+            val resource = when (action) {
+                "list", "issue", "withdraw" -> "qualification-requests"
+                "uses", "inspect", "release", "revoke" -> "qualification-use"
+                else -> error("Unknown qualification action")
+            }
+            val base = "${WorkTransport.API}/tenants/${access.membership}/$resource"
+            if (action == "list" || action == "uses") {
+                val cursor = call.getString("cursor")
+                require(cursor == null || cursor.matches(Regex("[A-Za-z0-9_-]{1,256}")))
+                val reference = call.getString("reference")
+                val requestId = call.getString("requestId")
+                check(session.allows(selection))
+                if (reference == null && requestId == null) {
+                    transport().request(base + cursor?.let { "?cursor=$it" }.orEmpty(), token = access.token)
+                } else {
+                    // Personnel references must not enter URLs or access logs.
+                    require(!reference.isNullOrBlank() && reference.length <= 40)
+                    require(requestId == null || UUID.fromString(requestId).toString().equals(requestId, ignoreCase = true))
+                    val filter = JSONObject().put("reference", reference).put("requestId", requestId).put("cursor", cursor)
+                    transport().request(base, "POST", filter, access.token)
+                }
+            } else {
+                val employee = UUID.fromString(call.getString("employeeId"))
+                val qualification = UUID.fromString(call.getString("qualificationId"))
+                val body = JSONObject().put("revision", checkNotNull(call.getString("revision")))
+                val path = "$base/$employee/$qualification"
+                val target = when (action) {
+                    "issue" -> {
+                        body.put("deleteAt", checkNotNull(call.getString("deleteAt")))
+                        path
+                    }
+                    "withdraw" -> "$path/${UUID.fromString(call.getString("requestId"))}/withdraw"
+                    "inspect" -> "$path/${UUID.fromString(call.getString("requestId"))}"
+                    "release", "revoke" -> {
+                        body.put("viewId", UUID.fromString(call.getString("viewId")).toString())
+                        body.put("withdraw", action == "revoke")
+                        for (flag in listOf("sourceChecked", "words", "pdf")) {
+                            body.put(flag, checkNotNull(call.getBoolean(flag)))
+                        }
+                        "$path/${UUID.fromString(call.getString("requestId"))}"
+                    }
+                    else -> error("Unknown qualification action")
+                }
+                check(session.allows(selection))
+                if (action == "inspect") transport().request(target, token = access.token)
+                else transport().request(target, "POST", body, access.token)
+            }
+        }
+    }
+
     @PluginMethod
     fun sites(call: PluginCall) = execute(call, sessionBound = true) {
         val offset = call.getInt("offset") ?: 0
@@ -815,9 +996,11 @@ class WorkPlugin : Plugin() {
             body == null -> name in setOf("equipment", "setup", "routes", "retention")
             name.startsWith("books/") -> UUID.fromString(name.substringAfter('/')).toString() == name.substringAfter('/')
             else -> name in setOf("duty-view", "duty-source", "duty-report", "duty-journal", "duty-plans", "duty", "duty-photo", "duty-with-attachments", "equipment", "equipment-receipt", "books", "templates", "routes", "retention", "entries", "query", "change", "history", "proof",
-                "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment")
+                "matter-access", "entries-with-attachments", "supplement-with-attachments", "attachment-page", "attachment-access")
         }
         require(valid)
+        val preview = name == "attachment-page" || name == "attachment-access"
+        if (preview) check(!stopped && receiptGeneration.get() == generation)
         val path = "${WorkTransport.API}/tenants/${authorization.access.membership}$site/guard-log/$name"
         val attempt = if (name == "equipment-receipt") UUID.fromString(checkNotNull(body).getString("attempt")) else null
         var payload: JSONObject? = body
@@ -838,6 +1021,7 @@ class WorkPlugin : Plugin() {
         }
         val result = transport().request(path, if (payload == null) "GET" else "POST", payload, authorization.access.token)
         check(session.allows(view))
+        if (preview) check(!destroyed && !stopped && receiptGeneration.get() == generation)
         if (attempt != null && body?.optString("action") == "begin") {
             val pending = Receipt(view, attempt, EquipmentFidoRequest(result))
             synchronized(this) {
@@ -863,6 +1047,7 @@ class WorkPlugin : Plugin() {
     }
     private val guardJpeg = guardOriginalDestination("image/jpeg")
     private val guardPdf = guardOriginalDestination("application/pdf")
+    private val guardPng = guardOriginalDestination("image/png")
 
     private fun guardOriginalDestination(type: String) = lazy {
         activity.activityResultRegistry.register(
@@ -882,7 +1067,7 @@ class WorkPlugin : Plugin() {
                 check(pendingExport == null && !pickerOpen)
                 val view = guardView(call)
                 val type = if (attachment) checkNotNull(call.getString("type")) else null
-                require(type == null || type in setOf("image/jpeg", "application/pdf"))
+                require(type == null || type in setOf("image/jpeg", "image/png", "application/pdf"))
                 val original = if (attachment) UUID.fromString(call.getString("attachmentId")) else null
                 val request = PendingExport(call, view,
                     UUID.fromString(call.getString("entryId")), UUID.fromString(call.getString("version")), original, type)
@@ -899,6 +1084,7 @@ class WorkPlugin : Plugin() {
                                     when (request.type) {
                                         "image/jpeg" -> guardJpeg.value.launch("secpal-guard-original.jpg")
                                         "application/pdf" -> guardPdf.value.launch("secpal-guard-original.pdf")
+                                        "image/png" -> guardPng.value.launch("secpal-guard-original.png")
                                         else -> guardDocument.value.launch("secpal-guard-evidence.json")
                                     }
                                 } catch (_: Exception) {
@@ -947,6 +1133,7 @@ class WorkPlugin : Plugin() {
                 Base64.decode(response.getString("bytes"), Base64.NO_WRAP)
             }
             try {
+                if (pending.attachment != null) check(bytes.size in 1..OfflineGuardFiles.FILE_BYTES)
                 check(exportIsCurrent(pending))
                 val output = checkNotNull(context.contentResolver.openOutputStream(destination, "w"))
                 var writing = false
@@ -1001,6 +1188,7 @@ class WorkPlugin : Plugin() {
         if (guardDocument.isInitialized()) guardDocument.value.unregister()
         if (guardJpeg.isInitialized()) guardJpeg.value.unregister()
         if (guardPdf.isInitialized()) guardPdf.value.unregister()
+        if (guardPng.isInitialized()) guardPng.value.unregister()
         super.handleOnDestroy()
     }
 

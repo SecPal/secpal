@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
-synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
+document_image=
+if [[ ${1:-} == --document-browser ]]; then
+  [[ $# == 2 && $2 =~ ^sha256:[0-9a-f]{64}$ ]]
+  document_image=$2
+else
+  app_dir=$(realpath "${1:?Supply the directory from dotnet publish}")
+  synthetic_dir=$(realpath "${2:?Supply the integration-only WORK artifact}")
+fi
 engine=${CONTAINER_ENGINE:-podman}
 source scripts/test-containers
 umask 077
@@ -55,7 +61,7 @@ wait_for() {
 }
 
 ports=(-p 127.0.0.1::5432)
-if [[ ${3:-} ]]; then ports+=(-p 127.0.0.1::8080); fi
+if [[ ${3:-} || -n $document_image ]]; then ports+=(-p 127.0.0.1::8080); fi
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
@@ -129,7 +135,8 @@ done
 
 curl() { command curl --insecure "$@"; }
 start_app() {
-  (cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
+  (unset SECPAL_MIGRATION_CONNECTION_FILE SECPAL_FIDO_UPDATER_CONNECTION_FILE
+   cd "$app_dir" && exec dotnet SecPal.dll --urls "$base") > "$scratch/app.log" 2>&1 &
   app_pid=$!
   wait_for curl --fail --silent "$base/health/live"
 }
@@ -139,6 +146,144 @@ stop_app() {
   app_pid=
 }
 http_status() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$@"; }
+
+# The saved image runs both commands unmodified. Keep setup credentials out of
+# the serving container and the browser fixture out of both containers.
+migrate_document_image() {
+  local migration=$SECPAL_TEST_FIXTURE/container-migration
+  sed "s/;Port=$db_port;/;Port=5432;/" "$SECPAL_MIGRATION_CONNECTION_FILE" > "$migration"
+  "$engine" run --rm --network "container:$db" --read-only --cap-drop=ALL \
+    --security-opt=no-new-privileges --pids-limit=256 --memory=1g --cpus=2 \
+    --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m --user "$(id -u):$(id -g)" \
+    -v "$migration:/test/migration:ro" -e SECPAL_MIGRATION_CONNECTION_FILE=/test/migration \
+    "$document_image" --migrate
+}
+
+start_document_image() {
+  sed "s/;Port=$db_port;/;Port=5432;/" "$scratch/runtime" > "$scratch/container-runtime"
+  trap 'if [[ -n $reference_label ]]; then remove_test_container "$reference_label" "$reference" || exit 1; fi' EXIT
+  start_test_container reference --network "container:$db" --read-only --cap-drop=ALL \
+    --security-opt=no-new-privileges --pids-limit=256 --memory=1g --cpus=2 \
+    --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m --user "$(id -u):$(id -g)" \
+    -v "$scratch/container-runtime:/test/runtime:ro" -e SECPAL_RUNTIME_CONNECTION_FILE=/test/runtime \
+    -v "$ASPNETCORE_Kestrel__Certificates__Default__Path:/test/tls.pfx:ro" \
+    -e ASPNETCORE_Kestrel__Certificates__Default__Path=/test/tls.pfx \
+    -v "$SECPAL_IDENTITY_KEY_CERTIFICATE_FILE:/test/protection.pfx:ro" \
+    -e SECPAL_IDENTITY_KEY_CERTIFICATE_FILE=/test/protection.pfx \
+    -v "$scratch/wrapping-key:/test/wrapping-key:ro" -e SECPAL_DOCUMENT_KEY_FILE=/test/wrapping-key \
+    -v "$scratch/key-ring:/test/key-ring:rw" -e SECPAL_IDENTITY_KEY_DIRECTORY=/test/key-ring \
+    -v "$scratch/guard:/test/guard:rw" -e SECPAL_GUARD_ATTACHMENT_DIRECTORY=/test/guard \
+    -v "$scratch/docs:/test/docs:rw" -e SECPAL_DOCUMENT_DIRECTORY=/test/docs \
+    -e SECPAL_IDENTITY_ORIGIN -e SECPAL_IDENTITY_RP_ID "$document_image" --urls https://+:8080
+  "$engine" inspect "$reference" | jq -e --arg image "$document_image" '
+    .[0] | .Image == $image and .Path == "dotnet" and .Args == ["SecPal.dll", "--urls", "https://+:8080"]
+      and .Config.WorkingDir == "/app" and .HostConfig.ReadonlyRootfs
+      and all(.Mounts[]; .Destination == "/tmp" or (.Destination | startswith("/test/")))
+  ' >/dev/null
+  wait_for curl --fail --silent "$base/health/live"
+  [[ $(http_status "$base/api/identity/documents") == 401 ]]
+}
+
+export SECPAL_TEST_DB="$db"
+export SECPAL_TEST_ENGINE="$engine"
+browser_test() {
+  local reporter=()
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
+  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
+}
+
+# Each test seeds its own fresh USER. Never reuse the browser installation or
+# restore test state into a database with live sessions.
+document_test() {
+  pg -c 'CREATE DATABASE secpal_documents TEMPLATE template0'
+  pg -c 'REVOKE ALL ON DATABASE secpal_documents FROM PUBLIC'
+  pg -c 'GRANT CONNECT, CREATE ON DATABASE secpal_documents TO secpal_migration'
+  pg -c 'GRANT CONNECT ON DATABASE secpal_documents TO secpal_runtime'
+  (
+    export SECPAL_TEST_FIXTURE="$scratch/documents-$1${2:+-$2}"
+    mkdir -m 700 "$SECPAL_TEST_FIXTURE"
+    for role in migration runtime; do
+      sed 's/Database=secpal;/Database=secpal_documents;/' "$scratch/$role" > "$SECPAL_TEST_FIXTURE/$role"
+      grep -q ';Database=secpal_documents;' "$SECPAL_TEST_FIXTURE/$role"
+    done
+    export SECPAL_MIGRATION_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/migration"
+    export SECPAL_RUNTIME_CONNECTION_FILE="$SECPAL_TEST_FIXTURE/runtime"
+    for pass in 1 2; do
+      if [[ -n $document_image ]]; then
+        migrate_document_image
+      else
+        dotnet "$app_dir/SecPal.dll" --migrate
+      fi
+    done
+    if [[ $1 == offline-prepare ]]; then
+      # Keep the protected photo store separate from the connection files.
+      export SECPAL_TEST_FIXTURE="$SECPAL_TEST_FIXTURE/photos"
+      mkdir -m 700 "$SECPAL_TEST_FIXTURE"
+      dotnet "$scratch/work-fixture/SecPal.IdentityFixture.dll" exercise-offline-prepare
+    elif [[ $1 == work-documents ]]; then
+      timeout --kill-after=10s 180s dotnet "$scratch/work-fixture/SecPal.IdentityFixture.dll" exercise-personal-documents
+    elif [[ $1 == browser ]]; then
+      # Separate origin, key ring and document vault per installation.
+      scratch=$SECPAL_TEST_FIXTURE
+      base="https://localhost:${SECPAL_TEST_DOCUMENT_PORT:-18081}"
+      if [[ -n $document_image ]]; then
+        port=$("$engine" port "$db" 8080/tcp)
+        base="https://localhost:${port##*:}"
+      fi
+      export SECPAL_IDENTITY_ORIGIN="$base"
+      export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/key-ring"
+      export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/guard"
+      export SECPAL_DOCUMENT_DIRECTORY="$scratch/docs"
+      export SECPAL_DOCUMENT_KEY_FILE="$scratch/wrapping-key"
+      export SECPAL_TEST_DOCUMENT_SOURCE="${2:?Missing browser source}"
+      export SECPAL_TEST_DATABASE=secpal_documents
+      mkdir -m 700 "$scratch"/{key-ring,guard,docs,docs/control,docs/content}
+      touch "$scratch/docs/control/.lock"
+      openssl rand -out "$SECPAL_DOCUMENT_KEY_FILE" 32
+      if [[ -n $document_image ]]; then
+        start_document_image
+      else
+        test -x "$app_dir/guard-page" && test -x "$app_dir/document-ocr" || exit 1
+        app_pid=
+        trap 'if [[ -n $app_pid ]]; then stop_app; fi' EXIT
+        start_app
+      fi
+      unset SECPAL_DOCUMENT_KEY_FILE
+      browser_test identity.spec.ts --project desktop --grep "USER documents through the published application"
+      # A skipped Playwright test also returns success. Require its closed case.
+      slots=("$scratch"/docs/control/*.slot)
+      [[ ${#slots[@]} == 1 && -f ${slots[0]} && ! -s ${slots[0]} ]]
+    else
+      ocr=()
+      if [[ -n ${SECPAL_TEST_DOCUMENT_OCR:-} ]]; then
+        ocr=(--ocr "$SECPAL_TEST_DOCUMENT_OCR")
+      elif [[ -e "$app_dir/document-ocr" || -d "$app_dir/document-ocr-data" ]]; then
+        ocr=(--ocr "$app_dir")
+      fi
+      python3 -B tests/guard-page --conversion "$SECPAL_TEST_FIXTURE_DLL" --processing "${ocr[@]}"
+    fi
+  )
+  pg -c 'DROP DATABASE secpal_documents'
+}
+
+document_browser_test() {
+  local source
+  local -x SECPAL_TEST_DOCUMENT_SAMPLE="$scratch/samples"
+  python3 -B tests/guard-page --browser-samples "$SECPAL_TEST_DOCUMENT_SAMPLE"
+  # Each form gets an independent installation, rate budget and real expiry.
+  for source in text image camera review; do
+    echo "USER qualification: $source"
+    document_test browser "$source"
+  done
+}
+
+if [[ -n $document_image ]]; then
+  export SECPAL_TEST_FIXTURE_DLL="$PWD/tests/IdentityFixture/bin/Release/net11.0/SecPal.IdentityFixture.dll"
+  document_browser_test
+  exit 0
+fi
+
+bash tests/document-host "$app_dir" "$base"
 start_app
 [[ $(http_status "$base/health/ready") == 503 ]]
 [[ $(http_status "$base/api/installation") == 503 ]]
@@ -229,6 +374,8 @@ done
   (SELECT count(*) FROM secpal.employment_period) + (SELECT count(*) FROM secpal.employee_qualification)') == $'SET
 0' ]]
 echo 'Migration of the existing installation and least-privilege roles passed.'
+pg < tests/qualification-mandates.sql
+echo 'Qualification mandate authority, approval and withdrawal passed.'
 pg < tests/personnel-civil-dates.sql
 echo 'German winter and summer midnight boundaries passed for employment, transfers, personal access and qualification validity.'
 
@@ -243,28 +390,32 @@ pg --dbname=postgres -c 'ALTER DATABASE secpal ALLOW_CONNECTIONS true'
 wait_for curl --fail --silent "$base/health/ready"
 echo 'Database outage and recovery passed.'
 
+# Only the Android qualification fixture maps WORK offline and qualification routes. Build
+# separately, then restore the normal fixture for the rest of the suite.
+dotnet restore tests/IdentityFixture --locked-mode -p:SecPalAndroidWork=Qualification
+dotnet build tests/IdentityFixture --no-restore -p:SecPalAndroidWork=Qualification -o "$scratch/work-fixture"
 dotnet build tests/IdentityFixture --nologo
 export SECPAL_TEST_APP="$app_dir/SecPal.dll"
 export SECPAL_TEST_FIXTURE="$scratch"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 # Attachment validation resolves the launcher relative to the calling assembly.
 # Reuse the exact executable checked alongside the synthetic WORK artifact.
-fixture_validator="${SECPAL_TEST_FIXTURE_DLL%/*}/guard-validator"
-test -x "$synthetic_dir/guard-validator"
-install -m 0700 "$synthetic_dir/guard-validator" "$fixture_validator"
-cmp "$synthetic_dir/guard-validator" "$fixture_validator"
+for helper in guard-validator guard-page; do
+  test -x "$synthetic_dir/$helper"
+  for dir in "${SECPAL_TEST_FIXTURE_DLL%/*}" "$scratch/work-fixture"; do
+    install -m 0700 "$synthetic_dir/$helper" "$dir/$helper"
+    cmp "$synthetic_dir/$helper" "$dir/$helper"
+  done
+done
+document_test offline-prepare
+document_test processing
+document_test work-documents
+if [[ ${SECPAL_TEST_DOCUMENT_BROWSER:-0} == 1 ]]; then document_browser_test; fi
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
 dotnet "$SECPAL_TEST_FIXTURE_DLL" verify-test-signer
 dotnet "$SECPAL_TEST_FIXTURE_DLL" exercise-metadata
 [[ $(http_status "$base/health/fido-metadata") == 503 ]]
-export SECPAL_TEST_DB="$db"
-export SECPAL_TEST_ENGINE="$engine"
-browser_test() {
-  local reporter=()
-  if [[ ${GITHUB_ACTIONS:-} == true ]]; then reporter=(--reporter=list,github); fi
-  SECPAL_TEST_URL="$base" pnpm --dir web test "$@" "${reporter[@]}"
-}
-browser_test installation.spec.ts
+browser_test installation.spec.ts document-viewer.spec.ts personal-documents.spec.ts
 browser_test identity.spec.ts --project desktop --grep "locally authorized setup"
 browser_test identity.spec.ts --project desktop --grep "administrator recovery lifecycle"
 browser_test identity.spec.ts --project desktop --grep "identity rate limits isolate"
@@ -291,6 +442,16 @@ browser_test identity.spec.ts --project desktop --grep "personnel WORK enforces 
 [[ $(pg -Atc 'SET ROLE secpal_backup; SELECT count(*) FROM secpal.employee') == $'SET
 3' ]]
 stop_app
+# Exercise requests separately with an actual, exclusively leased USER vault.
+export SECPAL_DOCUMENT_DIRECTORY="$scratch/intake"
+export SECPAL_DOCUMENT_KEY_FILE="$scratch/intake-key"
+mkdir -m 700 "$scratch"/{intake,intake/control,intake/content}
+touch "$scratch/intake/control/.lock"
+openssl rand -out "$SECPAL_DOCUMENT_KEY_FILE" 32
+start_app
+browser_test identity.spec.ts --project desktop --grep "qualification intake uses independent"
+stop_app
+unset SECPAL_DOCUMENT_DIRECTORY SECPAL_DOCUMENT_KEY_FILE
 start_app
 browser_test identity.spec.ts --project desktop --grep "customer operations isolate sites"
 [[ $(pg -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.customer_site') == $'SET
@@ -329,9 +490,14 @@ stop_app
 start_app
 browser_test identity.spec.ts --project desktop --grep "duty photo lifetime before"
 stop_app
+# Only the disposable copy participates in missing-tool and pause tests.
+app_dir="$scratch/guard-app"
+cp -R "$synthetic_dir" "$app_dir"
 start_app
-browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+SECPAL_TEST_GUARD_PID="$app_pid" browser_test identity.spec.ts --project desktop --grep "guard logbook uses scoped WORK"
+echo "::notice title=Guard HTTP admission::$(<"$scratch/guard-cost")"
 stop_app
+app_dir=$synthetic_dir
 start_app
 browser_test identity.spec.ts --project desktop --grep "duty movement posting"
 stop_app
@@ -503,13 +669,29 @@ echo 'Explicit recovery restored administrator access with two new devices and i
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.tenant') == $'SET\n0' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SELECT count(*) FROM secpal.tenant_continuity') == 0 ]]
 echo 'Logical restore retains tenant records and revoked assignments; installation recovery cannot reactivate tenant authority.'
-[[ $(pg --dbname=secpal_recovery -Atc 'SELECT (SELECT count(*) FROM secpal.employee),
-  (SELECT count(*) FROM secpal.employment_period), (SELECT count(*) FROM secpal.employee_placement),
-  (SELECT count(*) FROM secpal.employee_qualification WHERE invalidated_at IS NOT NULL)') == '4|5|5|1' ]]
-# The receipt exercise adds a new period without reopening the employee's earlier one.
-[[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*), count(p.ends_before)
-  FROM secpal.employment_period p JOIN secpal.employee e ON (e.tenant_id,e.id)=(p.tenant_id,p.employee_id)
-  WHERE e.reference='SITE-STAFF'") == '2|1' ]]
+# Compare each employee's periods (total/ended), placements and qualifications (total/invalidated).
+# Intake adds a period to B-100; the receipt adds one to SITE-STAFF without reopening the first.
+restored_personnel=$(pg --dbname=secpal_recovery -Atc 'SELECT t.legal_name, e.reference,
+    count(DISTINCT p.id), count(DISTINCT p.id) FILTER (WHERE p.ends_before IS NOT NULL),
+    count(DISTINCT a.id), count(DISTINCT q.id), count(DISTINCT q.id) FILTER (WHERE q.invalidated_at IS NOT NULL)
+  FROM secpal.employee e JOIN secpal.tenant t ON t.id = e.tenant_id
+  LEFT JOIN secpal.employment_period p ON (p.tenant_id,p.employee_id) = (e.tenant_id,e.id)
+  LEFT JOIN secpal.employee_placement a ON (a.tenant_id,a.employee_id) = (e.tenant_id,e.id)
+  LEFT JOIN secpal.employee_qualification q ON (q.tenant_id,q.employee_id) = (e.tenant_id,e.id)
+  GROUP BY t.legal_name, e.tenant_id, e.id, e.reference ORDER BY e.reference COLLATE "C"')
+[[ $restored_personnel == 'Rhine Services GmbH|B-100|1|0|1|1|0
+Elbe Security GmbH|E-100|3|2|2|1|1
+Elbe Security GmbH|SITE-STAFF|2|1|1|0|0
+Elbe Security GmbH|W-200|0|0|1|0|0' ]]
+# Withdrawal and unlinking preserve the intake history, not access or a verified qualification.
+[[ $(pg --dbname=secpal_recovery -Atc 'SELECT e.reference, q.title,
+    r.withdrawn_at IS NOT NULL AND r.withdrawn_by = r.requested_by AND l.unlinked_at IS NOT NULL
+      AND NOT p.personal_access AND q.verified_at IS NULL AND q.evidence_version = r.evidence_version
+  FROM secpal.personal_document_request r
+  JOIN secpal.employee e ON (e.tenant_id,e.id) = (r.tenant_id,r.employee_id)
+  JOIN secpal.employment_period p ON (p.tenant_id,p.id) = (r.tenant_id,r.period_id)
+  JOIN secpal.employee_membership l ON (l.tenant_id,l.id) = (r.tenant_id,r.link_id)
+  JOIN secpal.employee_qualification q ON (q.tenant_id,q.id) = (r.tenant_id,r.qualification_id)') == 'B-100|Synthetic renewal|t' ]]
 [[ $(pg --dbname=secpal_recovery -Atc 'SET ROLE secpal_runtime; SELECT count(*) FROM secpal.employee') == $'SET
 0' ]]
 echo 'Logical restore retained personnel and employment history and denied contextless access.'

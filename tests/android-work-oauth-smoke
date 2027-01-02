@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
-app=$(realpath "${1:?Supply the Android qualification publish output}")
+app=${1:?Supply the local Android qualification image ID}
+[[ $app =~ ^sha256:[0-9a-f]{64}$ ]]
 source scripts/test-containers
 umask 077
 scratch=$(mktemp -d)
-pid=
+server=
+server_label=
+log_pid=
 db_label=
 db=
 engine=${CONTAINER_ENGINE:-docker}
 stop_server() {
-  if [[ -n $pid ]]; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    pid=
+  if [[ -n $server_label ]]; then
+    local failed=0
+    if [[ -n $server ]]; then
+      if ! "$engine" stop "$server" >/dev/null; then
+        failed=1
+        if [[ -n $log_pid ]]; then kill "$log_pid" 2>/dev/null || true; fi
+      fi
+      if [[ -n $log_pid ]]; then wait "$log_pid" || failed=1; fi
+      log_pid=
+    fi
+    remove_test_container "$server_label" "$server" || return 1
+    server_label=
+    server=
     rm -f -- "$SECPAL_HTTP_SOCKET"
+    return "$failed"
   fi
 }
 cleanup() {
@@ -41,7 +54,7 @@ trap 'printf "::error file=tests/android-work-oauth-smoke,line=%s::OAuth smoke a
 
 host=android.product.preview.secpal.dev
 export SECPAL_IDENTITY_ORIGIN="https://$host" SECPAL_IDENTITY_RP_ID="$host"
-export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1 SECPAL_HTTP_SOCKET="$scratch/listener"
+export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1 SECPAL_HTTP_SOCKET="$scratch/socket/listener"
 export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/identity" SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/identity.pfx"
 export SECPAL_RUNTIME_CONNECTION_FILE="$scratch/runtime"
 export SECPAL_GUARD_ATTACHMENT_DIRECTORY="$scratch/attachments"
@@ -55,7 +68,7 @@ export SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH=20261105 SECPAL_ANDROID_WORK_MIN_BOO
 export SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE="$scratch/oauth.pfx"
 export SECPAL_ANDROID_WORK_OAUTH_SIGNING_PASSWORD_FILE="$scratch/oauth-password"
 export SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE="$scratch/oauth-encryption"
-mkdir "$SECPAL_IDENTITY_KEY_DIRECTORY" "$SECPAL_GUARD_ATTACHMENT_DIRECTORY"
+mkdir "$scratch/socket" "$SECPAL_IDENTITY_KEY_DIRECTORY" "$SECPAL_GUARD_ATTACHMENT_DIRECTORY"
 openssl rand -hex 24 > "$scratch/oauth-password"
 openssl rand 32 > "$scratch/oauth-encryption"
 for purpose in identity oauth; do
@@ -72,10 +85,11 @@ openssl pkcs12 -export -in "$scratch/oauth.crt" -inkey "$scratch/oauth.key" \
 image=$(sed -n 's/^Image=//p' deploy/quadlet/secpal-db.container)
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-start_test_container db -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image"
+# The real server must fetch the current Android attestation status over HTTPS,
+# as in the standalone fixture. Share the namespace, not a published DB port.
+start_test_container db -e POSTGRES_PASSWORD -e POSTGRES_DB=secpal "$image" -c listen_addresses=127.0.0.1
 unset POSTGRES_PASSWORD
-db_port=$("$engine" port "$db" 5432/tcp)
-db_port=${db_port##*:}
+db_port=5432
 pg() { "$engine" exec -i "$db" psql -v ON_ERROR_STOP=1 -X -U postgres -d secpal "$@"; }
 for attempt in {1..30}; do
   if "$engine" exec "$db" pg_isready -h 127.0.0.1 -U postgres -d secpal > /dev/null; then break; fi
@@ -89,20 +103,38 @@ for role in runtime migration; do
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$role" "$password" > "$scratch/$role"
 done
-dotnet "$app/SecPal.dll" --migrate
+# PostgreSQL listens only on loopback. The non-root runner UID owns
+# the private test directories and Unix socket; no application or tool mounts.
+[[ $(id -u) != 0 ]]
+flags=(--pull=never --network "container:$db" --read-only --cap-drop=ALL
+       --security-opt=no-new-privileges --user "$(id -u):$(id -g)")
+"$engine" run --rm "${flags[@]}" -v "$scratch/migration:$scratch/migration:ro" \
+  -e SECPAL_MIGRATION_CONNECTION_FILE "$app" --migrate
+for name in runtime identity.pfx oauth.pfx oauth-password oauth-encryption; do
+  flags+=(-v "$scratch/$name:$scratch/$name:ro")
+done
+for name in identity attachments socket; do flags+=(-v "$scratch/$name:$scratch/$name:rw"); done
+# The negative verifier fixture is not part of the delivered server.
+flags+=(-v /usr/bin/false:/bin/false:ro -e SECPAL_HTTP_SOCKET -e SECPAL_RUNTIME_CONNECTION_FILE
+        -e SECPAL_GUARD_ATTACHMENT_DIRECTORY -e SECPAL_IDENTITY_ORIGIN -e SECPAL_IDENTITY_RP_ID
+        -e SECPAL_IDENTITY_KEY_DIRECTORY -e SECPAL_IDENTITY_KEY_CERTIFICATE_FILE
+        -e SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY -e SECPAL_ANDROID_WORK_ENABLED
+        -e SECPAL_ANDROID_WORK_VERIFIER -e SECPAL_ANDROID_WORK_SIGNER_SHA256 -e SECPAL_ANDROID_WORK_PROFILE
+        -e SECPAL_ANDROID_WORK_APP_VERSION -e SECPAL_ANDROID_WORK_MIN_OS_VERSION
+        -e SECPAL_ANDROID_WORK_MIN_PATCH_MONTH -e SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH
+        -e SECPAL_ANDROID_WORK_MIN_BOOT_PATCH -e SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE
+        -e SECPAL_ANDROID_WORK_OAUTH_SIGNING_PASSWORD_FILE -e SECPAL_ANDROID_WORK_OAUTH_ENCRYPTION_KEY_FILE)
 
 request() { curl --silent --show-error --unix-socket "$SECPAL_HTTP_SOCKET" "$@"; }
 redirect_category=Microsoft.AspNetCore.Http.Result.RedirectResult
 start_server() {
   local log=$1
   shift
-  (cd "$app" && exec env \
-    -u "Logging__LogLevel__$redirect_category" \
-    -u "Logging__Console__LogLevel__$redirect_category" \
-    -u "Logging:LogLevel:$redirect_category" \
-    -u "Logging:Console:LogLevel:$redirect_category" \
-    "$@" dotnet SecPal.dll) > "$log" 2>&1 &
-  pid=$!
+  start_test_container server "${flags[@]}" "$@" "$app"
+  # The browser checks redaction while the server is still handling requests.
+  # Include startup output and drain the stream before the final sensitivity check.
+  "$engine" logs --follow "$server" > "$log" 2>&1 &
+  log_pid=$!
   for attempt in {1..20}; do
     if request --fail "http://$host/health/live" > /dev/null 2>&1; then return; fi
     sleep 1
@@ -136,6 +168,10 @@ fi
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token") == 400 ]]
 echo 'The qualification runtime advertises its fixed issuer and native redirect association, rejects external redirects and denies unbound requests.'
 
+# No browser or cookie fallback for the Android personnel path.
+for area in qualification-requests qualification-use; do
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/tenants/00000000-0000-0000-0000-000000000001/$area") == 401 ]]
+done
 callback="http://$host/work/android/callback"
 issuer="iss=https%3A%2F%2F$host%2F"
 callback_code=$(openssl rand -hex 16)
@@ -195,7 +231,7 @@ for value in "$redirect_state" "$callback_code" "$callback_state" "$sign_in_prob
 done
 grep -Fq "Executing endpoint 'HTTP: GET /work/oauth/authorize" "$scratch/server.log"
 
-start_server "$scratch/redirect-control.log" "Logging__Console__LogLevel__$redirect_category=Information"
+start_server "$scratch/redirect-control.log" -e "Logging__Console__LogLevel__$redirect_category=Information"
 probe_redirect
 stop_server
 if ! grep -F 'Executing RedirectResult, redirecting to ' "$scratch/redirect-control.log" | grep -Fq -- "$redirect_state"; then

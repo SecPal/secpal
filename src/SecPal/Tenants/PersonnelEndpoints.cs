@@ -98,6 +98,19 @@ internal static partial class TenantEndpoints
             Guid employee, QualificationInput input) => input.Normalize() is { } normalized
                 ? Run(http, store, membershipId, null, true, scope => scope.AddQualificationAsync(employee, normalized)) : BadInput())
             .Produces(204);
+        const string intake = "/personnel/{employee:guid}/qualifications/{qualification:guid}/requests";
+        writes.MapPost(intake, (HttpContext http, [FromServices] TenantStore store, Guid membershipId,
+            Guid employee, Guid qualification, QualificationRequest request) =>
+            request.Revision is { Length: 64 } && request.DeleteAt is { Year: <= 9997, Kind: DateTimeKind.Utc }
+                ? Run(http, store, membershipId, null, true, scope => scope.ChangeQualificationIntakeAsync(
+                    employee, qualification, request.Revision, request.DeleteAt, null)) : BadInput())
+            .Produces<TenantReference>(201).Produces(409);
+        writes.MapPost(intake + "/{requestId:guid}/withdraw", (HttpContext http, [FromServices] TenantStore store,
+            Guid membershipId, Guid employee, Guid qualification, Guid requestId, QualificationWithdrawal request) =>
+            request.Revision is { Length: 64 }
+                ? Run(http, store, membershipId, null, true, scope => scope.ChangeQualificationIntakeAsync(
+                    employee, qualification, request.Revision, null, requestId)) : BadInput())
+            .Produces(204).Produces(409);
         writes.MapPost("/personnel/{employee:guid}/qualifications/{qualification:guid}/evidence", (HttpContext http,
             [FromServices] TenantStore store, Guid membershipId, Guid employee, Guid qualification, QualificationEvidence input) =>
             TenantProfile.Label(input.EvidenceReference, 160) is { } reference

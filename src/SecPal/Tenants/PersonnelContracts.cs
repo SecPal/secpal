@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Net.Mail;
@@ -12,7 +12,7 @@ internal sealed record EstablishmentInput(string Name, string? Location)
         && PersonnelInput.Optional(Location, 120, out var location) ? new EstablishmentInput(name, location) : null;
 }
 
-internal sealed record PersonnelScope(Guid Id, string Name, long Permissions, int DutyPermissions);
+internal sealed record PersonnelScope(Guid Id, string Name, long Permissions, int DutyPermissions, bool QualificationUse);
 internal sealed record EmployeeInput(string Reference, string GivenName, string FamilyName, string? Email, string? Phone)
 {
     internal EmployeeInput? Normalize() => TenantProfile.Label(Reference, 40) is { } reference
@@ -70,8 +70,11 @@ internal sealed record QualificationInput(string Title, string? Issuer, string? 
 
 internal sealed record QualificationEvidence(string EvidenceReference);
 internal sealed record QualificationVerification(Guid EvidenceVersion);
+internal sealed record QualificationIntake(Guid PeriodId, string Revision, Guid? RequestId, DateTime? DeleteAt);
+internal sealed record QualificationRequest(string Revision, DateTime DeleteAt);
+internal sealed record QualificationWithdrawal(string Revision);
 internal sealed record QualificationSummary(Guid Id, QualificationInput Qualification, string State, Guid EvidenceVersion,
-    DateTime? VerifiedAt, string? VerifiedBy, DateTime? InvalidatedAt, string? InvalidatedBy);
+    DateTime? VerifiedAt, string? VerifiedBy, DateTime? InvalidatedAt, string? InvalidatedBy, QualificationIntake? Intake);
 
 internal static class PersonnelInput
 {

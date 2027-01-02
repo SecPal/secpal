@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+
+# Noble qualification jobs only. The reference stage has its own snapshot lock.
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_CODENAME == noble && $(dpkg --print-architecture) == amd64 ]]
+inputs=(linux-libc-dev libc6-dev libjpeg-turbo-progs)
+if [[ ${1:-} != --probe ]]; then
+  inputs+=(zlib1g-dev make)
+fi
+before=$(dpkg-query -W -f='${Package}=${Version}\n' | awk '/^(linux-libc-dev|libc6-dev|zlib1g-dev)=/{printf "%s ", $0}')
+echo "::notice title=Noble runner before guard setup::$before"
+# Name the actual development packages: installing their dependents alone
+# leaves preinstalled headers at the runner image's version.
+sudo apt-get -o APT::Update::Error-Mode=any update
+sudo apt-get install -y --no-install-recommends --no-remove "${inputs[@]}"
+
+versions=$(dpkg-query -W -f='${Package}=${Version} ' "${inputs[@]}" libc6 libjpeg-turbo8)
+echo "::notice title=Noble guard build inputs::$versions"
+dpkg-query -W -f='::notice title=Noble guard dependency::${Package} ${Version}: ${Depends}\n' libc6-dev
+if [[ ${1:-} != --probe ]]; then
+  dpkg-query -W -f='::notice title=Noble guard dependency::${Package} ${Version}: ${Depends}\n' zlib1g-dev zlib1g
+fi
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-libc-dev)" ge 6.8.0-163.163
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6-dev)" ge 2.39-0ubuntu8.14

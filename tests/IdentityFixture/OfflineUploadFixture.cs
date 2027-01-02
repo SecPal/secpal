@@ -1,14 +1,18 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using SecPal.GuardLog;
-using SecPal.Work;
 using SecPal.Tenants;
+using SecPal.Work;
 
 internal static class OfflineUploadFixture
 {
@@ -23,8 +27,9 @@ internal static class OfflineUploadFixture
         var endpoint = Guid.NewGuid();
         var approval = Guid.NewGuid();
         var original = new byte[OfflineUploads.EnvelopeLimit + 1];
-        "%PDF-1.7"u8.CopyTo(original);
-        "%%EOF"u8.CopyTo(original.AsSpan(original.Length - 5));
+        original[0] = original[^2] = 0xff;
+        original[1] = 0xd8;
+        original[^1] = 0xd9;
         byte[] payload = "signed capture"u8.ToArray();
         byte[] signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         var document = JsonSerializer.SerializeToUtf8Bytes(new
@@ -209,6 +214,71 @@ internal static class OfflineUploadFixture
 
         Task<OfflineAdmission> Admit(byte[] hash, CancellationToken token) =>
             Task.FromResult(new OfflineAdmission(true, endpoint));
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+        // Exercise the real signed-prefix gate. The fixture has no database,
+        // storage or submission path: it must stop before any of those or
+        // decoding an original. Only descriptors are present, never a PDF.
+        var keys = new EphemeralDataProtectionProvider();
+        var offline = new WorkOffline(null!, null!, null!, keys, null!, null!, null!);
+        // Exercise the mapped request delegate without a listener. Only the
+        // current request can reach the certificate gate, never a feature menu.
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.AddSingleton(offline);
+        await using var app = builder.Build();
+        WorkOffline.Map(app);
+        var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints)
+            .OfType<RouteEndpoint>().ToArray();
+        Check(!routes.Any(r => r.RoutePattern.RawText == "/api/work/android/offline/grant"));
+        var prepare = routes.Single(r => r.RoutePattern.RawText == "/api/work/android/offline/prepare");
+        foreach (var extra in new[] { "", "&attachments=true", "&photoAttachments=true&pngAttachments=true", "&duty=false", "&timeChallenge=" + Guid.NewGuid() })
+        {
+            var http = new DefaultHttpContext { RequestServices = app.Services };
+            http.Request.Method = "GET";
+            http.Request.QueryString = new("?timeChallenge=" + Guid.NewGuid() + extra);
+            await prepare.RequestDelegate!(http);
+            Check(http.Response.StatusCode == (extra.Length == 0 ? 401 : 400));
+        }
+        var protector = keys.CreateProtector("SecPal.Work.OfflineGuardGrant.v1");
+        var prior = new OfflineGrantTicket(Guid.NewGuid(), Guid.NewGuid(), endpoint, Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "fixture", 0, 100,
+            (long)(TenantPermission.CreateGuardEntry | TenantPermission.ReadGuardLog), "revision", HistoricalAttachments: true);
+        var record = new GuardRecord(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "2026-01-01T00:00:00Z",
+            null, new("Synthetic", null, JsonSerializer.SerializeToElement(new { })), false, null, null, false, null);
+        var authenticator = new byte[37];
+        authenticator[32] = 5;
+        var picture = new OfflineGuardOriginal("image/jpeg", "100", new string('1', 64), "imported", null);
+        var pdf = picture with { Type = "application/pdf", Sha256 = new string('2', 64) };
+        var capture = new OfflineCapture(prior.Id, prior.Installation, endpoint, prior.Tenant, prior.Site, prior.Policy,
+            prior.Membership, "fixture", 1, 2, 3, 4, new byte[32], [1], authenticator, new byte[8], new byte[16], record);
+        OfflineSubmission Header(OfflineCapture item, OfflineGrantTicket ticket)
+        {
+            var data = JsonSerializer.SerializeToUtf8Bytes(item, GuardInput.Json);
+            var encoded = protector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json));
+            return new(encoded, data, key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        }
+        foreach (var ticket in new[] { prior, prior with { HistoricalAttachments = false, PhotoAttachments = true, PngAttachments = true } })
+            foreach (var amendment in new OfflineAmendment?[] { null, new(Guid.NewGuid(), Guid.NewGuid(), "supplemented", null) })
+            {
+                var basis = capture with { Amendment = amendment };
+                Check(await offline.AuthorizeEnvelopeAsync(certificate, new(true, endpoint), Header(basis, ticket), default)
+                    is { OriginalBytes: 0 });
+                foreach (var claims in new OfflineGuardOriginal[][] { [pdf], [picture, pdf], [pdf, picture] })
+                {
+                    var prefix = Header(basis with { Originals = claims }, ticket);
+                    var wire = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        prefix.Ticket,
+                        prefix.Payload,
+                        prefix.Signature,
+                        archive = approval,
+                        attachments = Array.Empty<object>()
+                    }, GuardInput.Json);
+                    var outcome = await gate.ReceiveAsync(Context(certificate, wire), Admit, offline.AuthorizeEnvelopeAsync);
+                    Check(outcome is IStatusCodeHttpResult { StatusCode: 401 });
+                }
+            }
+
+#endif
         var rejected = Context(certificate);
         var refused = await gate.ReceiveAsync(rejected, Admit, (_, _, header, _) =>
         {
@@ -216,6 +286,25 @@ internal static class OfflineUploadFixture
             return Task.FromResult<OfflineUploadPermit?>(null);
         });
         Check(refused is IStatusCodeHttpResult { StatusCode: 401 });
+
+        // Mirror OfflineGuardAnswersTest: the compact Web encoder, not
+        // Android's wire escaping or the number of characters, sets the limit.
+        var escaped = new GuardContent("A+&<>'`", "\\\"\b\f\n\r\t/\u001f",
+            JsonSerializer.SerializeToElement(new { p = new[] { "a", "b" }, q = "é🥾" }));
+        Check(JsonSerializer.SerializeToUtf8Bytes(escaped, GuardInput.Json).Length == 136);
+        Check(JsonSerializer.SerializeToUtf8Bytes(new GuardContent("A", null, JsonSerializer.SerializeToElement(new { })),
+            GuardInput.Json).Length == 39);
+
+        foreach (var length in new[] { 4096, 4097 })
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new { ticket = new string('a', length), payload, signature });
+            var outcome = await gate.ReceiveAsync(Context(certificate, bytes), Admit, (_, _, header, _) =>
+            {
+                Check(header.Ticket.Length == 4096);
+                return Task.FromResult<OfflineUploadPermit?>(null);
+            });
+            Check(((IStatusCodeHttpResult)outcome).StatusCode == (length == 4096 ? 401 : 400));
+        }
 
         var text = JsonSerializer.SerializeToUtf8Bytes(new { ticket = "fixture", payload, signature, reviewReceipt = true });
         var ordinary = await gate.ReceiveAsync(Context(certificate, text), Admit, (_, _, _, _) =>

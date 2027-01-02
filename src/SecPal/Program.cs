@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Net;
@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
+using SecPal.Documents;
 using SecPal.GuardLog;
 using SecPal.Identity;
 using SecPal.Installation;
@@ -145,6 +146,8 @@ if (identitySettings is not null)
     builder.Services.AddSingleton<TenantHardware>();
 }
 
+builder.AddPersonalDocuments(identitySettings, new DocumentConverter());
+
 var androidWork = AndroidWorkPolicy.Read(builder.Configuration, identitySettings?.Origin);
 if (androidWork is not null)
 {
@@ -248,6 +251,8 @@ else
 
 app.MapIdentityEndpoints(identitySettings);
 app.MapTenantEndpoints(identitySettings, androidWork);
+if (identitySettings is not null)
+    await app.MapPersonalDocumentsAsync(identitySettings);
 if (androidWork is not null)
 {
     app.MapWorkEndpointEnrollment();
@@ -255,6 +260,7 @@ if (androidWork is not null)
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     app.MapWorkOAuth(androidWork);
     app.MapWorkSignIn(identitySettings!);
+    WorkMandates.MapBrowser(app, identitySettings!);
     app.MapWorkOfflineApproval(identitySettings!);
     WorkOffline.Map(app);
 #endif

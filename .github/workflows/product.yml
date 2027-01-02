@@ -15,7 +15,7 @@ jobs:
   verify:
     name: Product verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: read
     env:
@@ -86,29 +86,28 @@ jobs:
             "$RUNNER_TEMP/web-installed.json" "$RUNNER_TEMP/web-production.json" artifacts/reference/web.cdx.json
       - name: Test with PostgreSQL and Chromium
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libjpeg-dev libjpeg-turbo-progs libssl-dev ninja-build zlib1g-dev
-          sudo install -d -o "$USER" /opt/secpal/qpdf
-          bash scripts/build-guard-pdf-validator /opt/secpal/qpdf
+          bash scripts/install-hosted-guard-dependencies
           pnpm --dir web exec playwright install --with-deps chromium
           dotnet publish src/SecPal --no-restore -r linux-x64 --no-self-contained -p:UseAppHost=false -p:SecPalSyntheticWork=Integration -o artifacts/synthetic
-          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/guard-validator.c -o artifacts/synthetic/guard-validator
+          bash scripts/build-guard-page artifacts/synthetic
           python3 scripts/effective_build.py --linux-x64 artifacts/app artifacts/synthetic
           tests/guard-validator artifacts/synthetic/guard-validator
+          tests/guard-page artifacts/synthetic/guard-page
+          cc -std=c17 -O2 -Wall -Wextra -Werror tests/guard-page-probe.c -o "$RUNNER_TEMP/guard-page-probe"
+          "$RUNNER_TEMP/guard-page-probe"
           scripts/integration-test artifacts/app artifacts/synthetic
       - name: Build and inspect reference image
         run: |
           mkdir -p artifacts/reference
           python3 -B -m unittest discover -s scripts/tests -p test_container.py
           python3 scripts/effective_build.py --check
-          docker buildx bake -f docker-bake.hcl --load
+          docker buildx bake -f docker-bake.hcl --load default ocr-builder runtime-ocr
+          echo "::notice title=Reference layers::$(docker inspect -f '{{json .RootFS.Layers}}' secpal-reference:checked)"
           scripts/record-effective-build "$GITHUB_SHA" artifacts/reference/effective-build.json
           scripts/integration-test artifacts/app artifacts/synthetic secpal-reference:checked
-          qpdf_version=$(docker run --rm --entrypoint /opt/secpal/qpdf/bin/qpdf secpal-reference:checked --version |
-            sed -n 's/^qpdf version //p')
-          [[ "$qpdf_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           docker run --rm --entrypoint /usr/bin/djpeg secpal-reference:checked -version
           tests/guard-validator docker secpal-reference:checked
+          tests/guard-page --image secpal-reference:checked
           tests/guard-validator docker secpal-reference:checked artifacts/synthetic
           docker save secpal-reference:checked -o artifacts/reference/image.tar
           docker volume create secpal-trivy >/dev/null
@@ -121,9 +120,34 @@ jobs:
           scan image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$db_image"
           scan image --input /workspace/artifacts/reference/image.tar --format spdx-json |
             python3 scripts/native_inventory.py artifacts/reference/effective-build.json > artifacts/reference/sbom.spdx.json
-          jq -e --arg version "$qpdf_version" 'any(.packages[]; .name == "qpdf" and .versionInfo == $version)' artifacts/reference/sbom.spdx.json
           jq -e 'any(.packages[]; .name == "Npgsql")' artifacts/reference/sbom.spdx.json
+          # PRs do not publish the image. Report the measured inputs and shipped binaries.
+          docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
+            -W -f='::notice title=Guard build dependency::${Package} ${Version}: ${Depends}\n' libc6-dev zlib1g-dev
+          versions=$(docker run --rm --network none --entrypoint dpkg-query secpal-effective:guard-validator \
+            -W -f='${Package}=${Version} ' cmake g++ make libssl3t64 libjpeg-turbo8 libjpeg-turbo-progs)
+          echo "::notice title=Reference guard build inputs::$versions"
+          jq -er '
+            .stages["guard-validator"].linux_headers as $headers |
+            "::notice title=Guard build inputs::linux-libc-dev \($headers.version) payload SHA256 \($headers.payload_sha256)",
+            (.native.files | to_entries[] |
+             select(.key == "app/guard-page" or .key == "app/guard-validator" or
+                    .key == "usr/bin/djpeg") |
+             "::notice title=Guard runtime SHA256::\(.key) \(.value)")
+          ' artifacts/reference/effective-build.json
           jq -e 'any(.components[]; .name == "react")' artifacts/reference/web.cdx.json
+      - name: Qualify optional document OCR against the saved product image
+        run: |
+          sudo apt-get install -y --no-install-recommends --no-remove python3-pil fonts-dejavu-core mupdf-tools
+          dpkg-query -W -f='::notice title=OCR test reader::${Package} ${Version}\n' python3-pil fonts-dejavu-core mupdf-tools
+          dotnet build tests/IdentityFixture -c Release --no-restore
+          bash tests/DocumentOutput/qualify-image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: document-ocr-qualification
+          path: artifacts/ocr/*.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

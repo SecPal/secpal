@@ -20,7 +20,16 @@ export const guardTranslations = {
     guardAttachmentRequired: "Protected attachment required",
     guardRequireAttachments: "Require at least one protected attachment",
     guardAttachmentLimits:
-      "Up to three JPEG photos or PDFs, 4 MiB each and 8 MiB total.",
+      "Up to three JPEG photos, 4 MiB each and 8 MiB total.",
+    guardFormatsLimited:
+      "Currently available: {{formats}}. Up to three files, 4 MiB each and 8 MiB total. PNG must be static.",
+    guardFormatsUnavailable: "Attachment processing is currently unavailable.",
+    guardUploadBusy:
+      "Attachment processing is busy. Wait a moment, then retry the same submission.",
+    guardUploadUnavailable:
+      "Attachment processing is unavailable. Saving is unconfirmed. Retry the same submission later.",
+    guardUploadInterrupted:
+      "Upload interrupted. Saving is unconfirmed. Retry the same submission.",
     guardAttachmentChoose: "Choose files",
     guardAttachmentCamera: "Open camera",
     guardAttachmentCapture: "Take photo",
@@ -30,7 +39,7 @@ export const guardTranslations = {
     guardAttachmentPdf: "Imported PDF original",
     guardAttachmentRemove: "Remove attachment {{count}}",
     guardAttachmentTooLarge:
-      "Choose up to three nonempty files, 4 MiB each and 8 MiB total.",
+      "Choose up to three nonempty photos in the listed formats, 4 MiB each and 8 MiB total.",
     guardAttachmentCameraError:
       "The camera could not be opened or the photo could not be taken. Check the camera permission and try again.",
     guardAttachmentImportedPrivacy:
@@ -38,7 +47,38 @@ export const guardTranslations = {
     guardAttachmentUploading: "Uploading and checking protected attachments…",
     guardAttachmentRejected:
       "An attachment is missing, invalid, duplicated or unsupported. Check the category and replace the affected file before trying again.",
-    guardAttachmentPreview: "View photo",
+    guardAttachmentPngLimits:
+      "Up to three JPEG or static PNG photos, 4 MiB each and 8 MiB total.",
+    guardAttachmentPng: "Imported PNG original",
+    guardAttachmentPreview: "Open preview",
+    documentPreview: "Processed preview",
+    documentPage: "Page {{page}} of {{total}}",
+    documentZoomIn: "Zoom in",
+    documentZoomOut: "Zoom out",
+    documentRotate: "Rotate 90°",
+    documentChoose: "Go to page",
+    documentOverview: "Page overview",
+    documentBack: "Back to page",
+    documentPreviousPages: "Previous pages",
+    documentNextPages: "Next pages",
+    documentSearch: "Search document",
+    documentFind: "Find next",
+    documentFound: "Match highlighted on this page.",
+    documentNoMatch: "No match in recognized text. Some text may be missing.",
+    documentRunOcr: "Run text recognition",
+    documentMissing: "No text recognition result for this page.",
+    documentUncertain: "Uncertain text recognition. Check the page image.",
+    documentRecognized: "Recognized text may contain errors.",
+    documentShow: "Show text",
+    documentHide: "Hide text",
+    documentText: "Recognized text",
+    documentCopy: "Copy selection",
+    documentSelect: "Select text first.",
+    documentCopied: "Selection copied.",
+    documentCopyFailed: "Could not copy the selection.",
+    documentUnavailable:
+      "This page is unavailable. Try again later without resubmitting the original.",
+    documentRetry: "Retry page",
     guardAttachmentDownload: "Download original",
     guardPersonalProof:
       "Verify your personal hardware key to change these settings or release a retention hold.",
@@ -127,6 +167,10 @@ export const guardTranslations = {
     guardOfflineOpen: "Open reviews",
     guardOfflineResolved: "Resolved reviews",
     guardOfflineEmpty: "No entries to show.",
+    guardReviewPdf:
+      "PDF submission cancelled. This evidence cannot be published in the logbook.",
+    "guardOffline_pdf-aborted": "PDF cancelled · evidence awaiting decline",
+    "guardOffline_pdf-declined": "PDF cancelled · evidence declined",
     guardOffline_withheld: "Withheld",
     guardOffline_clarification: "Clarification required",
     guardOffline_accepted: "Accepted after review",
@@ -264,7 +308,16 @@ export const guardTranslations = {
     guardAttachmentRequired: "Geschützter Anhang erforderlich",
     guardRequireAttachments: "Mindestens einen geschützten Anhang verlangen",
     guardAttachmentLimits:
-      "Bis zu drei JPEG-Fotos oder PDFs, je 4 MiB und insgesamt 8 MiB.",
+      "Bis zu drei JPEG-Fotos, je 4 MiB und insgesamt 8 MiB.",
+    guardFormatsLimited:
+      "Derzeit verfügbar: {{formats}}. Bis zu drei Dateien, je 4 MiB und insgesamt 8 MiB. PNG muss statisch sein.",
+    guardFormatsUnavailable: "Anhänge können derzeit nicht verarbeitet werden.",
+    guardUploadBusy:
+      "Die Anhangsprüfung ist ausgelastet. Warte kurz und sende denselben Vorgang erneut.",
+    guardUploadUnavailable:
+      "Die Anhangsprüfung ist nicht verfügbar. Die Speicherung ist unbestätigt. Sende denselben Vorgang später erneut.",
+    guardUploadInterrupted:
+      "Übertragung abgebrochen. Die Speicherung ist unbestätigt. Sende denselben Vorgang erneut.",
     guardAttachmentChoose: "Dateien auswählen",
     guardAttachmentCamera: "Kamera öffnen",
     guardAttachmentCapture: "Foto aufnehmen",
@@ -274,7 +327,7 @@ export const guardTranslations = {
     guardAttachmentPdf: "Importiertes PDF-Original",
     guardAttachmentRemove: "Anhang {{count}} entfernen",
     guardAttachmentTooLarge:
-      "Wählen Sie bis zu drei Dateien mit Inhalt, je 4 MiB und insgesamt 8 MiB.",
+      "Wählen Sie bis zu drei Fotos in den angegebenen Formaten, je 4 MiB und insgesamt 8 MiB.",
     guardAttachmentCameraError:
       "Die Kamera ließ sich nicht öffnen oder das Foto konnte nicht aufgenommen werden. Prüfen Sie die Kameraberechtigung und versuchen Sie es erneut.",
     guardAttachmentImportedPrivacy:
@@ -283,7 +336,38 @@ export const guardTranslations = {
       "Geschützte Anhänge werden hochgeladen und geprüft…",
     guardAttachmentRejected:
       "Ein Anhang fehlt, ist ungültig, doppelt vorhanden oder wird nicht unterstützt. Prüfen Sie die Kategorie und ersetzen Sie die betroffene Datei.",
-    guardAttachmentPreview: "Foto ansehen",
+    guardAttachmentPngLimits:
+      "Bis zu drei Fotos (JPEG oder statisches PNG), je 4 MiB und insgesamt 8 MiB.",
+    guardAttachmentPng: "Importiertes PNG-Original",
+    guardAttachmentPreview: "Vorschau öffnen",
+    documentPreview: "Aufbereitete Vorschau",
+    documentPage: "Seite {{page}} von {{total}}",
+    documentZoomIn: "Vergrößern",
+    documentZoomOut: "Verkleinern",
+    documentRotate: "Um 90° drehen",
+    documentChoose: "Seite auswählen",
+    documentOverview: "Seitenübersicht",
+    documentBack: "Zurück zur Seite",
+    documentPreviousPages: "Vorherige Seiten",
+    documentNextPages: "Weitere Seiten",
+    documentSearch: "Dokument durchsuchen",
+    documentFind: "Weitersuchen",
+    documentFound: "Treffer auf dieser Seite markiert.",
+    documentNoMatch: "Kein Treffer im erkannten Text. Text kann fehlen.",
+    documentRunOcr: "Texterkennung starten",
+    documentMissing: "Keine Texterkennung für diese Seite vorhanden.",
+    documentUncertain: "Unsichere Texterkennung. Bitte das Seitenbild prüfen.",
+    documentRecognized: "Erkannter Text kann Fehler enthalten.",
+    documentShow: "Text anzeigen",
+    documentHide: "Text ausblenden",
+    documentText: "Erkannter Text",
+    documentCopy: "Auswahl kopieren",
+    documentSelect: "Bitte zuerst Text auswählen.",
+    documentCopied: "Auswahl kopiert.",
+    documentCopyFailed: "Auswahl konnte nicht kopiert werden.",
+    documentUnavailable:
+      "Diese Seite ist nicht verfügbar. Versuchen Sie es später erneut, ohne das Original noch einmal einzureichen.",
+    documentRetry: "Seite erneut abrufen",
     guardAttachmentDownload: "Original herunterladen",
     guardPersonalProof:
       "Bestätige deinen persönlichen Hardwareschlüssel, um diese Einstellungen zu ändern oder eine Löschsperre aufzuheben.",
@@ -373,6 +457,10 @@ export const guardTranslations = {
     guardOfflineOpen: "Offene Prüfungen",
     guardOfflineResolved: "Abgeschlossene Prüfungen",
     guardOfflineEmpty: "Keine Einträge vorhanden.",
+    guardReviewPdf:
+      "PDF-Vorgang abgebrochen. Dieser Beleg kann nicht ins Wachbuch übernommen werden.",
+    "guardOffline_pdf-aborted": "PDF abgebrochen · Beleg noch abzulehnen",
+    "guardOffline_pdf-declined": "PDF abgebrochen · Beleg abgelehnt",
     guardOffline_withheld: "Zurückgehalten",
     guardOffline_clarification: "Klärung erforderlich",
     guardOffline_accepted: "Nach Prüfung angenommen",

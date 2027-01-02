@@ -12,7 +12,10 @@ namespace SecPal.Tenants;
 internal sealed partial class TenantWork
 {
     private const int GuardManifest = 24;
-    private sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, byte[] Bytes);
+    internal sealed record GuardOriginalUpload(GuardAttachmentOriginal Original, GuardAttachmentInput Input)
+    {
+        internal byte[] Bytes => Input.Bytes;
+    }
 
     private GuardOriginalUpload[]? DescribeGuardUploads(GuardAttachmentInput[] uploads)
     {
@@ -45,7 +48,7 @@ internal sealed partial class TenantWork
             }
             originals.Add(new(new(Guid.NewGuid(), type, upload.Bytes.Length.ToString(CultureInfo.InvariantCulture), digest, upload.Source,
                 captured ? GuardInput.WithOffset(captureTime) : null),
-                upload.Bytes));
+                upload));
         }
         return [.. originals];
     }
@@ -65,27 +68,85 @@ internal sealed partial class TenantWork
             })
         }, GuardInput.Json);
 
-    private async Task<IResult?> CheckGuardUploadsAsync(GuardOriginalUpload[] files, GuardAttachmentStorage? storage)
+    private GuardUploadCheck? checkedUploads;
+
+    internal TenantWork WithUploads(GuardUploadCheck? check)
     {
-        if (files.Length != 0 && (!GuardAttachmentValidation.Available || storage?.Available != true))
-        {
-            return GuardLocked();
-        }
-        try
+        checkedUploads = check;
+        return this;
+    }
+
+    private static IResult GuardCheckUnavailable() =>
+        Results.Json(new TenantDenial("guard_attachment_unavailable"), statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    private IResult? CheckGuardUploads(Guid site, Guid request, GuardOriginalUpload[] files, GuardAttachmentStorage? storage)
+    {
+        if (files.Length == 0) return checkedUploads is null ? null : Changed();
+        var formats = GuardAttachmentValidation.Available;
+        if (storage?.Available != true || files.Any(file => !formats.Supports(file.Original.Type)))
+            return GuardCheckUnavailable();
+
+        var scope = new GuardUploadScope(tenant, site, membershipId, actor, WorkEndpoint, request);
+        if (checkedUploads is null) return new GuardUploadCheck(scope, files, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return checkedUploads.Consume(scope, files) ? null : Changed();
+    }
+
+    internal readonly record struct GuardUploadScope(Guid Tenant, Guid Site, Guid Membership, Guid Actor, Guid? Endpoint, Guid Request);
+
+    // Non-success rolls back the first transaction. Never retain a TenantWork,
+    // a connection or a verdict on a deserializable input. The second pass
+    // rebuilds the ordered manifest, including every digest, from the request.
+    internal sealed class GuardUploadCheck(GuardUploadScope scope, GuardOriginalUpload[] files, CancellationToken token)
+        : IResult, IStatusCodeHttpResult
+    {
+        private bool accepted;
+        public int? StatusCode => StatusCodes.Status503ServiceUnavailable;
+        public Task ExecuteAsync(HttpContext context) => GuardCheckUnavailable().ExecuteAsync(context);
+
+        internal async Task<IResult?> ValidateAsync()
         {
             foreach (var file in files)
             {
-                if (!await GuardAttachmentValidation.IsValidAsync(file.Original.Type, file.Bytes, cancellationToken))
+                switch (await GuardAttachmentValidation.CheckAsync(file.Original.Type, file.Bytes, token))
                 {
-                    return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+                    case GuardVerdict.Accepted:
+                        continue;
+                    case GuardVerdict.Invalid:
+                        return Results.UnprocessableEntity(new TenantDenial("guard_attachment_invalid"));
+                    case GuardVerdict.Busy:
+                        return Results.Json(new TenantDenial("guard_attachment_busy"), statusCode: StatusCodes.Status429TooManyRequests);
+                    default:
+                        return GuardCheckUnavailable();
                 }
             }
+            token.ThrowIfCancellationRequested();
+            accepted = true;
+            return null;
         }
-        catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception)
+
+        internal bool Consume(GuardUploadScope current, GuardOriginalUpload[] uploads)
         {
-            return GuardLocked();
+            if (!accepted) return false;
+            accepted = false;
+            if (scope != current || files.Length != uploads.Length) return false;
+            for (var i = 0; i < files.Length; i++)
+            {
+                var file = files[i];
+                var fresh = uploads[i];
+                // The storage ID is allocated anew in the committing transaction.
+                if (!ReferenceEquals(file.Input, fresh.Input) || file.Original != (fresh.Original with { Id = file.Original.Id }))
+                    return false;
+            }
+            return true;
         }
-        return null;
+    }
+
+    internal static async Task<IResult> WithGuardValidationAsync(Func<GuardUploadCheck?, Task<IResult>> run)
+    {
+        var result = await run(null);
+        if (result is not GuardUploadCheck pending) return result;
+        return await pending.ValidateAsync() ?? await run(pending);
     }
 
     private async Task SaveGuardUploadsAsync(Guid site, Guid entry, Guid version, GuardOriginalUpload[] files,
@@ -172,7 +233,7 @@ internal sealed partial class TenantWork
                 CryptographicOperations.ZeroMemory(bytes);
                 return Results.NoContent();
             }
-            return Results.Ok(new GuardAttachmentContent(original.Type, bytes));
+            return Results.Ok(new GuardAttachmentContent(original.Type, bytes) { Original = original });
         }
         catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException)
         {

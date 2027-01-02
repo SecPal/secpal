@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import "@mantine/core/styles.css";
@@ -33,12 +33,19 @@ import type * as ApiModels from "./api.schema";
 import { i18n, translations } from "./i18n";
 import { DutyEntry, type DutyDraft } from "./duty";
 import { GuardLogbook } from "./guard-logbook";
-import { GuardAttachmentDevice } from "./guard-attachments";
+import {
+  QualificationRequests,
+  type QualificationAction,
+  type QualificationResponse,
+} from "./work-qualifications";
+import { WorkMandates, type MandateCommand } from "./work-mandates";
+import { GuardAttachmentDevice, offlineOriginal } from "./guard-attachments";
 import { EquipmentPanel } from "./equipment";
 import {
   guardCan,
   guardHasAny,
   guardDenied,
+  guardStatus,
   offlineSignInIssue,
   type GuardRequest,
 } from "./guard-client";
@@ -71,6 +78,8 @@ const messages = {
     workChooseTenant: "Choose your organization",
     workSites: "Sites",
     workNoSites: "No active sites are available.",
+    workSitesDenied: "You don’t have access to the site list.",
+    workSitesFailed: "The site list could not be loaded.",
     workMore: "More sites",
     workBack: "Back to sites",
     workDenied:
@@ -105,6 +114,8 @@ const messages = {
     workChooseTenant: "Unternehmen auswählen",
     workSites: "Objekte",
     workNoSites: "Es sind keine aktiven Objekte verfügbar.",
+    workSitesDenied: "Du hast keinen Zugriff auf die Objektliste.",
+    workSitesFailed: "Die Objektliste konnte nicht geladen werden.",
     workMore: "Weitere Objekte",
     workBack: "Zurück zu den Objekten",
     workDenied:
@@ -169,7 +180,19 @@ const native = registerPlugin<{
     event: "offlineChanged",
     listener: () => void,
   ): Promise<PluginListenerHandle>;
-  status(input: Session): Promise<Endpoint & { tenants: Tenant[] }>;
+  status(input: Session): Promise<
+    Endpoint & {
+      tenants: Tenant[];
+      qualificationRequests: boolean;
+      qualificationUse: boolean;
+    }
+  >;
+  qualificationMandates<T>(
+    input: Session & { membershipId: string } & MandateCommand,
+  ): Promise<T>;
+  qualificationRequests(
+    input: Session & { membershipId: string } & QualificationAction,
+  ): Promise<QualificationResponse>;
   selectTenant(input: Session & { membershipId: string }): Promise<void>;
   openGuardView(input: GuardScope): Promise<void>;
   closeGuardView(input: Session & { viewId: string }): Promise<void>;
@@ -364,6 +387,7 @@ function MobileWork() {
             key={session}
             endpoint={local.data}
             sessionId={session}
+            connected={!disconnected}
             onExpired={() => retire(session)}
             onLogout={() => {
               setRetired(session);
@@ -381,17 +405,8 @@ function MobileWork() {
                 sessionId: offlineSession,
               });
               if (!original?.bytes) return;
-              if (
-                !original.type ||
-                !["image/jpeg", "application/pdf"].includes(original.type)
-              )
-                throw new Error("Unsupported original");
-              const bytes = Uint8Array.from(atob(original.bytes), (byte) =>
-                byte.charCodeAt(0),
-              );
-              const file = new Blob([bytes], { type: original.type });
-              bytes.fill(0);
-              return file;
+              if (!original.type) throw new Error("Missing original type");
+              return offlineOriginal(original.type, original.bytes);
             }}
             record={(record) =>
               native.recordOfflineGuardEntry({
@@ -461,11 +476,13 @@ function MobileWork() {
 function MobileSession({
   endpoint,
   sessionId,
+  connected,
   onExpired,
   onLogout,
 }: {
   endpoint: LocalEndpoint;
   sessionId: string;
+  connected: boolean;
   onExpired: () => void;
   onLogout: () => void;
 }) {
@@ -528,11 +545,22 @@ function MobileSession({
       throw error;
     }
   }
+  // A cached success or a reply started before the outage cannot restore a
+  // mandate receipt. Tag each status with the connection it started on.
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
   const status = useQuery({
     queryKey: ["status", sessionId],
-    queryFn: () => run(() => native.status({ sessionId })),
+    queryFn: async () => ({
+      ...(await run(() => native.status({ sessionId }))),
+      connectionEpoch: connected ? connectionEpoch : null,
+    }),
     refetchInterval: 15000,
   });
+  const refreshStatus = status.refetch;
+  useEffect(() => {
+    if (!connected) setConnectionEpoch((prior) => prior + 1);
+    else void refreshStatus();
+  }, [connected, refreshStatus]);
   const approved =
     status.data?.tenants.filter((tenant) => tenant.approval === "approved") ??
     [];
@@ -583,8 +611,21 @@ function MobileSession({
     mutationFn: (next: string) =>
       run(() => native.selectTenant({ sessionId, membershipId: next })),
   });
+  // Personnel work is independent of permission to list operational sites.
+  const personnel =
+    connected &&
+    status.isSuccess &&
+    selected &&
+    !siteId &&
+    (status.data.qualificationRequests || status.data.qualificationUse);
+  const listStatus = sites.error && guardStatus(sites.error);
+  const listFailed = !siteId && sites.isError && listStatus !== 401;
   const error =
-    selection.error ?? status.error ?? sites.error ?? site.error ?? siteError;
+    selection.error ??
+    status.error ??
+    (listFailed ? null : sites.error) ??
+    site.error ??
+    siteError;
   const code = error && "code" in error ? error.code : null;
   const serverAvailable = !status.isError && !sites.isError && !site.isError;
   const revoked = guardDenied(status.error) || guardDenied(site.error);
@@ -609,7 +650,7 @@ function MobileSession({
           variant="default"
           disabled={selection.isPending}
           onClick={() => {
-            void status.refetch();
+            void refreshStatus();
           }}
         >
           {t("workRefresh")}
@@ -673,6 +714,56 @@ function MobileSession({
                 )}
               </Text>
             ))}
+        </>
+      )}
+      {selected && !guardDenied(status.error) && (
+        <WorkMandates
+          key={`${sessionId}/${membershipId}`}
+          membershipId={membershipId}
+          online={
+            connected &&
+            status.isSuccess &&
+            status.data.connectionEpoch === connectionEpoch
+          }
+          inSite={!!siteId}
+          verified={status.data?.qualificationRequests === true}
+          refresh={refreshStatus}
+          send={(command) =>
+            run(() =>
+              native.qualificationMandates({
+                sessionId,
+                membershipId,
+                ...command,
+              }),
+            )
+          }
+        />
+      )}
+      {personnel && (
+        <QualificationRequests
+          key={`${membershipId}/${status.data.qualificationUse}`}
+          allowUse={status.data.qualificationUse}
+          send={(action) =>
+            run(() =>
+              native.qualificationRequests({
+                sessionId,
+                membershipId,
+                ...action,
+              }),
+            )
+          }
+        />
+      )}
+      {connected && status.isSuccess && selected && listFailed && (
+        <>
+          <Title order={2}>{t("workSites")}</Title>
+          {listStatus === 403 ? (
+            <Text>{t("workSitesDenied")}</Text>
+          ) : (
+            <Alert color="red" role="alert">
+              {t("workSitesFailed")}
+            </Alert>
+          )}
         </>
       )}
       {serverAvailable && selected && !siteId && sites.data && (

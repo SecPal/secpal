@@ -18,6 +18,12 @@ guard_reject() {
 
 guard_check_after_work() {
   local held purge second reference custody live proof fixture proposal released_proposal
+  # Protocol faults are exercised only in a private copy of the test fixture.
+  local page_fixture="$scratch/page-fixture"
+  cp -R "${SECPAL_TEST_FIXTURE_DLL%/*}" "$page_fixture"
+  install -m 0700 tests/guard-page-protocol "$page_fixture/guard-page"
+  install -m 0700 tests/guard-validator-protocol "$page_fixture/guard-validator"
+  dotnet "$page_fixture/SecPal.IdentityFixture.dll" exercise-guard-pages
   guard_organization=$(<"$scratch/guard-tenant")
   SECPAL_GUARD_BACKUP_CONNECTION_FILE="$scratch/backup" dotnet "$synthetic_dir/SecPal.dll" \
     --verify-duty "$guard_organization" > "$scratch/duty-reference"
@@ -348,14 +354,14 @@ SQL
   local verify=(dotnet "$synthetic_dir/SecPal.dll" --verify-guard-attachments "$guard_organization")
   [[ $(pg --dbname=secpal_recovery -Atc "SELECT count(*) FROM secpal.guard_evidence
     WHERE tenant_id = '$guard_organization' AND document->>0 = 'secpal-guard-evidence-v3'") == 4 ]]
-  "${verify[@]}" | grep -Fx 'Verified 2 protected guard attachment originals.'
+  "${verify[@]}" | grep -Fx 'Verified 3 protected guard attachment originals.'
   guard_reject dotnet "$synthetic_dir/SecPal.dll" --prune-guard-attachments "$guard_organization"
   path="$SECPAL_GUARD_ATTACHMENT_DIRECTORY/${guard_organization//-/}/${original_id//-/}.bin"
   mv "$path" "$path.test-missing"
   guard_reject "${verify[@]}"
   mv "$path.test-missing" "$path"
   SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/tls.pfx" guard_reject "${verify[@]}"
-  "${verify[@]}" | grep -Fx 'Verified 2 protected guard attachment originals.'
+  "${verify[@]}" | grep -Fx 'Verified 3 protected guard attachment originals.'
 )
 
 guard_check_duty_purge() {

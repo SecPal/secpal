@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+
+# Re-enter the same graph for successive publishes on a private builder.
+# Always check the inputs and the snapshot window, including on a cache hit.
+revision=$(git rev-parse HEAD)
+publish=artifacts/android-work-server
+printf '%s\n' "$revision" | cmp - "$publish/source-revision.txt"
+python3 scripts/effective_build.py --check
+GITHUB_SHA="$revision" docker buildx bake -f docker-bake.hcl --progress=plain --load \
+  --set reference.target=document-tools --set reference.tags=secpal-document-tools:checked \
+  guard-validator reference
+
+# Only this path sees the Qualification/Preview publish directory.
+docker build --platform linux/amd64 --network=none -t secpal-work:checked -f - "$publish" <<'DOCKER'
+FROM secpal-document-tools:checked
+COPY . /app/
+DOCKER

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+export LC_ALL=C
+umask 022
+# Offline only. Extract data, never install packages or run maintainer scripts.
+# Only app/ is payload; keep both manifests as build evidence.
+archives=$(realpath -e "${1:?Supply the locked model packages}")
+dest=${2:?Supply a new staging directory}
+[[ $# == 2 && ! -e $dest && ! -L $dest ]]
+root=$(cd "$(dirname "$0")/.." && pwd)
+scratch=$(mktemp -d -- "$(dirname "$dest")/.models.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+out=$scratch/stage
+models=$out/app/document-ocr-data
+notices=$out/app/document-ocr-licenses
+mkdir -p "$models" "$notices"
+
+base=https://snapshot.ubuntu.com/ubuntu/20261219T120000Z/pool/universe/t/tesseract-lang
+notice=33fb8161898e34fcf5c6b8585d6be97642d7e8f34a922e783c6c5c970d0b09ad
+while read -r lang archive model; do
+  package=tesseract-ocr-$lang
+  deb=${package}_4.1.0-2build1_all.deb
+  [[ -f $archives/$deb && ! -L $archives/$deb ]]
+  [[ $(sha256sum < "$archives/$deb") == "$archive  -" ]]
+  dpkg-deb -x "$archives/$deb" "$scratch/$lang"
+  usr=$scratch/$lang/usr/share
+  install -m644 "$usr/tesseract-ocr/5/tessdata/$lang.traineddata" "$models/"
+  [[ $(sha256sum < "$usr/doc/$package/copyright") == "$notice  -" ]]
+  printf '%s\t%s\t%s\t%s\t%s\n' "$package" 4.1.0-2build1 Apache-2.0 "$archive" "$base/$deb" >> "$out/model-sources.tsv"
+  echo "$model  app/document-ocr-data/$lang.traineddata" >> "$out/models.sha256"
+done <<'MODELS'
+deu 9fefa09dfe8fdde390a17259b9df3e2fe1fd6294d1ccad9f25a06371f3fc4501 19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d
+eng cfd4055be0740a651c80b82dcddee67d4635510a092a2a4dc86eff54589a557e 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
+MODELS
+# The two Debian notices were verified byte-identical above.
+install -m644 "$scratch/deu/usr/share/doc/tesseract-ocr-deu/copyright" "$notices/tessdata_fast"
+install -m644 "$root/LICENSES/Apache-2.0.txt" "$notices/"
+echo "$notice  app/document-ocr-licenses/tessdata_fast" >> "$out/models.sha256"
+echo 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  app/document-ocr-licenses/Apache-2.0.txt' >> "$out/models.sha256"
+(cd "$out" && sha256sum --strict -c models.sha256)
+find "$out" -exec touch -h -d @946684800 {} +
+mv -T -- "$out" "$dest"

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Net.Sockets;
@@ -17,7 +17,7 @@ namespace SecPal.Work;
 internal sealed record EnrollmentChallenge(string Challenge, string Profile);
 internal sealed record AndroidEnrollment(string Challenge, string[] Chain, bool Resume = false);
 internal sealed record EndpointReference(Guid Id, string Fingerprint);
-internal sealed record AndroidEndpointStatus(Guid Id, string Fingerprint, WorkTenant[] Tenants);
+internal sealed record AndroidEndpointStatus(Guid Id, string Fingerprint, WorkTenant[] Tenants, bool QualificationRequests, bool QualificationUse);
 
 internal static class WorkEndpointWeb
 {

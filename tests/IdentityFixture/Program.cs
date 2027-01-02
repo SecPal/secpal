@@ -1,7 +1,6 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using Microsoft.Extensions.Configuration;
 using System.Buffers.Text;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
@@ -10,8 +9,21 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fido2NetLib;
 using Fido2NetLib.Cbor;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using SecPal.Identity;
+
+if (args is ["exercise-document-conversion", var samples])
+{
+    await DocumentConversionFixture.ExerciseAsync(samples);
+    return 0;
+}
+
+if (args is ["exercise-document-output", .. var options])
+{
+    await DocumentOutputFixture.ExerciseAsync(options);
+    return 0;
+}
 
 if (args is ["exercise-image-crypto"])
 {
@@ -36,6 +48,30 @@ var directory = Environment.GetEnvironmentVariable("SECPAL_TEST_FIXTURE") ?? thr
 var modelFile = Path.Combine(directory, "fixture-model");
 var rootFile = Path.Combine(directory, "fixture-root.pfx");
 // These commands work only against the integration database passed to the fixture.
+if (args is ["seed-document-browser"])
+{
+    await PersonalDocumentFixture.SeedBrowserAsync();
+    return 0;
+}
+
+if (args is ["document-recovery", "interrupt" or "restart"])
+{
+    await PersonalDocumentFixture.ErasureProcessAsync(directory, args[1]);
+    return 0;
+}
+
+if (args is ["document-recovery", "prepare" or "erase" or "restore" or "current"])
+{
+    await PersonalDocumentFixture.RecoveryAsync(directory, args[1]);
+    return 0;
+}
+
+if (args is ["exercise-personal-documents"] or ["exercise-personal-documents", _])
+{
+    await PersonalDocumentFixture.ExerciseAsync(directory, args.ElementAtOrDefault(1));
+    return 0;
+}
+
 if (args is ["exercise-keyset-reconciliation"])
 {
     await KeySetReconciliationFixture.ExerciseAsync(Path.Combine(directory, "set-reconciliation.json"));
@@ -91,6 +127,20 @@ if (args is ["exercise-reviewed-duty" or "exercise-reviewed-photo", var original
         photo: args[0] == "exercise-reviewed-photo", historicalReviewer: Guid.Parse(reviewer));
     return 0;
 }
+
+if (args is ["exercise-guard-pages"])
+{
+    await GuardPageFixture.ExerciseAsync();
+    return 0;
+}
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+if (args is ["exercise-offline-prepare"])
+{
+    await OfflinePrepareFixture.ExerciseAsync(directory);
+    return 0;
+}
+#endif
 
 if (args is ["exercise-offline-uploads"])
 {

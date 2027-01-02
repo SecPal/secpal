@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-FileCopyrightText: 2026-2027 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
@@ -23,6 +23,7 @@ import {
   request,
   write,
 } from "./identity-client";
+import { MandateApproval, qualificationHost } from "./mandate-browser";
 
 type Inventory = ApiModels.AuthenticatorInventory;
 type Key = ApiModels.AuthenticatorSummary;
@@ -232,6 +233,11 @@ export function AuthenticatorInventory({ children }: { children: ReactNode }) {
           </form>
         )}
       </Modal>
+      {administratorAssured && qualificationHost && (
+        <MandateApproval
+          key={authenticators.find((key) => key.currentSession)?.reference}
+        />
+      )}
       {children}
     </Stack>
   );

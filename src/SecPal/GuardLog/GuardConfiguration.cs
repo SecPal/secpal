@@ -41,7 +41,7 @@ internal sealed partial class TenantWork
     private static IResult GuardHardwareRequired() => TenantStore.Denied("hardware");
 
 
-    internal async Task<IResult> GuardSetupAsync(Guid site)
+    internal async Task<IResult> GuardSetupAsync(Guid site, GuardAttachmentStorage storage)
     {
         if (await SiteAuthorityAsync(site) is not { } authority || (authority.Permissions & GuardSiteRead) == 0)
             return GuardUnavailable();
@@ -64,7 +64,8 @@ internal sealed partial class TenantWork
             row.GetBoolean(3)), cancellationToken);
         var templates = await GuardTemplatesAsync(site);
         return Results.Ok(new GuardSetup(BaseRights(access), BaseRights(Permissions), DutyRights(access, authority.Actions), membershipId, MayReadConfidential(site), GuardCriticalHardwareVerified, books,
-            Allows(access, TenantPermission.ManageGuardTemplates) ? templates : templates.Where(template => template.Enabled).ToArray()));
+            Allows(access, TenantPermission.ManageGuardTemplates) ? templates : templates.Where(template => template.Enabled).ToArray(),
+            storage.Available ? GuardAttachmentValidation.Available.Types : []));
     }
 
     internal async Task<IResult> SaveGuardBookAsync(Guid site, Guid? book, GuardBookInput input)

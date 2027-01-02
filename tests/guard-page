@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 SecPal Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import hashlib
+import resource
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+PROGRAM = [sys.argv.pop(1)]
+if PROGRAM == ['--image']:
+    PROGRAM = ['docker', 'run', '--rm', '-i', '--read-only', '--network=none', '--cap-drop=ALL',
+               '--security-opt=no-new-privileges', '--entrypoint', '/app/guard-page', sys.argv.pop(1)]
+    # Exercise all three decoders in the actual runtime; run the full matrix on the standalone build.
+    sys.argv.extend(['Pages.test_static', 'Pages.test_orientation', 'Pages.test_pdf', 'Pages.test_photo_boundary',
+                     'Pages.test_png_not_repaired', 'Pages.test_encrypted', 'Pages.test_limits',
+                     'Pages.test_independent_codecs', 'Pages.test_conversion'])
+    VALIDATOR = [*PROGRAM[:-2], '/app/guard-validator', PROGRAM[-1]]
+else:
+    VALIDATOR = [str(Path(PROGRAM[0]).with_name('guard-validator'))]
+RED = b'\xff\0\0'
+BLUE = b'\0\0\xff'
+WHITE = b'\xff' * 3
+MARKER = b'SecPal-synthetic-location'
+
+
+def chunk(tag, data=b''):
+    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+
+
+def png(raw=b'\0' + RED, width=1, height=1, color=2, depth=8, before=b'', after=b'', data=None, interlace=0):
+    header = struct.pack('>IIBBBBB', width, height, depth, color, 0, 0, interlace)
+    if data is None:
+        data = chunk(b'IDAT', zlib.compress(raw))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + before + data + after + chunk(b'IEND')
+
+
+def exif(value):
+    return b'II' + struct.pack('<HIHHHIH2xI', 42, 8, 1, 0x112, 3, 1, value, 0)
+
+
+def jpeg():
+    return subprocess.run(['cjpeg', '-quality', '95', '-sample', '1x1'], check=True, capture_output=True,
+                          input=b'P6\n16 8\n255\n' + (RED * 8 + BLUE * 8) * 8).stdout
+
+
+def scan_pages(width, height, count):
+    # Different RGB sheets, each with its own image stream. Generate one at a time.
+    for color in (RED, BLUE, WHITE)[:count]:
+        # A colored heading and horizontal rules on white.
+        row = WHITE * width
+        pixels = color * (width * 80) + b''.join(
+            b'\0' * len(row) if y % 160 < 8 else row for y in range(80, height))
+        yield subprocess.run(['cjpeg', '-quality', '90'], check=True, capture_output=True,
+                             input=f'P6\n{width} {height}\n255\n'.encode() + pixels).stdout
+
+
+def pdf(pages=2, paint=b'1 0 0 rg 0 0 100 50 re f', images=(), size=(16, 8), flate=False,
+        following=b'0 0 1 rg 0 0 100 50 re f'):
+    if images:
+        pages = len(images)
+    width, height = size
+    page_width, page_height = (595, 842) if height > width else (100, 50)
+    kids = ' '.join(f'{i+3} 0 R' for i in range(pages))
+    objects = [b'<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Count {pages} /Kids [{kids}] >>'.encode()]
+    for i in range(pages):
+        resources = f'/XObject << /Im {3 + 2 * pages + i} 0 R >>' if images else '/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
+        objects.append((f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << {resources} >> '
+                        f'/Contents {3+pages+i} 0 R >>').encode())
+    for i in range(pages):
+        if images:
+            content = f'{page_width} 0 0 {page_height} 0 0 cm /Im Do'.encode()
+        else:
+            content = paint if i == 0 else following
+        if flate:
+            content = zlib.compress(content)
+        encoding = '/Filter /FlateDecode ' if flate else ''
+        objects.append(f'<< {encoding}/Length {len(content)} >>\nstream\n'.encode() + content + b'\nendstream')
+    for image in images:
+        objects.append((f'<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width {width} /Height {height} '
+                        f'/BitsPerComponent 8 /Filter /DCTDecode /Length {len(image)} >>\nstream\n').encode()
+                       + image + b'\nendstream')
+    result = bytearray(b'%PDF-1.4\n%' + MARKER + b'\n')
+    entries = [b'0000000000 65535 f \n']
+    for number, body in enumerate(objects, 1):
+        entries.append(f'{len(result):010d} 00000 n \n'.encode())
+        result.extend(f'{number} 0 obj\n'.encode() + body + b'\nendobj\n')
+    offset = len(result)
+    result.extend(f'xref\n0 {len(entries)}\n'.encode() + b''.join(entries))
+    result.extend(f'trailer\n<< /Root 1 0 R /Size {len(entries)} >>\nstartxref\n{offset}\n%%EOF\n'.encode())
+    return result
+
+
+def measure(name, data, commands):
+    # Launch from the runner's small GNU time process: wait4 directly from
+    # Python includes the generator's pre-exec RSS, not just worker memory.
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    peak = 0
+    start = time.monotonic()
+    for command, expected in commands:
+        result = subprocess.run(['/usr/bin/time', '-q', '-f', '%M', *command], input=data,
+                                capture_output=True, timeout=15)
+        if result.returncode != expected or not result.stderr.strip().isdigit():
+            raise RuntimeError(f'{name}: unexpected worker exit or diagnostics')
+        peak = max(peak, int(result.stderr))
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    return (f'{name}:{len(commands)} starts, {(time.monotonic()-start)*1000:.2f} ms wall, '
+            f'{cpu*1000:.2f} ms CPU, {peak} KiB peak RSS')
+
+
+class Pages(unittest.TestCase):
+    def page(self, kind, original, number=1, count=1, size=(1, 1), status=0, *, program=PROGRAM):
+        result = subprocess.run([*program, kind, str(number)], input=original, capture_output=True, timeout=12)
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual(result.returncode, status)
+        if status:
+            self.assertFalse(result.stdout)
+            return
+        self.assertEqual(struct.unpack('>BBBBHH', result.stdout[:8]), (1, number, count, 3, *size))
+        self.assertEqual(len(result.stdout), 8 + 3 * size[0] * size[1])
+        self.assertNotIn(MARKER, result.stdout)
+        return result.stdout[8:]
+
+    def test_static(self):
+        self.assertEqual(self.page('png', png(before=chunk(b'tEXt', b'Comment\0' + MARKER))), RED)
+        self.assertEqual(self.page('png', png(b'\0' + RED + b'\0', color=6)), WHITE)
+        self.assertEqual(self.page('png', png(b'\0' + RED + b'\x80', color=6)), b'\xff\x7f\x7f')
+        self.assertEqual(self.page('png', png(b'\0\0', color=3, depth=1,
+                                               before=chunk(b'PLTE', BLUE) + chunk(b'tRNS', b'\0'))), WHITE)
+        self.assertEqual(self.page('png', png(b'\0\xff\xff', depth=16, color=0)), WHITE)
+        self.assertEqual(self.page('png', png(interlace=1)), RED)
+        meta = chunk(b'sBIT', bytes([8, 8, 8])) + chunk(b'bKGD', bytes(6))
+        self.assertEqual(self.page('png', png(before=meta, after=chunk(b'tIME', bytes([7, 234, 12, 24, 8, 9, 10])))), RED)
+        data = zlib.compress(b'\0' + RED)
+        self.assertEqual(self.page('png', png(data=chunk(b'IDAT', data[:3]) + chunk(b'IDAT', data[3:]))), RED)
+        self.page('png', png(b'\0' + BLUE * 3200, 3200), size=(1600, 1))
+        self.assertEqual(self.page('png', png(b'\0\0\1', 2, color=3, before=chunk(b'PLTE', RED + BLUE)),
+                                   size=(2, 1)), RED + BLUE)
+        self.assertEqual(self.page('png', png(before=chunk(b'tRNS', b'\0\xff\0\0\0\0'))), WHITE)
+        exact = png(after=chunk(b'tEXt', b'X\0' + b'X' * (4 * 1024 * 1024 - len(png()) - 14)))
+        self.assertEqual(len(exact), 4 * 1024 * 1024)
+        self.assertEqual(self.page('png', exact), RED)
+
+    def test_orientation(self):
+        colors = (RED, BLUE, WHITE, b'\0\xff\0')
+        expected = ('0123', '1032', '3210', '2301', '0213', '2031', '3120', '1302')
+        raw = b'\0' + RED + BLUE + b'\0' + WHITE + colors[3]
+        for i in range(1, 9):
+            result = self.page('png', png(raw, 2, 2, before=chunk(b'eXIf', exif(i))), size=(2, 2))
+            self.assertEqual(result, b''.join(colors[int(k)] for k in expected[i - 1]), f'EXIF {i}')
+        data = jpeg()
+        original = self.page('jpeg', data, size=(16, 8))
+        app1 = b'Exif\0\0' + exif(6) + MARKER
+        rotated = data[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + data[2:]
+        pixels = self.page('jpeg', rotated, size=(8, 16))
+        self.assertEqual(pixels[:3], original[:3])
+        self.assertEqual(pixels[-3:], original[-3:])
+        self.assertGreater(pixels[0], 240)
+        self.assertGreater(pixels[-1], 240)
+
+    @unittest.skipIf(len(PROGRAM) == 1, 'mask libraries only inside disposable images')
+    def test_independent_codecs(self):
+        # The external JPEG decoder must fail closed if unavailable. Neither
+        # shared library may be required by the static page worker.
+        with tempfile.TemporaryDirectory() as folder:
+            empty = Path(folder) / 'empty'
+            empty.touch(mode=0o444)
+            for library in ('libjpeg.so.8', 'libz.so.1'):
+                with self.subTest(library=library):
+                    mount = ['--mount', f'type=bind,src={empty},dst=/usr/lib/x86_64-linux-gnu/{library},readonly']
+                    if library == 'libjpeg.so.8':
+                        command = [*VALIDATOR[:-3], *mount, *VALIDATOR[-3:], 'jpeg']
+                        result = subprocess.run(command, input=jpeg(), capture_output=True, timeout=15)
+                        self.assertEqual(result.returncode, 127)  # loader, not a document verdict
+                    with_mask = [*PROGRAM[:-3], *mount, *PROGRAM[-3:]]
+                    self.assertEqual(self.page('png', png(), program=with_mask), RED)
+                    scan = pdf(images=(jpeg(),), flate=True)
+                    pixels = self.page('pdf', scan, size=(1600, 800), program=with_mask)
+                    self.assertGreater(pixels[0], 240)
+                    self.assertGreater(pixels[-1], 240)
+
+    def test_png_not_repaired(self):
+        data = zlib.compress(b'\0' + RED)
+        for i, bad in enumerate((png()[:-1], png() + b'!', png()[:-1] + b'\x00', png(width=0), png(width=25000001),
+                                 png(width=5000, height=5000, color=6), png(color=1), png(color=2, depth=4),
+                                 png(interlace=2), png(b'\5' + RED), png(RED), png(b'\0' + RED * 2),
+                                 png(before=chunk(b'ABCD')), png(after=chunk(b'PLTE', BLUE)), png(before=chunk(b'IEND')),
+                                 png(before=chunk(b'bKGD', RED)), png(before=chunk(b'sBIT', bytes(3))),
+                                 png(before=chunk(b'tIME', bytes(7))), png(before=chunk(b'tRNS', RED)), png(before=chunk(b'eXIf', exif(9))),
+                                 png(b'\0\x01', color=3, before=chunk(b'PLTE', BLUE)), png(b'\0\0', color=3),
+                                 png(data=chunk(b'IDAT', data[:-1])), png(data=chunk(b'IDAT', data + data)),
+                                 # Bad Adler-32 with a valid outer PNG CRC.
+                                 png(data=chunk(b'IDAT', data[:-1] + bytes([data[-1] ^ 1]))),
+                                 png(data=chunk(b'IDAT', data[:3]) + chunk(b'tEXt', b'X\0Y') + chunk(b'IDAT', data[3:])),
+                                 *(png(before=chunk(tag, bytes(8))) for tag in (b'acTL', b'fcTL', b'fdAT')))):
+            with self.subTest(case=i):
+                self.page('png', bad, status=2)
+
+    def test_pdf(self):
+        for number, rgb in enumerate((RED, BLUE), 1):
+            self.assertEqual(self.page('pdf', pdf(), number, 2, (1600, 800))[:3], rgb)
+        self.assertEqual(self.page('pdf', pdf(flate=True), 1, 2, (1600, 800))[:3], RED)
+        text = self.page('pdf', pdf(paint=b'BT /F1 14 Tf 4 20 Td (Guard) Tj ET'), 1, 2, (1600, 800))
+        self.assertLess(min(text), 64)
+        scan = self.page('pdf', pdf(images=(jpeg(),) * 2), 1, 2, (1600, 800))
+        self.assertGreater(scan[0], 240)
+        self.assertGreater(scan[-1], 240)
+        self.page('pdf', pdf(100), 100, 100, (1600, 800))
+        self.page('pdf', pdf(101), status=2)
+        self.page('pdf', pdf(), 3, status=2)
+        self.page('pdf', pdf().split(b'xref')[0], status=2)
+        self.page('pdf', pdf(paint=b'/Missing Do'), status=2)
+        self.page('pdf', pdf(paint=b'q 1 0 0 rg 0 0 5 5 re f bogus Q'), status=2)
+
+    def test_photo_boundary(self):
+        for original in (pdf(), pdf(flate=True), pdf(images=(jpeg(),) * 2)):
+            result = subprocess.run([*VALIDATOR, 'jpeg'], input=original, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.page('png', original, status=2)
+        # Keep coverage for stored multi-page scans; decode one page at a time.
+        scans = tuple(scan_pages(2480, 3508, 3))
+        self.assertEqual(len(set(scans)), 3)
+        sheets = pdf(images=scans, size=(2480, 3508))
+        self.assertLess(len(sheets), 1024 * 1024)
+        for page in (1, 2, 3):
+            self.page('pdf', sheets, page, 3, (1131, 1600))
+        if len(PROGRAM) == 1:
+            samples = [measure('jpeg', jpeg(), [([*VALIDATOR, 'jpeg'], 0)]),
+                       measure('png', png(), [([*PROGRAM, 'png', '1'], 0)])]
+            print('::notice title=Guard native admission::' + '; '.join(samples), flush=True)
+            self.assertEqual(subprocess.run([*VALIDATOR, 'jpeg'], input=b'x' * (4 * 1024 * 1024 + 1),
+                                            capture_output=True, timeout=15).returncode, 125)
+            for path in (PROGRAM[0], VALIDATOR[0], '/usr/bin/djpeg'):
+                print(f'::notice title=Guard qualification SHA256::{Path(path).name} '
+                      f'{hashlib.sha256(Path(path).read_bytes()).hexdigest()}', flush=True)
+
+    def test_conversion(self):
+        # Check linkage and protocol in the actual image, not just the hosted build.
+        def convert(original, status, kind='pdf'):
+            result = subprocess.run([*PROGRAM, 'convert', kind], input=original, capture_output=True, timeout=15)
+            self.assertEqual((result.returncode, result.stderr), (status, b''))
+            self.assertTrue(result.stdout.startswith(b'SPJ1' if kind == 'capture' else b'SPC1'))
+            return result.stdout[4:]
+
+        frames = convert(pdf(), 0)
+        size = 8 + 1600 * 800 * 3
+        self.assertEqual(len(frames), size * 2)
+        for i, color in enumerate((RED, BLUE)):
+            self.assertEqual(frames[size*i:size*i+11], struct.pack('>BBBBHH', 1, i+1, 2, 3, 1600, 800) + color)
+        self.assertFalse(convert(pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET'), 2))
+        photo = jpeg()
+        self.assertEqual(len(convert(pdf(images=(photo, photo[:-12] + photo[-2:])), 2)), size)
+        pair = capture((0, photo), (1, photo))
+        frames = convert(pair, 0, 'capture')
+        length = 8 + 16 * 8 * 3
+        self.assertEqual(len(frames), length * 2)
+        self.assertEqual(frames[:8], struct.pack('>BBBBHH', 1, 1, 2, 3, 16, 8))
+        self.assertEqual(frames[length:length+8], struct.pack('>BBBBHH', 1, 2, 2, 3, 8, 16))
+        self.assertEqual(len(convert(pair[:-1], 2, 'capture')), length)
+        self.assertFalse(convert(pair[:9] + b'\x04' + pair[10:], 2, 'capture'))
+        convert(pair + b'x', 2, 'capture')
+        app1 = b'Exif\0\0' + exif(2)
+        mirrored = photo[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + photo[2:]
+        turned = convert(capture((1, mirrored)), 0, 'capture')
+        self.assertEqual(turned[8:11], frames[length-3:length])
+        self.assertEqual(turned[-3:], frames[8:11])
+
+    def test_encrypted(self):
+        # Synthetic black rectangle ("0 0 10 10 re f"), mutool create then
+        # clean -E aes-256 -O owner -U '' / -U synthetic (MuPDF 1.27.0).
+        # Fixed data so CI needs no additional document encoder.
+        from base64 import b64decode
+        for encoded in (
+                (
+                    'JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjcuMAoKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMg'
+                    'MiAwIFIvSW5mbzw8L1Byb2R1Y2VyPENGRjMwMEY3MUQ5NzZDMTE2MTY4NjgzRUQxQTczQjg4RENBMzVGNUY4MTBFQjlGODA4'
+                    'M0IxNEFDOTdDN0JFMkE+Pj4+PgplbmRvYmoKCjIgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAxL0tpZHNbNSAwIFJdPj4K'
+                    'ZW5kb2JqCgozIDAgb2JqCjw8Pj4KZW5kb2JqCgo0IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNvZGU+Pgpz'
+                    'dHJlYW0KhETqd5XEc8LwPqMivH+UQSSGTsYKMdcWeZhYTP/nv1GJc9pwCqt/OPGw/ddD7hV/CmVuZHN0cmVhbQplbmRvYmoK'
+                    'CjUgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA1OTUgODQyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvQ29u'
+                    'dGVudHMgNCAwIFIvUGFyZW50IDIgMCBSPj4KZW5kb2JqCgp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAw'
+                    'NDIgMDAwMDAgbiAKMDAwMDAwMDE3MiAwMDAwMCBuIAowMDAwMDAwMjI0IDAwMDAwIG4gCjAwMDAwMDAyNDUgMDAwMDAgbiAK'
+                    'MDAwMDAwMDM2MSAwMDAwMCBuIAoKdHJhaWxlcgo8PC9TaXplIDYvUm9vdCAxIDAgUi9JRFs8MzA1QTlDQkJCMjJDMUI3OEJD'
+                    'OEUxQUE1MkRENkRDNzA+PEM1OUJEQUJGQjQ3MzVCQzdCQ0Q3QUNCRTA1MjNGREE4Pl0vRW5jcnlwdDw8L0ZpbHRlci9TdGFu'
+                    'ZGFyZC9SIDYvViA1L0xlbmd0aCAyNTYvUCAtNC9FbmNyeXB0TWV0YWRhdGEgdHJ1ZS9TdG1GL1N0ZENGL1N0ckYvU3RkQ0Yv'
+                    'Q0Y8PC9TdGRDRjw8L0F1dGhFdmVudC9Eb2NPcGVuL0NGTS9BRVNWMy9MZW5ndGggMzI+Pj4+L088M0ExQTQwOTIyMTkxOEQ3'
+                    'NDE3QzRBMTU3RUE0NDM5MTM4RDkzNTEyMkZCQjkwQzAwNUNGNzczMTAyMUZCMzVBOUNGQTAxQURBMzYyRTE2MEY2N0NGMkJE'
+                    'RkUyMzE3MkYxPi9VPDYzQUQ0NzZGM0Q1MjgxMDkxNThEQTJEQzI0NkJGNURBNERBNkNBRkE0QUU2RUQxNTRGRTFBREUxOTg0'
+                    'MDlBQzEwQ0M4NUQ5MzRDRThEOUExOUMxNUI1ODNCNDdCOUY4OD4vT0U8RTQwNENDOTg2RDhFQ0NGRDFEOEFGQzVDOTUwNzg5'
+                    'MzAzNEE0NDJDRUU2OEREMkJDRURBRkNGQjQ0Nzk1NUVFRj4vVUU8OTRDQjAwQjBCNzI4QUI1OUYzREUxRjVEMDczMjRBQzAw'
+                    'OUI3OUUwNDVFMjFFRkY4RDc4OEJBRTlENTMzNzQ4QT4vUGVybXM8NzhFOTZERDkyQjdCMjg0QTc4REExNzAwODM3RkUzM0U+'
+                    'Pj4+PgpzdGFydHhyZWYKNDY3CiUlRU9GCg=='),
+                (
+                    'JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjcuMAoKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMg'
+                    'MiAwIFIvSW5mbzw8L1Byb2R1Y2VyPENGRjMwMEY3MUQ5NzZDMTE2MTY4NjgzRUQxQTczQjg4RENBMzVGNUY4MTBFQjlGODA4'
+                    'M0IxNEFDOTdDN0JFMkE+Pj4+PgplbmRvYmoKCjIgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAxL0tpZHNbNSAwIFJdPj4K'
+                    'ZW5kb2JqCgozIDAgb2JqCjw8Pj4KZW5kb2JqCgo0IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNvZGU+Pgpz'
+                    'dHJlYW0KhETqd5XEc8LwPqMivH+UQSSGTsYKMdcWeZhYTP/nv1GJc9pwCqt/OPGw/ddD7hV/CmVuZHN0cmVhbQplbmRvYmoK'
+                    'CjUgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA1OTUgODQyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAwIFIvQ29u'
+                    'dGVudHMgNCAwIFIvUGFyZW50IDIgMCBSPj4KZW5kb2JqCgp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAw'
+                    'NDIgMDAwMDAgbiAKMDAwMDAwMDE3MiAwMDAwMCBuIAowMDAwMDAwMjI0IDAwMDAwIG4gCjAwMDAwMDAyNDUgMDAwMDAgbiAK'
+                    'MDAwMDAwMDM2MSAwMDAwMCBuIAoKdHJhaWxlcgo8PC9TaXplIDYvUm9vdCAxIDAgUi9JRFs8MzA1QTlDQkJCMjJDMUI3OEJD'
+                    'OEUxQUE1MkRENkRDNzA+PEM1OUJEQUJGQjQ3MzVCQzdCQ0Q3QUNCRTA1MjNGREE4Pl0vRW5jcnlwdDw8L0ZpbHRlci9TdGFu'
+                    'ZGFyZC9SIDYvViA1L0xlbmd0aCAyNTYvUCAtNC9FbmNyeXB0TWV0YWRhdGEgdHJ1ZS9TdG1GL1N0ZENGL1N0ckYvU3RkQ0Yv'
+                    'Q0Y8PC9TdGRDRjw8L0F1dGhFdmVudC9Eb2NPcGVuL0NGTS9BRVNWMy9MZW5ndGggMzI+Pj4+L088RjQ4RTVGODM3QkY4MUU4'
+                    'NTNEQjIxNThBMUY0N0EwNDk5RkYxMTU4MkE5RDg2NjQ3MTQzRUQ5MTNEMjMyOERERUNGQTAxQURBMzYyRTE2MEY2N0NGMkJE'
+                    'RkUyMzE3MkYxPi9VPEQ0Mzk1MUNDQTAyODkwMUJFNTUyM0I3ODg1Q0UxMzg3RkY2NzNFQ0IwQkFBMENCQTgwNEE3OTBBRkQ2'
+                    'OEQ3OEMwQ0M4NUQ5MzRDRThEOUExOUMxNUI1ODNCNDdCOUY4OD4vT0U8NkE0NTk2MjcyRTREMzMyQUVBNkFGNzQzRTk2Qjg1'
+                    'NDJDNTVFNEFDMkI4RUI2NzdFQzlCMTZBNjFCMzgyOEQzNT4vVUU8NzExNEE4NUM5NTMyQjk2OTM3ODYwNjFEMjAxNkI0NEQw'
+                    'OTdENDZCNUJCRjY1MTQ1Q0E4MzlGN0UzODFFQkQxND4vUGVybXM8NzhFOTZERDkyQjdCMjg0QTc4REExNzAwODM3RkUzM0U+'
+                    'Pj4+PgpzdGFydHhyZWYKNDY3CiUlRU9GCg=='),
+        ):
+            original = b64decode(encoded, validate=True)
+            self.assertIn(b'/Encrypt', original)
+            self.page('pdf', original, status=2)
+
+    def test_limits(self):
+        for number in ('', '0', '-1', '+1', '01', ' 1', '101', '1a', '9' * 1024, '2'):
+            self.page('png', png(), number, status=2)
+        for kind, original in (('png', b''), ('jpeg', png()), ('png', jpeg()), ('pdf', png()), ('svg', png()),
+                               ('png', b'x' * (4 * 1024 * 1024 + 1)), ('jpeg', jpeg()[:-2])):
+            self.page(kind, original, status=2)
+
+    def test_interrupt_and_parallel(self):
+        for args, prefix in ((['png', '1'], png()[:8]), (['pdf', '1'], b'%PDF-1.4'),
+                             (['convert', 'pdf'], b'%PDF-1.4')):
+            self.interrupt(args, prefix)
+        with ThreadPoolExecutor(4) as pool:
+            samples = [RED, BLUE, WHITE] * 5
+            self.assertEqual(list(pool.map(lambda rgb: self.page('png', png(b'\0' + rgb)), samples)), samples)
+
+    def interrupt(self, args, prefix):
+        with subprocess.Popen([*PROGRAM, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            child.stdin.write(prefix)
+            child.stdin.flush()
+            # The worker must already be confined while waiting for the rest of the original.
+            def filters(pid):
+                status = Path(f'/proc/{pid}/status').read_text().splitlines()
+                return int(next(line.split()[1] for line in status if line.startswith('Seccomp_filters:')))
+            baseline = filters('self')
+            deadline = time.monotonic() + 2
+            while filters(child.pid) <= baseline and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertGreater(filters(child.pid), baseline)
+            proc = Path(f'/proc/{child.pid}')
+            self.assertIn('NoNewPrivs:\t1', (proc / 'status').read_text())
+            mappings = (proc / 'maps').read_text()
+            self.assertNotIn('/libz.so', mappings)
+            self.assertNotIn('/libjpeg.so', mappings)
+            limits = (proc / 'limits').read_text()
+            for label, maximum in [('Max cpu time', 3), ('Max address space', 256 * 1024 * 1024),
+                                   ('Max core file size', 0), ('Max file size', 0), ('Max open files', 32)]:
+                line = next(row for row in limits.splitlines() if row.startswith(label))
+                self.assertEqual(line[len(label):].split()[:2], [str(maximum)] * 2)
+            child.kill()
+            self.assertEqual(child.wait(timeout=2), -signal.SIGKILL)
+            self.assertFalse(child.stdout.read())
+
+
+def qualification_pdf(*, hidden=b''):
+    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET' + hidden,
+               following=b'BT /F1 6 Tf 10 24 Td (Training record) Tj ET', flate=True)
+
+
+def review_pdf():
+    # A single clear plus has no repeated strokes along either axis.
+    return pdf(paint=b'BT /F1 6 Tf 10 24 Td (First page) Tj ET',
+               following=b'0 g 45 10 10 30 re f 35 20 30 10 re f')
+
+
+def browser_samples(root):
+    root.mkdir()
+    (root / 'review.pdf').write_bytes(review_pdf())
+    original = root / 'text.pdf'
+    original.write_bytes(qualification_pdf(hidden=b' BT /F1 6 Tf 3 Tr 10 10 Td (Concealed) Tj ET'))
+    # Rasterize only this synthetic fixture. The image PDF has no text layer;
+    # the camera receives the same sheets in reverse order, one sideways.
+    photos = []
+    for number in (1, 2):
+        pixels = subprocess.check_output(['mutool', 'draw', '-q', '-w', '1600', '-h', '800',
+                                          '-F', 'ppm', '-o', '-', original, str(number)])
+        photo = subprocess.run(['cjpeg', '-quality', '95'], input=pixels, capture_output=True, check=True).stdout
+        (root / f'page{number}.jpg').write_bytes(photo)
+        photos.append(photo)
+    (root / 'image.pdf').write_bytes(pdf(images=photos, size=(1600, 800)))
+
+
+def check_browser_pdf(copy, root):
+    # Read the downloaded PDF as a document. A ToUnicode map alone neither
+    # proves which words survived nor that they belong to the visible sheet.
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from PIL import Image, ImageChops, ImageStat
+
+    def draw(fmt, *pages):
+        return subprocess.check_output(['mutool', 'draw', '-q', '-F', fmt, '-o', '-', copy, *pages])
+
+    sheets = ElementTree.fromstring(draw('stext')).findall('page')
+    assert len(sheets) == 2
+    for number, expected in enumerate((['First', 'page'], ['Training', 'record']), 1):
+        words = draw('txt', str(number)).decode().split()
+        assert words == expected, (number, words)
+        image = Image.open(BytesIO(draw('ppm', str(number)))).convert('L')
+        with Image.open(root / f'page{number}.jpg') as photo:
+            reference = photo.convert('L')
+        assert image.size == reference.size == (1600, 800)
+        # Allow video colour conversion and JPEG noise, not a moved, missing
+        # or swapped line. Compare against ink, not the mostly white paper.
+        difference = ImageStat.Stat(ImageChops.difference(reference, image)).sum[0]
+        ink = ImageStat.Stat(ImageChops.invert(reference)).sum[0]
+        assert difference < ink * 0.25, (number, difference, ink)
+
+        chars = [c for c in sheets[number - 1].iter('char') if not c.get('c').isspace()]
+        for word in expected:
+            assert ''.join(c.get('c') for c in chars[:len(word)]) == word
+            points = [float(p) for c in chars[:len(word)] for p in c.get('quad').split()]
+            xs, ys = points[::2], points[1::2]
+            box = (min(xs), min(ys), max(xs), max(ys))
+            assert image.crop(box).getextrema()[0] < 64, (number, word, box)
+            chars = chars[len(word):]
+        assert not chars
+
+
+GLYPH = (' ###    # ', '#   #  ## ', '#   #   # ', '#####   # ',
+         '#   #   # ', '#   #   # ', '#   #  ###')
+
+
+def qualification_images():
+    # The same visible A1 on paper for both image codecs. The two header
+    # colors also expose orientation errors. No text layer or OCR needed.
+    rows = [RED * 800 + BLUE * 800] * 80 + [WHITE * 1600] * 80
+    for line in GLYPH:
+        ink = b''.join((bytes(3) if mark == '#' else WHITE) * 80 for mark in line)
+        rows.extend([WHITE * 400 + ink + WHITE * 400] * 80)
+    rows.extend([WHITE * 1600] * 80)
+    still = png(b''.join(b'\0' + row for row in rows), 1600, 800, before=chunk(b'tEXt', b'Comment\0' + MARKER))
+    photo = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                           input=b'P6\n1600 800\n255\n' + b''.join(rows)).stdout
+    return still, photo
+
+
+def capture(*pages):
+    return b'SPCAP001' + bytes([len(pages)]) + b''.join(
+        struct.pack('>BI', turns, len(data)) + data for turns, data in pages)
+
+
+def capture_samples(root, photo, black, still):
+    # Second distinct original: a different heading and EXIF orientation 6.
+    # User rotation follows EXIF; neither operation may change these bytes.
+    second = next(scan_pages(1600, 800, 1))
+    app1 = b'Exif\0\0' + exif(6)
+    second = second[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + second[2:]
+    (root / 'second-photo').write_bytes(second)
+    pair = capture((1, photo), (3, second))
+    tiny = jpeg()
+    (root / 'captures').write_bytes(pair)
+    (root / 'turned').write_bytes(capture((2, photo)))
+    detail_samples(root, photo)
+    # Nine individually legal 25 MP inputs, well under both byte limits.
+    large = subprocess.run(['cjpeg'], check=True, capture_output=True,
+                           input=b'P5\n5000 5000\n255\n' + bytes(12500000) + b'\xff' * 12500000).stdout
+    for label, data in [
+        ('empty', capture()), ('count', capture(*[(0, tiny)] * 101)),
+        ('version', b'SPCAP002' + pair[8:]), ('tail', pair + b'!'), ('short', pair[:-1]),
+        ('header', pair[:12]), ('length', pair[:10] + b'\xff' * 4 + pair[14:]),
+        ('zero', capture((1, b''))), ('turn', capture((4, photo))), ('plain', capture((0, photo))),
+        ('nested', capture((1, pair))), ('png', capture((1, still))),
+        ('pdf', capture((1, pdf()))), ('joined', capture((1, photo * 2))),
+        ('blank', capture((0, photo), (2, black))),
+        ('broken', capture((0, photo), (0, second[:-12] + second[-2:]))),
+        ('rgb', capture(*[(1, photo)] * 35)), ('source-pixels', capture(*[(1, large)] * 9)),
+    ]:
+        (root / ('reject-capture-' + label)).write_bytes(data)
+
+
+def detail_samples(root, first):
+    # Same A1 at one pixel per cell and on a larger sheet. The narrow
+    # chromatic stroke on the small PNG needs neither dark ink nor OCR.
+    small = ['   ' + line + '   ' for line in GLYPH] + [' ' * 16]
+    rows = [b''.join(b'\xff\xf0\xff' if c == '#' else WHITE for c in line) for line in small]
+    (root / 'faint').write_bytes(png(b''.join(b'\0' + row for row in rows), 16, 8))
+    ink = bytes(0 if c == '#' else 255 for row in small for c in row)
+    tiny = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                          input=b'P5\n16 8\n255\n' + ink).stdout
+    (root / 'hundred').write_bytes(capture(*[(0, tiny)] * 100))
+    (root / 'split').write_bytes(jpeg())  # Former two-colour positive at the very same size.
+
+    # Defocus the actual strokes before JPEG encoding. Three separable
+    # box filters approximate a Gaussian, from mild softness to a smudge.
+    # The white border includes the entire support of all three filters.
+    sheet = [[255] * 256 for _ in range(256)]
+    for y, line in enumerate(GLYPH):
+        for x, c in enumerate(line):
+            if c == '#':
+                for row in sheet[100 + y*8:108 + y*8]:
+                    row[88 + x*8:96 + x*8] = [0] * 8
+
+    def blur(line, radius):
+        padded = [255] * radius + list(line) + [255] * radius
+        size = 2 * radius + 1
+        return [sum(padded[i:i+size]) // size for i in range(len(line))]
+
+    def pair(name, pixels):
+        photo = subprocess.run(['cjpeg', '-quality', '95'], check=True, capture_output=True,
+                               input=b'P5\n1600 800\n255\n' + pixels).stdout
+        (root / name).write_bytes(capture((0, first), (1, photo)))
+
+    for name, radius in [('sharp-pair', 0), ('soft-pair', 2), ('blurred-pair', 20)]:
+        image = sheet
+        if radius:
+            for _ in range(6):  # alternate axes
+                image = [blur(line, radius) for line in zip(*image)]
+        # Keep a sparse mark at native scale even on PDF round-trip.
+        margin = b'\xff' * (1600 * 272)
+        center = b''.join(b'\xff' * 672 + bytes(row) + b'\xff' * 672 for row in image)
+        pair(name, margin + center + margin)
+        if name == 'blurred-pair':
+            # A single sharp rule must not rescue the lost glyphs.
+            ruled = margin[:1600*80] + bytes(1600 * 8) + margin[1600*88:]
+            pair('blurred-rule', ruled + center + margin)
+
+
+def front_xref(first, second):
+    # Two equal-length page sections, no shared resources. Exercise the
+    # forward /Prev reference and both xref sections of a fast-web-view PDF.
+    width = max(len(first), len(second))
+
+    def obj(number, body):
+        return f'{number} 0 obj\n'.encode() + body + b'\nendobj\n'
+
+    def sheet(number, paint):
+        page = obj(number, b'<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 50] '
+                   b'/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> '
+                   + f'/Contents {number+1} 0 R >>'.encode())
+        stream = obj(number+1, f'<< /Length {width} >>\nstream\n'.encode() + paint.ljust(width) + b'\nendstream')
+        return page, stream
+
+    def xref(offsets):
+        return b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets)
+
+    one, a = sheet(7, first)
+    two, b = sheet(1, second)
+    tree = obj(3, b'<< /Type /Pages /Count 2 /Kids [7 0 R 1 0 R] >>')
+    catalog = obj(5, b'<< /Type /Catalog /Pages 3 0 R >>')
+    header = b'%PDF-1.7\n'
+    length = hint_offset = hint_length = end = main = 0
+    for _ in range(2):  # Fixed-width fields: size first, then fill in all offsets.
+        params = obj(4, (f'<< /Linearized 1 /L {length:10} /H [{hint_offset:10} {hint_length:10}] '
+                         f'/O 7 /E {end:10} /N 2 /T {main+8:10} >>').encode())
+        start = len(header + params)
+        front = (b'xref\n4 5\n' + xref([len(header), hint_offset-len(catalog), hint_offset,
+                                       hint_offset+hint_length, hint_offset+hint_length+len(one)])
+                 + f'trailer\n<< /Size 9 /Root 5 0 R /Prev {main:10} >>\nstartxref\n0\n%%EOF\n'.encode())
+        hint_offset = start + len(front + catalog)
+        hints = struct.pack('>IIHIHIHIHHHHH', 2, hint_offset, 0, len(one+a), 0, len(one), 0, len(a), 0, 0, 0, 0, 1)
+        hints += struct.pack('>IIIIHIH', 0, 0, 2, 2, 0, min(len(one), len(a)), 16)
+        hints += struct.pack('>HHB', max(0, len(one)-len(a)), max(0, len(a)-len(one)), 0)
+        hint = obj(6, f'<< /Length {len(hints)} /S 36 >>\nstream\n'.encode() + hints + b'\nendstream')
+        hint_length = len(hint)
+        end = hint_offset + hint_length + len(one+a)
+        main = end + len(two+b+tree)
+        tail = (b'xref\n0 4\n0000000000 65535 f \n' + xref([end, end+len(two), end+len(two+b)])
+                + f'trailer\n<< /Size 4 >>\nstartxref\n{start}\n%%EOF\n'.encode())
+        result = header + params + front + catalog + hint + one + a + two + b + tree + tail
+        length = len(result)
+    return result
+
+
+def conversion(fixture, processing, ocr):
+    # Exercise the application assembly and the installed isolated worker together.
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        source = root / 'two'
+        first = b'1 0 0 rg 0 0 100 50 re f 1 g BT /F1 6 Tf 10 24 Td (First page) Tj ET'
+        second = b'0 0 1 rg 0 0 100 50 re f 1 g BT /F1 6 Tf 10 24 Td (Training record) Tj ET'
+        source.write_bytes(pdf(paint=first, following=second))
+        (root / 'text').write_bytes(pdf(paint=b'BT /F1 14 Tf 4 20 Td (SecPal) Tj ET', following=second, flate=True))
+        (root / 'separator').write_bytes(pdf(paint=first, following=b'BT /F1 4 Tf 30 24 Td (Intentionally blank) Tj ET'))
+        (root / 'linear').write_bytes(front_xref(first, second))
+        (root / 'review').write_bytes(review_pdf())
+        (root / 'large').write_bytes(pdf(paint=b'%' + b'x' * (5 * 1024 * 1024) + b'\n' + first, following=second))
+        still, photo = qualification_images()
+        (root / 'still').write_bytes(still)
+        (root / 'photo').write_bytes(photo)
+        (root / 'image-pdf').write_bytes(pdf(images=(photo,), size=(1600, 800)))
+        black = subprocess.run(['cjpeg'], check=True, capture_output=True,
+                               input=b'P6\n1600 800\n255\n' + bytes(1600 * 800 * 3)).stdout
+        capture_samples(root, photo, black, still)
+        (root / 'scan').write_bytes(pdf(images=tuple(scan_pages(2480, 3508, 3)), size=(2480, 3508)))
+        from base64 import b64decode
+        samples = Path(__file__).with_name('document-encryption.samples').read_text().splitlines()
+        vectors = [line.split() for line in samples if not line.startswith('#')]
+        assert [row[0] for row in vectors] == ['allowed', 'reject-password', 'reject-print', 'reject-modify', 'reject-copy']
+        for label, encoded in vectors:
+            (root / label).write_bytes(b64decode(encoded, validate=True))
+        broken = pdf(paint=first, following=second, flate=True)
+        last = broken.rindex(b'\nstream\n') + len(b'\nstream\n')
+        broken[last:last+2] = b'!!'
+        missing = pdf(paint=first, following=b'/Missing Do')
+        # Keep the APNG and truncated-PNG negatives nonblank so detail
+        # rejection cannot mask a decoder regression. Insert after IHDR.
+        apng = still[:33] + chunk(b'acTL', struct.pack('>II', 1, 0)) + still[33:]
+        for label, data in [
+            ('two-by-two', png(b'\0' + RED + BLUE + b'\0' + WHITE + bytes(3), 2, 2)),
+            ('speck-second', pdf(paint=first, following=b'0 g 50 25 .0625 .0625 re f')),
+            ('pixel', png()), ('strip', png(b'\0' + RED * 800 + BLUE * 800, 1600)),
+            ('transparent', png((b'\0' + (RED + b'\0' + BLUE + b'\0') * 400) * 600, 800, 600, color=6)),
+            ('black-photo', black), ('blank', pdf(1, paint=b' ')),
+            ('blank-second', pdf(paint=first, following=b' ')),
+            ('hidden-second', pdf(paint=first, following=second + b' 1 g 0 0 100 50 re f')),
+            ('black-second', pdf(images=(photo, black), size=(1600, 800))),
+            ('bad-second', broken), ('missing-second', missing), ('missing-first', pdf(paint=b'/Missing Do', following=second)),
+            ('missing-font', pdf(paint=b'BT /Missing 12 Tf (Test) Tj ET', following=second)),
+            ('short-scan', pdf(images=(photo, photo[:-12] + photo[-2:]), size=(1600, 800))),
+            ('missing-contents', source.read_bytes().replace(b'/Contents 6 0 R', b'/Contents 9 0 R')),
+            ('bad-count', source.read_bytes().replace(b'/Count 2', b'/Count 1')), ('empty', pdf(0)), ('too-many', pdf(101, paint=first, following=second)),
+            ('too-large', pdf(36, paint=first, following=second)), ('apng', apng),
+            ('short-jpeg', photo[:-12] + photo[-2:]), ('two-jpegs', photo * 2), ('short-png', still[:-1]),
+            ('other', b'<svg/>')]:
+            (root / ('reject-' + label)).write_bytes(data)
+        # A decoder failure or a rounded-away PDF mark would not exercise
+        # the intended intake checks. Pin the actual second frames.
+        for name, kind, size in [('reject-speck-second', 'pdf', (1600, 800)), ('blurred-pair', 'capture', (800, 1600))]:
+            result = subprocess.run([fixture.with_name('guard-page'), 'convert', kind],
+                                    input=(root / name).read_bytes(), capture_output=True, check=True, timeout=15)
+            frame = 8 + 1600 * 800 * 3
+            assert not result.stderr and len(result.stdout) == 4 + 2 * frame
+            assert result.stdout[4+frame:12+frame] == struct.pack('>BBBBHH', 1, 2, 2, 3, *size)
+            pixels = result.stdout[12+frame:]
+            if kind == 'pdf':
+                assert pixels.count(WHITE) == 1600 * 800 - 1 and bytes(3) in pixels
+            else:
+                assert 0 < min(pixels) < max(pixels) and len(set(pixels)) > 2
+        subprocess.run(['dotnet', fixture, 'exercise-document-conversion', root], check=True, timeout=90)
+        if processing:
+            # 33.28 MP: above the former export-only limit but within 128 MiB of RGB.
+            (root / 'many').write_bytes(pdf(26, paint=first, following=second))
+            (root / 'qualification').write_bytes(qualification_pdf())
+            # Only the disposable copy can install workers or run protocol peers.
+            app = shutil.copytree(fixture.parent, root / 'application', ignore=shutil.ignore_patterns('document-ocr*'))
+            (app / 'guard-page').rename(app / 'guard-page.ready')
+            if ocr:
+                shutil.copy2(ocr / 'document-ocr', app / 'document-ocr.ready')
+                models = app / 'document-ocr-data'
+                models.mkdir()
+                for language in ('deu', 'eng'):
+                    shutil.copyfile(ocr / 'document-ocr-data' / (language + '.traineddata'), models / (language + '.traineddata'))
+            subprocess.run(['dotnet', app / fixture.name, 'exercise-personal-documents', root], check=True, timeout=120)
+        peer = shutil.copytree(fixture.parent, root / 'peer') / fixture.name
+        shutil.copyfile(Path(__file__).with_name('guard-page-protocol'), peer.with_name('guard-page'))
+        subprocess.run(['dotnet', peer, 'exercise-document-conversion', 'protocol'], check=True, timeout=30)
+
+
+if PROGRAM == ['--browser-sample']:
+    sys.stdout.buffer.write(qualification_pdf())
+elif PROGRAM == ['--browser-samples']:
+    browser_samples(Path(sys.argv[1]))
+elif PROGRAM == ['--check-browser-pdf']:
+    check_browser_pdf(Path(sys.argv[1]), Path(sys.argv[2]))
+elif PROGRAM == ['--conversion']:
+    args = sys.argv[2:]
+    if args not in ([], ['--processing']) and not (len(args) == 3 and args[:2] == ['--processing', '--ocr']):
+        raise SystemExit('expected fixture DLL and optionally --processing [--ocr STAGED_APP]')
+    conversion(Path(sys.argv[1]).resolve(), bool(args), Path(args[2]) if len(args) == 3 else None)
+else:
+    unittest.main()
