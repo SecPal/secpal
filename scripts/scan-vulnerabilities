@@ -34,13 +34,7 @@ trivy() {
 prepare() {
   trivy image --download-db-only
   trivy --version --format json > "$report/trivy.json"
-  jq -e --arg now "$(date -u +%s)" '
-    def timestamp: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    (.VulnerabilityDB.UpdatedAt | timestamp) as $updated |
-    ($now | tonumber) as $time |
-    .Version == "0.77.0" and .VulnerabilityDB.Version == 2 and
-    $updated <= $time and $time - $updated <= 86400
-  ' "$report/trivy.json" >/dev/null
+  python3 "$(dirname "$0")/vulnerability-report.py" database "$report"
   curl --fail --silent --show-error --retry 3 --max-time 60 \
     https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json \
     -o "$report/inputs/kev.json"
