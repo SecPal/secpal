@@ -11,16 +11,24 @@ internal sealed record TenantHardwareKey(Guid Reference, string? Label, DateTime
 internal sealed record TenantHardwareStatus(TenantHardwareKey[] Keys, bool Assured, bool Verified);
 internal sealed record TenantHardwareSetSelection(Guid First, Guid Second, bool IndependenceConfirmed);
 internal sealed record TenantHardwareSetRequest(Guid RequestId, string Fingerprint, string Purpose, Guid IdentityId, Guid FirstReference, Guid SecondReference);
-internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprint, bool Confirmed)
+internal sealed record TenantAuthorityApproval(Guid RequestId, string Fingerprint, bool Confirmed,
+    long FieldPermissions = 0, int DutyPermissions = 0)
 {
     internal TenantAuthorityApproval? Normalize() => RequestId != Guid.Empty && Confirmed
         && Fingerprint is { Length: 64 } && Fingerprint.All(Uri.IsHexDigit)
             ? this with { Fingerprint = Fingerprint.ToLowerInvariant() } : null;
 }
 internal sealed record TenantAuthorityApprovalProof(TenantAuthorityApproval Request, System.Text.Json.JsonElement Assertion);
-internal sealed record TenantRecoveryTarget(Guid MembershipId, bool EnablePersonnel = false, bool EnableOperations = false);
+internal sealed record TenantRecoveryTarget(Guid MembershipId, bool EnablePersonnel = false, bool EnableOperations = false,
+    long FieldPermissions = 0, int DutyPermissions = 0)
+{
+    internal bool Valid => MembershipId != Guid.Empty && !(EnablePersonnel && EnableOperations)
+        && FieldPermissions >= 0 && (FieldPermissions & ~(long)(TenantPermission.GuardLog | TenantPermission.EquipmentMask)) == 0
+        && DutyPermissions is >= 0 and <= 32767
+        && (!(EnablePersonnel || EnableOperations) || (FieldPermissions == 0 && DutyPermissions == 0));
+}
 internal sealed record TenantRecoveryProof(TenantRecoveryTarget Request, System.Text.Json.JsonElement Assertion);
-internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName, Guid IdentityId, int Permissions);
+internal sealed record TenantRecoveryRequest(Guid RequestId, string Fingerprint, Guid TenantId, string RoleName, Guid IdentityId, long Permissions, int DutyPermissions);
 
 internal sealed partial class TenantHardware(NpgsqlDataSource dataSource, IdentityProcess process, IdentitySettings settings,
     SessionStore sessions, Passkeys passkeys)

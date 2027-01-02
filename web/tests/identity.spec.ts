@@ -984,6 +984,11 @@ test("post-restore recovery renews only the existing installation administrator"
   await expect(
     page.getByText("1 of 2 new security keys awaiting activation"),
   ).toBeVisible();
+  // Keep the other restored key for a separate, concurrent approval session.
+  const spare = await one.connection.send("WebAuthn.getCredentials", {
+    authenticatorId: one.authenticatorId,
+  });
+  saveCredential("field-second-key", spare.credentials);
   await one.connection.send("WebAuthn.removeVirtualAuthenticator", {
     authenticatorId: one.authenticatorId,
   });
@@ -4643,7 +4648,7 @@ test("tenant authority recovers one initialized tenant after logical restore", a
     ignoreHTTPSErrors: true,
   });
   const page = await context.newPage();
-  await addVirtualKey(page);
+  const recoveredKeys = await addVirtualKey(page);
   await recoverFixturePersonalIdentity(operator, page, account, true);
   expect(
     sql(
@@ -4837,7 +4842,994 @@ test("tenant authority recovers one initialized tenant after logical restore", a
   expect(
     await (await page.request.get(`${work}/profile`)).json(),
   ).toMatchObject({ tradingName: "Elbe restored" });
+  expect(await readOperations(page, personal)).toContainEqual(
+    expect.objectContaining({ membershipId: membership, fieldLocked: true }),
+  );
+  for (const [label, device] of [
+    ["installation", admin],
+    ["company", recoveredKeys],
+  ] as const) {
+    const keys = await device.connection.send("WebAuthn.getCredentials", {
+      authenticatorId: device.authenticatorId,
+    });
+    saveCredential("first-duty-" + label, keys.credentials);
+  }
   await context.close();
+});
+
+// Independent UI expectations in bit order, not translations imported from the app.
+// Check the visible label as well as the accessible name and its numeric binding.
+type FieldMasks = { fieldPermissions: number; dutyPermissions: number };
+type FieldLanguage = "en" | "de";
+const fieldLabels = [
+  ["Read guard log", "Wachbuch lesen"],
+  ["Record guard events", "Wachbuchereignisse erfassen"],
+  ["Correct own guard entries", "Eigene Wachbucheinträge berichtigen"],
+  ["Correct other guard entries", "Fremde Wachbucheinträge berichtigen"],
+  ["Cancel guard entries", "Wachbucheinträge stornieren"],
+  ["Report guard entry errors", "Fehler in Wachbucheinträgen melden"],
+  ["Manage ongoing guard matters", "Fortbestehende Sachverhalte bearbeiten"],
+  [
+    "Submit confidential guard reports",
+    "Vertrauliche Wachbuchmeldungen erstellen",
+  ],
+  [
+    "Read addressed confidential guard reports",
+    "Adressierte vertrauliche Wachbuchmeldungen lesen",
+  ],
+  ["Manage guard logbooks", "Wachbücher verwalten"],
+  ["Manage guard templates", "Wachbuchvorlagen verwalten"],
+  ["Read guard history", "Wachbuchhistorie lesen"],
+  ["Export guard evidence", "Wachbuchnachweise exportieren"],
+  ["Manage guard retention", "Aufbewahrung für Wachbücher verwalten"],
+  [
+    "Manage guard reporting routes",
+    "Vertrauliche Wachbuch-Meldewege verwalten",
+  ],
+  [
+    "Resolve withheld offline entries",
+    "Zurückgehaltene Offline-Einträge klären",
+  ],
+  [
+    "Archive undeliverable confidential reports",
+    "Unzustellbare vertrauliche Meldungen archivieren",
+  ],
+  ["View stock", "Bestand sehen"],
+  ["Issue items", "Ausgeben"],
+  ["Receive items", "Zurücknehmen"],
+  [
+    "Record observations and discrepancies",
+    "Feststellungen und Abweichungen dokumentieren",
+  ],
+  ["Set up stock and custody", "Bestand und Verwahrung einrichten"],
+  ["Manage issue rules and recipients", "Ausgaberegeln und Empfänger pflegen"],
+  ["Approve exceptions", "Ausnahmen genehmigen"],
+  ["Resolve discrepancies", "Abweichungen klären"],
+  ["Read stock history", "Bestandshistorie sehen"],
+  ["View movement evidence", "Bestandsnachweise ansehen"],
+  ["Export movement evidence", "Bestandsnachweise exportieren"],
+  ["Manage stock retention and holds", "Bestandsfristen und Sperren verwalten"],
+] as const;
+const actionLabels = [
+  ["Read duty handovers", "Dienstübernahmen lesen"],
+  ["Declare duty handover", "Dienstübernahme erklären"],
+  ["Manage handover notices", "Übergabehinweise pflegen"],
+  ["Manage handover rules", "Übernahmeregeln verwalten"],
+  ["Amend duty handovers", "Dienstübernahmen berichtigen"],
+  ["Read protected duty evidence", "Geschützte Dienstnachweise lesen"],
+  ["Export duty evidence", "Dienstnachweise exportieren"],
+  ["Manage duty retention", "Aufbewahrung von Dienstnachweisen verwalten"],
+  [
+    "Process pending logbook actions for duty declarations",
+    "Offene Wachbuchfolgen der Dienstübernahme bearbeiten",
+  ],
+  ["Receive duty reports", "Dienstmeldungen empfangen"],
+  ["Transmit duty reports", "Dienstmeldungen übermitteln"],
+  [
+    "Review withheld duty declarations",
+    "Zurückgehaltene Dienstübernahmen klären",
+  ],
+  [
+    "Manage holds on duty declarations",
+    "Löschsperren für Dienstübernahmen verwalten",
+  ],
+  [
+    "Erase duty declarations after retention",
+    "Dienstübernahmen nach Fristablauf löschen",
+  ],
+  [
+    "Manage duty report routing",
+    "Zuständigkeiten für Dienstmeldungen verwalten",
+  ],
+] as const;
+
+async function selectFieldRights(
+  panel: Locator,
+  language: FieldLanguage,
+  masks: FieldMasks,
+) {
+  const selected: string[] = [];
+  const fields = panel.locator("fieldset");
+  await expect(fields.getByRole("checkbox")).toHaveCount(44);
+  await expect(fields.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  for (const [labels, offset, name, mask] of [
+    [fieldLabels, 24, "permission", masks.fieldPermissions],
+    [actionLabels, 0, "duty", masks.dutyPermissions],
+  ] as const) {
+    for (const [index, pair] of labels.entries()) {
+      const bit = 2 ** (index + offset);
+      const label = pair[language === "en" ? 0 : 1];
+      const option = fields.getByRole("checkbox", { name: label, exact: true });
+      await expect(fields.getByText(label, { exact: true })).toBeVisible();
+      await expect(option).toHaveAttribute("name", name);
+      await expect(option).toHaveValue(String(bit));
+      if (BigInt(mask) & BigInt(bit)) {
+        await option.check();
+        selected.push(label);
+      }
+    }
+  }
+  await expect(fields.getByRole("checkbox", { checked: true })).toHaveCount(
+    selected.length,
+  );
+  return selected;
+}
+
+async function requestFieldInBrowser(
+  page: Page,
+  language: FieldLanguage,
+  masks: FieldMasks,
+  membershipId: string,
+  identityId: string,
+) {
+  await page.goto("/account/tenants");
+  const name =
+    language === "en"
+      ? "Request field permissions"
+      : "Operative Rechte beantragen";
+  const form = page
+    .locator("details")
+    .filter({ has: page.locator("summary", { hasText: name }) });
+  await form.locator("summary").click();
+  const labels = await selectFieldRights(form, language, masks);
+  const pending = page.waitForResponse(
+    "**/api/identity/tenants/recovery/request",
+  );
+  await form.getByRole("button", { name, exact: true }).click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON().request).toMatchObject({
+    membershipId,
+    ...masks,
+  });
+  const proposal = (await response.json()) as ApiModels.TenantRecoveryRequest;
+  expect(proposal).toMatchObject({
+    permissions: masks.fieldPermissions + 262172,
+    dutyPermissions: masks.dutyPermissions,
+    identityId,
+  });
+  await expect(
+    form.getByText(proposal.fingerprint, { exact: true }),
+  ).toBeVisible();
+  const baseline =
+    language === "en"
+      ? [
+          "Manage memberships",
+          "Manage roles",
+          "Manage access assignments",
+          "View sites",
+        ]
+      : [
+          "Mitgliedschaften verwalten",
+          "Rollen verwalten",
+          "Zugriffszuweisungen verwalten",
+          "Objekte ansehen",
+        ];
+  await expect(form.getByRole("list")).toBeVisible();
+  await expect(form.getByRole("listitem")).toHaveText([...baseline, ...labels]);
+  return proposal;
+}
+
+function fieldApproval(proposal: AuthorityEvidence, masks: FieldMasks) {
+  return {
+    requestId: proposal.requestId,
+    fingerprint: proposal.fingerprint,
+    confirmed: true,
+    ...masks,
+  };
+}
+
+async function approveFieldInBrowser(
+  operator: Page,
+  language: FieldLanguage,
+  proposal: AuthorityEvidence,
+  masks: FieldMasks,
+) {
+  await operator.goto("/administration/tenants");
+  const de = language === "de";
+  const review = operator.locator("form").filter({
+    has: operator.getByRole("heading", {
+      name: de
+        ? "Wiederherstellung der Mandantenberechtigungen freigeben"
+        : "Approve tenant authority recovery",
+    }),
+  });
+  await review
+    .getByLabel(de ? "Freigabereferenz" : "Approval request reference")
+    .fill(proposal.requestId);
+  await review
+    .getByLabel(de ? "Freigabe-Fingerabdruck" : "Approval fingerprint")
+    .fill(proposal.fingerprint);
+  await review.locator("summary").click();
+  await selectFieldRights(review, language, masks);
+  await review
+    .getByRole("checkbox", {
+      name: de
+        ? "Ich habe diese Identität und ihre aktuelle Berechtigung zur Administration dieses Mandanten unabhängig geprüft."
+        : "I independently verified this identity and their current authority to administer this exact tenant.",
+      exact: true,
+    })
+    .check();
+  const pending = operator.waitForResponse(
+    "**/api/identity/tenant-establishment/approval/recovery/verify",
+  );
+  await review
+    .getByRole("button", { name: de ? "Bestätigen" : "Confirm", exact: true })
+    .click();
+  const response = await pending;
+  expect(response.status()).toBe(204);
+  expect(response.request().postDataJSON().request).toEqual(
+    fieldApproval(proposal, masks),
+  );
+  await expect(review.getByRole("status")).toContainText(
+    de ? "Änderungen gespeichert" : "Changes saved",
+  );
+}
+
+// Start with the two verified administrative sign-ins from the isolated
+// recovery exercise. No company, worker, grant, admission or business data
+// for this duty comes from SQL. Virtual authenticators and loopback WORK
+// test the browser path, not physical attestation or Android qualification.
+test("first duty through independent approval and scoped delegation", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" ||
+      process.env.SECPAL_TEST_DATABASE !== "secpal_recovery",
+    "Requires the isolated recovered installation",
+  );
+  test.setTimeout(150_000);
+  const admin = await signedInOperationsFixture(
+    browser,
+    "first-duty-installation",
+  );
+  const lead = await signedInOperationsFixture(
+    browser,
+    "first-duty-company",
+    true,
+  );
+  const operator = admin.page;
+  const page = lead.page;
+  const contexts = [admin.context, lead.context];
+  const personal = "/api/identity/tenants";
+  const establish = "/api/identity/tenant-establishment";
+  const approval = establish + "/approval/recovery";
+  const address = {
+    street: "Testweg 4",
+    postalCode: "20095",
+    city: "Hamburg",
+    country: "DE",
+  };
+  const legalName = "First Duty GmbH";
+  const account = await readOperations(page, "/api/identity/account");
+  const company = {
+    profile: { ...address, legalName, legalForm: "GmbH" },
+    firstAdministrator: account.accountId,
+    administratorRole: "Office",
+  };
+  async function signed(
+    actor: Page,
+    path: string,
+    request: object,
+    action: string,
+    status: number,
+  ) {
+    const options = await (
+      await tenantPost(actor.request, path + "/options", request, 200)
+    ).json();
+    return tenantPost(
+      actor.request,
+      path + action,
+      { request, assertion: await fixtureAssertion(actor, options) },
+      status,
+    );
+  }
+  await signed(operator, establish, company, "", 201);
+  const work = await selectOperationsTenant(page, legalName);
+  const membershipId = work.split("/").at(-1)!;
+  const read = (suffix: string) => readOperations(page, work + suffix);
+  const post = (suffix: string, data?: unknown, status = 204) =>
+    tenantPost(page.request, work + suffix, data, status);
+  const create = async (suffix: string, data: object): Promise<string> =>
+    (await (await post(suffix, data, 201)).json()).id;
+  const request = async (target: object, status = 200) =>
+    signed(
+      page,
+      personal + "/recovery",
+      { membershipId, ...target },
+      "/request",
+      status,
+    );
+  const bits = (...positions: number[]) =>
+    positions.reduce((n, i) => n + 2 ** i, 0);
+  const fieldPermissions = bits(24, 25, 33, 34, 37, 41, 42, 43, 44, 45, 46, 52);
+  const dutyPermissions = bits(0, 1, 3, 9, 10, 14);
+  const field = { fieldPermissions, dutyPermissions };
+  expect((await read("/effective")).permissions).toBe(31);
+  await request(field, 403);
+  const operations = await (await request({ enableOperations: true })).json();
+  await tenantApproval(operator, approval, operations);
+  expect(await read("/effective")).toMatchObject({
+    permissions: 16777215,
+    dutyPermissions: 0,
+  });
+  await readOperations(operator, work + "/effective", 403);
+  for (const invalid of [
+    { fieldPermissions: 1 },
+    { dutyPermissions: 32768 },
+    { ...field, enablePersonnel: true },
+  ]) {
+    await tenantPost(
+      page.request,
+      personal + "/recovery/options",
+      { membershipId, ...invalid },
+      403,
+    );
+  }
+  const interrupted = await (await request(field)).json();
+  const proposal = await requestFieldInBrowser(
+    page,
+    "de",
+    field,
+    membershipId,
+    account.accountId,
+  );
+  const exact = fieldApproval(proposal, field);
+  await signed(
+    operator,
+    approval,
+    {
+      ...exact,
+      requestId: interrupted.requestId,
+      fingerprint: interrupted.fingerprint,
+    },
+    "/verify",
+    403,
+  );
+  await signed(
+    operator,
+    approval,
+    { ...exact, dutyPermissions: dutyPermissions - 1 },
+    "/verify",
+    403,
+  );
+  await signed(
+    operator,
+    approval,
+    { ...exact, fieldPermissions: fieldPermissions - 2 ** 52 },
+    "/verify",
+    403,
+  );
+  await tenantApproval(operator, approval, proposal, 403);
+  expect(await read("/effective")).toMatchObject({
+    permissions: 16777215,
+    dutyPermissions: 0,
+  });
+  await approveFieldInBrowser(operator, "en", proposal, field);
+  await signed(operator, approval, exact, "/verify", 403);
+  expect(await read("/effective")).toMatchObject({
+    permissions: fieldPermissions + 16777215,
+    dutyPermissions,
+  });
+  await proveOperationsHardware(page);
+  await post("/profile", { ...company.profile, tradingName: "First Duty" });
+  await post("/roles", { name: "Not approved", permissions: 2 ** 32 }, 403);
+  await post(
+    "/roles",
+    { name: "Not approved", permissions: 0, dutyPermissions: 1 << 13 },
+    403,
+  );
+  await post("/organization", { name: "Port" });
+  const unit = (await read("/organization")).find(
+    (u: { name: string }) => u.name === "Port",
+  ).id;
+  const customerId = await create("/customers", {
+    reference: "C1",
+    legalName: "Test Port GmbH",
+    address,
+  });
+  const site = await create("/sites", {
+    customerId,
+    site: { reference: "S1", name: "North gate", address },
+  });
+  const other = await create("/sites", {
+    customerId,
+    site: { reference: "S2", name: "South gate", address },
+  });
+  const { businessDate } = await read("/sites");
+  const root = "/sites/" + site + "/guard-log";
+  await post(root + "/books", { name: null });
+  await post("/guard-log/retention", { categoryId: null, days: 30 });
+  const setup = (await read(root + "/setup")) as ApiModels.GuardSetup;
+  const book = setup.books.find((b) => b.general)!.id;
+  const template = setup.templates.find(
+    (t) => t.form.label.en === "Information",
+  )!;
+  const point = randomUUID();
+  await post(
+    root + "/duty-plans",
+    {
+      book,
+      company: false,
+      points: [{ id: point, label: "Gate clear", required: true }],
+    },
+    200,
+  );
+  const stockAdmin = (data: object) => post(root + "/equipment-admin", data);
+  await stockAdmin({
+    action: "standard",
+    policy: {
+      days: 30,
+      purpose: "First duty",
+      receipt: "none",
+      checks: ["identity"],
+    },
+  });
+  await stockAdmin({
+    action: "place",
+    place: { id: randomUUID(), name: "Gate cabinet", control: "exclusive" },
+  });
+  const stock = async () =>
+    (await read(root + "/equipment")) as ApiModels.EquipmentView;
+  const home = (await stock()).places[0]!.id;
+  for (const kind of ["key", "radio", "material"]) {
+    await stockAdmin({
+      action: "item",
+      item: {
+        kind,
+        home,
+        name: kind,
+        ...(kind === "material" && { unit: "pcs" }),
+      },
+    });
+  }
+  const key = (await stock()).items.find((i) => i.details.kind === "key")!;
+  await stockAdmin({
+    action: "rule",
+    id: key.id,
+    revision: key.revision,
+    rule: { mode: "any", allowed: [] },
+  });
+  const role = {
+    name: "Gate duty",
+    permissions: bits(18, 24, 25, 41, 42, 43, 44),
+    dutyPermissions: 3,
+  };
+  await post("/roles", role);
+  const roles = (await read("/roles")) as ApiModels.TenantRole[];
+  const roleId = roles.find((r) => r.name === role.name)!.id;
+  expect(roles.find((r) => r.name === "Office")).toMatchObject({
+    permissions: 31,
+    dutyPermissions: 0,
+  });
+  await post("/assignments", { membershipId, roleId, siteId: site }, 403);
+
+  async function manage(action: object) {
+    const options = await write(operator.request, "users/options", {
+      ...action,
+      identityVerified: true,
+    });
+    expect(options.status()).toBe(200);
+    const result = await write(
+      operator.request,
+      "users/verify",
+      await fixtureAssertion(operator, await options.json()),
+    );
+    expect(result.status()).toBe(200);
+    return result.json();
+  }
+  async function worker(name: string, locale: string) {
+    const context = await browser.newContext({
+      baseURL: origin,
+      ignoreHTTPSErrors: true,
+      locale,
+    });
+    contexts.push(context);
+    const person = await context.newPage();
+    const device = await addVirtualKey(person);
+    await person.goto("/invite");
+    const { authorization } = await manage({ action: "invite", name });
+    const users = await readOperations(operator, "/api/identity/users");
+    const accountId = users.find(
+      (u: { displayName: string }) => u.displayName === name,
+    ).accountId;
+    const invite = "/api/identity/user-enrollment/invite";
+    await tenantPost(
+      person.request,
+      invite + "/redeem",
+      { code: authorization.code },
+      200,
+    );
+    const options = await (
+      await tenantPost(person.request, invite + "/options", undefined, 200)
+    ).json();
+    const credential = await person.evaluate(
+      async (options) =>
+        (
+          (await navigator.credentials.create({
+            publicKey:
+              PublicKeyCredential.parseCreationOptionsFromJSON(options),
+          })) as PublicKeyCredential
+        ).toJSON(),
+      options,
+    );
+    await tenantPost(person.request, invite + "/register", credential);
+    const { requestId, fingerprint } = await readOperations(
+      person,
+      invite + "/progress",
+    );
+    await manage({
+      action: "approve",
+      target: accountId,
+      requestId,
+      fingerprint,
+    });
+    const login = await (await write(person.request, "login/options")).json();
+    expect(
+      (
+        await write(
+          person.request,
+          "login/verify",
+          await fixtureAssertion(person, login),
+        )
+      ).status(),
+    ).toBe(204);
+    await post("/memberships", { accountId });
+    const path = await selectOperationsTenant(person, legalName);
+    const member = path.split("/").at(-1)!;
+    // Leave room to end the assigned period on the current business date.
+    const startsOn = new Date(
+      Date.parse(businessDate + "T00:00:00Z") - 86400000,
+    )
+      .toISOString()
+      .slice(0, 10);
+    const employee = await create("/personnel", {
+      employee: { reference: name, givenName: name, familyName: "Example" },
+      establishmentId: unit,
+      placementStartsOn: startsOn,
+    });
+    await post("/personnel/" + employee + "/membership", {
+      membershipId: member,
+    });
+    const employmentPeriodId = await create(
+      "/personnel/" + employee + "/employment",
+      {
+        startsOn,
+        terms: {
+          effectiveOn: startsOn,
+          position: "Guard",
+          workingTimeBasis: "variable",
+        },
+      },
+    );
+    expect((await readOperations(person, path + "/effective")).sites).toEqual(
+      [],
+    );
+    const validUntil = new Date(Date.now() + 3600000).toISOString();
+    if (locale === "en-US") {
+      await page.goto("/work/" + membershipId);
+      await page.getByRole("tab", { name: "Zugriffszuweisungen" }).click();
+      await page.locator('select[name="membershipId"]').selectOption(member);
+      await page.locator('select[name="roleId"]').selectOption(roleId);
+      const scope = page.locator('select[name="scope"]');
+      const period = page.locator('select[name="employmentPeriodId"]');
+      for (const choice of [scope, period]) {
+        await expect(choice).toHaveValue("");
+        await expect(choice).toHaveJSProperty("required", true);
+      }
+      await scope.selectOption("site:" + site);
+      await period.selectOption(employmentPeriodId);
+      await page
+        .locator('input[name="validUntil"]')
+        .fill(validUntil.slice(0, 16));
+      const saved = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith(work + "/assignments"),
+      );
+      await page.getByRole("button", { name: "Zugriff zuweisen" }).click();
+      expect((await saved).status()).toBe(204);
+      expect((await saved).request().postDataJSON()).toMatchObject({
+        membershipId: member,
+        roleId,
+        siteId: site,
+        employmentPeriodId,
+      });
+    } else {
+      await post("/assignments", {
+        membershipId: member,
+        roleId,
+        siteId: site,
+        employmentPeriodId,
+        validUntil,
+      });
+    }
+    expect(
+      (
+        await person.request.get(path + "/sites/" + other + "/guard-log/setup")
+      ).status(),
+    ).toBe(404);
+    await person.goto("/work/" + member);
+    await expect(
+      person.getByRole("tab", {
+        name: locale === "de-DE" ? "Dienst übernehmen" : "Take over duty",
+        exact: true,
+      }),
+    ).toBeVisible();
+    const send = (action: string, data: object, status = 200) =>
+      tenantPost(person.request, path + root + "/" + action, data, status);
+    return { member, send, device };
+  }
+  const first = await worker("Morning", "de-DE");
+  const next = await worker("Evening", "en-US");
+  await post("/sites/" + site + "/responsibility", {
+    targetId: first.member,
+    startsOn: businessDate,
+  });
+  async function takeOver({ member, send }: typeof first) {
+    const { revision } = await (await send("duty-view", { book })).json();
+    const statement = {
+      book,
+      revision,
+      requestId: requestId(),
+      decision: "accepted",
+      confirmed: true,
+      checks: [{ point, state: "ok" }],
+    };
+    const receipt = await (await send("duty", statement)).json();
+    expect(receipt.membership).toBe(member);
+    expect(await (await send("duty", statement)).json()).toEqual(receipt);
+  }
+  await takeOver(first);
+  const instant = new Date().toISOString();
+  const entry = {
+    requestId: requestId(),
+    bookId: book,
+    categoryId: template.categoryId,
+    templateVersion: template.version,
+    occurredAt: instant,
+    capturedAt: instant,
+    content: { title: "Delivery gate open", answers: {} },
+    confidential: false,
+    openMatter: false,
+  };
+  const recorded = await (await first.send("entries", entry, 201)).json();
+  expect(await (await first.send("entries", entry)).json()).toEqual(recorded);
+  async function movement(kind: string, fields: object) {
+    const view = await stock();
+    const item = view.items.find((i) => i.id === key.id)!;
+    const id = randomUUID();
+    await first.send("equipment", {
+      id,
+      item: key.id,
+      policy: view.revision,
+      revision: item.revision,
+      previous: item.current.last,
+      confirmed: true,
+      identity: true,
+      kind,
+      ...fields,
+    });
+    expect(
+      (await stock()).items.find((i) => i.id === key.id)!.current.last,
+    ).toBe(id);
+  }
+  const returned = { place: home, condition: "good", usable: true };
+  await movement("verify", returned);
+  await movement("issue", { visitor: "Synthetic courier" });
+  await movement("return", returned);
+  expect(
+    (await stock()).items.find((i) => i.id === key.id)!.current.status,
+  ).toBe("stored");
+  await takeOver(next);
+  await post("/memberships/" + first.member, { state: "suspended" });
+  await first.send("duty-view", { book }, 403);
+  await next.send("duty-view", { book });
+  for (const [label, device] of [
+    ["installation", admin.device],
+    ["company", lead.device],
+    ["worker", next.device],
+  ] as const) {
+    const { credentials } = await device.connection.send(
+      "WebAuthn.getCredentials",
+      { authenticatorId: device.authenticatorId },
+    );
+    saveCredential("field-" + label, credentials);
+  }
+  for (const context of contexts) await context.close();
+});
+
+// Continue after an application restart with fresh sessions. No SQL grants:
+// only the fixture's virtual hardware evidence substitutes for attestation.
+test("field approval binds the sponsor, employment and tenant across sessions", async ({
+  browser,
+}, info) => {
+  test.skip(
+    info.project.name !== "desktop" ||
+      process.env.SECPAL_TEST_DATABASE !== "secpal_recovery",
+    "Requires the isolated first duty",
+  );
+  test.setTimeout(150_000);
+  const admin = await signedInOperationsFixture(
+    browser,
+    "field-installation",
+    true,
+  );
+  const otherAdmin = await signedInOperationsFixture(
+    browser,
+    "field-second-key",
+  );
+  const lead = await signedInOperationsFixture(browser, "field-company");
+  const worker = await signedInOperationsFixture(browser, "field-worker");
+  const company = "First Duty GmbH";
+  const personal = "/api/identity/tenants";
+  const approvals = "/api/identity/tenant-establishment/approval";
+  const approval = approvals + "/recovery";
+  const work = await selectOperationsTenant(lead.page, company);
+  const staff = await selectOperationsTenant(worker.page, company);
+  const member = staff.split("/").at(-1)!;
+  const owner = work.split("/").at(-1)!;
+  const read = (suffix: string) => readOperations(lead.page, work + suffix);
+  const post = (suffix: string, data?: unknown, status = 204) =>
+    tenantPost(lead.page.request, work + suffix, data, status);
+  const effective = () => readOperations(worker.page, staff + "/effective");
+  const directory = async (): Promise<ApiModels.TenantAssignmentDirectory> =>
+    read("/assignments");
+  const account = await readOperations(worker.page, "/api/identity/account");
+  const first = await fixtureTenantKey(
+    worker.page,
+    account.accountId,
+    "Evening",
+    "hardware",
+  );
+  const second = await fixtureTenantKey(
+    worker.page,
+    account.accountId,
+    "Evening",
+    "hardware",
+  );
+  const staged = await (
+    await tenantPost(
+      worker.page.request,
+      personal + "/hardware/set",
+      { first, second, independenceConfirmed: true },
+      200,
+    )
+  ).json();
+  await tenantApproval(otherAdmin.page, approvals + "/hardware", staged);
+  await proveOperationsHardware(lead.page);
+  const operations = (await directory()).roles.find(
+    (r) => r.permissions === 16777215,
+  )!;
+  const sponsor = { membershipId: member, roleId: operations.id };
+  const activeSponsor = async () =>
+    (await directory()).assignments.find(
+      (a) =>
+        a.membershipId === member &&
+        a.roleId === operations.id &&
+        a.status === "active",
+    )!;
+  const before = await effective();
+  expect(before).toMatchObject({
+    permissions: 0,
+    dutyPermissions: 0,
+    sites: [{ name: "North gate", dutyPermissions: 3 }],
+  });
+  await post("/assignments", sponsor);
+  const original = await activeSponsor();
+  expect(original).toMatchObject({
+    siteId: null,
+    employmentPeriodId: null,
+    validUntil: null,
+  });
+  const masks = {
+    fieldPermissions: 2 ** 26 + 2 ** 40,
+    dutyPermissions: 2 ** 2 + 2 ** 11,
+  };
+  const propose = async (
+    actor: Page,
+    membershipId: string,
+    rights: FieldMasks,
+  ): Promise<ApiModels.TenantRecoveryRequest> => {
+    const request = { membershipId, ...rights };
+    const options = await (
+      await tenantPost(
+        actor.request,
+        personal + "/recovery/options",
+        request,
+        200,
+      )
+    ).json();
+    return (
+      await tenantPost(
+        actor.request,
+        personal + "/recovery/request",
+        { request, assertion: await fixtureAssertion(actor, options) },
+        200,
+      )
+    ).json();
+  };
+  const prepare = async (
+    actor: Page,
+    proposal: AuthorityEvidence,
+    rights: FieldMasks,
+  ) => {
+    const request = fieldApproval(proposal, rights);
+    const options = await (
+      await tenantPost(actor.request, approval + "/options", request, 200)
+    ).json();
+    return { request, assertion: await fixtureAssertion(actor, options) };
+  };
+
+  await test.step("a revoked sponsor cannot be replaced under an outstanding request", async () => {
+    const pending = await propose(worker.page, member, masks);
+    const roles = await read("/roles");
+    await post("/assignments/" + original.id + "/revoke");
+    expect(await effective()).toMatchObject({
+      permissions: 0,
+      dutyPermissions: 0,
+      sites: before.sites,
+    });
+    const denied = async () =>
+      tenantPost(
+        admin.page.request,
+        approval + "/verify",
+        await prepare(admin.page, pending, masks),
+        403,
+      );
+    await denied();
+    await post("/assignments", sponsor);
+    expect((await activeSponsor()).id).not.toBe(original.id);
+    await denied();
+    expect(await read("/roles")).toEqual(roles);
+    expect(await effective()).toMatchObject({
+      permissions: 16777215,
+      dutyPermissions: 0,
+      sites: before.sites,
+    });
+  });
+
+  await test.step("EN request and DE approval retain only the employment-independent authority", async () => {
+    const pending = await requestFieldInBrowser(
+      worker.page,
+      "en",
+      masks,
+      member,
+      account.accountId,
+    );
+    const { employees, businessDate }: ApiModels.PersonnelDirectory =
+      await read("/personnel?search=Evening");
+    expect(employees).toHaveLength(1);
+    const employee = "/personnel/" + employees[0]!.id;
+    const old = (await directory()).assignments.find(
+      (a) => a.membershipId === member && a.siteId === before.sites[0].id,
+    )!;
+    expect(old.status).toBe("active");
+    const employment = employee + "/employment";
+    await post(employment + "/" + old.employmentPeriodId + "/end", {
+      endsBefore: businessDate,
+    });
+    const replacement = await (
+      await post(
+        employment,
+        {
+          startsOn: businessDate,
+          terms: {
+            effectiveOn: businessDate,
+            position: "New shift",
+            workingTimeBasis: "variable",
+          },
+        },
+        201,
+      )
+    ).json();
+    expect(replacement.id).not.toBe(old.employmentPeriodId);
+    expect((await read(employee)).employment).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: old.employmentPeriodId,
+          state: "completed",
+        }),
+        expect.objectContaining({ id: replacement.id, state: "current" }),
+      ]),
+    );
+    expect(await effective()).toMatchObject({
+      permissions: 16777215,
+      dutyPermissions: 0,
+      sites: [],
+    });
+    await approveFieldInBrowser(admin.page, "de", pending, masks);
+    expect(await effective()).toMatchObject({
+      permissions: 16777215 + masks.fieldPermissions,
+      dutyPermissions: masks.dutyPermissions,
+      sites: [],
+    });
+    const { assignments } = await directory();
+    expect(assignments.find((a) => a.id === old.id)?.status).toBe("employment");
+    expect(
+      assignments.filter(
+        (a) => a.membershipId === member && a.roleName === pending.roleName,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        status: "active",
+        siteId: null,
+        employmentPeriodId: null,
+      }),
+    ]);
+    expect(
+      assignments.some((a) => a.employmentPeriodId === replacement.id),
+    ).toBe(false);
+  });
+
+  await test.step("parallel independent proofs apply once to the requested company, not the current selection", async () => {
+    const prior = await read("/effective");
+    const extra = { fieldPermissions: 2 ** 32, dutyPermissions: 2 ** 13 };
+    const pending = await propose(lead.page, owner, extra);
+    const other = await selectOperationsTenant(lead.page, "Elbe Security GmbH");
+    const elsewhere = await readOperations(lead.page, other + "/effective");
+    await readOperations(lead.page, work + "/effective", 403);
+    const actors = [admin.page, otherAdmin.page];
+    const proofs = await Promise.all(
+      actors.map((actor) => prepare(actor, pending, extra)),
+    );
+    const replies = await Promise.all(
+      actors.map((actor, i) =>
+        tenantPost(actor.request, approval + "/verify", proofs[i], [204, 403]),
+      ),
+    );
+    expect(replies.map((r) => r.status()).sort()).toEqual([204, 403]);
+    expect(await readOperations(lead.page, other + "/effective")).toEqual(
+      elsewhere,
+    );
+    await readOperations(lead.page, work + "/effective", 403);
+    expect(await selectOperationsTenant(lead.page, company)).toBe(work);
+    expect(await read("/effective")).toMatchObject({
+      permissions: prior.permissions + extra.fieldPermissions,
+      dutyPermissions: prior.dutyPermissions + extra.dutyPermissions,
+    });
+    await proveOperationsHardware(lead.page);
+    const { assignments } = await directory();
+    expect(assignments.filter((a) => a.roleName === pending.roleName)).toEqual([
+      expect.objectContaining({
+        membershipId: owner,
+        status: "active",
+        employmentPeriodId: null,
+        siteId: null,
+      }),
+    ]);
+    expect(
+      sql(`SELECT count(*) FROM secpal.tenant_recovery_event
+      WHERE tenant_id='${pending.tenantId}' AND id='${pending.requestId}' AND membership_id='${owner}'`),
+    ).toBe("1");
+    expect(await effective()).toMatchObject({
+      permissions: 16777215 + masks.fieldPermissions,
+      dutyPermissions: masks.dutyPermissions,
+      sites: [],
+    });
+  });
+  for (const actor of [admin, otherAdmin, lead, worker])
+    await actor.context.close();
 });
 
 test("Android OAuth continuation and shared browser guard provisioning", async ({}, info) => {

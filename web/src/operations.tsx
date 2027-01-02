@@ -23,6 +23,7 @@ import {
   TenantFeedback,
   useTenantQuery,
   useTenantWrite,
+  workApprovalAvailable,
 } from "./tenant-client";
 import styles from "./tenants.module.css";
 
@@ -887,6 +888,13 @@ function SiteRecord({
               <Text>
                 {data.summary.reference} · {data.summary.customerName}
               </Text>
+              {workApprovalAvailable &&
+                canWrite &&
+                Boolean(access.tenant & 4) && (
+                  <Text size="sm">
+                    {t("workOfflineSite")} · {data.summary.id}
+                  </Text>
+                )}
               <AddressView address={data.site.address} />
               {data.site.location && <Text>{data.site.location}</Text>}
               {data.summary.establishmentName && (

@@ -4,10 +4,7 @@
 import {
   Anchor,
   Button,
-  Checkbox,
-  Fieldset,
   Group,
-  List,
   Modal,
   NativeSelect,
   Paper,
@@ -29,13 +26,18 @@ import {
   useTenantProof,
 } from "./tenant-account";
 import {
-  permissions,
   states,
   tenantDate,
   TenantFeedback,
   useTenantQuery,
   useTenantWrite,
+  workApprovalAvailable,
 } from "./tenant-client";
+import {
+  PermissionFields,
+  PermissionList,
+  readPermissions,
+} from "./tenant-permissions";
 import { useGuardSite } from "./guard-site";
 import { DutyEntry } from "./duty";
 import { dutyPermissions } from "./duty-translations";
@@ -46,31 +48,6 @@ import { guardCan, guardDenied, guardHasAny, guardMask } from "./guard-client";
 import { CompanyOrganization, PersonnelDirectory } from "./personnel";
 import { Activities, Customers, Sites } from "./operations";
 import styles from "./tenants.module.css";
-
-function PermissionList({
-  mask,
-  duty = 0,
-}: {
-  mask: number;
-  duty?: number | string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <List>
-      {permissions
-        .filter(([value]) => Boolean(BigInt(value) & BigInt(mask)))
-        .map(([value, name]) => (
-          <List.Item key={value}>{t(name)}</List.Item>
-        ))}
-      {dutyPermissions.map(
-        (name, i) =>
-          Boolean(Number(duty) & (1 << i)) && (
-            <List.Item key={name}>{t(name)}</List.Item>
-          ),
-      )}
-    </List>
-  );
-}
 
 function ConfirmAction({
   label,
@@ -209,6 +186,11 @@ function Memberships({ path, mine }: { path: string; mine: string }) {
       {members.isPending && <Text role="status">{t("loading")}</Text>}
       {members.isSuccess && (
         <>
+          {workApprovalAvailable && (
+            <Anchor component={Link} to="/work/endpoint-approval">
+              {t("workApprovalTitle")}
+            </Anchor>
+          )}
           <Paper withBorder p="md">
             <Stack component="form" onSubmit={add}>
               <Text>{t("tenantMemberHelp")}</Text>
@@ -285,18 +267,12 @@ function Roles({ path }: { path: string }) {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const values = new FormData(form);
-    const mask = values
-      .getAll("permission")
-      .reduce((result, value) => result + Number(value), 0);
     change.mutate(
       {
         path,
         value: {
           name: values.get("name"),
-          permissions: mask,
-          dutyPermissions: values
-            .getAll("duty")
-            .reduce((n, v) => n + Number(v), 0),
+          ...readPermissions(values),
         },
       },
       { onSuccess: () => form.reset() },
@@ -323,26 +299,7 @@ function Roles({ path }: { path: string }) {
                 required
                 maxLength={80}
               />
-              <Fieldset legend={t("tenantRolePermissions")}>
-                <Stack gap="xs">
-                  {permissions.map(([value, label]) => (
-                    <Checkbox
-                      name="permission"
-                      value={value}
-                      label={t(label)}
-                      key={value}
-                    />
-                  ))}
-                </Stack>
-                {dutyPermissions.map((name, i) => (
-                  <Checkbox
-                    name="duty"
-                    key={name}
-                    value={1 << i}
-                    label={t(name)}
-                  />
-                ))}
-              </Fieldset>
+              <PermissionFields />
               <Button type="submit" w="fit-content" loading={change.isPending}>
                 {t("tenantDefineRole")}
               </Button>
@@ -441,6 +398,7 @@ function Assignments({
   const siteOptions = Boolean(
     roleMask && !(BigInt(roleMask) & ~sitePermissions),
   );
+  const fieldRole = roleMask >= 1n << 24n;
   const periodOptions = Boolean(
     canBindEmployment &&
     target &&
@@ -451,8 +409,10 @@ function Assignments({
     `${path}/employment/${encodeURIComponent(target)}`,
     periodOptions,
   );
+  const waitingForEmployment = periodOptions && !employment.isSuccess;
   function assign(event: FormEvent<HTMLElement>) {
     event.preventDefault();
+    if (waitingForEmployment) return;
     const form = event.currentTarget as HTMLFormElement;
     const fields = new FormData(form);
     const date = (key: string) => {
@@ -460,6 +420,7 @@ function Assignments({
       return value ? new Date(`${String(value)}Z`).toISOString() : null;
     };
     const [scopeType, scopeId] = String(fields.get("scope") ?? "").split(":");
+    const period = fields.get("employmentPeriodId");
     change.mutate(
       {
         path,
@@ -470,7 +431,7 @@ function Assignments({
           validUntil: date("validUntil"),
           establishmentId: scopeType === "establishment" ? scopeId : null,
           siteId: scopeType === "site" ? scopeId : null,
-          employmentPeriodId: fields.get("employmentPeriodId") || null,
+          employmentPeriodId: period === "independent" ? null : period || null,
         },
       },
       {
@@ -541,11 +502,18 @@ function Assignments({
               <Text size="sm">{t("tenantIntervalHelp")}</Text>
               {scopeOptions && (
                 <NativeSelect
-                  key={role}
+                  key={role + target}
                   name="scope"
                   label={t("tenantScope")}
+                  required={fieldRole}
                   data={[
-                    { value: "", label: t("tenantWide") },
+                    ...(fieldRole
+                      ? [{ value: "", label: t("tenantChoose") }]
+                      : []),
+                    {
+                      value: fieldRole ? "tenant" : "",
+                      label: t("tenantWide"),
+                    },
                     ...directory.data.establishments.map((unit) => ({
                       value: `establishment:${unit.id}`,
                       label: `${t("personnelUnit")} · ${unit.name}`,
@@ -563,13 +531,20 @@ function Assignments({
               )}
               {periodOptions &&
                 employment.isSuccess &&
-                employment.data.length > 0 && (
+                (fieldRole || employment.data.length > 0) && (
                   <NativeSelect
-                    key={target}
+                    key={target + role}
                     name="employmentPeriodId"
                     label={t("personnelEmploymentDependency")}
+                    required={fieldRole}
                     data={[
-                      { value: "", label: t("personnelNonEmployment") },
+                      ...(fieldRole
+                        ? [{ value: "", label: t("tenantChoose") }]
+                        : []),
+                      {
+                        value: fieldRole ? "independent" : "",
+                        label: t("personnelNonEmployment"),
+                      },
                       ...employment.data.map((period) => ({
                         value: period.id,
                         label: `${period.personnelReference} · ${period.startsOn} – ${period.endsBefore ?? t("personnelOpenEnded")}`,
@@ -578,7 +553,17 @@ function Assignments({
                   />
                 )}
               {periodOptions && <TenantFeedback error={employment.error} />}
-              <Button type="submit" w="fit-content" loading={change.isPending}>
+              {fieldRole && (
+                <Text size="sm">
+                  {t(siteOptions ? "tenantFieldAssignment" : "tenantFieldWide")}
+                </Text>
+              )}
+              <Button
+                type="submit"
+                w="fit-content"
+                loading={change.isPending}
+                disabled={waitingForEmployment}
+              >
                 {t("tenantAssign")}
               </Button>
             </Stack>
@@ -681,6 +666,9 @@ function TenantGuardLog({
   return (
     <Stack>
       {picker}
+      {available && sites.isSuccess && !sites.data.sites.length && (
+        <Text>{t(mask & 524288 ? "tenantCreateSite" : "tenantAskSite")}</Text>
+      )}
       {duty ? (
         site &&
         available &&
@@ -784,6 +772,16 @@ export function TenantWorkArea() {
           <Title order={2} size="h3">
             {t("tenantEffective")}
           </Title>
+          {personal.data?.find((item) => item.membershipId === id)
+            ?.fieldAuthorityAvailable && (
+            <details>
+              <summary>{t("tenantFirstDuty")}</summary>
+              <Text>{t("tenantFirstDutySteps")}</Text>
+              <Anchor component={Link} to="/account/tenants">
+                {t("tenantPersonal")}
+              </Anchor>
+            </details>
+          )}
           {combined === 0 ? (
             <Text>{t("tenantNoPermissions")}</Text>
           ) : (

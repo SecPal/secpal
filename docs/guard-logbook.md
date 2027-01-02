@@ -214,32 +214,9 @@ For the session lifecycle follow-up, preserve the signed `2026120802` APK, its d
 
 Use the established browser tenant lifecycle if a second synthetic tenant is needed. A second tenant with no effective rule also allows a handset check of missing-retention feedback, retained draft and absence of a confirmation without changing policies for previously confirmed evidence. Check a successful proof and verify it against independently held evidence. While a picker is open, use normal navigation and record whether it cancels without a destination or the provider receives zero proof bytes. The single-task launcher cancelled the original picker on the previous physical build. Completion of that same picker after a replacement session or tenant switching remained physically unverified. Pair reachable handset transitions with Android instrumentation of launcher cancellation and native export authorization invalidation after tenant and session changes.
 
-Provision the optional `secpal_guard_retention` login through the database administrator before migration on a fresh instance, or grant it schema usage and execute on the specific purge function through the migration authority after provisioning an existing installation. Use a separate credential. Apply migration 020 through the established migration service. Explicitly approve the initial logbook role and named member through the protected operator path, then use ordinary scoped delegation for subsequent assignments. The chosen company delegate needs the standing role and assignment authorities together with exactly the logbook privileges that they may delegate. A recipient grant is a separate direct site assignment. Existing memberships retain their permissions. To introduce the first delegable guard role into the isolated synthetic tenant, the approved migration operator binds `tenant`, `member`, `role_name` and the explicitly approved `permission_mask` in psql. The mask includes the existing **Manage roles** and **Manage assignments** bits plus the exact rights the named member may delegate. Include **Read sites** for site-scoped delegation. A tenant-wide confidentiality bit alone cannot read addressed reports. Subsequent assignments use the existing WORK role and assignment endpoints.
+Provision the optional `secpal_guard_retention` login through the database administrator before migration on a fresh instance, or grant it schema usage and execute on the specific purge function through the migration authority after provisioning an existing installation. Use a separate credential. Apply all migrations through the established migration service. Use [the company’s first duty workflow](../deploy/README.md#first-guard-duty) for the initial named delegate. A recipient grant is a separate direct site assignment. A tenant-wide confidentiality bit alone cannot read addressed reports.
 
-```sql
-BEGIN;
-SELECT pg_advisory_xact_lock(hashtextextended('secpal.tenant:' || encode(uuid_send(:'tenant'::uuid), 'hex'), 0));
-WITH approved_member AS (
-    SELECT t.id AS tenant_id, m.id AS membership_id, t.authority_epoch AS tenant_epoch, u.authority_epoch AS user_epoch
-    FROM secpal.tenant t
-    JOIN secpal.tenant_continuity live ON live.tenant_id = t.id
-    JOIN secpal.tenant_membership m ON m.tenant_id = t.id AND m.tenant_epoch = t.authority_epoch
-    JOIN secpal.live_user_identity u ON u.account_id = m.account_id
-    WHERE t.id = :'tenant'::uuid AND m.id = :'member'::uuid AND m.state = 'active' AND u.state = 'active'
-        AND secpal.has_standing_tenant_authority(t.id, m.id, t.authority_epoch, u.authority_epoch, 24)
-), role AS (
-    INSERT INTO secpal.tenant_role (tenant_id, name, permissions)
-    SELECT tenant_id, :'role_name', :'permission_mask'::bigint FROM approved_member
-    RETURNING tenant_id, id
-)
-INSERT INTO secpal.tenant_assignment
-    (tenant_id, membership_id, role_id, scope_tenant_id, identity_epoch, tenant_epoch, valid_from)
-SELECT m.tenant_id, m.membership_id, r.id, m.tenant_id, m.user_epoch, m.tenant_epoch, statement_timestamp()
-FROM approved_member m JOIN role r USING (tenant_id);
-COMMIT;
-```
-
-**Authority lifecycle boundary.** This is a controlled synthetic bootstrap in the existing database administration boundary. Ordinary scoped delegation works after that initial grant. Automatic extension of existing role masks and native enrollment of the first guard delegate are outside this slice. Identity or tenant recovery changes the relevant epochs and does not restore the old guard grants by itself. Complete the existing tenant recovery with fresh registered hardware first, reconcile revocations against current independent authority evidence and explicitly approve any synthetic guard re-grants. The guard admission table remains a separate restore gate.
+**Authority lifecycle boundary.** Migration 071 leaves existing role masks, memberships, revocations and guard admissions unchanged. Only the original establishment transaction of a new company prepares an unlogged, one-use initial admission. The first independently approved field grant consumes it in the same transaction. An existing admission is reused, never rotated by role approval. A lost admission cannot be replaced by an authority extension, personal recovery or tenant recovery. An older installation without admission requires the independent operator reconciliation above. After authority loss, verify fresh hardware, reconcile revocations against current independent authority evidence and explicitly approve any necessary new grants.
 
 Confirm exactly one assignment was inserted for the independently approved target before continuing. Run the initial admission or a reconciled recovery admission as `secpal_migration` under the same tenant advisory lock used by WORK. Use the agreed tenant UUID via a bound psql variable.
 

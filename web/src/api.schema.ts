@@ -1871,6 +1871,8 @@ export type PersonalTenant = {
   recoveryAvailable: boolean;
   personnelAuthorityAvailable: boolean;
   operationsAuthorityAvailable: boolean;
+  fieldAuthorityAvailable: boolean;
+  fieldLocked: boolean;
 };
 
 export type PersonnelDirectory = {
@@ -2043,6 +2045,10 @@ export type TenantAuthorityApproval = {
   requestId: string;
   fingerprint: string;
   confirmed: boolean;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  fieldPermissions?: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions?: number | string;
 };
 
 export type TenantAuthorityApprovalProof = {
@@ -2109,6 +2115,10 @@ export type TenantRecoveryTarget = {
   membershipId: string;
   enablePersonnel?: boolean;
   enableOperations?: boolean;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  fieldPermissions?: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions?: number | string;
 };
 
 export type TenantRecoveryProof = {
@@ -2124,6 +2134,8 @@ export type TenantRecoveryRequest = {
   identityId: string;
   /** @pattern ^-?(?:0|[1-9]\d*)$ */
   permissions: number | string;
+  /** @pattern ^-?(?:0|[1-9]\d*)$ */
+  dutyPermissions: number | string;
 };
 
 export type TenantReference = {

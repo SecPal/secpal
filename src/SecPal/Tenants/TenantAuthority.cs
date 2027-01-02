@@ -107,19 +107,21 @@ internal sealed partial class TenantHardware
         AuthenticatorAssertionRawResponse? assertion, CancellationToken cancellationToken) =>
         CompleteAuthorityAsync(session, "request-tenant-recovery", request, installation: false, assertion, async connection =>
         {
-            await using var command = connection.Command("SELECT * FROM secpal.request_tenant_recovery($1, $2, $3, $4, $5, $6)",
-                session.Hash, process.Id, settings.Origin, request.MembershipId, request.EnablePersonnel, request.EnableOperations);
+            await using var command = connection.Command("SELECT * FROM secpal.request_tenant_recovery($1, $2, $3, $4, $5, $6, $7, $8)",
+                session.Hash, process.Id, settings.Origin, request.MembershipId, request.EnablePersonnel, request.EnableOperations,
+                request.FieldPermissions, request.DutyPermissions);
             await using var row = await command.ExecuteReaderAsync(cancellationToken);
             return await row.ReadAsync(cancellationToken)
-                ? new TenantRecoveryRequest(row.GetGuid(0), row.GetString(1), row.GetGuid(2), row.GetString(3), row.GetGuid(4), row.GetInt32(5)) : null;
+                ? new TenantRecoveryRequest(row.GetGuid(0), row.GetString(1), row.GetGuid(2), row.GetString(3), row.GetGuid(4), row.GetInt64(5), row.GetInt32(6)) : null;
         }, cancellationToken);
 
     internal async Task<bool> ApproveRecoveryAsync(ManagedSession session, TenantAuthorityApproval request,
         AuthenticatorAssertionRawResponse? assertion, CancellationToken cancellationToken) =>
         await CompleteAuthorityAsync(session, "approve-tenant-recovery", request, installation: true, assertion, async connection =>
         {
-            await using var command = connection.Command("SELECT secpal.approve_tenant_recovery($1, $2, $3, $4, $5)",
-                session.Hash, process.Id, settings.Origin, request.RequestId, request.Fingerprint);
+            await using var command = connection.Command("SELECT secpal.approve_tenant_recovery($1, $2, $3, $4, $5, $6, $7)",
+                session.Hash, process.Id, settings.Origin, request.RequestId, request.Fingerprint,
+                request.FieldPermissions, request.DutyPermissions);
             return await command.ExecuteScalarAsync(cancellationToken) is true ? request : null;
         }, cancellationToken) is not null;
 

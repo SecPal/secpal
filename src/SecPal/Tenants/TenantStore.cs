@@ -18,7 +18,7 @@ internal sealed partial class TenantStore(NpgsqlDataSource dataSource, IdentityP
         await using var command = connection.Command("SELECT * FROM secpal.personal_tenants($1, $2, $3)",
             session.Hash, process.Id, settings.Origin);
         return await ReadAsync(command, row => new PersonalTenant(row.GetGuid(0), row.GetString(1), row.GetString(2),
-            row.GetBoolean(3), row.GetBoolean(4), row.GetBoolean(5), row.GetBoolean(6)), cancellationToken);
+            row.GetBoolean(3), row.GetBoolean(4), row.GetBoolean(5), row.GetBoolean(6), row.GetBoolean(7), row.GetBoolean(8)), cancellationToken);
     }
 
     internal async Task<bool> SelectAsync(ManagedSession session, Guid membershipId, CancellationToken cancellationToken)
