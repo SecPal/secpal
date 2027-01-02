@@ -8,6 +8,15 @@ source scripts/test-containers
 umask 077
 scratch=$(mktemp -d)
 pid=
+peer=
+stop_peer() {
+  if [[ -n $peer ]]; then
+    python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/secpal-nfc64/fido.sock"); s.sendall(b"X")' || return 1
+    wait "$peer" || return 1
+    peer=
+    sudo -n rmdir /run/secpal-nfc64
+  fi
+}
 db_label=
 db=
 engine=${CONTAINER_ENGINE:-docker}
@@ -25,6 +34,7 @@ cleanup() {
   # Raw fixture logs can contain credential-shaped values, especially in the
   # sensitivity control. Keep them out of CI diagnostics.
   stop_server || failed=1
+  stop_peer || failed=1
   if [[ -n $db_label ]] && ! remove_test_container "$db_label" "$db"; then
     echo "PostgreSQL container cleanup failed ($db_label)" >&2
     failed=1
@@ -40,6 +50,15 @@ trap 'exit 143' TERM
 trap 'printf "::error file=tests/android-work-oauth-smoke,line=%s::OAuth smoke assertion failed.\n" "$LINENO" >&2' ERR
 
 host=android.product.preview.secpal.dev
+other=nfc64.product.preview.secpal.dev
+package=io.secpal
+other_package=io.secpal.nfc64
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  host=nfc64.product.preview.secpal.dev
+  other=android.product.preview.secpal.dev
+  package=io.secpal.nfc64
+  other_package=io.secpal
+fi
 export SECPAL_IDENTITY_ORIGIN="https://$host" SECPAL_IDENTITY_RP_ID="$host"
 export SECPAL_IDENTITY_HTTPS_TERMINATED_AT_PROXY=1 SECPAL_HTTP_SOCKET="$scratch/listener"
 export SECPAL_IDENTITY_KEY_DIRECTORY="$scratch/identity" SECPAL_IDENTITY_KEY_CERTIFICATE_FILE="$scratch/identity.pfx"
@@ -50,6 +69,10 @@ export SECPAL_ANDROID_WORK_ENABLED=1 SECPAL_ANDROID_WORK_VERIFIER=/bin/false
 export SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
 export SECPAL_ANDROID_WORK_PROFILE=samsung-xcover7-tee
 export SECPAL_ANDROID_WORK_APP_VERSION=2026120803 SECPAL_ANDROID_WORK_MIN_OS_VERSION=170000
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  export SECPAL_ANDROID_WORK_SIGNER_SHA256=2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2
+  export SECPAL_ANDROID_WORK_APP_VERSION=2026123001
+fi
 export SECPAL_ANDROID_WORK_MIN_PATCH_MONTH=202611
 export SECPAL_ANDROID_WORK_MIN_VENDOR_PATCH=20261105 SECPAL_ANDROID_WORK_MIN_BOOT_PATCH=20261105
 export SECPAL_ANDROID_WORK_OAUTH_SIGNING_CERTIFICATE="$scratch/oauth.pfx"
@@ -83,12 +106,25 @@ for attempt in {1..30}; do
 done
 [[ $(pg -Atc 'SHOW server_version_num') == 19???? ]]
 pg < deploy/roles.sql > /dev/null
-for role in runtime migration; do
+roles=(runtime migration)
+if [[ ${SECPAL_NFC64:-false} == true ]]; then roles+=(fido_updater); fi
+for role in "${roles[@]}"; do
   password=$(openssl rand -hex 24)
   pg -c "ALTER ROLE secpal_$role WITH PASSWORD '$password'" > /dev/null
   printf 'Host=127.0.0.1;Port=%s;Database=secpal;Username=secpal_%s;Password=%s;SSL Mode=Disable\n' \
     "$db_port" "$role" "$password" > "$scratch/$role"
 done
+# A foreign installation must not even receive pending migrations.
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  foreign=installation
+else
+  foreign=nfc64_installation
+fi
+pg -c "CREATE SCHEMA secpal AUTHORIZATION secpal_migration; CREATE TABLE secpal.$foreign (id uuid)"
+if dotnet "$app/SecPal.dll" --migrate; then exit 1; fi
+[[ $(pg -Atc "SELECT to_regclass('secpal.schema_migrations') IS NULL") == t ]]
+pg -c "DROP TABLE secpal.$foreign; DROP SCHEMA secpal"
+dotnet "$app/SecPal.dll" --migrate
 dotnet "$app/SecPal.dll" --migrate
 
 request() { curl --silent --show-error --unix-socket "$SECPAL_HTTP_SOCKET" "$@"; }
@@ -110,28 +146,103 @@ start_server() {
   echo 'The Android qualification server did not start.' >&2
   return 1
 }
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  ulimit -c 0
+  reject_start() {
+    local expected=$1
+    shift
+    if (cd "$app" && timeout 15s env "$@" dotnet SecPal.dll) > "$scratch/invalid.log" 2>&1; then
+      exit 1
+    fi
+    grep -Fq "$expected" "$scratch/invalid.log"
+  }
+  # Empty disposable fixture only: model a database copy before setup.
+  pg -c "UPDATE secpal.nfc64_installation SET database_oid = 0"
+  if dotnet "$app/SecPal.dll" --migrate; then exit 1; fi
+  reject_start "The isolated Android installation does not match"
+  pg -c "UPDATE secpal.nfc64_installation SET database_oid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+  reject_start "Unexpected isolated Android identity origin" \
+    SECPAL_IDENTITY_ORIGIN="https://$other" SECPAL_IDENTITY_RP_ID="$other"
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122201
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122401
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_APP_VERSION=2026122701
+  reject_start "requires its verifier, test signer and security policy" \
+    SECPAL_ANDROID_WORK_SIGNER_SHA256=1111111111111111111111111111111111111111111111111111111111111111
+  reject_start "requires its verifier, test signer and security policy" SECPAL_ANDROID_WORK_PROFILE=grapheneos-pixel8-strongbox
+
+  # Only on a fresh hosted runner; never replace a listener or use a live cache.
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+  sudo -n mkdir -m 0755 /run/secpal-nfc64
+  sudo -n chown nobody /run/secpal-nfc64
+  export SECPAL_NFC64_FIDO_PEER_UID SECPAL_NFC64_FIDO_SOURCE_SHA256
+  SECPAL_NFC64_FIDO_PEER_UID=$(id -u nobody)
+  SECPAL_NFC64_FIDO_SOURCE_SHA256=$(printf 'aa%.0s' {1..32})
+  since=$(date -u -d '5 minutes ago' +%s000000)
+  next=$(date -u -d tomorrow +%F)
+  sudo -n -u nobody -- /usr/bin/python3 -I -S - "$since" "$next" < tests/nfc64-fido-peer.py > "$scratch/queries" &
+  peer=$!
+  for attempt in {1..50}; do
+    if [[ -S /run/secpal-nfc64/fido.sock ]]; then break; fi
+    sleep .1
+  done
+  sudo -n setfacl -m "u:$(id -u):rw" /run/secpal-nfc64/fido.sock
+
+  [[ $(pg -Atc "SELECT count(*) FROM information_schema.columns WHERE table_schema='secpal' AND column_name='signed_blob'") == 0 ]]
+  [[ $(pg -Atc "SELECT to_regprocedure('secpal.accept_fido_metadata(integer,text,bytea,date,uuid[],jsonb,text)') IS NULL") == t ]]
+  dotnet build tests/IdentityFixture --nologo -p:SecPalAndroidWork=Qualification -p:SecPalSyntheticWork=Preview -p:SecPalNfc64=true
+  SECPAL_TEST_FIXTURE="$scratch" SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater" \
+    dotnet tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll verify-test-signer
+  # The only offered BLOB is deliberately malformed. It cannot reach a CRL or MDS service.
+  if SECPAL_FIDO_UPDATER_CONNECTION_FILE="$scratch/fido_updater" dotnet "$app/SecPal.dll" --refresh-fido-metadata; then exit 1; fi
+  [[ $(<"$scratch/queries") == B ]]
+  [[ $(pg -Atc "SELECT NOT current AND outcome='validation_failed' FROM secpal.fido_metadata_status") == t ]]
+  # Seed only the synthetic model projection for the existing real browser assertion test.
+  [[ $(pg -Atc "SET ROLE secpal_fido_updater; SELECT secpal.nfc64_project_fido(decode(repeat('aa',32),'hex'),
+      to_timestamp($since / 1000000),1,decode(repeat('00',32),'hex'),'$next',ARRAY[gen_random_uuid()],'[]','accepted')" | tail -1) == t ]]
+  start_server "$scratch/peer.log" SECPAL_NFC64_FIDO_PEER_UID=0
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  stop_server
+  [[ $(<"$scratch/queries") == B ]]
+  start_server "$scratch/source.log" "SECPAL_NFC64_FIDO_SOURCE_SHA256=$(printf 'bb%.0s' {1..32})"
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  stop_server
+fi
 start_server "$scratch/server.log"
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  request --fail "http://$host/health/fido-metadata" | jq -e '.current and .outcome == "accepted"'
+  before=$(wc -l < "$scratch/queries")
+fi
 request --fail "http://$host/.well-known/openid-configuration" | jq -e --arg origin "$SECPAL_IDENTITY_ORIGIN" '
   .issuer == ($origin + "/") and .authorization_endpoint == ($origin + "/work/oauth/authorize")
   and .token_endpoint == ($origin + "/work/oauth/token")
   and .grant_types_supported == ["authorization_code"]
   and .code_challenge_methods_supported == ["S256"]
   and .tls_client_certificate_bound_access_tokens == true'
-request --fail "http://$host/.well-known/assetlinks.json" | jq -e '.[0].target.package_name == "io.secpal"'
+request --fail "http://$host/.well-known/assetlinks.json" |
+  jq -e --arg package "$package" --arg signer "$SECPAL_ANDROID_WORK_SIGNER_SHA256" '
+    length == 1 and .[0].target.package_name == $package and
+    (.[0].target.sha256_cert_fingerprints | map(gsub(":"; "") | ascii_downcase)) == [$signer]'
+[[ $(request --output /dev/null --write-out '%{http_code}' "http://$other/.well-known/assetlinks.json") == 400 ]]
 
-redirect=$(
-  request --output /dev/null --write-out '%{http_code}|%{redirect_url}' --get \
-    --data-urlencode client_id=secpal-android --data-urlencode response_type=code \
-    --data-urlencode redirect_uri=https://forbidden.invalid/callback --data-urlencode scope=work.android \
-    --data-urlencode state=fixture --data-urlencode code_challenge_method=S256 \
-    --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
-    --data-urlencode endpoint=6deb47b3-781e-4936-86f3-fcca7aa55c32 "http://$host/work/oauth/authorize"
-)
-if [[ $redirect != '400|' ]]; then
-  printf 'Unexpected response to an invalid OAuth redirect registration: %s\n' "$redirect" >&2
-  exit 1
-fi
+for invalid_redirect in https://forbidden.invalid/callback "https://$other/work/android/callback"; do
+  redirect=$(
+    request --output /dev/null --write-out '%{http_code}|%{redirect_url}' --get \
+      --data-urlencode client_id=secpal-android --data-urlencode response_type=code \
+      --data-urlencode "redirect_uri=$invalid_redirect" --data-urlencode scope=work.android \
+      --data-urlencode state=fixture --data-urlencode code_challenge_method=S256 \
+      --data-urlencode code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+      --data-urlencode endpoint=6deb47b3-781e-4936-86f3-fcca7aa55c32 "http://$host/work/oauth/authorize"
+  )
+  if [[ $redirect != '400|' ]]; then
+    printf 'Unexpected response to an invalid OAuth redirect registration: %s\n' "$redirect" >&2
+    exit 1
+  fi
+done
 [[ $(request --output /dev/null --write-out '%{http_code}' -H 'Authorization: Bearer copied' "http://$host/api/work/android/status") == 401 ]]
+[[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/nfc/state") == 401 ]]
+[[ $(request --output /dev/null --write-out '%{http_code}' -H 'Content-Type: application/json' \
+  --data '{"identifier":"AQIDBAUGBw==","codeChallenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","state":"fixture"}' \
+  "http://$host/api/work/android/nfc/present") == 401 ]]
 [[ $(request --output /dev/null --write-out '%{http_code}' -H 'SecPal-Work-Client-Cert: invalid' \
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token") == 400 ]]
 echo 'The qualification runtime advertises its fixed issuer and native redirect association, rejects external redirects and denies unbound requests.'
@@ -146,9 +257,9 @@ valid="code=$callback_code&state=$callback_state&$issuer"
 grep -qi '^cache-control: no-store' "$scratch/callback.headers"
 grep -qi '^referrer-policy: no-referrer' "$scratch/callback.headers"
 grep -qi "^content-security-policy: default-src 'none'" "$scratch/callback.headers"
-grep -Fq "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end" "$scratch/callback.html"
+grep -Fq "#Intent;scheme=https;package=$package;action=android.intent.action.VIEW;end" "$scratch/callback.html"
 
-for query in '' "code=x&$issuer" "code=x&state=y" "code=x&state=y&iss=https://another.invalid/" \
+for query in '' "code=x&state=y&iss=https://$other/" "code=x&$issuer" "code=x&state=y" "code=x&state=y&iss=https://another.invalid/" \
   "$valid&redirect_uri=https://another.invalid/" "$valid&state=z" "$valid&%73tate=z" "$valid&CODE=z" \
   "$valid&iss=https://another.invalid/" "code=%3Cscript%3E&state=y&$issuer" \
   "code=x&state=y%23Intent%3Bpackage%3Dother%3Bend&$issuer" "error=access_denied&state=y&$issuer"; do
@@ -163,7 +274,12 @@ token_form_probe=$(openssl rand -hex 24)
 [[ $(request --output /dev/null --write-out '%{http_code}' --data-urlencode "code_verifier=$token_form_probe" \
   --data 'grant_type=authorization_code&client_id=secpal-android' "http://$host/work/oauth/token?probe=$token_query_probe") == 400 ]]
 
-dotnet build tests/IdentityFixture --nologo
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  # The unbound native NFC, OAuth and callback probes above never touch the cache.
+  [[ $(wc -l < "$scratch/queries") == "$before" ]]
+else
+  dotnet build tests/IdentityFixture --nologo
+fi
 export SECPAL_TEST_URL="$SECPAL_IDENTITY_ORIGIN" SECPAL_TEST_ENGINE="$engine" SECPAL_TEST_DB="$db"
 export SECPAL_TEST_FIXTURE_DLL="$(realpath tests/IdentityFixture/bin/Debug/net11.0/SecPal.IdentityFixture.dll)"
 export SECPAL_TEST_FIXTURE="$scratch" SECPAL_TEST_ANDROID_OAUTH_SOCKET="$SECPAL_HTTP_SOCKET"
@@ -175,6 +291,44 @@ pnpm --dir web test identity.spec.ts --project desktop \
 # Exercise the exact same unauthenticated authorization redirect with the
 # normal product filter and with a provider override in the isolated control.
 endpoint=$(pg -Atc 'SELECT id FROM secpal.work_endpoint')
+pg <<SQL
+DO \$\$
+BEGIN
+    IF (SELECT count(*) FROM secpal.work_endpoint) <> 1 THEN RAISE EXCEPTION 'Missing endpoint'; END IF;
+    BEGIN
+        UPDATE secpal.work_endpoint SET application_id = '$other_package';
+        RAISE EXCEPTION 'Foreign package accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    IF '$package' = 'io.secpal.nfc64' THEN
+        BEGIN
+            UPDATE secpal.work_endpoint SET application_version = 2026122701;
+            RAISE EXCEPTION 'Superseded NFC64 build accepted with matching package and signer';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE secpal.work_endpoint SET application_version = 2026122401;
+            RAISE EXCEPTION 'Previous NFC64 build accepted with matching package and signer';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE secpal.work_endpoint SET application_version = 2026122201;
+            RAISE EXCEPTION 'Wrong version accepted';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE secpal.work_endpoint SET application_signer = decode(repeat('11', 32), 'hex');
+            RAISE EXCEPTION 'Wrong signer accepted';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE secpal.installation_identity_continuity SET origin = 'https://$other';
+            RAISE EXCEPTION 'Foreign origin accepted';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END IF;
+END \$\$;
+SQL
 redirect_state=$(openssl rand -hex 16)
 probe_redirect() {
   [[ $(request --output /dev/null --dump-header "$scratch/redirect.headers" --write-out '%{http_code}' --get \
@@ -186,6 +340,13 @@ probe_redirect() {
   grep -i '^location: /work/sign-in?request=' "$scratch/redirect.headers" | grep -Fq -- "$redirect_state"
 }
 probe_redirect
+if [[ ${SECPAL_NFC64:-false} == true ]]; then
+  [[ $(grep -cx B "$scratch/queries") == 1 ]]
+  stop_peer
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/health/fido-metadata") == 503 ]]
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/identity/tenants") == 503 ]]
+  [[ $(request --output /dev/null --write-out '%{http_code}' "http://$host/api/work/android/nfc/state") == 401 ]]
+fi
 stop_server
 for value in "$redirect_state" "$callback_code" "$callback_state" "$sign_in_probe" "$token_query_probe" "$token_form_probe"; do
   if grep -Fq -- "$value" "$scratch/server.log"; then

@@ -24,12 +24,31 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-private const val origin = "https://android.product.preview.secpal.dev"
+private const val origin = WorkTransport.ORIGIN
 private const val callback = "$origin/work/android/callback"
 private const val testCode = "synthetic-code"
 
 @RunWith(AndroidJUnit4::class)
 class AuthorizationHandoffTest {
+    @Test
+    fun onlyThisInstallationCanReturnOrReceiveRequests() {
+        val nfc64 = InstrumentationRegistry.getInstrumentation().targetContext.packageName == "io.secpal.nfc64"
+        val standard = "https://android.product.preview.secpal.dev"
+        val isolated = "https://nfc64.product.preview.secpal.dev"
+        val other = if (nfc64) standard else isolated
+        assertEquals(if (nfc64) isolated else standard, origin)
+        fun link(site: String, issuer: String) = Uri.parse("$site/work/android/callback?iss=$issuer/")
+        assertTrue(acceptsWorkCallback(link(origin, origin)))
+        assertFalse(acceptsWorkCallback(link(other, origin)))
+        assertFalse(acceptsWorkCallback(link(origin, other)))
+        assertFalse(acceptsWorkCallback(link(other, other)))
+        assertFalse(acceptsWorkCallback(Uri.parse(callback)))
+        assertFalse(acceptsWorkCallback(Uri.parse("$callback?iss=$origin/&iss=$other/")))
+        assertThrows(IllegalArgumentException::class.java) {
+            WorkTransport().connection(Uri.parse("$other/work/oauth/token"))
+        }
+    }
+
     @Test
     fun packageRestrictedReturnCompletesOriginalAppAuthRequest() {
         val request = request()

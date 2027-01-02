@@ -1559,7 +1559,13 @@ function OfflineReview({
                     </dd>
                   </>
                 )}
-                <dt>{t("guardOfflineProof")}</dt>
+                <dt>
+                  {t(
+                    entry.method === "static-nfc"
+                      ? "guardOfflineBadgePresentation"
+                      : "guardOfflineProof",
+                  )}
+                </dt>
                 <dd>
                   {entry.method} · {entry.personalProofAt}
                 </dd>

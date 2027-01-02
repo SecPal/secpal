@@ -49,6 +49,9 @@ if (args is ["--bootstrap", .. var bootstrapArgs])
         var rpId = Environment.GetEnvironmentVariable("SECPAL_IDENTITY_RP_ID");
         var origin = IdentitySettings.ValidateOrigin(Environment.GetEnvironmentVariable("SECPAL_IDENTITY_ORIGIN"), rpId);
         await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+#if SECPAL_NFC64
+        await InstallationMigration.RequireNfc64Async(database);
+#endif
         return await BootstrapCommand.RunAsync(bootstrapArgs, database, origin, rpId!);
     }
     catch (Exception exception) when (exception is NpgsqlException or IOException or InvalidOperationException
@@ -69,6 +72,9 @@ if (args is ["--recovery", .. var recoveryArgs])
         var settings = IdentitySettings.Read(new ConfigurationBuilder().AddEnvironmentVariables().Build())
             ?? throw new InvalidOperationException("The installation identity settings are required.");
         await using var database = OpenDatabase("SECPAL_MIGRATION_CONNECTION_FILE");
+#if SECPAL_NFC64
+        await InstallationMigration.RequireNfc64Async(database);
+#endif
         var binding = new IdentityKeyBinding(database, settings, IdentityKeyBinding.OpenKeyRing(settings));
         return await RecoveryCommand.RunAsync(recoveryArgs, database, settings, binding);
     }
@@ -161,10 +167,48 @@ if (androidWork is not null)
 #if SECPAL_ANDROID_WORK_QUALIFICATION
     builder.Services.AddWorkOAuth(androidWork, builder.Configuration);
     builder.Services.AddSingleton<WorkOffline>();
+    builder.Services.AddSingleton<WorkNfcIdentifier>();
+    builder.Services.AddSingleton<WorkNfc>();
 #endif
 }
 
 var app = builder.Build();
+
+#if SECPAL_NFC64
+if (androidWork is null)
+{
+    throw new InvalidOperationException("The isolated Android qualification requires its exact policy and origin.");
+}
+await InstallationMigration.RequireNfc64Async(app.Services.GetRequiredService<NpgsqlDataSource>());
+#endif
+
+#if SECPAL_ANDROID_WORK_QUALIFICATION
+if (androidWork is not null)
+{
+    var expectedHost = new Uri(androidWork.Origin).Authority;
+    app.Use(async (http, next) =>
+    {
+        if (http.Request.Host.Value != expectedHost)
+        {
+            http.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+#if SECPAL_NFC64
+        // Require a live match before browser identity and hardware-authorized
+        // management. Native WORK, card presentation and OAuth do not consult MDS.
+        var path = http.Request.Path;
+        if ((path.StartsWithSegments("/health/fido-metadata") || path.StartsWithSegments("/api/work/tenants")
+            || (path.StartsWithSegments("/api/identity") && !path.StartsWithSegments("/api/identity/work-sign-in")))
+            && !await Nfc64Fido.IsCurrentAsync(http.RequestServices.GetRequiredService<NpgsqlDataSource>(), http.RequestAborted))
+        {
+            http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+#endif
+        await next();
+    });
+}
+#endif
 
 app.Use(async (context, next) =>
 {
@@ -257,6 +301,8 @@ if (androidWork is not null)
     app.MapWorkSignIn(identitySettings!);
     app.MapWorkOfflineApproval(identitySettings!);
     WorkOffline.Map(app);
+    WorkNfc.Map(app);
+    app.MapWorkNfcManagement(identitySettings!);
 #endif
 }
 app.MapGet("/health/live", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();

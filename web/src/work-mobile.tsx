@@ -55,6 +55,12 @@ const messages = {
   en: {
     ...offlineMessages.en,
     workTitle: "SecPal WORK",
+    workOfflineBadge: "Sign in offline with NFC badge",
+    workBadge: "Sign in with NFC badge",
+    workCheckBadge: "Check badge assignment",
+    workNoAssignment: "No pending assignment.",
+    workAssignmentChanged: "Assignment changed. Check again before scanning.",
+    workAssignBadge: "Scan badge for assignment",
     workEnroll: "Enroll this device",
     workReplace: "Replace device registration",
     workResume: "Resume device registration",
@@ -89,6 +95,13 @@ const messages = {
   de: {
     ...offlineMessages.de,
     workTitle: "SecPal WORK",
+    workOfflineBadge: "Offline mit NFC-Ausweis anmelden",
+    workBadge: "Mit NFC-Ausweis anmelden",
+    workCheckBadge: "Ausweiszuordnung prüfen",
+    workNoAssignment: "Keine offene Zuordnung.",
+    workAssignmentChanged:
+      "Zuordnung geändert. Prüfe sie vor dem Vorhalten erneut.",
+    workAssignBadge: "Ausweis zur Zuordnung vorhalten",
     workEnroll: "Dieses Gerät registrieren",
     workReplace: "Gerät neu registrieren",
     workResume: "Geräteregistrierung fortsetzen",
@@ -135,6 +148,7 @@ type LocalEndpoint = Partial<Endpoint> & {
   sessionId?: string;
   noDefaultNetwork?: boolean;
   offline?: OfflineStatus;
+  nfc?: { enabled?: boolean; enrollment?: string | null };
 };
 type Session = { sessionId: string };
 type GuardSite = { siteId: string; viewId: string };
@@ -148,10 +162,13 @@ const native = registerPlugin<{
   enroll(): Promise<Endpoint>;
   replaceEndpoint(input: { endpoint: string }): Promise<Endpoint | void>;
   signIn(): Promise<void>;
+  signInNfc(): Promise<void>;
+  refreshNfc(): Promise<{ enrollment?: string | null }>;
+  enrollNfc(input: { enrollment: string }): Promise<void>;
   signOut(input: Session): Promise<void>;
   prepareOffline(): Promise<OfflineStatus>;
   signInOffline(
-    input?: GuardScope & { dutyDraft: DutyDraft },
+    input?: (GuardScope & { dutyDraft: DutyDraft }) | { method: "static-nfc" },
   ): Promise<OfflineStatus>;
   signOutOffline(input: Session): Promise<void>;
   offlineLogbook(input: Session): Promise<OfflineSnapshot>;
@@ -231,6 +248,7 @@ function MobileWork() {
   const query = useQueryClient();
   const [retired, setRetired] = useState<string>();
   const [retiredOffline, setRetiredOffline] = useState<string>();
+  const [checked, setChecked] = useState<string | null>();
   const local = useQuery({
     queryKey: ["endpoint"],
     networkMode: "always",
@@ -256,6 +274,7 @@ function MobileWork() {
     onSettled: refresh,
   });
   const enrolled = local.data?.id;
+  const pending = local.data?.nfc?.enrollment ?? null;
   useEffect(() => {
     if (!enrolled || !Capacitor.isNativePlatform()) return;
     let active = true;
@@ -425,6 +444,14 @@ function MobileWork() {
                 {t("signIn")}
               </Button>
             )}
+            {!disconnected && local.data.nfc?.enabled && (
+              <Button
+                disabled={action.isPending}
+                onClick={() => action.mutate(native.signInNfc)}
+              >
+                {t("workBadge")}
+              </Button>
+            )}
             {!snapshotLimit &&
               (local.data.offline?.ready ? (
                 <Button
@@ -436,8 +463,49 @@ function MobileWork() {
                 </Button>
               ) : (
                 !signInIssue &&
+                !local.data.offline?.nfcReady &&
                 disconnected && <Text>{t("offlineNoAuthority")}</Text>
               ))}
+            {!disconnected && (
+              <>
+                <Button
+                  variant="default"
+                  disabled={action.isPending}
+                  onClick={() => {
+                    setChecked(undefined);
+                    action.mutate(async () => {
+                      const status = await native.refreshNfc();
+                      setChecked(status.enrollment ?? null);
+                    });
+                  }}
+                >
+                  {t("workCheckBadge")}
+                </Button>
+                {!action.isPending &&
+                  checked !== undefined &&
+                  (checked && checked === pending ? (
+                    <Button
+                      variant="default"
+                      onClick={() => {
+                        setChecked(undefined);
+                        action.mutate(() =>
+                          native.enrollNfc({ enrollment: checked }),
+                        );
+                      }}
+                    >
+                      {t("workAssignBadge")}
+                    </Button>
+                  ) : (
+                    <Text role="status">
+                      {t(
+                        checked === pending
+                          ? "workNoAssignment"
+                          : "workAssignmentChanged",
+                      )}
+                    </Text>
+                  ))}
+              </>
+            )}
             {!disconnected && (
               <Button
                 variant="subtle"
@@ -450,6 +518,19 @@ function MobileWork() {
                 }}
               >
                 {t(local.data.enrollmentPending ? "workResume" : "workReplace")}
+              </Button>
+            )}
+            {!snapshotLimit && local.data.offline?.nfcReady && (
+              <Button
+                variant="light"
+                disabled={action.isPending}
+                onClick={() =>
+                  action.mutate(() =>
+                    native.signInOffline({ method: "static-nfc" }),
+                  )
+                }
+              >
+                {t("workOfflineBadge")}
               </Button>
             )}
           </>

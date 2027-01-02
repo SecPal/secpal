@@ -105,7 +105,7 @@ internal class WorkTransport(
 
     companion object {
         private const val JOB_WRITE_BYTES = 64 * 1024
-        const val HOST = "android.product.preview.secpal.dev"
+        const val HOST = BuildConfig.WORK_HOST
         const val ORIGIN = "https://$HOST"
         const val API = "/api/work/android"
         const val SNAPSHOT_LIMIT = "offline_snapshot_limit"

@@ -27,6 +27,130 @@ declare global {
   }
 }
 
+test("NFC management binds confirmation to the visible site and current badge", async ({
+  page,
+}) => {
+  const origin =
+    process.env.SECPAL_NFC64 === "true"
+      ? "https://nfc64.product.preview.secpal.dev"
+      : "https://android.product.preview.secpal.dev";
+  const base = "/api/identity/tenants/work-endpoints/nfc";
+  let assigned = false;
+  const requests: unknown[] = [];
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    const { pathname, origin: target } = new URL(request.url());
+    if (target !== origin) return route.abort();
+    if (pathname === "/api/identity/tenants")
+      return route.fulfill({
+        json: [{ membershipId: "admin", selected: true }],
+      });
+    if (pathname === "/api/identity/csrf")
+      return route.fulfill({ json: { token: "fixture" } });
+    if (pathname === base + "/available") return route.fulfill({ status: 204 });
+    if (pathname === base + "/admin")
+      return route.fulfill({
+        json: {
+          endpoints: [{ id: "device", name: "Test" }],
+          sites: [
+            { id: "a", name: "North" },
+            { id: "b", name: "South" },
+          ],
+        },
+      });
+    if (pathname === base + "/admin/device")
+      return route.fulfill({
+        json: {
+          site: "a",
+          enabled: true,
+          employees: [
+            {
+              membershipId: "first",
+              name: "A",
+              credentialId: assigned ? "badge" : null,
+              status: assigned ? "assigned" : null,
+            },
+            {
+              membershipId: "second",
+              name: "B",
+              credentialId: null,
+              status: null,
+            },
+          ],
+        },
+      });
+    if (pathname === base + "/options") {
+      requests.push(request.postDataJSON());
+      return route.fulfill({ status: 403 });
+    }
+    if (pathname === "/work/endpoint-approval")
+      return route.fulfill({ path: resolve("dist/index.html") });
+    if (/^\/(assets|brand)\//.test(pathname))
+      return route.fulfill({ path: resolve("dist", "." + pathname) });
+    return route.abort();
+  });
+  await page.goto(origin + "/work/endpoint-approval");
+  await page.getByLabel("Approval authority").selectOption("nfc");
+  await page.getByLabel("Shared device").selectOption("device");
+  const site = page.getByRole("combobox", { name: "Site" });
+  const employee = page.getByRole("combobox", { name: "Employee" });
+  const confirm = page.getByRole("checkbox");
+  const button = (name: string) => page.getByRole("button", { name });
+  const prepare = button("Prepare badge assignment");
+  const refresh = button("Refresh badge status");
+  await employee.selectOption("first");
+  await confirm.check();
+  await expect(prepare).toBeEnabled();
+  await site.selectOption("b");
+  await expect(confirm).not.toBeChecked();
+  await confirm.check();
+  await expect(employee).toHaveCount(0);
+  await expect(prepare).toHaveCount(0);
+  await expect(button("Disable static NFC")).toHaveCount(0);
+  await button("Allow static NFC").click();
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({
+    siteId: "b",
+    action: "enable",
+    membershipId: null,
+  });
+  await site.selectOption("a");
+  await expect(employee).toHaveValue("");
+  await employee.selectOption("first");
+  await confirm.check();
+  assigned = true;
+  await refresh.click();
+  await expect(button("Revoke permanently")).toBeDisabled();
+  await expect(confirm).not.toBeChecked();
+  await expect(employee).toHaveValue("first");
+  await site.selectOption("b");
+  await expect(button("Revoke permanently")).toHaveCount(0);
+  await expect(button("Suspend")).toHaveCount(0);
+  await site.selectOption("a");
+  await employee.selectOption("second");
+  await confirm.check();
+  await prepare.click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1]).toMatchObject({
+    siteId: "a",
+    action: "assign",
+    membershipId: "second",
+  });
+  await employee.selectOption("first");
+  assigned = false;
+  await refresh.click();
+  await expect(prepare).toBeDisabled();
+  await confirm.check();
+  await prepare.click();
+  await expect.poll(() => requests.length).toBe(3);
+  expect(requests[2]).toMatchObject({
+    siteId: "a",
+    action: "assign",
+    membershipId: "first",
+    credentialId: null,
+  });
+});
+
 function deferred() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {

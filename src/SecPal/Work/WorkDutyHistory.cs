@@ -91,7 +91,8 @@ internal sealed partial class WorkOffline
                         [OfflineDutyArea.Digest(change.Book, DutyChange.Context(document.Brief))], Change: change);
                     var restricted = new OfflineGrantTicket(ticket.Id, ticket.Installation, ticket.Endpoint, ticket.Tenant,
                         ticket.Site, ticket.Policy, ticket.Admission, ticket.Account, ticket.Membership, ticket.IdentityEpoch,
-                        fingerprint, ticket.IssuedAt, ticket.ExpiresAt, 0, "", Sample: ticket.Sample, Duty: authority);
+                        fingerprint, ticket.IssuedAt, ticket.ExpiresAt, 0, "", Sample: ticket.Sample, Duty: authority,
+                        StaticNfcCredential: ticket.StaticNfcCredential);
                     var proof = TicketProtector.Protect(JsonSerializer.Serialize(restricted, GuardInput.Json));
                     if (proof.Length <= 4096) row = row with { Change = change, AmendUntil = deadline, Ticket = proof };
                 }

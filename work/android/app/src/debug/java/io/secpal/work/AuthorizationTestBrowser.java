@@ -13,7 +13,7 @@ import java.net.URISyntaxException;
 // test task. Chrome and Samsung Internet still need a device retest.
 public final class AuthorizationTestBrowser extends Activity {
     static final String ACTION_LABEL = "Finish test browser request";
-    private static final String CALLBACK = "android.product.preview.secpal.dev/work/android/callback";
+    private static final String CALLBACK = BuildConfig.WORK_HOST + "/work/android/callback";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -32,7 +32,8 @@ public final class AuthorizationTestBrowser extends Activity {
         }
 
         String uri = "intent://" + CALLBACK + "?code=synthetic-code&state=" + state
-            + "#Intent;scheme=https;package=io.secpal;action=android.intent.action.VIEW;end";
+            + "&iss=https%3A%2F%2F" + BuildConfig.WORK_HOST + "%2F"
+            + "#Intent;scheme=https;package=" + getPackageName() + ";action=android.intent.action.VIEW;end";
         try {
             // AppAuth removes the browser from the stack after receiving a response.
             // Closing it here can signal cancellation before that response arrives.

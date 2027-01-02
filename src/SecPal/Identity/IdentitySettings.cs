@@ -42,6 +42,12 @@ internal sealed record IdentitySettings(string Origin, string RpId, string KeyDi
     internal static string ValidateOrigin(string? origin, string? rpId)
     {
         // Each installation is its own RP, even when it shares a parent domain with other installations.
+#if SECPAL_NFC64
+        if (origin != Work.AndroidWorkPolicy.QualificationOrigin)
+        {
+            throw new InvalidOperationException("Unexpected isolated Android identity origin.");
+        }
+#endif
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps
             || uri.UserInfo.Length != 0

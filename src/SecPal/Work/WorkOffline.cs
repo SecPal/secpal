@@ -23,7 +23,7 @@ internal sealed record OfflineSite(Guid Installation, Guid Endpoint, Guid Tenant
     DateTime IssuedAt, DateTime ExpiresAt, string Name, string TimeZone, OfflineGuardCustody? Custody = null);
 
 internal sealed record OfflineMember(Guid Account, Guid Membership, Guid Epoch, byte[] Credential, byte[] CoseKey,
-    long Permissions, DateTime ExpiresAt, string AuthorityRevision)
+    long Permissions, DateTime ExpiresAt, string AuthorityRevision, Guid? Badge = null)
 {
     internal string Fingerprint => Convert.ToHexStringLower(SHA256.HashData(Credential));
 }
@@ -32,7 +32,8 @@ internal sealed record OfflineGrantTicket(Guid Id, Guid Installation, Guid Endpo
     Guid Admission, Guid Account, Guid Membership, Guid IdentityEpoch, string CredentialFingerprint,
     long IssuedAt, long ExpiresAt, long Permissions, string AuthorityRevision, bool Attachments = false,
     OfflineConfidentialAuthority? Confidential = null, ChangeAuthority? Changes = null, ChangeAuthority? PrivateChanges = null, ChangeAuthority? Matters = null, ChangeAuthority? PrivateMatters = null,
-    DateTime? Sample = null, ChangeAuthority? Equipment = null, Guid? SealPolicy = null, bool StockEnabled = false, OfflineDutyAuthority? Duty = null);
+    DateTime? Sample = null, ChangeAuthority? Equipment = null, Guid? SealPolicy = null, bool StockEnabled = false, OfflineDutyAuthority? Duty = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? StaticNfcCredential = null);
 internal sealed record ChangeAuthority(long Permissions, string Revision, long ExpiresAt, Guid OwnerToken, string? Authority = null);
 internal sealed record ConfirmedTarget(Guid Grant, Guid Entry, Guid Version, Guid CreatorAccount, Guid Book, Guid Category, Guid Template,
     Guid? Recipient = null, Guid? OriginalMember = null, bool Matter = false, Guid? BoundMatter = null);
@@ -50,7 +51,8 @@ internal sealed record OfflineRouteOption(Guid Revision, GuardRouteChoice Choice
 internal sealed record OfflineCredentialGrant(Guid Id, Guid Membership, byte[] Credential, byte[] PublicKey,
     byte[] UserHandle, long ExpiresAt, bool CanRead, bool CanWrite, string Ticket, OfflineConfidentialOptions? Confidential,
     ChangeAuthority? Changes, ChangeAuthority? PrivateChanges, ChangeAuthority? Matters, ChangeAuthority? PrivateMatters, Dictionary<Guid, string>? OpeningTargets, ChangeAuthority? Equipment = null, Guid[]? Blocked = null, long? DutyUntil = null, long? ShareUntil = null, bool DutyUnavailable = false, long? DutyStockUntil = null, long? NoticeUntil = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OfflineDutyHistory? DutyHistory = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OfflineDutyHistory? DutyHistory = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OfflineNfcSelector? StaticNfc = null);
 internal sealed record OfflineGrantResponse(Guid Id, Guid Installation, Guid Endpoint, Guid Tenant, Guid Site, Guid Policy, string SiteName, string TimeZone, string RpId,
     long IssuedAt, long ExpiresAt, OfflineCredentialGrant[] Credentials, OfflineGuardSnapshot Logbook, bool Attachments, OfflineGuardEntry[] PrivateEntries,
     OfflineMatter[] Matters, bool MattersTruncated, Dictionary<Guid, MatterView> PrivateMatters, Guid TimeChallenge, EquipmentView? Equipment = null, OfflineDutyArea[]? Duty = null, DutyInventory? DutyStock = null);
@@ -67,12 +69,12 @@ internal sealed record OfflineCapture(Guid Grant, Guid Installation, Guid Endpoi
     long CaptureEarliest, long CaptureLatest, byte[] Nonce, byte[] ClientDataJson, byte[] AuthenticatorData,
     byte[] AssertionSignature, byte[] UserHandle, GuardRecord Record, OfflineGuardOriginal[]? Originals = null,
     Guid? RouteRevision = null, OfflineAmendment? Amendment = null, string? Target = null, Guid? OriginalMember = null, Guid? MatterAfter = null,
-    OfflineTiming? Timing = null, Movement? Movement = null, OfflineDutyInput? Duty = null);
+    OfflineTiming? Timing = null, Movement? Movement = null, OfflineDutyInput? Duty = null, string? Method = null);
 internal sealed record PrivateProbe(string Ticket, byte[] Digest, byte[] Signature, Guid Request, Guid Recipient, bool Register, string? Target = null);
 internal sealed record PrivateReceipt(string State, Guid? Approval, GuardSealedArchive? Decision);
 
 internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentitySettings settings, WorkEndpointStore endpoints,
-    IDataProtectionProvider keys, Passkeys passkeys, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
+    IDataProtectionProvider keys, Passkeys passkeys, WorkNfcIdentifier nfcIdentifiers, GuardAttachmentProtection protection, GuardAttachmentStorage storage)
 {
     private const int MaxCredentials = 128;
     private const long Write = (long)TenantPermission.CreateGuardEntry;
@@ -235,9 +237,33 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         // Compare ownership locally without publishing an account identifier.
         // Rotate the aliases even when the same roster refreshes its grant.
         var owners = editors.Concat(recipients).Select(editor => editor.Account).Distinct().ToDictionary(account => account, _ => Guid.NewGuid());
+        var badges = new Dictionary<Guid, string>();
+        if (people.Any(member => member.Badge.HasValue))
+        {
+            await using var selectors = connection.Command("""
+                SELECT credential_id, protected_identifier FROM secpal.work_nfc_people($1, $2, $3, $4)
+                WHERE credential_id = ANY ($5)
+                """, settings.Origin, site.Endpoint, site.IssuedAt, site.ExpiresAt,
+                people.Where(member => member.Badge.HasValue).Select(member => member.Badge!.Value).ToArray());
+            await using var row = await selectors.ExecuteReaderAsync(token);
+            while (await row.ReadAsync(token))
+                badges.Add(row.GetGuid(0), row.GetString(1));
+        }
         foreach (var member in people)
         {
-            if (OfflinePublicKey(member.CoseKey) is not { } publicKey || member.ExpiresAt <= site.IssuedAt)
+            OfflineNfcSelector? selector = null;
+            byte[]? publicKey;
+            if (member.Badge is { } badge)
+            {
+                if (!badges.TryGetValue(badge, out var protectedIdentifier)) continue;
+                selector = nfcIdentifiers.OfflineSelector(site.Tenant, badge, protectedIdentifier, member.AuthorityRevision);
+                publicKey = [];
+            }
+            else
+            {
+                publicKey = OfflinePublicKey(member.CoseKey);
+            }
+            if (publicKey is null || member.ExpiresAt <= site.IssuedAt)
             {
                 continue;
             }
@@ -333,7 +359,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             var ticket = new OfflineGrantTicket(grantId, site.Installation, site.Endpoint, site.Tenant, site.Site,
                 site.Policy, site.Admission, member.Account, member.Membership, member.Epoch, member.Fingerprint,
                 Epoch(site.IssuedAt), Epoch(expires), member.Permissions, member.AuthorityRevision, attachments, confidentialAuthority, changes, privateAuthority, management, addressed, site.IssuedAt, equipment,
-                seals && equipment != null && inventory?.Policy != null ? inventory.Revision : null, stockEnabled, dutyAuthority);
+                seals && equipment != null && inventory?.Policy != null ? inventory.Revision : null, stockEnabled, dutyAuthority, member.Badge);
             var encodedTicket = TicketProtector.Protect(JsonSerializer.Serialize(ticket, GuardInput.Json));
             var unavailable = dutyAuthority != null && encodedTicket.Length > 4096;
             if (unavailable)
@@ -343,8 +369,8 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 encodedTicket = TicketProtector.Protect(JsonSerializer.Serialize(ticket with { Duty = null }, GuardInput.Json));
             }
             credentials.Add(new OfflineCredentialGrant(ticket.Id, member.Membership, member.Credential, publicKey,
-                member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
-                encodedTicket, options, changes, privateAuthority, management, addressed, openingTargets, equipment, equipment == null ? null : await work.OwnExceptions(site.Site, member.Membership), dutyAuthority?.ExpiresAt > 0 ? dutyAuthority.ExpiresAt : null, dutyAuthority?.ShareUntil, unavailable, dutyAuthority?.Stock?.ExpiresAt, dutyAuthority?.NoticeUntil));
+                member.Badge.HasValue ? [] : member.Account.ToByteArray(), ticket.ExpiresAt, (member.Permissions & Read) != 0, (member.Permissions & Write) != 0,
+                encodedTicket, options, changes, privateAuthority, management, addressed, openingTargets, equipment, equipment == null ? null : await work.OwnExceptions(site.Site, member.Membership), dutyAuthority?.ExpiresAt > 0 ? dutyAuthority.ExpiresAt : null, dutyAuthority?.ShareUntil, unavailable, dutyAuthority?.Stock?.ExpiresAt, dutyAuthority?.NoticeUntil, StaticNfc: selector));
         }
 
         (Guid, string) Protect(Guid entry, Guid version, Guid creator, Guid book, Guid category, Guid template,
@@ -821,7 +847,7 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             confidential: personal, changes: personal && !matter, matters: personal && matter, equipment: equipment != null, stock: duty == null ? ticket.StockEnabled : inspection != null || duty.Change?.Stock == true,
             duty: duty != null, notice: notice, purpose: duty?.Change == null ? "shared" : "amend") : [];
         var matches = people is [var person] && person.Account == ticket.Account && person.Epoch == ticket.IdentityEpoch
-            && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
+            && person.Badge == ticket.StaticNfcCredential && site.Policy == ticket.Policy && site.Admission == ticket.Admission;
         if (matches && duty != null)
         {
             matches = people[0].AuthorityRevision == dutyRevision && people[0].Permissions == (notice ? 5 : duty.Change != null ? 17 : 3);
@@ -882,11 +908,11 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
 
         async Task<IResult> StoreAsync(DateTime stamp, OfflineMember verified, OfflineGuardCustody? recovery, string? withholding)
         {
-            var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, "fido2-uv",
+            var provenance = new OfflineGuardProvenance(ticket.Installation, ticket.Id, ticket.Policy, capture.Method ?? "fido2-uv",
                 ticket.CredentialFingerprint, FromEpoch(capture.CaptureEarliest), FromEpoch(capture.CaptureLatest),
                 FromEpoch(capture.ProofLatest), Convert.ToHexStringLower(payloadHash), Convert.ToBase64String(submission.Payload),
                 Convert.ToBase64String(submission.Signature), Convert.ToBase64String(certificate.PublicKey.ExportSubjectPublicKeyInfo()),
-                Convert.ToBase64String(verified.CoseKey))
+                verified.Badge.HasValue ? null : Convert.ToBase64String(verified.CoseKey))
             {
                 WithholdingReason = withholding,
                 Authority = new OfflineGuardAuthority(ticket.Admission, ticket.IdentityEpoch,
@@ -968,8 +994,17 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
         return route is not null && !personal ? Math.Min(deadline, ticket.Confidential!.ExpiresAt) : deadline;
     }
 
-    private static async Task<OfflineMember?> HistoricalCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, CancellationToken token)
+    private async Task<OfflineMember?> HistoricalCredentialAsync(NpgsqlConnection connection, OfflineGrantTicket ticket, CancellationToken token)
     {
+        if (ticket.StaticNfcCredential is { } badge)
+        {
+            await using var author = connection.Command("SELECT secpal.work_offline_nfc_author($1, $2, $3, $4)",
+                settings.Origin, ticket.Tenant, ticket.Membership, badge);
+            return await author.ExecuteScalarAsync(token) is Guid account && account == ticket.Account
+                ? new OfflineMember(account, ticket.Membership, ticket.IdentityEpoch, badge.ToByteArray(bigEndian: true),
+                    [], 0, default, ticket.AuthorityRevision, badge) : null;
+        }
+
         await using var command = connection.Command("""
             SELECT id, public_key FROM secpal.identity_credential
             WHERE account_id = $1 AND account_kind = 'user' AND NOT backup_eligible AND encode(sha256(id), 'hex') = $2
@@ -1068,12 +1103,25 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
                 && capture.Timing?.Matches(ticket.IssuedAt, ticket.ExpiresAt, capture.ProofEarliest, capture.ProofLatest,
                     capture.CaptureEarliest, capture.CaptureLatest) == true
             : capture.Timing is null && capture.CaptureLatest - capture.CaptureEarliest == capture.ProofLatest - capture.ProofEarliest)
-        && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
-        && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
-        && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 };
+        && (ticket.StaticNfcCredential is { } badge
+            ? capture.Method == WorkNfcIdentifier.Method && ticket.Sample.HasValue
+                && ticket.CredentialFingerprint == WorkNfcIdentifier.Fingerprint(badge)
+                && capture.Nonce is null or { Length: 0 } && capture.ClientDataJson is null or { Length: 0 }
+                && capture.AuthenticatorData is null or { Length: 0 } && capture.AssertionSignature is null or { Length: 0 }
+                && capture.UserHandle is null or { Length: 0 }
+            : capture.Method is null && capture.Nonce is { Length: 32 } && capture.ClientDataJson is { Length: > 0 and <= 1024 }
+                && capture.AuthenticatorData is { Length: 37 } && capture.AuthenticatorData[32] == 5
+                && capture.AssertionSignature is { Length: >= 8 and <= 72 } && capture.UserHandle is { Length: 16 });
 
     private async Task<bool> VerifyProofAsync(OfflineGrantTicket ticket, OfflineCapture capture, OfflineMember person, CancellationToken token)
     {
+        // The signed endpoint envelope and the protected grant attest only
+        // presentation. Never treat a missing FIDO assertion as a badge.
+        if (person.Badge is { } badge)
+            return ticket.StaticNfcCredential == badge && capture.Method == WorkNfcIdentifier.Method
+                && person.Fingerprint == ticket.CredentialFingerprint;
+        if (ticket.StaticNfcCredential.HasValue || capture.Method is not null) return false;
+
         var options = AssertionOptions.FromJson(passkeys.CreateTenantHardwareAssertion([person.Credential]));
         var context = Encoding.UTF8.GetBytes($"SecPal WORK offline assertion v1\n{ticket.Id:D}\n");
         options.Challenge = SHA256.HashData([.. context, .. capture.Nonce]);
@@ -1171,7 +1219,9 @@ internal sealed partial class WorkOffline(NpgsqlDataSource dataSource, IdentityS
             LIMIT 129
             """, settings.Origin, hash, PersonnelInput.Db(membership), PersonnelInput.Db(fingerprint), confidential, changes, matters, equipment, stock);
         return await TenantStore.ReadAsync(command, row => new OfflineMember(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2),
-            row.GetFieldValue<byte[]>(3), row.GetFieldValue<byte[]>(4), row.GetInt64(5), row.GetDateTime(6), row.GetString(7)), token);
+            row.GetFieldValue<byte[]>(3), row.IsDBNull(4) ? [] : row.GetFieldValue<byte[]>(4),
+            row.GetInt64(5), row.GetDateTime(6), row.GetString(7),
+            row.IsDBNull(4) ? new Guid(row.GetFieldValue<byte[]>(3), bigEndian: true) : null), token);
     }
 
     private async Task SetContextAsync(NpgsqlConnection connection, byte[] hash, OfflineSite site, Guid? membership, CancellationToken token)

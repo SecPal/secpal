@@ -51,6 +51,8 @@ import styles from "./main.module.css";
 import { theme } from "./theme";
 import { WorkBrowserApproval, WorkBrowserSignIn } from "./work-browser";
 
+declare const ANDROID_WORK_ORIGIN: string;
+
 const queryClient = new QueryClient();
 
 function Preferences() {
@@ -223,8 +225,7 @@ function App() {
               path="/account/tenants/security"
               element={<TenantHardware />}
             />
-            {window.location.hostname ===
-              "android.product.preview.secpal.dev" && (
+            {window.location.origin === ANDROID_WORK_ORIGIN && (
               <>
                 <Route path="/work/sign-in" element={<WorkBrowserSignIn />} />
                 <Route

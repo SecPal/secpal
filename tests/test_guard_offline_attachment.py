@@ -576,6 +576,22 @@ class OfflineAttachmentProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Offline attachment manifest mismatch"):
             verifier.leaf_hash(self.document, self.nonce)
 
+    def test_static_nfc_original_binds_method_and_recipient(self):
+        self.document[24]["method"] = self.signed["method"] = "static-nfc"
+        self.encode_capture()
+        self.assertEqual(len(verifier.leaf_hash(self.document, self.nonce)), 32)
+        recipient, revision = str(uuid.uuid4()), str(uuid.uuid4())
+        self.document[17] = recipient
+        self.signed["record"].update(confidential=True, route="primary", expectedRecipient=recipient)
+        self.signed["routeRevision"] = revision
+        self.document[24]["confidentialRoute"] = {"revision": revision, "recipient": recipient, "route": "primary"}
+        self.encode_capture()
+        self.assertEqual(len(verifier.leaf_hash(self.document, self.nonce)), 32)
+        self.signed["assertionSignature"] = "not-a-badge-proof"
+        self.encode_capture()
+        with self.assertRaisesRegex(ValueError, "Invalid static NFC evidence"):
+            verifier.leaf_hash(self.document, self.nonce)
+
     def route_to_alternate(self):
         recipient, revision = str(uuid.uuid4()), str(uuid.uuid4())
         self.document[17] = recipient

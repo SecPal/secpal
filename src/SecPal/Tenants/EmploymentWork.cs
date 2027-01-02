@@ -147,7 +147,7 @@ internal sealed partial class TenantWork
 
         if (request.MembershipId is { } member)
         {
-            if (await FindMembershipAsync(member) is not { Active: true })
+            if (await FindMembershipAsync(member, allowPendingBadge: true) is not { Active: true })
             {
                 return TargetUnavailable();
             }

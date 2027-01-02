@@ -1,0 +1,10 @@
+{
+  "appId": "io.secpal.nfc64",
+  "appName": "SecPal WORK NFC64 TEST",
+  "webDir": "public",
+  "loggingBehavior": "none",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

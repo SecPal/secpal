@@ -6,6 +6,11 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   define: {
+    ANDROID_WORK_ORIGIN: JSON.stringify(
+      process.env.SECPAL_NFC64 === "true"
+        ? "https://nfc64.product.preview.secpal.dev"
+        : "https://android.product.preview.secpal.dev",
+    ),
     EQUIPMENT_READER_BASE64: JSON.stringify(
       readFileSync(
         "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm",

@@ -56,6 +56,9 @@ internal static class SignedMetadataFixture
             await RejectAsync(Sign(revoked, root, signerKey), root);
             await RejectAsync(Sign(wrongHost, root, signerKey), root);
             await RejectAsync(signed, otherRoot);
+#if SECPAL_NFC64
+            await Nfc64MetadataFixture.ExerciseAsync(signed, verified);
+#endif
         }
         finally
         {

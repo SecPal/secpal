@@ -23,6 +23,18 @@ import kotlin.test.assertTrue
 
 class VerifyAttestationTest {
     @Test
+    fun qualificationDoesNotTrustTheOtherPackageEvenWithTheSameSigner() {
+        val nfc64 = java.lang.Boolean.getBoolean("nfc64")
+        val signer = "2a962cccfc6708cac088804703f11704cf0c2568b563d925c42957f58899f7d2"
+        assertEquals(nfc64, qualifiedApplication("io.secpal.nfc64", 2026123001L, signer))
+        assertEquals(!nfc64, qualifiedApplication("io.secpal", 2026123001L, signer))
+        assertFalse(qualifiedApplication("io.secpal.nfc64", 2026122701L, signer))
+        assertFalse(qualifiedApplication("io.secpal.nfc64", 2026122401L, signer))
+        assertFalse(qualifiedApplication("io.secpal.nfc64", 2026122201L, signer))
+        assertFalse(qualifiedApplication("io.secpal.nfc64", 2026123001L, "1".repeat(64)))
+    }
+
+    @Test
     fun requireMatchingHardwareLevelsAndGeneratedOrigin() {
         val tee = SecurityLevel.TRUSTED_ENVIRONMENT
         val strongBox = SecurityLevel.STRONG_BOX

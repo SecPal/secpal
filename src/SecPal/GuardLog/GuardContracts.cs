@@ -110,7 +110,7 @@ internal sealed record OfflineAmendment(Guid EntryId, Guid ExpectedVersion, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MatterId = null);
 internal sealed record OfflineGuardProvenance(Guid Installation, Guid Grant, Guid Policy, string Method,
     string CredentialFingerprint, string CaptureEarliest, string CaptureLatest, string PersonalProofAt,
-    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string PersonalPublicKey)
+    string EndpointPayloadDigest, string EndpointPayload, string EndpointSignature, string EndpointPublicKey, string? PersonalPublicKey)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AcceptedAt { get; init; }

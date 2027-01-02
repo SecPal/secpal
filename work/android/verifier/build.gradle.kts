@@ -30,5 +30,10 @@ dependencies {
     }
 }
 
-kotlin { jvmToolchain(21) }
+val nfc64 = providers.gradleProperty("secpalNfc64").orNull == "true"
+kotlin {
+    jvmToolchain(21)
+    sourceSets.main { kotlin.srcDir(if (nfc64) "src/nfc64" else "src/standard") }
+}
+tasks.test { systemProperty("nfc64", nfc64) }
 application { mainClass = "io.secpal.work.VerifyAttestationKt" }
